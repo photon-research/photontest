@@ -47,7 +47,8 @@ event the Rust core still refuses or fails on fails its step (`engine_cycle_fail
 reduce-only, nothing sent), except two missed-open refusals (an exit fill beyond
 the model, or an addition, while an exit waits): those halt the book as
 `engine_core_ambiguous_fill` (H-68 ruling (c)). Its opening (warm-up, seed) runs on
-Rust too. Previews stay on Python. Script memory is not
+Rust too. Target-mode owners step on Rust as on Python (FIFO legs, lots and planner maps in the
+seed, live fill feedback). Previews stay on Python. Script memory is not
 usable live yet: `AtEntry`, `BarsSinceEntry` and `BarsSinceExit` are refused in Orders
 mode, and `ValueWhen`, `HighestSince`, `LowestSince` and `BarsSince(cond)` need the Rust
 core, while previews and fallback events run on Python.

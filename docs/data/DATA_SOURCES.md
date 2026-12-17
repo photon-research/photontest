@@ -18,9 +18,10 @@ check an install offline with synthetic daily and intraday data.
 
 ## Optional PhotonData integration
 
-PhotonData is a separately installed local data store. The following settings apply
-to environments with a compatible provider already installed. The PhotonTest
-install works with the other data sources without a PhotonData provider.
+PhotonData is our separate, free (MIT) local data store:
+[github.com/photon-research/photondata](https://github.com/photon-research/photondata).
+Install it with `pip install photondata`. The settings below apply once it is installed.
+PhotonTest works with the other data sources without it.
 
 The data source prefix is still `flexdata` (for example `data_source="flexdata:AAPL"`), and so are the
 `flexdata_*` option names and the `load_flexdata()` function. Only the package name changed.

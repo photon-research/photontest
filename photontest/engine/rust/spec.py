@@ -937,6 +937,9 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
         "fill_pre_fee": bool(resolved.get("rt_fillprice_pre_fee", True)),
         "slippage_bps": float(resolved.get("slippage_bps", 0.0) or 0.0),
         "close_slip_bps": float(resolved.get("close_slip_bps", 0.0) or 0.0),
+        "open_slip_bps": float(resolved.get("open_slip_bps", 0.0) or 0.0),
+        "limit_slip_bps": float(resolved.get("limit_slip_bps", 0.0) or 0.0),
+        "stop_slip_bps": float(resolved.get("stop_slip_bps", 0.0) or 0.0),
         "min_free_cash": float(resolved.get("min_free_cash", 0.0) or 0.0),
         "leverage": spec_obj["max_leverage"] if spec_obj.get("max_leverage") is not None else 1.0,
     }
@@ -4172,8 +4175,13 @@ def _check_orders_strategies(strategies: Sequence[Any], options: Mapping[str, An
         raise RustUnsupported("Rust Orders mode does not export volume spill remainders")
     if _participation(options.get("exit_volume_participation")) > 0.0:
         raise RustUnsupported("Rust Orders mode does not export exit volume participation remainders")
-    if any(_is_target(st) for st in strategies):
+    if any(_is_target(st) for st in strategies) and not getattr(core, "supports_orders_targets", False):
         raise RustUnsupported("Rust Orders mode does not export target-mode FIFO legs")
+    for st in strategies:
+        if _is_target(st) and any(getattr(st, name, None) not in (None, "")
+                                  for name in ("open_slip", "limit_slip", "stop_slip")):
+            # [PY] a broker-reported target exit prices with the route's formula; the core prices it with bps
+            raise RustUnsupported(f"{st.name}: Orders mode with a route slippage formula on a target owner")
     if any(getattr(st, "allow_pyramid", False) and int(getattr(st, "max_pyramid", 0) or 0) > 0
            for st in strategies):
         raise RustUnsupported("Orders mode does not support: pyramiding")
@@ -4233,10 +4241,15 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
     except ValueError as exc:
         raise RustUnsupported(str(exc)) from None
 
-    feedback = {row: {"entries": [], "exits": parsed.exit_fills.get(row, ())} for row in parsed.fill_rows}
-    # The parser already checked direction against the ordinary owner's side.
+    feedback = {row: {"entries": [], "exits": parsed.exit_fills.get(row, ()), "target": []} for row in parsed.fill_rows}
+    # The parser already checked direction against the ordinary owner's side. A target owner's fills cap its legs
+    # ([PY] target_caps); its exits beyond the model stay in "exits" (the core books them as target liquidations).
+    targets = [_is_target(st) for st in strategies]
     for (row, si, j, _side, kind), shares in sorted(parsed.entry_caps.items()):
-        feedback[row]["entries"].append((si, j, kind, shares))
+        if not targets[si]:
+            feedback[row]["entries"].append((si, j, kind, shares))
+    for (row, si, j, action, side, kind), shares in sorted(parsed.target_caps.items()):
+        feedback[row]["target"].append((si, j, action, side, kind, shares))
     for exits in parsed.exit_fills.values():
         for si, j, _, _, quantity, price in exits:
             if not np.isfinite(quantity) or (price is not None and not np.isfinite(price)):
@@ -4260,8 +4273,8 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
 def _orders_deferred_entries(entries: Mapping[int, Sequence[tuple]], strategies: Sequence[Any],
                              spec: Mapping[str, Any], data: Mapping[str, Any]) -> dict[int, list[dict[str, Any]]]:
     """[PY] step_inputs.py deferred_entries for the Rust bar loop, which adopts them as [PY] driver.py
-    _apply_step_inputs does. The forms it does not rebuild refuse the run, each by name (target owners are refused
-    for all of Orders mode)."""
+    _apply_step_inputs does (a target owner's entry joins its slot's FIFO lots). The forms it does not rebuild refuse
+    the run, each by name."""
     def refuse(what: str) -> None:
         raise RustUnsupported(f"fill_corrections: deferred entry {what}")
 
@@ -4305,11 +4318,9 @@ def _orders_seed_input(parsed: Any, strategies: Sequence[Any], spec: Mapping[str
     names = [str(st.name) for st in strategies]
     if data["coarse"] is not None:
         refuse("Daily-only (coarse) symbols")  # [PY] driver.py raises for them
-    if parsed.target_lots:
-        refuse("target lots")
-    for name in ("prior_targets", "working_orders"):
-        if getattr(parsed, name):  # empty maps change nothing without a target strategy
-            refuse(name)
+    if (parsed.target_lots or parsed.prior_targets or parsed.working_orders) and not getattr(
+            core, "supports_orders_targets", False):
+        refuse("target lots and planner maps")  # empty maps change nothing without a target strategy
     for si, history in parsed.strategy_history.items():
         if history.get("accounting_basis") != SEED_ACCOUNTING_BASIS:
             refuse(f"strategy_history of {names[si]!r} with accounting basis {history.get('accounting_basis')!r}")
@@ -4340,8 +4351,17 @@ def _orders_seed_input(parsed: Any, strategies: Sequence[Any], spec: Mapping[str
                 "analytic_carry": float(h["analytic_carry"]),
                 "curve": [[int(row), float(value), float(net)] for row, value, net in h["equity_curve"]]}
                for si, h in parsed.strategy_history.items()]
-    return {"row": int(parsed.seed_row), "owners": owners, "positions": positions, "history": history,
+    seed = {"row": int(parsed.seed_row), "owners": owners, "positions": positions, "history": history,
             "per_owner_equity": [[int(si), float(value)] for si, value in sorted(parsed.per_owner_equity.items())]}
+    if parsed.target_lots:  # [PY] step_inputs.py: lots in the parser's order (oldest first)
+        seed["target_lots"] = [[int(si), int(j), [[float(lot.quantity), float(lot.opened_bar), float(lot.execution_price),
+                                                    float(lot.formula_price), float(lot.entry_commission),
+                                                    float(lot.dividends)] for lot in lots]]
+                               for (si, j), lots in sorted(parsed.target_lots.items())]
+    for name in ("prior_targets", "working_orders"):  # None: the seed does not carry the map
+        if getattr(parsed, name) is not None:
+            seed[name] = [[int(si), int(j), float(q)] for (si, j), q in getattr(parsed, name).items()]
+    return seed
 
 
 def _reads_ops(program: Any, root: int, ops: set[str]) -> bool:
@@ -4402,6 +4422,7 @@ def _orders_seed(exported: Mapping[str, Any], raw: Mapping[str, Any], strategies
     symbols, dates = data["symbols"], data["dates"]
     boundary = len(dates) - 1  # the synthetic row; the seed is the state at its top
     seed_positions, tracker_positions = [], []
+    lots = {(si, j): items for si, j, items in exported.get("target_lots", ())}
     for si, j, signed, entry_row, entry_price, kind, values in sorted(exported["seed_positions"]):
         # [PY] dividend_accrued_open only with a nonzero dividend, futures_margin_unit only with FuturesMargin
         lifecycle = {name: float(value) for name, value in zip(exported["seed_fields"], values) if np.isfinite(value)
@@ -4410,6 +4431,11 @@ def _orders_seed(exported: Mapping[str, Any], raw: Mapping[str, Any], strategies
         lifecycle.update(pyramid_level=0.0, pyramid_best_px=0.0, entry_kind_open=str(kind))  # no pyramiding in Orders
         position = {"owner_key": names[si], "symbol": symbols[j], "quantity": float(signed),
                     "entry_ts": dates[entry_row], "entry_price": float(entry_price), "lifecycle": lifecycle}
+        if _is_target(strategies[si]):  # [PY] driver.py: a target position's FIFO lots
+            position["lots"] = [{"quantity": float(q), "entry_ts": dates[int(bar)], "entry_price": float(xpx),
+                                 "formula_price": float(fpx), "entry_commission": float(comm),
+                                 **({"dividends": float(div)} if div != 0.0 else {})}
+                                for q, bar, xpx, fpx, comm, div in lots.get((si, j), ())]
         (tracker_positions if trackers[si] else seed_positions).append(position)
     equity_rows = np.asarray(raw["equity_curves"], dtype=np.float64)[:boundary]
     net_rows = np.asarray(raw["strategy_net_equity_curves"], dtype=np.float64)[:boundary]
@@ -4418,6 +4444,10 @@ def _orders_seed(exported: Mapping[str, Any], raw: Mapping[str, Any], strategies
             "per_owner_equity": {names[si]: float(equity_rows[-1, si + 1])
                                  for si in range(len(names)) if not trackers[si]},
             "strategy_history": {}}
+    if any(_is_target(st) for st in strategies):  # [PY] driver.py: the planner maps of real target owners
+        for name in ("prior_targets", "working_orders"):
+            seed[name] = [{"owner_key": names[si], "symbol": symbols[j], "quantity": float(quantity)}
+                          for si, j, quantity in sorted(exported.get(name, ()))]
 
     def historical(record: Mapping[str, Any]) -> dict[str, Any]:  # [PY] driver.py historical_trade_
         _, output = python_trade(record)

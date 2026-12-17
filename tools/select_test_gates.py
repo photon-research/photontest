@@ -1065,7 +1065,7 @@ def _classify(path: str) -> set[str]:
         return {"research"}
     if normalized.startswith("tests_playwright/"):  # retained for stale-branch diffs
         return {"photondesk-frontend"}
-    if normalized == "README.md":  # the package's long description, and the first page a new user reads
+    if normalized in {"README.md", "install.sh"}:  # the package's long description and its one-line installer
         return {"packaging", "docs-authority"}
     if normalized in {
         "pyproject.toml",
@@ -1073,6 +1073,7 @@ def _classify(path: str) -> set[str]:
         "MANIFEST.in",
         "LICENSE",
         "photontest_live/pyproject.toml",
+        "server.json",
     }:
         return {"packaging"}
     if normalized in {

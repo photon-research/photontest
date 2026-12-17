@@ -101,6 +101,12 @@ pub struct OrdersExport {
     pub analytic_carry: Vec<f64>,
     /// Each strategy's new positions on the completed boundary row ([PY] prev_period_entries).
     pub period_entries: Vec<usize>,
+    /// Target owners at the completed boundary ([PY] driver.py seed ``lots``, ``prior_targets``, ``working_orders``):
+    /// (strategy, symbol, FIFO lots as [quantity, opened row, execution price, formula price, commission, dividends]),
+    /// and (strategy, symbol, quantity) of the two planner maps, real owners only.
+    pub target_lots: Vec<(usize, usize, Vec<[f64; 6]>)>,
+    pub prior_targets: Vec<(usize, usize, f64)>,
+    pub working_orders: Vec<(usize, usize, f64)>,
 }
 
 pub struct Outcome {
@@ -222,6 +228,9 @@ struct Pos {
     /// A seed position's closed pieces record the symbol's bars since entry ([PY] bars_held_asof), which its imported
     /// BarsHeld counter need not match; 0 for every other position.
     held_offset: f64,
+    /// [PY] raw_entry_open of a target slot: the seed or adoption price that opened it (NaN for one a target fill
+    /// opened); other positions export raw_fill.
+    seed_raw: f64,
 }
 
 impl Pos {
@@ -3496,6 +3505,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
     let orders = spec.orders_mode.then(|| (n_rows - 1, RefCell::new(OrdersExport {
         completed_cash: spec.initial_capital, positions: Vec::new(), events: Vec::new(), seed: Vec::new(),
         commission_paid: Vec::new(), analytic_carry: Vec::new(), period_entries: vec![0; spec.strategies.len()],
+        target_lots: Vec::new(), prior_targets: Vec::new(), working_orders: Vec::new(),
     })));
     let min_order_first: Vec<[usize; 3]> = match spec.min_order_nodes {
         Some(ids) => cols.iter().map(|kept| ids.map(|id| kept.get(&id)
@@ -3819,8 +3829,10 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 let (mae, mfe) = if spec.track_excursions { (p.excursions[0], p.excursions[1]) } else { (f64::NAN, f64::NAN) };
                 // [PY] fill_price is the raw fill under rt_fillprice_pre_fee (spec.py refuses the other setting);
                 // roll_accrued_open is the signed cash flow, the core keeps the cost
+                // [PY] a target slot never sets raw_entry_open (NaN: left out of the seed)
+                let raw_entry = if p.tside != 0.0 { p.seed_raw } else { p.raw_fill };
                 let values = [p.entry_qty, p.exit_num, p.bars_held, p.raw_fill,
-                    p.marks[0], p.marks[1], p.marks[2], p.marks[3], mae, mfe, p.entry_commission, p.raw_fill,
+                    p.marks[0], p.marks[1], p.marks[2], p.marks[3], mae, mfe, p.entry_commission, raw_entry,
                     p.allocation_basis.max(0.0), p.fraction_basis.max(0.0), p.funding,
                     0.0 - p.roll_costs, p.dividends, p.margin_unit,
                     p.target_shares, if p.target_shares > 0.0 { 1.0 } else { 0.0 },
@@ -3830,6 +3842,9 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
             }).collect();
             export.commission_paid = cum_comm.clone();
             export.analytic_carry = cx.carry.borrow().clone();
+            if let Some(book) = target_book.as_ref() {
+                (export.target_lots, export.prior_targets, export.working_orders) = book.orders_seed(&cx, &pos);
+            }
         }
         cx.close_cash.set(cash);
         if spec.volume_spill { cx.entry_consumed.borrow_mut().fill(0.0); }
@@ -5167,15 +5182,37 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
         // [PY] driver.py _apply_step_inputs: the deferred entries first, so this row's broker exits can close them
         if let Some(entries) = spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.deferred_entries.get(&t)) {
             for entry in entries {
+                let (si, j) = (entry.owner, entry.symbol);
+                let k = si * n_sym + j;
+                let side = if entry.quantity > 0.0 { 1.0 } else { -1.0 };
+                if let (Some(book), Some(feedback)) = (target_book.as_mut().filter(|book| book.is_target[si]),
+                        spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.fill_corrections.get(&t))) {
+                    if let Some(old) = pos[k].as_ref().map(|p| p.tside).filter(|&old| old != side) {
+                        // [PY] a stale-symbol reversal carries both real legs to this bar: the reported close of the
+                        // old side is booked first (a target liquidation of what the model did not close)
+                        for (_, _, _, kind, reported, price) in feedback.exits.iter()
+                                .filter(|w| w.0 == si && w.1 == j && w.2 as f64 == old) {
+                            let mut money = target::Money { cash: &mut cash, realized: &mut realized,
+                                cum_comm: &mut cum_comm, exited: &mut exited_this_bar, exited_list: &mut exited_list };
+                            book.feedback_exit(&cx, &mut pos, &mut money, &local, t, si, j, old, kind, *reported, *price)?;
+                        }
+                    }
+                }
                 adopt_deferred(&cx, entry, t, &local, &held_due, &prev_gross, &mut pos, &mut pending, &mark, &mut cash,
-                    &mut realized, &mut maintenance_pending)?;
+                    &mut realized, &mut maintenance_pending, target_book.as_mut())?;
             }
         }
         // Broker exit feedback is applied after all native exits, including symbol endings.
         if let Some(feedback) = spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.fill_corrections.get(&t)) {
-            for &(si, j, _, ref kind, reported, price) in &feedback.exits {
+            for &(si, j, side, ref kind, reported, price) in &feedback.exits {
                 let k = si * n_sym + j;
                 let Some(held) = pos[k].as_ref() else { continue; };
+                if let Some(book) = target_book.as_mut().filter(|book| book.is_target[si]) {
+                    let mut money = target::Money { cash: &mut cash, realized: &mut realized, cum_comm: &mut cum_comm,
+                        exited: &mut exited_this_bar, exited_list: &mut exited_list };
+                    book.feedback_exit(&cx, &mut pos, &mut money, &local, t, si, j, side as f64, kind, reported, price)?;
+                    continue;
+                }
                 // Closes are appended in row order, so this row's exits are the tail of `trades`.
                 let modeled: f64 = trades.iter().rev().take_while(|trade| trade.exit_row == t)
                     .filter(|trade| trade.strategy == si && trade.symbol == j).map(|trade| trade.shares).sum();
@@ -5219,7 +5256,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
         // exits and before its equity mark (the account value below follows it)
         if let Some(seed) = spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.seed.as_ref()).filter(|seed| seed.row == t) {
             apply_seed(&cx, seed, t, &local, &mut pos, &mut pending, &mark, &mut cash, &mut realized, &mut cum_comm,
-                &mut equity, &mut net, &mut maintenance_pending)?;
+                &mut equity, &mut net, &mut maintenance_pending, target_book.as_mut(), &held_due, &prev_gross)?;
         }
         if let Some(book) = numeric_caps.take() {
             scratch.spare_book = Some(book);
@@ -5601,7 +5638,9 @@ fn seed_lifecycle(cx: &Ctx, p: &mut Pos, j: usize, kind: Option<&str>, values: &
         p.excursions_prev = p.excursions;
     }
     if let Some(x) = v(10) { p.entry_commission = x; }
-    if let Some(x) = v(11) {
+    if let (Some(x), true) = (v(11), p.tside != 0.0) {
+        p.seed_raw = x;
+    } else if let Some(x) = v(11) {
         // the core keeps one raw entry price: FillPrice under rt_fillprice_pre_fee and the trade's raw entry
         if x != p.raw_fill {
             return Err(format!("Rust Orders seed import: raw_entry_open {x} differs from the position's fill_price {}", p.raw_fill));
@@ -5626,6 +5665,8 @@ fn seed_lifecycle(cx: &Ctx, p: &mut Pos, j: usize, kind: Option<&str>, values: &
     if let Some(kind) = kind {
         p.entry_kind = match kind {
             "market" => "market", "limit" => "limit", "stop" => "stop",
+            // [PY] a target slot never sets entry_kind_open (its seed carries "")
+            "" if p.tside != 0.0 => "",
             other => return Err(format!("Rust Orders seed import: entry_kind_open {other:?}")),
         };
     }
@@ -5679,7 +5720,7 @@ fn held_pos(local: &Local, j: usize, quantity: f64, entry_row: usize, price: f64
         fraction_basis: f64::NAN, exit_queued: false, queued_qty: 1.0, src, level_day: -1, levels: (None, None),
         level_qty: (1.0, 1.0), marks, marks_prev: marks, excursions: [0.0, 0.0], excursions_prev: [0.0, 0.0],
         prev_exit: [f64::NAN; 2], prev_exit_row: [-1; 2], exit_drain: 0.0, exit_num_open: 0.0, target_shares: 0.0,
-        held_offset: 0.0 }
+        held_offset: 0.0, seed_raw: f64::NAN }
 }
 
 /// [PY] driver.py _apply_step_inputs, the deferred entries: a broker entry fill withheld while its symbol had no usable
@@ -5693,7 +5734,7 @@ fn held_pos(local: &Local, j: usize, quantity: f64, entry_row: usize, price: f64
 fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &Local,
                   held_due: &dyn Fn(usize, usize, usize) -> bool, prev_gross: &[f64], pos: &mut Book,
                   pending: &mut Vec<Order>, mark: &[f64], cash: &mut f64, realized: &mut [f64],
-                  maintenance_pending: &mut [bool]) -> Result<(), String> {
+                  maintenance_pending: &mut [bool], target_book: Option<&mut target::TargetBook>) -> Result<(), String> {
     let spec = cx.spec;
     let (si, j) = (e.owner, e.symbol);
     let (st, k) = (&spec.strategies[si], si * cx.n_sym + j);
@@ -5729,6 +5770,35 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
             open
         }
     };
+    let (mut quantity, mut price, mut entry_row) = (quantity, price, e.entry_row);
+    let mut held_kind: Option<&'static str> = None;
+    let mut target_lots: Option<(f64, Vec<[f64; 6]>)> = None;
+    if st.target.is_some() {
+        // [PY] a deferred target entry: the shares leave the working order and join the slot's lots (oldest first);
+        // an addition re-adopts the whole slot from its oldest lot at the lots' average execution price
+        let book = target_book.ok_or("deferred entry: a target owner without the target book")?;
+        let side = if quantity > 0.0 { 1.0 } else { -1.0 };
+        if pos[k].as_ref().is_some_and(|p| p.tside != side) {
+            return Err("deferred target entry opposes an existing holding; apply its close first".into());
+        }
+        book.trim_work(k, quantity);
+        let mut lots = book.lots_of(k);
+        lots.push([quantity.abs(), entry_row as f64, price, price, 0.0, 0.0]);
+        lots.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        if let Some(p) = pos[k].as_ref() {
+            // [PY] an addition keeps the holding's entry kind only for a fill that names its own kind
+            held_kind = Some(if e.kind.is_some() { p.entry_kind } else { "market" });
+            seed_transfer(cx, pos, k, t, mark, -1.0, cash, realized)?;
+            pos.clear(k);
+            book.seed_slot(k, 0.0, &[]);
+        }
+        let total = target::pysum(lots.iter().map(|l| l[0]));
+        entry_row = lots[0][1] as usize;
+        price = target::pysum(lots.iter().map(|l| l[0] * l[2])) / total;
+        quantity = side * total;
+        target_lots = Some((side, lots));
+        book.seed_slot(k, side, &target_lots.as_ref().unwrap().1);
+    }
     let q = quantity.abs();
     if let Some(p) = pos.get_mut(k) {
         // With named missed_open rows, an addition to a waiting NextOpen exit is refused: the live step reruns on
@@ -5757,21 +5827,22 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
         pending.retain(|o| !(o.strategy == si && o.symbol == j));
         return book_transfer(cx, k, t, mark, signed, price, cash, realized);
     }
-    let kind: &'static str = match e.kind.as_deref() {
-        None | Some("market") => "market",
-        Some("limit") => "limit",
-        Some("stop") => "stop",
-        Some(other) => return refuse(&format!("entry kind {other:?}")),
+    let kind: &'static str = match (held_kind, e.kind.as_deref()) {
+        (Some(kind), _) => kind,
+        (None, None | Some("market")) => "market",
+        (None, Some("limit")) => "limit",
+        (None, Some("stop")) => "stop",
+        (None, Some(other)) => return refuse(&format!("entry kind {other:?}")),
     };
-    let entry_row = e.entry_row;
     // [PY] a realized fill cannot use the range of its own bar, unless it is from before the booking bar and its
-    // time was clamped to it (a fill between stored bars, which also drops its entry row's close, is refused above)
-    let skip_range = e.price.is_some() && !(e.before_bar && entry_row == t);
+    // time was clamped to it (a fill between stored bars, which also drops its entry row's close, is refused above);
+    // a target addition's older lots still define its lifecycle
+    let skip_range = e.price.is_some() && !(e.before_bar && entry_row == t) && !(held_kind.is_some() && entry_row != t);
     let close_entry = matches!(st.entry_time.as_str(), "this_close" | "next_close");
     // [PY] _seed_marks: the marks from the history in row t's units; a RealTest close entry takes the range from the
     // row after its entry (it fills in the close batch)
     let b = cx.symbols[j].execution();
-    let side = st.side;
+    let side = target_lots.as_ref().map_or(st.side, |(side, _)| *side);
     let (mut high, mut low, mut close_high, mut close_low) = (price, price, f64::NAN, f64::NAN);
     let (mut mae, mut mfe) = (0.0f64, 0.0f64);
     for r in entry_row + (skip_range || (spec.realtest && close_entry)) as usize..=t {
@@ -5797,11 +5868,19 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
         }
     }
     let mut p = held_pos(local, j, quantity, entry_row, price, [high, low, close_high, close_low]);
+    if let Some((side, lots)) = &target_lots {
+        p.tside = *side;
+        p.seed_raw = price;  // [PY] _seed_position: raw_entry_open is the adoption price
+        p.raw_fill = target::pysum(lots.iter().map(|l| l[0] * l[3])) / q;
+        p.anchor = p.raw_fill;
+    }
     p.excursions = [mae, mfe];
     p.excursions_prev = p.excursions;
     p.entry_kind = kind;
-    // [PY] _entry_bars_held on the entry row, then each held row's _bars_held_due through row t
-    let (start, holds_fill_close) = entry_held_start(cx, st, j, entry_row, local.at(j, entry_row), kind, close_entry);
+    // [PY] _entry_bars_held on the entry row (a target slot: 1 unless it enters ThisClose), then each held row's
+    // _bars_held_due through row t
+    let (start, holds_fill_close) = if st.target.is_some() { ((st.entry_time != "this_close") as u8 as f64, false) }
+        else { entry_held_start(cx, st, j, entry_row, local.at(j, entry_row), kind, close_entry) };
     p.holds_fill_close = holds_fill_close;
     p.bars_prev = (entry_row + 1..t).fold(start, |n, r| n + held_due(si, j, r) as u8 as f64);
     p.bars_held = p.bars_prev + (t > entry_row && held_due(si, j, t)) as u8 as f64;
@@ -5824,7 +5903,8 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
 #[allow(clippy::too_many_arguments)]
 fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local, pos: &mut Book, pending: &mut Vec<Order>,
               mark: &[f64], cash: &mut f64, realized: &mut [f64], cum_comm: &mut [f64], equity: &mut [f64],
-              net: &mut [f64], maintenance_pending: &mut [bool]) -> Result<(), String> {
+              net: &mut [f64], maintenance_pending: &mut [bool], mut target_book: Option<&mut target::TargetBook>,
+              held_due: &dyn Fn(usize, usize, usize) -> bool, prev_gross: &[f64]) -> Result<(), String> {
     let spec = cx.spec;
     let n_sym = cx.n_sym;
     let refuse = |what: &str| -> Result<(), String> { Err(format!("Rust Orders seed import: {what}")) };
@@ -5844,6 +5924,8 @@ fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local,
     owners.dedup();
     let wanted: std::collections::HashMap<(usize, usize), &(usize, usize, f64, usize, f64, Option<String>, Vec<Option<f64>>)> =
         seed.positions.iter().map(|w| ((w.0, w.1), w)).collect();
+    let seed_lots: std::collections::HashMap<(usize, usize), &Vec<[f64; 6]>> =
+        seed.target_lots.iter().map(|(si, j, lots)| ((*si, *j), lots)).collect();
     for &si in &owners {
         let st = &spec.strategies[si];
         for j in 0..n_sym {
@@ -5851,7 +5933,11 @@ fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local,
             let want = wanted.get(&(si, j)).copied();
             if let Some(p) = pos[k].as_ref() {
                 if let Some(w) = want {
-                    if p.side_of(st) * p.shares == w.2 && p.entry_row == w.3 && p.fill_price == w.4 {
+                    let lots_same = match (seed_lots.get(&(si, j)), target_book.as_deref()) {
+                        (Some(lots), Some(book)) if st.target.is_some() => book.seed_lots_match(k, p.tside, lots),
+                        _ => true,
+                    };
+                    if p.side_of(st) * p.shares == w.2 && p.entry_row == w.3 && p.fill_price == w.4 && lots_same {
                         // the model already holds exactly this position
                         let p = pos.get_mut(k).unwrap();
                         seed_lifecycle(cx, p, j, w.5.as_deref(), &w.6)?;
@@ -5861,21 +5947,21 @@ fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local,
                 }
                 seed_transfer(cx, pos, k, t, mark, -1.0, cash, realized)?;
                 pos.clear(k);
+                if st.target.is_some() { if let Some(book) = target_book.as_deref_mut() { book.seed_slot(k, 0.0, &[]); } }
                 if !maintenance_pending.is_empty() { maintenance_pending[k] = false; }
             }
             let Some(&(_, _, quantity, entry_row, price, ref kind, ref values)) = want else { continue; };
             let supplied = |index: usize| values.get(index).copied().flatten().is_some();
-            let mut required: Vec<usize> = vec![0, 1, 2, 3, 4, 5, 10, 11, 12, 13];
-            if spec.track_excursions { required.extend([8, 9]); }
-            if field(st, "futures_margin").is_some() { required.push(17); }
-            if st.order_price_explicit { required.push(20); }
-            if let Some(&missing) = required.iter().find(|&&index| !supplied(index)) {
-                return refuse(&format!("seed position of {:?} on {:?} without lifecycle {}: the core does not rebuild it \
-                    from history", st.name, cx.symbols[j].name, SEED_VALUES[missing]));
+            // [PY] _seed_position rebuilds what the seed leaves out (a position from an owner or broker book, as a
+            // portfolio-changing deploy or a rollback seeds it); a supplied value replaces the rebuilt one. Two it
+            // cannot rebuild with the Python meaning stay refused.
+            if field(st, "futures_margin").is_some() && !supplied(17) {
+                return refuse(&format!("seed position of {:?} on {:?} without lifecycle futures_margin_unit: the core \
+                    does not rebuild it from history", st.name, cx.symbols[j].name));
             }
-            if kind.is_none() {
-                return refuse(&format!("seed position of {:?} on {:?} without lifecycle entry_kind_open", st.name,
-                    cx.symbols[j].name));
+            if kind.is_none() && st.intraday_daily_clock {
+                return refuse(&format!("seed position of {:?} on {:?} without lifecycle entry_kind_open on a Daily \
+                    clock over intraday bars", st.name, cx.symbols[j].name));
             }
             if st.intraday_daily_clock && matches!(kind.as_deref(), Some("stop" | "limit")) {
                 return refuse("a stop or limit entry on a Daily clock over intraday bars (its first close held is not rebuilt)");
@@ -5898,8 +5984,66 @@ fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local,
                     if ratio.is_finite() && ratio != 0.0 && ratio != 1.0 { factor *= ratio; }
                 }
             }
-            let mut p = held_pos(local, j, quantity, entry_row, price, [f64::NAN, f64::NAN, close_high, close_low]);
-            seed_lifecycle(cx, &mut p, j, kind.as_deref(), values)?;
+            // [PY] _seed_marks: the range marks and excursions from the entry row (a RealTest close entry from the row
+            // after it), BarsHeld from the entry row's count plus each held row's due count
+            let close_entry = matches!(st.entry_time.as_str(), "this_close" | "next_close");
+            let side = if quantity > 0.0 { 1.0 } else { -1.0 };
+            let (mut high, mut low, mut mae, mut mfe) = (price, price, 0.0f64, 0.0f64);
+            for r in entry_row + (spec.realtest && close_entry) as usize..=t {
+                let i = local.at(j, r);
+                if i == usize::MAX { continue; }
+                let ratio = cx.split_r(j, Some(r));
+                let (h, l) = (b.h(i) / ratio, b.l(i) / ratio);
+                if h.is_finite() { high = high.max(h); }
+                if l.is_finite() { low = low.min(l); }
+                if spec.track_excursions {
+                    let (worst, best) = if side > 0.0 { (l, h) } else { (h, l) };
+                    mae = mae.min((worst / price - 1.0) * side);
+                    mfe = mfe.max((best / price - 1.0) * side);
+                }
+            }
+            let kind_name = kind.as_deref().unwrap_or("market");
+            let mut p = held_pos(local, j, quantity, entry_row, price, [high, low, close_high, close_low]);
+            p.excursions = [mae, mfe];
+            p.excursions_prev = p.excursions;
+            if !supplied(2) {
+                let start = if st.target.is_some() { (st.entry_time != "this_close") as u8 as f64 } else {
+                    let kind_static = match kind_name { "limit" => "limit", "stop" => "stop", _ => "market" };
+                    let (start, holds_fill_close) = entry_held_start(cx, st, j, entry_row, local.at(j, entry_row),
+                                                                     kind_static, close_entry);
+                    p.holds_fill_close = holds_fill_close;
+                    start
+                };
+                p.bars_prev = (entry_row + 1..t).fold(start, |n, r| n + held_due(si, j, r) as u8 as f64);
+                p.bars_held = p.bars_prev + (t > entry_row && held_due(si, j, t)) as u8 as f64;
+            }
+            // [PY] entry_allocation_open: the owner's equity when the step inputs apply (its previous close); a
+            // supplied value keeps the seed_lifecycle rule
+            if !supplied(12) { p.allocation_basis = prev_gross[si].max(0.0); }
+            if !supplied(13) {
+                p.fraction_basis = prev_gross[si].max(0.0);
+                p.fraction = if p.fraction_basis > 0.0 { quantity.abs() * price * cx.pv(j) / p.fraction_basis } else { f64::NAN };
+            }
+            if st.target.is_some() {
+                // [PY] _seed_position: the slot's side and lots (the seed's, else one lot at its price and entry row);
+                // shares and the two average prices come from the lots
+                let side = if quantity > 0.0 { 1.0 } else { -1.0 };
+                let lots = seed_lots.get(&(si, j)).map_or_else(|| vec![[quantity.abs(), entry_row as f64, price, price, 0.0, 0.0]],
+                                                              |lots| (*lots).clone());
+                let s0 = target::pysum(lots.iter().map(|l| l[0]));
+                p.tside = side;
+                p.seed_raw = price;  // [PY] _seed_position: raw_entry_open is the seed price
+                p.shares = s0;
+                p.entry_qty = s0;
+                p.raw_fill = target::pysum(lots.iter().map(|l| l[0] * l[3])) / s0;
+                p.fill_price = target::pysum(lots.iter().map(|l| l[0] * l[2])) / s0;
+                match target_book.as_deref_mut() {
+                    Some(book) => book.seed_slot(k, side, &lots),
+                    None => return refuse("a target position without the target book"),
+                }
+            }
+            // [PY] _seed_position: entry_kind_open "market" unless the seed names one (a target slot too)
+            seed_lifecycle(cx, &mut p, j, Some(kind.as_deref().unwrap_or("market")), values)?;
             if !supplied(20) { p.anchor = p.raw_fill; }
             if count_categories {
                 p.category = seed_category(cx, si, j, t, local, pos)?;
@@ -5911,6 +6055,9 @@ fn apply_seed(cx: &Ctx, seed: &crate::strat::SeedInput, t: usize, local: &Local,
             if !maintenance_pending.is_empty() { maintenance_pending[k] = false; }
             seed_transfer(cx, pos, k, t, mark, 1.0, cash, realized)?;
         }
+    }
+    if let Some(book) = target_book.as_deref_mut() {
+        book.seed_maps(cx, seed.prior_targets.as_deref(), seed.working_orders.as_deref());
     }
     let s_count = spec.strategies.len();
     for h in &seed.history {
@@ -8319,7 +8466,7 @@ fn commit_entry(cx:&Ctx,o:&Order,t:usize,i:usize,raw:f64,cost_bar:Option<usize>,
         bars_prev:start,entry_commission:comm,dividends:0.0,roll_costs:0.0,funding:0.0,margin_unit:o.margin_unit,entry_trade_value,entry_kind:o.kind,allocation_basis:metadata_basis,fraction,fraction_basis,
         exit_queued:false,queued_qty:1.0,src:o.src,level_day:-1,levels:(None,None),level_qty:(1.0,1.0),marks,marks_prev:marks,
         excursions:[0.0,0.0],excursions_prev:[0.0,0.0],prev_exit:[f64::NAN;2],prev_exit_row:[-1;2],exit_drain:0.0,exit_num_open:0.0,
-        target_shares,held_offset:0.0});
+        target_shares,held_offset:0.0,seed_raw:f64::NAN});
     if cx.statistics_on { cx.statistics.borrow_mut().entry(si); }
     if cx.exposure_caps_on && !st.tracker {
         // [PY] the caps read the order price (at selection); the running exposure, the buying power the next fill

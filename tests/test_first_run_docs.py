@@ -4,6 +4,7 @@ On 2026-12-14 a README rewrite for new users put the made-up-price tour first an
 third, behind a "if your checkout includes it". Nothing failed. These checks make that a test failure.
 """
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,8 +35,10 @@ def test_readme_hero_image_shows_the_quickstart_book():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     hero = readme[:readme.index("## Quick start")]
     images = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", hero)
-    assert images and images[0] == "docs/assets/photondesk_flagship_book.png"
-    assert all((ROOT / image).is_file() for image in re.findall(r"!\[[^\]]*\]\((docs/assets/[^)]+)\)", readme))
+    raw = "https://raw.githubusercontent.com/photon-research/photontest/main/"  # absolute: the README is also the PyPI page
+    assert images and images[0] == raw + "docs/assets/photondesk_flagship_book.png"
+    shown = re.findall(r"!\[[^\]]*\]\(" + re.escape(raw) + r"(docs/assets/[^)]+)\)", readme)
+    assert len(shown) == 2 and all((ROOT / image).is_file() for image in shown)
 
 
 def test_quick_start_guide_and_examples_index_lead_with_the_quickstart():
@@ -54,3 +57,13 @@ def test_the_quickstart_command_and_its_book_ship_with_the_package():
     assert SCRIPT.is_file() and SCRIPT.name == "classic_etf_portfolio.rts"
     assert "photontest.quickstart" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert '"quickstart"' in Path(cli.__file__).read_text(encoding="utf-8")
+
+
+def test_readme_one_line_install_runs_the_repository_installer():
+    quick = _section((ROOT / "README.md").read_text(encoding="utf-8"), "## Quick start")
+    assert "curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh" in quick
+    installer = ROOT / "install.sh"
+    assert subprocess.run(["sh", "-n", str(installer)]).returncode == 0
+    script = installer.read_text(encoding="utf-8")
+    assert '--python 3.12 "photontest[data,gui,mcp]" --with photon-rust-core' in script
+    assert "doctor" in script and "quickstart --offline" in script

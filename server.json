@@ -1,0 +1,62 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.photon-research/photontest",
+  "title": "PhotonTest",
+  "description": "Write, check and run trading backtests (RealTest-style .rts scripts) and read their results.",
+  "repository": {
+    "url": "https://github.com/photon-research/photontest",
+    "source": "github"
+  },
+  "version": "0.10.3",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "photontest",
+      "version": "0.10.3",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--python",
+          "value": "3.12",
+          "description": "The Rust core needs Python 3.12"
+        },
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "mcp>=1.0.0,<2",
+          "description": "The MCP SDK, which PhotonTest keeps as an optional extra"
+        },
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "photon-rust-core",
+          "description": "The fast Rust core that runs the backtests"
+        },
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "yfinance>=0.2.0",
+          "description": "Free daily prices for the quick start (the data extra)"
+        },
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "pyarrow>=10.0.0",
+          "description": "Parquet price files (the data extra)"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Start the MCP server over stdio (photontest mcp is the same as photontest-mcp)"
+        }
+      ]
+    }
+  ]
+}

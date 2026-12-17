@@ -2633,7 +2633,9 @@ def run_server(
         print(f"MCP stdio dependency unavailable: {exc}", file=sys.stderr)
         return False
 
-    server = Server("photontest", instructions=MCP_INSTRUCTIONS)
+    from photontest import __version__
+
+    server = Server("photontest", version=__version__, instructions=MCP_INSTRUCTIONS)
     mcp_server = create_server(
         permissions=permissions,
         live_mutations_enabled=live_mutations_enabled,
@@ -2660,8 +2662,8 @@ def run_server(
     asyncio.run(main())
     return True
 
-def main():
-    """CLI entrypoint for photontest-mcp."""
+def main(argv=None):
+    """CLI entrypoint for photontest-mcp and photontest mcp."""
     import argparse
     parser = argparse.ArgumentParser(description="PhotonTest MCP Server")
     parser.add_argument("--http", action="store_true", help="Force HTTP mode")
@@ -2682,7 +2684,7 @@ def main():
                         help="Allowed data/script root (repeatable; defaults to ./data and ~/data)")
     parser.add_argument("--profile", default="full", choices=sorted(PROFILES),
                         help=f"Tool set: full (every tool, default) or rts (the {len(RTS_PROFILE_TOOLS)} tools for .rts script work)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.http:
         run_server_http(
             args.port,

@@ -722,15 +722,24 @@ def build_interval_clock_plan(
     )
 
 
-def daily_grid_plans(plans: Any) -> bool:
-    """Whether every strategy's plan is the daily input grid's own (unscheduled ``daily``) plan.
+def daily_grid_plan(plan: Any) -> bool:
+    """Whether a strategy's plan is the daily input grid's own (unscheduled ``daily``) plan, no clock of its own.
 
-    A clock binding alone (a Data item with its own bar size, an Extern(~...) Library item) gives every strategy of a
-    daily run one. Such a plan is the grid itself, so "no bar on a row means no setup and no exit decision there"
-    (P7-L M2) holds as without a plan. Beside a Weekly or Monthly strategy, or on scheduled clocks, it is False.
+    Every daily strategy of a daily run gets one beside a clock binding (a Data item with its own bar size, an
+    Extern(~...) Library item) or a Weekly or Monthly strategy. Such a strategy decides on the grid, as without a
+    plan: its NextOpen exit rule needs a bar on its formula row (P7-L M2), and its entry budgets (max_new_entries,
+    StatsGroup MaxEntries) reset on each row, not per date (a date can hold two rows).
     """
-    return plans is not None and all(
-        plan is not None and plan.scheduled_period_ends is None and plan.bar_size == "daily" for plan in plans)
+    return plan is not None and plan.scheduled_period_ends is None and plan.bar_size == "daily"
+
+
+def daily_grid_plans(plans: Any) -> bool:
+    """Whether every strategy's plan is the daily grid's own: a clock binding alone, no Weekly or Monthly strategy.
+
+    Such a run is the grid itself, so "no bar on a row means no setup there" (P7-L M2) holds as without plans. Beside
+    a Weekly or Monthly strategy setups keep the old path (the Rust core refuses that case).
+    """
+    return plans is not None and all(daily_grid_plan(plan) for plan in plans)
 
 
 def entry_budget_owner_rows(plan: StrategyClockPlan) -> np.ndarray:

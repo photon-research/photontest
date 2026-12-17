@@ -90,7 +90,7 @@ def _provider_specs() -> list[DataProviderOut]:
             hint=(
                 "Local-first market store. Use a universe (engine_options.flexdata_universe) "
                 "or inline symbols (flexdata:AAPL,MSFT)."
-                + ("" if flexdata_avail else " Library not installed in this environment.")
+                + ("" if flexdata_avail else " PhotonData is not installed here: pip install photondata.")
             ),
             # L9: flexdata exposes fd.symbols()/fd.crypto_symbols(), so when the
             # library is importable here we can list its symbols.
@@ -179,7 +179,8 @@ def _enumerate_symbols(
                 provider=provider,
                 available=False,
                 markets=FLEXDATA_MARKETS,
-                reason="flexdata is not installed in this environment — type a symbol/universe instead.",
+                reason="PhotonData is not installed in this environment (pip install photondata); "
+                "type a symbol or universe instead.",
             )
         try:
             symbols = _enumerate_flexdata_symbols(market)

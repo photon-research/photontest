@@ -1,4 +1,8 @@
-# Install the PhotonTest backtest beta
+# Install the PhotonTest backtest beta (old route)
+
+> **Superseded.** PhotonTest now installs from PyPI with one command; see the
+> [README quick start](../../README.md#quick-start). This page is kept only for an offline
+> beta release folder of wheels made before that.
 
 Use this guide if you already have the beta release folder. This beta is for **backtesting only**.
 

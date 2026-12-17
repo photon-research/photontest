@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photontest"
-version = "0.10.2"
+version = "0.10.3"
 description = "High-performance general backtesting framework with declarative strategy definition and RealTest compatibility"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -1,5 +1,9 @@
 # PhotonTest
 
+<p align="center"><img src="https://photonresearch.dev/logo-192.png" alt="Photon Research logo" width="96" height="96"></p>
+
+<!-- mcp-name: io.github.photon-research/photontest -->
+
 **Backtest it. Trade it. Same engine, on your own Linux server.**
 
 PhotonTest is a free, open-source backtester for systematic traders. Test a
@@ -22,11 +26,11 @@ keep open, nobody clicking buttons, and your AI agent can run it too.
   account. The live module is newer than the backtester and bugs are possible,
   so run it on paper first and watch it every trading day.
 - **Built for AI agents.** Command-line tools with JSON output, a Python API,
-  an MCP server and docs for agents ([llms.txt](llms.txt) and the
-  [agent cookbook](docs/agent/COOKBOOK.md)). With PhotonLive Pro, the MCP tools
+  an MCP server and docs for agents ([llms.txt](https://github.com/photon-research/photontest/blob/main/llms.txt) and the
+  [agent cookbook](https://github.com/photon-research/photontest/blob/main/docs/agent/COOKBOOK.md)). With PhotonLive Pro, the MCP tools
   that change live trading stay off until you switch them on.
 
-![PhotonDesk running the Classic ETF Portfolio from photontest quickstart](docs/assets/photondesk_flagship_book.png)
+![PhotonDesk running the Classic ETF Portfolio from photontest quickstart](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/photondesk_flagship_book.png)
 
 ## What you get
 
@@ -44,23 +48,34 @@ keep open, nobody clicking buttons, and your AI agent can run it too.
 - **AI tool support** through an MCP server, so coding assistants can run and
   check backtests.
 - **Honest limits.** Known look-ahead functions and future bar offsets in
-  scripts are refused, and [known limitations](docs/LIMITATIONS.md) are written
+  scripts are refused, and [known limitations](https://github.com/photon-research/photontest/blob/main/docs/LIMITATIONS.md) are written
   down.
 
 ## Quick start
 
-You need Linux x86-64, Python 3.12, Git, a C compiler and a
-[Rust toolchain](https://rustup.rs/).
+On Linux (x86-64), one command installs everything, without root:
 
 ```bash
-git clone https://github.com/photon-research/photontest.git
-cd photontest
-python3.12 -m venv .venv && source .venv/bin/activate
-python -m pip install -e ".[data,research]"
-python -m pip install ./rust_core   # builds the fast Rust core: a few minutes
+curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
+```
 
+It gets [uv](https://docs.astral.sh/uv/) (a Python installer) if you do not have
+it, Python 3.12, PhotonTest with PhotonDesk and the MCP server, and the prebuilt
+Rust core. Then it checks the install and runs the sample book once on made-up
+prices. It takes about a minute. `uv tool upgrade photontest` upgrades it;
+`uv tool uninstall photontest` removes it. The script is
+[install.sh](https://github.com/photon-research/photontest/blob/main/install.sh)
+in this repository; read it first if you like. To give an AI agent the MCP
+server afterwards: `claude mcp add photontest -- photontest mcp` (other MCP
+clients run the same `photontest mcp` command).
+
+To use the Python API in your own project, install into a Python 3.12 or 3.13
+virtual environment instead (no Python 3.12? `uv venv --seed --python 3.12`
+makes one):
+
+```bash
+python -m pip install "photontest[data]" photon-rust-core
 photontest doctor            # checks the install
-photontest reference check   # runs two reference backtests
 ```
 
 ### Your first backtest: one command
@@ -114,19 +129,19 @@ picked that way usually does worse on new data. The report says how it was picke
 a little: Yahoo revises old prices and each month adds new ones.
 Past results, not a recommendation.
 
-![The quickstart report: Classic ETF Portfolio against SPY](docs/assets/quickstart_report.png)
+![The quickstart report: Classic ETF Portfolio against SPY](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/quickstart_report.png)
 
 No internet? `photontest quickstart --offline` runs the same book on made-up
 prices, labeled as such in the terminal and the report.
 
 ### See it in PhotonDesk
 
-PhotonDesk, the desktop app (it runs locally and opens in your browser), opens
-the same book on its first start. Its built frontend ships with the source, so
-no Node.js is needed:
+After `photontest quickstart`, PhotonDesk, the desktop app (it runs locally and
+opens in your browser), opens the same book on its first start. The one-command
+install includes it; after a `pip` install, add it with
+`python -m pip install "photontest[gui]"`.
 
 ```bash
-python -m pip install -e ".[gui]"
 photondesk
 ```
 
@@ -135,15 +150,12 @@ Press Ctrl+Enter to run the book. Change a rule and run it again.
 ### Next steps
 
 - AI agents: `photontest quickstart --json`, or the MCP server's `run_quickstart`
-  tool (`python -m pip install -e ".[mcp]"`, then
-  `photontest-mcp --profile rts --data-root DIR`).
-  See the [agent guide](docs/agent/README.md).
-- The same book in Python: `python -m examples.quickstart.classic_etf_portfolio`.
-  It runs both versions and prints them side by side.
-- An ETF rotation book that saves trades and a chart under `results/`:
-  `python -m pip install -e ".[plot]"`, then
-  `(cd examples/rts/etf_rotation_demo && python run_demo.py)`.
-- More books and recipes: the [examples](examples/README.md).
+  tool (`photontest-mcp --profile rts --data-root DIR`; after a `pip` install,
+  add it with `python -m pip install "photontest[mcp]"`).
+  See the [agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md).
+- More books and recipes: the [examples](https://github.com/photon-research/photontest/blob/main/examples/README.md). They run from a
+  clone of this repository (see the [setup guide](https://github.com/photon-research/photontest/blob/main/SETUP.md)), for example the
+  same book in Python: `python -m examples.quickstart.classic_etf_portfolio`.
 - Your own script on your own data (for a script without its own `DataFile`
   line; `--bind SOURCE=LOCAL` maps one):
 
@@ -151,9 +163,8 @@ Press Ctrl+Enter to run the book. Change a rule and run it again.
 photontest -test strategy.rts --data ./daily_bars.parquet --output ./results
 ```
 
-Install problems, the prebuilt beta and Windows notes are in the
-[setup guide](SETUP.md) and the [beta install guide](docs/guides/BETA_INSTALL.md).
-The backtest beta covers backtesting only.
+Installing from source (to change PhotonTest or build the Rust core yourself) is
+in the [setup guide](https://github.com/photon-research/photontest/blob/main/SETUP.md).
 
 ## Coming from RealTest
 
@@ -164,8 +175,8 @@ many RealTest scripts run as they are. Check a script first:
 photontest rt-audit strategy.rts
 ```
 
-The [RealTest import guide](docs/guides/IMPORT_REALTEST_SCRIPT.md) walks through
-a full import, and the [compatibility guide](docs/reference/REALTEST_COMPATIBILITY.md)
+The [RealTest import guide](https://github.com/photon-research/photontest/blob/main/docs/guides/IMPORT_REALTEST_SCRIPT.md) walks through
+a full import, and the [compatibility guide](https://github.com/photon-research/photontest/blob/main/docs/reference/REALTEST_COMPATIBILITY.md)
 lists what is supported and where results can differ.
 
 ## Free and paid
@@ -173,11 +184,12 @@ lists what is supported and where results can differ.
 - **Free (MIT license):** everything in this repository. Backtesting,
   research, order sheets and commercial use of backtests are all free.
 - **PhotonLive Pro** (paid, with a free 30-day trial): paper and live trading
-  on your own server with Alpaca, Binance USD-M and, through PhotonOMS,
-  Interactive Brokers; unattended runs; PhotonOMS for several books on one
+  on your own server with Alpaca and Binance USD-M, and Interactive Brokers
+  through PhotonOMS on paper accounts (real money on IBKR comes later); unattended runs; PhotonOMS for several books on one
   account; and the live screens in PhotonDesk and live tools in the MCP server.
-  It is not in this repository: it installs on top of it, under its own
-  license. Write to photonresearchhq@gmail.com for a trial.
+  It is not part of the free package: buyers get a private repository with
+  PhotonTest and PhotonLive Pro together, under its own license. Write to
+  photonresearchhq@gmail.com for a trial.
 
 ## Current limits
 
@@ -185,17 +197,21 @@ lists what is supported and where results can differ.
   best-covered case. Futures, crypto and intraday work with narrower data and
   execution coverage.
 - Options, FX, bonds and multi-currency portfolios remain unsupported or incomplete.
-- Linux x86-64 is the tested platform. Core package and PhotonDesk backend support Python 3.10+;
-  the Rust core requires 3.12 or newer.
-- You bring the market data: your own files or a supported download.
-  See [data sources](docs/data/DATA_SOURCES.md).
+- Linux x86-64 is the tested platform. The prebuilt Rust core needs Python 3.12
+  or newer. On Python 3.10 or 3.11, PhotonTest installs without it and runs on
+  the slower Python engine only; `photontest quickstart` needs the Rust core.
+- You bring the market data: your own files, a supported download, or
+  [PhotonData](https://github.com/photon-research/photondata) (`pip install photondata`;
+  after the one-command install, `uv tool install --upgrade --python 3.12
+  "photontest[data,gui,mcp]" --with photon-rust-core --with photondata`).
+  See [data sources](https://github.com/photon-research/photontest/blob/main/docs/data/DATA_SOURCES.md).
 
 ## Documentation
 
-- [Documentation index](docs/CURRENT_DOCUMENT_MAP.md)
-- [Quick start with Python](docs/guides/QUICK_START.md)
-- [Examples](examples/README.md)
-- [RTS language guide](docs/RTS_LANGUAGE.md) and [expression reference](docs/reference/DSL_REFERENCE.md)
-- [Selector-first guide](docs/guides/SELECTOR_FIRST_GUIDE.md) for ranking a stock universe before testing entries
-- [PhotonDesk](photondesk/README.md) and the [AI agent guide](docs/agent/README.md)
-- [Contributing](CONTRIBUTING.md)
+- [Documentation index](https://github.com/photon-research/photontest/blob/main/docs/CURRENT_DOCUMENT_MAP.md)
+- [Quick start with Python](https://github.com/photon-research/photontest/blob/main/docs/guides/QUICK_START.md)
+- [Examples](https://github.com/photon-research/photontest/blob/main/examples/README.md)
+- [RTS language guide](https://github.com/photon-research/photontest/blob/main/docs/RTS_LANGUAGE.md) and [expression reference](https://github.com/photon-research/photontest/blob/main/docs/reference/DSL_REFERENCE.md)
+- [Selector-first guide](https://github.com/photon-research/photontest/blob/main/docs/guides/SELECTOR_FIRST_GUIDE.md) for ranking a stock universe before testing entries
+- [PhotonDesk](https://github.com/photon-research/photontest/blob/main/photondesk/README.md) and the [AI agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md)
+- [Contributing](https://github.com/photon-research/photontest/blob/main/CONTRIBUTING.md)

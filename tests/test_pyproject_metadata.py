@@ -3,11 +3,13 @@
 The _OWNER_* constants below are filled from the owner-decision block in Task 4.
 Tests assert exact equality, not shape — fake/placeholder metadata must fail.
 """
+import json
 import re
 import tomllib
 from pathlib import Path
 
 PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+SERVER_JSON = PYPROJECT.parent / "server.json"
 
 # --- OWNER-APPROVED VALUES (fill from Task 4 owner-decision block) ---
 # Resolved from authoritative repo facts (not planner invention):
@@ -18,7 +20,7 @@ PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 _OWNER_AUTHOR_NAME = "Photon Research"
 _OWNER_AUTHOR_EMAIL = "photonresearchhq@gmail.com"
 _OWNER_REPO_URL = "https://github.com/photon-research/photontest"
-_OWNER_VERSION = "0.10.2"
+_OWNER_VERSION = "0.10.3"
 # ---------------------------------------------------------------------
 
 
@@ -71,3 +73,14 @@ def test_version_is_exact_owner_value_and_pep440():
     v = _project()["version"]
     assert v == _OWNER_VERSION, "version must match the owner-approved release version"
     assert re.match(r"^\d+\.\d+\.\d+([abrc].*)?$", v), f"non-PEP440 version: {v}"
+
+
+def test_mcp_registry_entry_matches_the_package_and_its_readme():
+    # The release workflow publishes server.json to the MCP Registry after the PyPI upload. The registry checks the
+    # PyPI long description (README.md) of exactly this version for "mcp-name: <server name>".
+    server = json.loads(SERVER_JSON.read_text(encoding="utf-8"))
+    package = server["packages"][0]
+    assert package["registryType"] == "pypi" and package["identifier"] == _project()["name"]
+    assert server["version"] == package["version"] == _project()["version"]
+    readme = (PYPROJECT.parent / _project()["readme"]).read_text(encoding="utf-8")
+    assert re.search(rf"mcp-name: {re.escape(server['name'])}(\s|-->)", readme)

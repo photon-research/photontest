@@ -116,7 +116,7 @@ fn pymax(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
 fn pymin(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
 
 /// CPython 3.12 `sum()` of floats: Neumaier compensation, the correction added when finite.
-fn pysum(values: impl Iterator<Item = f64>) -> f64 {
+pub(super) fn pysum(values: impl Iterator<Item = f64>) -> f64 {
     let (mut s, mut c, mut first) = (0.0f64, 0.0f64, true);
     for x in values {
         if first { s = 0.0 + x; first = false; continue; }
@@ -1075,6 +1075,113 @@ impl TargetBook {
         Ok(FillResult { closed: close_q, opened: open_q, realized, principal, fee })
     }
 
+    /// [PY] _target_quantity_filled: what this bar's target fills of the slot already closed (`exit`) or opened on
+    /// `side`, summed oldest first.
+    fn quantity_filled(&self, t: usize, si: usize, j: usize, side: f64, exit: bool) -> f64 {
+        let mut parts: Vec<f64> = Vec::new();
+        for row in self.tf.iter().rev() {
+            if row[5] as usize != t { break; }
+            if row[3] != si as f64 || row[4] != j as f64 { continue; }
+            let direction = row[6] * side;
+            if exit && direction < 0.0 { parts.push(row[12]); } else if !exit && direction > 0.0 { parts.push(row[13]); }
+        }
+        pysum(parts.into_iter().rev())
+    }
+
+    /// [PY] step_inputs target_caps on a covered bar: the shares the broker filled for the slot's order, less what
+    /// this bar's earlier target fills took of it (zero without a report).
+    fn fill_cap(&self, cx: &Ctx, t: usize, si: usize, j: usize, action: &str, side: f64, kind: &str) -> f64 {
+        let reported = cx.spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.fill_corrections.get(&t))
+            .and_then(|feedback| feedback.target.iter().find(|w| w.0 == si && w.1 == j && w.2 == action
+                && w.3 as f64 == side && w.4 == kind)).map_or(0.0, |w| w.5);
+        pymax(0.0, reported - self.quantity_filled(t, si, j, side, action == "exit"))
+    }
+
+    /// [PY] driver.py seed: whether the slot's FIFO lots are exactly these (TargetLot equality).
+    pub(super) fn seed_lots_match(&self, k: usize, side: f64, lots: &[[f64; 6]]) -> bool {
+        self.lots[k].len() == lots.len() && self.lots[k].iter().zip(lots).all(|(l, w)| {
+            l.side == side && l.q == w[0] && l.bar as f64 == w[1] && l.xpx == w[2] && l.fpx == w[3] && l.comm == w[4]
+                && l.div == w[5]
+        })
+    }
+
+    /// The slot's lots in seed form ([quantity, opened row, execution price, formula price, commission, dividends]).
+    pub(super) fn lots_of(&self, k: usize) -> Vec<[f64; 6]> {
+        self.lots[k].iter().map(|l| [l.q, l.bar as f64, l.xpx, l.fpx, l.comm, l.div]).collect()
+    }
+
+    /// [PY] driver.py deferred target entry: the adopted shares leave the slot's working order.
+    pub(super) fn trim_work(&mut self, k: usize, quantity: f64) {
+        if self.work_seq[k] < 0 { return; }
+        let rest = self.work[k] - quantity;
+        if rest.abs() > 1e-12 { self.work[k] = rest; } else { self.work_pop(k); }
+    }
+
+    /// [PY] driver.py seed: a cleared slot drops its lots; a seeded one takes the seed's (or the one lot
+    /// _seed_position builds from the position's own quantity, price and entry row).
+    pub(super) fn seed_slot(&mut self, k: usize, side: f64, lots: &[[f64; 6]]) {
+        self.lots[k] = lots.iter().map(|w| Lot { side, q: w[0], bar: w[1] as usize, xpx: w[2], fpx: w[3], comm: w[4],
+            div: w[5] }).collect();
+    }
+
+    /// [PY] driver.py seed: a seeded planner map replaces the real owners' entries unless they already equal it in
+    /// order; tracker entries stay, ahead of the seeded ones.
+    pub(super) fn seed_maps(&mut self, cx: &Ctx, prior: Option<&[(usize, usize, f64)]>, work: Option<&[(usize, usize, f64)]>) {
+        let n = self.n_sym;
+        let real = |k: usize| !cx.spec.strategies[k / n].tracker;
+        for (which, seeded) in [(0, prior), (1, work)] {
+            let Some(seeded) = seeded else { continue };
+            let (seqs, values) = if which == 0 { (&self.prior_seq, &self.prior) } else { (&self.work_seq, &self.work) };
+            let mut held: Vec<(i64, usize)> = (0..seqs.len()).filter(|&k| seqs[k] >= 0 && real(k)).map(|k| (seqs[k], k)).collect();
+            held.sort_unstable();
+            let same = held.len() == seeded.len() && held.iter().zip(seeded)
+                .all(|(&(_, k), &(si, j, q))| k == si * n + j && values[k] == q);
+            if same { continue; }
+            for (_, k) in held {
+                if which == 0 { self.prior_seq[k] = -1; self.prior[k] = 0.0; } else { self.work_pop(k); }
+            }
+            for &(si, j, q) in seeded {
+                let k = si * n + j;
+                let seq = self.next_seq();
+                if which == 0 { self.prior_seq[k] = seq; self.prior[k] = q; } else { self.work_seq[k] = seq; self.work[k] = q; }
+            }
+        }
+    }
+
+    /// The Orders seed's target state at the completed boundary ([PY] driver.py: each held target slot's lots, trackers
+    /// included; the prior targets and working orders of real owners), each sorted by (strategy, symbol).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn orders_seed(&self, cx: &Ctx, pos: &Book)
+        -> (Vec<(usize, usize, Vec<[f64; 6]>)>, Vec<(usize, usize, f64)>, Vec<(usize, usize, f64)>) {
+        let cells = self.lots.len();
+        let lots = (0..cells).filter(|&k| self.is_target[k / self.n_sym] && pos[k].is_some()).map(|k| {
+            (k / self.n_sym, k % self.n_sym,
+             self.lots[k].iter().map(|l| [l.q, l.bar as f64, l.xpx, l.fpx, l.comm, l.div]).collect())
+        }).collect();
+        let real = |k: usize| !cx.spec.strategies[k / self.n_sym].tracker;
+        let prior = (0..cells).filter(|&k| self.prior_seq[k] >= 0 && real(k))
+            .map(|k| (k / self.n_sym, k % self.n_sym, self.prior[k])).collect();
+        let work = (0..cells).filter(|&k| self.work_seq[k] >= 0 && real(k))
+            .map(|k| (k / self.n_sym, k % self.n_sym, self.work[k])).collect();
+        (lots, prior, work)
+    }
+
+    /// [PY] driver.py orders_bar_active after apply_target_fill: on the synthetic Orders bar each FIFO leg of a real
+    /// owner's fill is one market row: the close leg an exit of the old side, the open leg an entry of the new side.
+    #[allow(clippy::too_many_arguments)]
+    fn orders_legs(cx: &Ctx, t: usize, si: usize, j: usize, old_side: f64, new_side: f64, result: &FillResult, raw: f64,
+                   boundary: &'static str, synthetic: bool) {
+        let Some(orders) = cx.orders_at(t) else { return };
+        if cx.spec.strategies[si].tracker { return; }
+        let mut orders = orders.borrow_mut();
+        for (action, side, shares) in [("exit", old_side, result.closed), ("entry", new_side, result.opened)] {
+            if shares > 0.0 {
+                orders.events.push(OrdersEvent { owner: si, symbol: j, action, side, shares, price: Some(raw), boundary,
+                    synthetic, stop: None, limit: None, attached: false });
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn fill_row(&mut self, kind: f64, dec: f64, adj: f64, si: f64, j: usize, t: usize, q: f64, fpx: f64, xpx: f64, comm: f64,
                 req: f64, rem: f64, result: Option<&FillResult>, ncomp: f64, xkind: f64) {
@@ -1086,17 +1193,47 @@ impl TargetBook {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn liquidate(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, si: usize, j: usize,
                      raw: f64, kind: f64) -> Result<(), String> {
+        let policy = cx.spec.target.as_ref().unwrap();
+        let bps = if policy.close_slip_bps > 0.0 { policy.close_slip_bps } else { policy.slippage_bps };
+        self.liquidate_part(cx, pos, money, local, t, si, j, raw, kind, None, bps)
+    }
+
+    /// [PY] driver.py _apply_step_inputs: a broker exit of a target owner beyond this bar's modeled target exits is
+    /// booked as a target liquidation of the extra shares at the broker's price (market, limit or stop: generic
+    /// slippage), after the bar's native exits. A report for the other side (a reversal closed it) changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn feedback_exit(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, si: usize,
+                         j: usize, side: f64, kind: &str, reported: f64, price: Option<f64>) -> Result<(), String> {
+        let k = si * self.n_sym + j;
+        if pos[k].as_ref().is_none_or(|p| p.tside != side) { return Ok(()); }
+        let extra = reported - self.quantity_filled(t, si, j, side, true);
+        if extra <= 1e-12 { return Ok(()); }
+        let raw = price.ok_or("fill correction: a target exit filled beyond the model and needs its fill price")?;
+        let policy = cx.spec.target.as_ref().unwrap();
+        // [PY] _compute_fill_price: the fill type's bps when set, else the generic slippage
+        let (code, typed) = match kind { "market" => (1.0, policy.open_slip_bps), "limit" => (2.0, policy.limit_slip_bps),
+            "stop" => (3.0, policy.stop_slip_bps),
+            _ => return Err(format!("fill_corrections: unsupported target exit type {kind:?}")) };
+        let bps = if typed > 0.0 { typed } else { policy.slippage_bps };
+        self.liquidate_part(cx, pos, money, local, t, si, j, raw, code, Some(extra), bps)
+    }
+
+    /// `_tgt_liquidate` of `part` shares (None: the whole slot) at `raw`, slipped by `bps`.
+    #[allow(clippy::too_many_arguments)]
+    fn liquidate_part(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, si: usize, j: usize,
+                      raw: f64, kind: f64, part: Option<f64>, bps: f64) -> Result<(), String> {
         let k = si * self.n_sym + j;
         let Some(p) = pos[k].as_ref() else { return Ok(()) };
-        let (side, qty) = (p.tside, p.shares);
+        let side = p.tside;
+        let qty = part.map_or(p.shares, |q| pymin(p.shares, q));
         if side == 0.0 || qty <= 0.0 { return Ok(()); }
         let signed = (-side) * qty;
         let policy = cx.spec.target.as_ref().unwrap();
-        let bps = if policy.close_slip_bps > 0.0 { policy.close_slip_bps } else { policy.slippage_bps };
         let ex = exec_price(cx, si, j, local.at(j, t), raw, side, false, bps, pos)?;
         let comm = commission(cx, si, j, local.at(j, t), qty, ex, true, pos)?;
         let fpx = if policy.fill_pre_fee { raw } else { ex };
         let result = self.fill(cx, pos, money, t, si, j, signed, fpx, ex, comm)?;
+        Self::orders_legs(cx, t, si, j, side, side, &result, raw, "open", false);
         self.fill_row(TFK_LIQ, -1.0, -1.0, si as f64, j, t, signed, fpx, ex, comm, signed, 0.0, Some(&result), 0.0, kind);
         account_fill(cx, money, si, &result);
         if !money.exited[k] { money.exited[k] = true; money.exited_list.push(k); }
@@ -1454,13 +1591,29 @@ impl TargetBook {
             self.prior[k] = self.ta[r][TA_TGT];
         }
         // external economics per symbol, in first-appearance order: the nonzero requested quantities
+        let covered = spec.orders_step_inputs.as_ref().is_some_and(|inputs| inputs.fill_corrections.contains_key(&t));
+        let tracker_batch = spec.strategies[due[0]].tracker;
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut order: Vec<usize> = Vec::new();
         let mut enet = vec![0.0; n];
         for e in 0..ne {
             let (si, j, _) = ea[e];
             let k = si * n + j;
-            let req = (if self.work_seq[k] >= 0 { self.work[k] } else { 0.0 }) + ef[e][0];
+            let mut req = (if self.work_seq[k] >= 0 { self.work[k] } else { 0.0 }) + ef[e][0];
+            if req != 0.0 && covered && !tracker_batch {
+                // [PY] a covered bar: each leg fills at most what the broker filled of its order; the close first,
+                // the open only after the whole close
+                let held = signed(pos, si, j);
+                let closing = if held * req < 0.0 { pymin(held.abs(), req.abs()) } else { 0.0 };
+                let opening = req.abs() - closing;
+                let held_side = if held > 0.0 { 1.0 } else { -1.0 };
+                let req_side = if req > 0.0 { 1.0 } else { -1.0 };
+                let closed = pymin(closing, self.fill_cap(cx, t, si, j, "exit", held_side, "market"));
+                let opened = if closed == closing {
+                    pymin(opening, self.fill_cap(cx, t, si, j, "entry", req_side, "market"))
+                } else { 0.0 };
+                req = (closed + opened).copysign(req);
+            }
             ef[e][1] = req;
             ef[e][2] = 0.0;
             ef[e][3] = 0.0;
@@ -1633,7 +1786,11 @@ impl TargetBook {
             xq[j] += quantity;
             xc[j] += comm;
             let fpx = if policy.fill_pre_fee { rp } else { price };
+            let old_side = pos[k].as_ref().map_or(0.0, |p| p.tside);
             let result = self.fill(cx, pos, money, t, si, j, quantity, fpx, price, comm)?;
+            let new_side = if quantity > 0.0 { 1.0 } else { -1.0 };
+            Self::orders_legs(cx, t, si, j, old_side, new_side, &result, rp,
+                              if boundary == NEXT_OPEN { "open" } else { "close" }, this_close);
             let adj_row = adj.map_or(-1.0, |r| r as f64);
             self.fill_row(TFK_ATTR, d as f64, adj_row, si as f64, j, t, quantity, fpx, price, comm, req, rem, Some(&result), 0.0, 0.0);
             account_fill(cx, money, si, &result);
@@ -1771,11 +1928,11 @@ fn split_at(cx: &Ctx, local: &Local, t: usize, j: usize) -> f64 {
 fn target_slot(t: usize) -> Pos {
     Pos { shares: 0.0, pyramid_level: 0, entry_qty: 0.0, exit_num: 0.0, category: -1, fill_price: f64::NAN, raw_fill: f64::NAN,
         anchor: f64::NAN, entry_row: t, bars_held: 0.0, bars_prev: 0.0, entry_commission: 0.0, dividends: 0.0, roll_costs: 0.0,
-        funding: 0.0, margin_unit: 0.0, entry_trade_value: 0.0, entry_kind: "market", allocation_basis: 0.0, fraction: 0.0,
+        funding: 0.0, margin_unit: 0.0, entry_trade_value: 0.0, entry_kind: "", allocation_basis: 0.0, fraction: 0.0,
         fraction_basis: 0.0, exit_queued: false, queued_qty: 0.0, src: 0, level_day: -1, levels: (None, None),
         level_qty: (0.0, 0.0), marks: [f64::NAN; 4], marks_prev: [f64::NAN; 4], excursions: [0.0; 2], excursions_prev: [0.0; 2],
         prev_exit: [f64::NAN; 2], prev_exit_row: [-1; 2], tside: 0.0, holds_fill_close: false, exit_drain: 0.0, exit_num_open: 0.0,
-        target_shares: 0.0, held_offset: 0.0 }
+        target_shares: 0.0, held_offset: 0.0, seed_raw: f64::NAN }
 }
 
 /// `_tgt_accounting`: the strategy's realized P&L and commissions.

@@ -35,8 +35,8 @@ overfitting. The exact supported, limited, and unavailable surfaces are summariz
 - contributor installation with the development extras.
 
 A package-index install is not claimed until publication is separately authorized and
-attested. PhotonData is a separate dependency and is never obtained by installing
-the unrelated public package named `flexdata`. PhotonLive Pro is a separate paid
+attested. PhotonData is a separate dependency: install it with `pip install photondata`,
+not the unrelated PyPI package named `flexdata`. PhotonLive Pro is a separate paid
 product; the Core `live_*` extras install broker libraries only and contain no live daemon.
 
 ## Clean install and upgrade

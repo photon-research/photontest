@@ -36,6 +36,28 @@ async def test_mcp_stdio_server_list_tools_and_call_tool(tmp_path):
             assert session_info.instructions and "check_script" in session_info.instructions
 
 
+@pytest.mark.anyio
+async def test_photontest_mcp_subcommand_starts_the_same_stdio_server(tmp_path):
+    """`photontest mcp` is the command MCP registry clients run (uvx photontest mcp, see server.json)."""
+    pytest.importorskip("mcp")
+    import mcp
+    from mcp.client.stdio import stdio_client, StdioServerParameters
+    import photontest
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", "import sys; from photontest.cli import main; sys.exit(main())", "mcp", "--profile", "rts"],
+        env={"PHOTONTEST_GUI_DATA_DIR": str(tmp_path)},
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+    async with stdio_client(params) as (read, write):
+        async with mcp.ClientSession(read, write) as session:
+            info = await session.initialize()
+            assert info.serverInfo.version == photontest.__version__  # PhotonTest's version, not the MCP SDK's
+            tools = await session.list_tools()
+            assert any(t.name == "check_script" for t in tools.tools)
+
+
 def test_missing_stdio_dependency_emits_one_protocol_error_and_never_starts_http():
     root = Path(__file__).resolve().parents[1]
     script = r'''

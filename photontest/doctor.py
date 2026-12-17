@@ -22,9 +22,9 @@ from typing import Sequence
 GB = 1024 ** 3
 WORKER_MEMORY = 4 * GB  # a floor per run; a big intraday panel takes far more (measure one run first)
 LOW_DISK = 5 * GB
-REBUILD_FIX = ("reinstall the Rust core: from a release folder, pip install --force-reinstall photon_rust_core-*.whl; "
+REBUILD_FIX = ("reinstall the Rust core: pip install --force-reinstall photon-rust-core; "
                "from a source checkout, pip install ./rust_core (needs rustup). Python 3.12+")
-INSTALL_FIX = ("install the Rust core: from a release folder, pip install photon_rust_core-*.whl; from a source "
+INSTALL_FIX = ("install the Rust core: pip install photon-rust-core; from a source "
                "checkout, install Rust with rustup and run pip install ./rust_core. Python 3.12+")
 
 
@@ -79,7 +79,8 @@ def _python_check() -> dict:
         return _check("python", "FAIL", detail, "use Python 3.12 or newer in a virtual environment")
     if sys.version_info < (3, 12):
         return _check("python", "WARN", detail + "; the Rust core needs Python 3.12+",
-                      "use Python 3.12 or newer in a virtual environment")
+                      "use Python 3.12 or newer in a virtual environment; uv brings one without root: "
+                      "uv venv --python 3.12")
     return _check("python", "OK", detail)
 
 
@@ -299,7 +300,8 @@ def _data_root_checks() -> list[dict]:
                              if default is None else
                              f"{default.get('path') or default.get('kind')} (from {default['origin']})"))
     checks.append(_check("flexdata", "INFO", "installed" if importlib.util.find_spec("photondata")
-                         else "not installed (optional: only needed for PhotonData market data)"))
+                         else "not installed (optional, for PhotonData market data: pip install photondata; "
+                         "after the one-command install, its uv tool install line with --with photondata)"))
     return checks
 
 

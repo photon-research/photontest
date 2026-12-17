@@ -546,6 +546,9 @@ fn run_backtest<'py>(
         export.set_item("commission_paid", orders.commission_paid)?;
         export.set_item("analytic_carry", orders.analytic_carry)?;
         export.set_item("period_entries", orders.period_entries)?;
+        export.set_item("target_lots", orders.target_lots)?;
+        export.set_item("prior_targets", orders.prior_targets)?;
+        export.set_item("working_orders", orders.working_orders)?;
         d.set_item("orders_export", export)?;
     }
     d.set_item("runtime_warnings", out.warnings)?;
@@ -675,6 +678,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_seed_export", true)?;
     m.add("supports_orders_step_inputs", true)?;
     m.add("supports_orders_seed_import", true)?;
+    // owner 563: target owners in Orders mode: FIFO legs on the synthetic bar, lots and planner maps in the seed
+    m.add("supports_orders_targets", true)?;
     m.add("supports_orders_stale_symbols", true)?;
     // An older core ignores the deferred_entries field and would leave a broker entry unadopted.
     m.add("supports_orders_deferred_entries", true)?;

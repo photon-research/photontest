@@ -584,7 +584,6 @@ structref.define_proxy(ProgramRef, ProgramStruct, [
     'RAW_C',
     'MARK_CLOSE',
     'MALFORMED',
-    'EXIT_NEEDS_BAR',
 ])
 
 
@@ -1198,7 +1197,7 @@ def _pack_program_20(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, 
 
 
 @njit(cache=True)
-def _pack_program_21(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14):
+def _pack_program_21(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13):
     st.SESSION = v0
     st.GAPS = v1
     st.STALE = v2
@@ -1213,7 +1212,6 @@ def _pack_program_21(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, 
     st.RAW_C = v11
     st.MARK_CLOSE = v12
     st.MALFORMED = v13
-    st.EXIT_NEEDS_BAR = v14
 
 
 def pack_program(nt):

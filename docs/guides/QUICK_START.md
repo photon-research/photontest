@@ -6,9 +6,14 @@ file, broker account, API key or RealTest installation.
 
 ## 1. Install
 
-Follow the [source install](../../README.md#quick-start), which builds the Rust
-core during installation. If you have a beta release folder, follow the
-[beta install guide](BETA_INSTALL.md) to use its prebuilt Rust core.
+One command, no root (it brings Python 3.12 and the prebuilt Rust core):
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
+```
+
+Other ways (a pip install into your own environment, or from source) are in the
+[README](../../README.md#quick-start) and the [setup guide](../../SETUP.md).
 
 ## 2. Run the quickstart
 

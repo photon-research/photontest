@@ -3138,7 +3138,7 @@ def _open_exits(P, St, W, t):
             bh_rule = _bars_held_asof(P, St, t, si, j) if P.BH_OPEN[si] else I[I_BH_PREV, si, j]
             hit = rule_on and _exit_rule_hit(P, St, W, t, si, j, fb, bh_rule,
                                              np.bool_(False))
-            if hit and P.EXIT_NEEDS_BAR[si] and not np.isfinite(P.RAW_C[fb, j]):
+            if hit and not P.HAS_PLAN[si] and not np.isfinite(P.RAW_C[fb, j]):
                 hit = False  # an open-exit decision needs a supplied close on its formula row
             lq = False
             sq = False

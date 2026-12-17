@@ -132,7 +132,7 @@ test.describe("Results Inspection", () => {
 
     await page.getByRole("button", { name: "Demo ETF", exact: true }).click();
     await expect(page.getByRole("button", { name: "S&P 500" })).toBeDisabled();
-    await expect(page.getByText(/optional flexdata package/i)).toHaveCount(1);
+    await expect(page.getByText(/pip install photondata/i)).toHaveCount(1);
   });
 
   test("trades table sorting", async ({ desk, api, page }) => {

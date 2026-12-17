@@ -100,7 +100,7 @@ Program = namedtuple("Program", [
     "RTC_FLAGS", "RTC_PRICES", "PNL", "REFUSED", "PNL_DAY", "PNL_START",
     "PR_DEF_HI", "PR_DEF_LO", "ENTRY_DAY", "SESSION", "GAPS", "STALE", "OWN_DEC", "INTRADAY_DAILY",
     "COARSE_CLOCK", "RED_AST", "RED_OPS", "RED_VALS", "RED_CH", "RED_MIDS",
-    "RAW_C", "MARK_CLOSE", "MALFORMED", "EXIT_NEEDS_BAR",
+    "RAW_C", "MARK_CLOSE", "MALFORMED",
 ])
 
 Scratch = namedtuple("Scratch", [
@@ -914,6 +914,7 @@ def build_program(loc: dict[str, Any]) -> Program:
     stop_day, limit_day = np.zeros(s, np.bool_), np.zeros(s, np.bool_)
     day_session = cm.lists(s, np.int64)
     has_plan, plan_htf = np.zeros(s, np.bool_), np.full((s, d), -1, np.int64)
+    from photontest.engine.strategy_clock import daily_grid_plan
     for si, st in enumerate(strategies):
         bar_size = str(getattr(st, "bar_size", "daily"))
         exec_rows = getattr(st, "execution_source_rows", None)
@@ -963,7 +964,8 @@ def build_program(loc: dict[str, Any]) -> Program:
         limit_day[si] = loc["exit_limit_tifs"][si] == "day"
         if (stop_day[si] or limit_day[si]) and exec_rows is not None:
             day_session[si] = cm.view(st.day_session_index, np.int64)
-        if plans is not None and plans[si] is not None:
+        # a clock of its own: the daily grid's own plan is none (open exits need a bar, budgets reset each row)
+        if plans is not None and plans[si] is not None and not daily_grid_plan(plans[si]):
             has_plan[si] = True
             from photontest.engine.strategy_clock import entry_budget_owner_rows
             plan_htf[si] = _clock_row(entry_budget_owner_rows(plans[si]), d)
@@ -1064,7 +1066,6 @@ def build_program(loc: dict[str, Any]) -> Program:
         _append_flat(rc_flat, 0, None, set(), 'RollCost')
         rc_code.append(np.zeros(0, np.int64))
         rc_const.append(np.zeros(0))
-    from photontest.engine.strategy_clock import daily_grid_plans
     return _readonly_program(Program(
         RTC_FLAGS=loc["rt_compare_flags"], RTC_PRICES=loc["rt_compare_prices"],
         ROLL_FORMULA=(loc['authored_roll_rows'] if authored_roll else np.zeros(0, np.bool_)),
@@ -1100,8 +1101,6 @@ def build_program(loc: dict[str, Any]) -> Program:
         RAW_C=c if malformed is None else np.ascontiguousarray(loc["raw_c"], dtype=np.float64),
         MARK_CLOSE=c if malformed is None else np.ascontiguousarray(loc["mark_close"], dtype=np.float64),
         MALFORMED=malformed if malformed is not None else np.empty((0, 0), dtype=np.bool_),
-        # an open-exit decision needs a bar on its formula row (P7-L M2), also under the daily grid's own plans
-        EXIT_NEEDS_BAR=~has_plan | daily_grid_plans(plans),
         VALID=np.asarray(loc["valid_close_mask"], dtype=np.bool_), **rows,
         ORD=np.asarray(loc["valid_bar_ordinals"], dtype=np.int32),
         UNIV=np.asarray(loc["is_in_universe"], dtype=np.bool_),

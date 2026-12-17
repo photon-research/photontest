@@ -72,7 +72,7 @@ def probe_flexdata_capability() -> FlexDataCapability:
             diagnostic_code="not_installed",
             guidance=(
                 "Use a CSV, Parquet, or Yahoo Finance data source. "
-                "If you have access to PhotonData, install it using its distribution instructions."
+                "To use PhotonData, install it with: pip install photondata."
             ),
         )
     try:

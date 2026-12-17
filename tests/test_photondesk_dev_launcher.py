@@ -164,7 +164,7 @@ def test_docs_advertise_installed_primary_and_separate_dev_launcher():
     root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
     desk_readme = (ROOT / "photondesk" / "README.md").read_text(encoding="utf-8")
 
-    assert "(photondesk/README.md)" in root_readme
+    assert "/photondesk/README.md)" in root_readme
     assert 'pip install -e ".[gui]"' in desk_readme
     assert "\nphotondesk\n" in desk_readme
     assert 'pip install "photontest[gui]"' not in desk_readme

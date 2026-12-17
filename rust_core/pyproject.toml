@@ -4,9 +4,23 @@ build-backend = "maturin"
 
 [project]
 name = "photon-rust-core"
-version = "0.1.0"
+version = "0.1.1"
+description = "The fast Rust backtest core for PhotonTest"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
+authors = [{name = "Photon Research", email = "photonresearchhq@gmail.com"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+]
+
+[project.urls]
+Homepage = "https://github.com/photon-research/photontest"
+Repository = "https://github.com/photon-research/photontest"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

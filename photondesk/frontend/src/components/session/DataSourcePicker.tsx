@@ -229,7 +229,7 @@ export default function DataSourcePicker({ value, engineOptions, onChange }: Pro
           </div>
           {flexdataAvailable === false && (
             <div className="px-2 py-1.5 border-b border-slate-800 text-micro text-amber-300/90" role="status">
-              FlexData presets require the optional flexdata package in the PhotonDesk backend environment.
+              FlexData presets need PhotonData in the PhotonDesk backend environment: pip install photondata.
             </div>
           )}
 

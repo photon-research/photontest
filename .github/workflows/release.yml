@@ -1,0 +1,216 @@
+name: Release
+
+# Publishes a release when a version tag (v0.10.3) is pushed to the public repository:
+#   1. photontest (sdist + wheel) and photon-rust-core (Linux x86-64 and ARM64 wheels + sdist) to PyPI by trusted
+#      publishing: pypi.org trusts this file and the environment named below, so no API token is stored anywhere.
+#      Each project has its own environment (pypi, pypi-rust-core): PyPI allows one pending publisher per
+#      repository, workflow and environment.
+#   2. server.json to the MCP Registry as io.github.photon-research/photontest, signed in by GitHub OIDC (no secret).
+# The tag must equal the version in pyproject.toml and server.json. photon-rust-core keeps its own version
+# (rust_core/pyproject.toml): a version already on PyPI is skipped when it was built from the same Rust sources, and the
+# release stops before any upload when the Rust sources changed without a new version.
+# The private development repository holds the same file; the repository check keeps it from running there.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  photontest:
+    name: Build photontest
+    if: github.repository == 'photon-research/photontest'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check the tag against pyproject.toml and server.json
+        run: |
+          python - "${GITHUB_REF_NAME#v}" <<'EOF'
+          import json, sys, tomllib
+          tag = sys.argv[1]
+          server = json.load(open("server.json"))
+          found = {
+              "pyproject.toml": tomllib.load(open("pyproject.toml", "rb"))["project"]["version"],
+              "server.json": server["version"],
+              "server.json package": server["packages"][0]["version"],
+          }
+          wrong = {name: version for name, version in found.items() if version != tag}
+          if wrong:
+              sys.exit(f"tag v{tag} does not match {wrong}")
+          EOF
+      - name: Build the sdist and the wheel
+        run: |
+          python -m pip install -c constraints/release-build.txt build twine
+          PIP_CONSTRAINT=constraints/release-build.txt python -m build --outdir dist .
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-photontest
+          path: dist/
+          if-no-files-found: error
+
+  rust-wheels:
+    name: Build photon-rust-core (${{ matrix.target }})
+    if: github.repository == 'photon-research/photontest'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: rust_core
+          target: ${{ matrix.target }}
+          manylinux: "2014"
+          args: --release --strip --out dist
+      - uses: actions/setup-python@v7
+        if: matrix.target == 'x86_64'
+        with:
+          python-version: "3.12"
+      - name: Import the x86-64 wheel
+        if: matrix.target == 'x86_64'
+        run: |
+          python -m pip install rust_core/dist/*.whl
+          python -c "import photon_rust_core as core; print('SOURCE_DIGEST', core.SOURCE_DIGEST)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-rust-core-${{ matrix.target }}
+          path: rust_core/dist/
+          if-no-files-found: error
+
+  rust-sdist:
+    name: Build the photon-rust-core sdist
+    if: github.repository == 'photon-research/photontest'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: rust_core
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-rust-core-sdist
+          path: rust_core/dist/
+          if-no-files-found: error
+
+  rust-version:
+    name: Check the photon-rust-core version
+    if: github.repository == 'photon-research/photontest'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - id: check
+        run: |
+          set -eu
+          version=$(python -c 'import tomllib; print(tomllib.load(open("rust_core/pyproject.toml", "rb"))["project"]["version"])')
+          # photontest/doctor.py imports only the standard library at the top, so it loads by path.
+          digest=$(python -c 'import importlib.util as u, pathlib; s = u.spec_from_file_location("doctor", "photontest/doctor.py"); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.rust_source_digest(pathlib.Path("rust_core")))')
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' "https://pypi.org/pypi/photon-rust-core/$version/json")
+          if [ "$status" = 404 ]; then
+            echo "photon-rust-core $version is not on PyPI yet: publish it"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 200 ]; then
+            python -m pip download --no-deps --only-binary :all: --platform manylinux2014_x86_64 --python-version 3.12 \
+              --dest published "photon-rust-core==$version"
+            if unzip -p published/*.whl '*.so' | grep -a -c "$digest" > /dev/null; then
+              echo "photon-rust-core $version is on PyPI, built from these Rust sources: skip it"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::rust_core changed since photon-rust-core $version went to PyPI. Raise the version in rust_core/pyproject.toml."
+              exit 1
+            fi
+          else
+            echo "::error::PyPI answered HTTP $status for photon-rust-core $version"
+            exit 1
+          fi
+
+  publish-rust-core:
+    name: Publish photon-rust-core to PyPI
+    needs: [photontest, rust-wheels, rust-sdist, rust-version]
+    if: needs.rust-version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-rust-core
+      url: https://pypi.org/project/photon-rust-core/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-rust-core-*
+          path: dist/
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-photontest:
+    name: Publish photontest to PyPI
+    needs: [photontest, rust-wheels, rust-sdist, rust-version]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/photontest/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-photontest
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  mcp-registry:
+    name: Publish server.json to the MCP Registry
+    needs: publish-photontest
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.34
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Wait for this version's README on PyPI
+        timeout-minutes: 10
+        run: |
+          # The registry reads the PyPI description of exactly this version for the mcp-name line.
+          url="https://pypi.org/pypi/photontest/${GITHUB_REF_NAME#v}/json"
+          until curl --fail --silent "$url" | grep -c 'mcp-name: io.github.photon-research/photontest' > /dev/null; do
+            sleep 15
+          done
+      - name: Sign in to the MCP Registry
+        run: ./mcp-publisher login github-oidc
+      - name: Publish server.json
+        run: ./mcp-publisher publish

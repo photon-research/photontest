@@ -106,7 +106,7 @@ from photontest.engine.compiler import (
     classify_setup_skip_eval_mode,
 )
 from photontest.engine.strategy_clock import (
-    ClockRows, daily_grid_plans, entry_budget_owner_rows, normalize_decision_timeframe,
+    ClockRows, daily_grid_plan, entry_budget_owner_rows, normalize_decision_timeframe,
 )
 from photontest.engine.step_inputs import (
     order_key, resolve_step_inputs, separate_actions_enabled, SEED_STATE_FIELDS, SEED_ACCOUNTING_BASIS,
@@ -1119,7 +1119,9 @@ def run_simulation(
     runtime_strategy_bars_per_month = float(runtime_strategy_bars_per_year / 12.0)
     runtime_strategy_bars_per_week = float(runtime_strategy_bars_per_year / 52.0)
     strategy_clock_plans = getattr(portfolio, "strategy_clock_plans", None)
-    grid_plans_only = daily_grid_plans(strategy_clock_plans)
+    # A strategy on a clock of its own keeps its period rules for open exits and entry budgets; the daily grid's own
+    # plan is none (strategy_clock.daily_grid_plan).
+    own_clock = [plan is not None and not daily_grid_plan(plan) for plan in strategy_clock_plans or [None] * s]
     coarse_strategy_clock = np.zeros(s, dtype=np.bool_)
     if strategy_clock_plans is not None:
         source_clock = normalize_decision_timeframe(getattr(portfolio, "execution_source_timeframe", None) or "1d")
@@ -4841,9 +4843,9 @@ def run_simulation(
                for index in members):  # PYR-9: max_pyramid 0 adds nothing
             raise ValueError(f"StatsGroup {name!r} MaxEntries does not yet support target sizing or pyramiding")
         if strategy_clock_plans is not None:
+            # budget periods: rows without a clock of its own (no plan, or the daily grid's own), else the plan's
             member_owner_rows = [
-                np.arange(d) if strategy_clock_plans[index] is None
-                else strategy_clock_plans[index].higher_timeframe_row_index
+                strategy_clock_plans[index].higher_timeframe_row_index if own_clock[index] else np.arange(d)
                 for index in members
             ]
             if any(not np.array_equal(member_owner_rows[0], rows)
@@ -13772,8 +13774,7 @@ def run_simulation(
                 ) and (
                     # No bar on the formula row means no exit decision there (as no setup, P7-L M2);
                     # a strategy clock keeps its period rules (the daily grid's own plan is no such clock).
-                    (strategy_clock_plans is not None and strategy_clock_plans[si] is not None
-                     and not grid_plans_only)
+                    own_clock[si]
                     or bool(np.isfinite(raw_c[int(rule_formula_bar), j]))
                 ):
                     rule_hit = True
@@ -16122,11 +16123,11 @@ def run_simulation(
     new_entries_bar_strat = np.zeros(s, dtype=np.int32)
     last_test_budget_owner = -1
     last_strategy_budget_owner = np.full(s, -1, dtype=np.int32)
-    # Entry budgets belong to the period whose decision a row's fills carry (D17/Q6 late decisions).
+    # Entry budgets belong to the period whose decision a row's fills carry (D17/Q6 late decisions); without a clock
+    # of its own (no plan, or the daily grid's own) they reset each row.
     test_budget_owner_rows = None if test_clock_plan is None else entry_budget_owner_rows(test_clock_plan)
     strategy_budget_owner_rows = [
-        None if strategy_clock_plans is None or strategy_clock_plans[index] is None
-        else entry_budget_owner_rows(strategy_clock_plans[index]) for index in range(s)
+        entry_budget_owner_rows(strategy_clock_plans[index]) if own_clock[index] else None for index in range(s)
     ]
 
     def _category_value_for_current_bar(si_: int, j_: int) -> int:
@@ -17649,12 +17650,7 @@ def run_simulation(
                 new_entries_bar = 0
                 last_test_budget_owner = test_budget_owner
         for budget_si in range(s):
-            budget_plan = (
-                strategy_clock_plans[budget_si]
-                if strategy_clock_plans is not None
-                else None
-            )
-            if budget_plan is None:
+            if strategy_budget_owner_rows[budget_si] is None:
                 new_entries_bar_strat[budget_si] = 0
                 continue
             strategy_budget_owner = int(strategy_budget_owner_rows[budget_si][int(t)])
@@ -17667,11 +17663,10 @@ def run_simulation(
                 last_strategy_budget_owner[budget_si] = strategy_budget_owner
         for gi, members in group_entry_members.items():
             owner = int(members[0])
-            plan = strategy_clock_plans[owner] if strategy_clock_plans is not None else None
             owner_rows = strategy_budget_owner_rows[owner]
-            period = int(owner_rows[t]) if plan is not None else int(t)
-            previous = int(owner_rows[t - 1]) if plan is not None and t > 0 else -1
-            if plan is None or (period >= 0 and period != previous):
+            period = int(owner_rows[t]) if owner_rows is not None else int(t)
+            previous = int(owner_rows[t - 1]) if owner_rows is not None and t > 0 else -1
+            if owner_rows is None or (period >= 0 and period != previous):
                 group_entry_counts[gi] = 0
                 group_entry_allowances[gi] = np.nan
         strategy_objs = getattr(portfolio, "strategy_objs", None)

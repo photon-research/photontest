@@ -387,7 +387,6 @@ These flags are designed to keep the **default** behaviour close to `engine_adva
     -   Vectorized candidate selection using aligned 2D matrices `(n_dates, n_symbols)` for `entry_signals`, `setup_scores`, and `C` with a per‑day top‑K ranking step. Toggle via `vectorized_selection=True`.
 -   A lightweight parallel runner is available for independent strategies: `photontest.runner.run_portfolio_strategies_parallel` (process or thread executor; respects Extern() if disabled).
 -   Example benchmark harness: `examples/legacy/benchmark_vectorized_portfolio.py`.
--   Indicative synthetic timing (dev box, Python-only): 20×600 symbols×days ≈ 12.6s; 40×600 ≈ 26.4s (vectorized path). Scaling is close to linear in symbol×days. Advanced order usage introduces modest overhead (+10–30%).
 
 ## Future Architecture Evolution
 

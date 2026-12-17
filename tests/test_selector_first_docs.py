@@ -11,7 +11,7 @@ def _read(rel_path: str) -> str:
 def test_readme_links_selector_first_entry_docs():
     readme = _read("README.md")
 
-    assert "(docs/guides/SELECTOR_FIRST_GUIDE.md)" in readme
+    assert "/docs/guides/SELECTOR_FIRST_GUIDE.md)" in readme
     guide = _read("docs/guides/SELECTOR_FIRST_GUIDE.md")
     assert "docs/guides/SELECTOR_FIRST_BOUNDED_WORKFLOW_QUICK_REFERENCE.md" in guide
     assert "docs/data/SELECTOR_FIRST_EXTENDED_HOURS_RECIPE.md" in guide

@@ -52,6 +52,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from photontest.reference import main as reference_main
 
         return reference_main(args[1:])
+    if args and args[0] == "mcp":  # one name for MCP clients that start a PyPI package's own command (uvx photontest)
+        from photontest_mcp.server import main as mcp_main
+
+        mcp_main(args[1:])
+        return 0
 
     parser = argparse.ArgumentParser(
         prog="photontest",
@@ -110,6 +115,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reference",
         help="reference check [PACK]: check this install and data reproduce a reference run within practical limits; "
              "reference make SCRIPT --out PACK: write one",
+    )
+    subparsers.add_parser(
+        "mcp",
+        help="run the MCP server for AI agents, the same as photontest-mcp (needs the mcp extra)",
     )
     parser.parse_args(args)
     parser.print_help()

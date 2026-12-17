@@ -258,6 +258,13 @@ pub struct TargetPortfolio {
     pub fill_pre_fee: bool,
     pub slippage_bps: f64,
     pub close_slip_bps: f64,
+    /// [PY] _compute_fill_price fill-type bps for a broker-reported target exit (market, limit, stop), 0: generic.
+    #[serde(default)]
+    pub open_slip_bps: f64,
+    #[serde(default)]
+    pub limit_slip_bps: f64,
+    #[serde(default)]
+    pub stop_slip_bps: f64,
     pub min_free_cash: f64,
     /// The buying-power multiple of the cash check (1 without leverage).
     pub leverage: f64,
@@ -335,6 +342,10 @@ pub struct FillFeedback {
     pub entries: Vec<(usize, usize, String, f64)>,
     /// (owner, symbol, position side, dominant kind, total shares, weighted raw fill price).
     pub exits: Vec<(usize, usize, i8, String, f64, Option<f64>)>,
+    /// Target owners' fills by order ([PY] step_inputs.py target_caps): (owner, symbol, "entry" or "exit", position
+    /// side, order kind, filled shares). A target leg on a covered bar fills at most what its order filled.
+    #[serde(default)]
+    pub target: Vec<(usize, usize, String, i8, String, f64)>,
 }
 
 /// One owner's completed-boundary history in an Orders seed ([PY] step_inputs.py strategy_history): what the bar
@@ -360,6 +371,15 @@ pub struct SeedInput {
     pub positions: Vec<(usize, usize, f64, usize, f64, Option<String>, Vec<Option<f64>>)>,
     pub history: Vec<SeedHistory>,
     pub per_owner_equity: Vec<(usize, f64)>,
+    /// Target owners ([PY] step_inputs.py target_lots, prior_targets, working_orders): each seeded target position's
+    /// FIFO lots as [quantity, opened row, execution price, formula price, commission, dividends], and the planner
+    /// maps (owner, symbol, quantity) in seed order; None: the seed does not carry that map.
+    #[serde(default)]
+    pub target_lots: Vec<(usize, usize, Vec<[f64; 6]>)>,
+    #[serde(default)]
+    pub prior_targets: Option<Vec<(usize, usize, f64)>>,
+    #[serde(default)]
+    pub working_orders: Option<Vec<(usize, usize, f64)>>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

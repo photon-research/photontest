@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.10.3
+
+- Releases go to PyPI from a version tag: `pip install "photontest[data]" photon-rust-core` (the Rust core needs
+  Python 3.12+; its first PyPI version is 0.1.1). The MCP server is listed in the MCP Registry as
+  `io.github.photon-research/photontest`, started there with uvx on Python 3.12 with the Rust core and the data extra's packages (`server.json`). After the
+  one-line install, `claude mcp add photontest -- photontest mcp` adds it to an agent.
+- `photontest mcp` starts the MCP server, the same as `photontest-mcp`. The server now reports PhotonTest's version to
+  MCP clients (it reported the MCP SDK's).
+- Rust core, Orders mode (owner 563: everything on Rust): target-mode books step on Rust, as on Python. On the synthetic
+  bar each target fill's FIFO legs are order rows (the close leg an exit, the open leg an entry); the seed carries each
+  target position's lots and the planner's prior targets and working orders, and a seed with them runs on Rust; live
+  fill feedback caps each target leg by its order's fill, books a target exit beyond the model as a target liquidation,
+  and adopts a deferred target entry into the lots (a stale-symbol reversal books the old side's close first). Before,
+  such a book was refused on Rust (and fell back to Python in research).
+- Rust core seed import: a seed position without its lifecycle (as an owner or broker book seeds it: a
+  portfolio-changing deploy, a rollback) is rebuilt from the history as Python does (BarsHeld, trailing marks,
+  excursions, entry allocation); a supplied value still wins. Before, Rust refused such a seed, so a Rust book's
+  deploy with one was refused. Without a FuturesMargin unit or, on a Daily clock over intraday bars, an entry kind, it
+  is still refused by name.
 
 - A runtime `StrategyScore`, `EntryScore` or `SetupScore` runs on the Rust core when it reads the settled strategy
   statistics (`S.TWEQ`, `S.NetPct[1]`, `S.DDPct`, also periods back) or, for StrategyScore and EntryScore, `NetExp`

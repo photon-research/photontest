@@ -35,8 +35,8 @@ def test_readme_documents_python_version_split():
     assert root_project["requires-python"] == ">=3.10"
     assert desk_project["requires-python"] == root_project["requires-python"]
     assert 'requires-python = ">=3.10"' in desk_lock
-    assert "Core package and PhotonDesk backend support Python 3.10+" in readme
-    assert "the Rust core requires 3.12 or newer" in readme
+    assert "The prebuilt Rust core needs Python 3.12 or newer" in readme
+    assert "On Python 3.10 or 3.11, PhotonTest installs without it" in readme
 
 
 def test_readme_documents_public_data_route_without_private_install():
@@ -44,7 +44,7 @@ def test_readme_documents_public_data_route_without_private_install():
     root_project = _project("pyproject.toml")
 
     assert "flexdata" not in root_project.get("optional-dependencies", {})
-    assert "(docs/data/DATA_SOURCES.md)" in readme
+    assert "/docs/data/DATA_SOURCES.md)" in readme
     data_sources = _read("docs/data/DATA_SOURCES.md")
     assert "Use `yfinance:`" in data_sources
     assert "Use CSV paths" in data_sources
@@ -76,7 +76,7 @@ def test_readme_records_gui_packaging_decision_matching_pyproject():
     assert "photondesk*" in includes
     assert "nicegui>=2.0.0" not in extras["gui"]
     assert "legacy_gui" not in extras, "the legacy_gui extra was removed 2026-07-30"
-    assert "(photondesk/README.md)" in readme
+    assert "/photondesk/README.md)" in readme
     assert "legacy_gui" not in readme, (
         "README must not advertise the removed legacy_gui extra"
     )
@@ -106,9 +106,11 @@ def test_tier4_indicator_backend_stays_within_characterized_minor_line():
     assert "pandas-ta-classic>=0.6.20,<0.7" in project["dependencies"]
 
 
-def test_readme_installs_optional_data_and_plot_extras_from_source():
+def test_readme_installs_from_pypi_and_setup_installs_extras_from_source():
     readme = _read("README.md")
+    setup = _read("SETUP.md")
 
-    assert 'pip install -e ".[data,research]"' in readme
-    assert 'pip install -e ".[plot]"' in readme
-    assert "pip install ./rust_core" in readme
+    assert 'pip install "photontest[data]" photon-rust-core' in readme
+    assert 'pip install -e ".[dev,data,research]"' in setup
+    assert 'pip install -e ".[plot,plot_images]"' in setup
+    assert "pip install ./rust_core" in setup

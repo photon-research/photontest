@@ -37,19 +37,23 @@ def test_readme_does_not_make_blanket_lifecycle_realtime_or_parity_claims():
         assert phrase not in readme
 
     assert "cover a documented subset" in readme
-    assert "The backtest beta" in readme
-    assert "backtesting only" in readme
+    assert "PhotonLive Pro, sold separately" in " ".join(readme.split())
 
 
 def test_readme_routes_public_readers_to_shipped_guides():
     readme = _readme()
 
-    assert "(docs/LIMITATIONS.md)" in readme
+    assert "/docs/LIMITATIONS.md)" in readme
     # Live trading is PhotonLive Pro: named in the README, its docs ship with it.
     assert "PhotonLive Pro" in readme
     assert "docs/" + "dev/" not in readme  # split so the export does not read it as a link to that folder
     assert "tests/fixtures/" not in readme
-    for target in re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", readme):
+    # The README is also the PyPI page, so its links into this repository are absolute and must still resolve here.
+    assert not re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", readme), "relative links break on PyPI"
+    repo = r"https://(?:github\.com/photon-research/photontest/blob|raw\.githubusercontent\.com/photon-research/photontest)/main/"
+    targets = re.findall(r"\]\(" + repo + r"([^)#]+)(?:#[^)]*)?\)", readme)
+    assert targets
+    for target in targets:
         assert (ROOT / target).exists(), f"README links to {target}, which is not in this repository"
 
 

@@ -462,8 +462,9 @@ def test_equity_adjustment_follows_corrected_exit_and_its_costs(side, transactio
         assert result["pnl_attribution"]["external_flows"][-2] == pytest.approx(110_000. - expected_before_flow)
 
 
-@pytest.mark.parametrize("form", ["deferred exit", "stop-limit", "target-mode FIFO", "needs its fill price"])
+@pytest.mark.parametrize("form", ["deferred exit", "stop-limit", "target exit", "needs its fill price"])
 def test_fill_corrections_refuse_unsupported_event(form):
+    """A target owner steps on Rust since owner 563; its exit beyond the model needs its fill price, as on Python."""
     frame, dates = _frame(symbols=("A",))
     strategy = _strategy()
     if form == "deferred exit":
@@ -471,10 +472,10 @@ def test_fill_corrections_refuse_unsupported_event(form):
     elif form == "stop-limit":
         fill = _fill("hold", "A", dates[-1], "entry", "buy", "stop_limit", 0.)
     else:
-        if form == "target-mode FIFO":
+        if form == "target exit":
             strategy = _strategy(position_mode="target", entry_setup="", exit_rule="", quantity_expr="2")
         fill = _fill("hold", "A", dates[-1], "exit", "sell", "market", 1.)
-    with pytest.raises(RustFallbackRefused, match=form):
+    with pytest.raises(RustFallbackRefused, match="needs its fill price" if form == "target exit" else form):
         _orders([strategy], frame, core="rust_only", fill_corrections=[fill])
 
 

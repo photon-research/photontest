@@ -155,7 +155,7 @@ describe("DataSourcePicker", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "S&P 500" }).hasAttribute("disabled")).toBe(true));
     expect(screen.getByRole("button", { name: "Nasdaq 100" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Russell 2000" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getAllByText(/optional flexdata package/i)).toHaveLength(1);
+    expect(screen.getAllByText(/pip install photondata/i)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "S&P 500" }));
     expect(onChange).not.toHaveBeenCalled();
   });

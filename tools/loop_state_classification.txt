@@ -112,7 +112,6 @@ pending_owner_expiry_row | carried | pending-entry owner-period expiry rows
 pending_qty_price_reference | carried | pending-entry sizing reference prices
 phase_close_prices | loop_carried | bound in the bar loop, read by closures
 phase_open_prices | loop_carried | bound in the bar loop, read by closures
-plan | scratch | per-strategy loop temporary
 position_sum_cache | cache | PositionSum values, cleared per allocation pass
 position_sum_cache_active | cache | set and cleared inside one allocation pass
 position_sum_cacheability | cache | per-AST cacheability

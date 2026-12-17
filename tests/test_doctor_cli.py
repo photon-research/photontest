@@ -55,6 +55,7 @@ def test_missing_rust_core_is_a_fail_with_a_fix(capsys, monkeypatch) -> None:
     rust = _by_name(report)["rust core"]
     assert code == 1 and report["status"] == "fail"
     assert rust["status"] == "FAIL" and "pip install ./rust_core" in rust["fix"]
+    assert "pip install photon-rust-core" in rust["fix"]  # the PyPI route for a pip install
     assert "rust run" not in _by_name(report)
 
 
