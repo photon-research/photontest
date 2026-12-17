@@ -1,0 +1,46 @@
+# Intraday Opening-Session Range Breakout
+# Completed close crosses the prior running session range after six bars;
+# entry fills at the next bar open. This is an expanding range, not a frozen
+# first-30-minute range. EOD decisions explicitly execute at that close.
+# Demonstrates: Settings (Timeframe, BarsPerSession, EntryOnSameBar),
+#   Data (session-aware indicators), unnamed Template for intraday constraints
+
+Portfolio: Intraday Opening Range
+    Capital: 100000
+    Data: flexdata
+    StartDate: 2023-01-01
+    EndDate: 2024-12-31
+
+Settings:
+    Timeframe: 5m
+    BarsPerSession: 78
+    EntryOnSameBar: false
+    UseArrays: true
+
+Data:
+    or_high: SessionHigh[1]
+    or_low: SessionLow[1]
+    session_late: SessionBarNum >= 60
+    eod: EndOfDay == 1
+
+Parameters:
+    or_buffer: 0.001
+
+Template:
+    Quantity: 25%
+    MaxPositions: 2
+    Slippage: 0.0005 * fill_price
+
+Strategy: OR Breakout Long
+    Side: Long
+    ExitTime: this_close
+    EntrySetup: SessionBarNum > 6 & C > or_high * (1 + or_buffer) & ~session_late
+    ExitRule: eod | C < or_low
+    SetupScore: C / or_high
+
+Strategy: OR Breakout Short
+    Side: Short
+    ExitTime: this_close
+    EntrySetup: SessionBarNum > 6 & C < or_low * (1 - or_buffer) & ~session_late
+    ExitRule: eod | C > or_high
+    SetupScore: or_low / C

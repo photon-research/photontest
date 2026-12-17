@@ -1,0 +1,9 @@
+Strategy: NextCloseEntry
+    Side: Long
+    EntrySetup: Close > MA(C, 20) and Shares = 0
+    EntryTime: NextClose
+    ExitRule: BarsHeld >= 24
+    SetupScore: ROC(C, 20)
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 20

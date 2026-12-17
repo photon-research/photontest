@@ -1,0 +1,7 @@
+// Library shared by every sleeve. Namespace: None keeps its names global, so a sleeve
+// that sets its own Namespace still calls UpTrend and Stretch by these names.
+Namespace: None
+
+Library:
+    UpTrend: C > MA(C, 50)
+    Stretch: C / MA(C, 20) - 1

@@ -1,0 +1,15 @@
+// Same strategy as named_session_day.py, on its synthetic 30-minute source.
+Sessions:
+    split: 08:00 - 10:00, 12:00 - 14:00
+
+Strategy: NamedDayLimit
+    Session: split
+    BarSize: Hourly
+    Side: Long
+    EntrySetup: C == 100
+    EntryTime: Intraday
+    EntryLimit: C - 10 {TIF: Day}
+    ExitRule: False
+    QtyType: Shares
+    Quantity: 1
+    MaxPositions: 1

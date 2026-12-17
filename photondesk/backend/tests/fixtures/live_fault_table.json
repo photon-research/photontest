@@ -1,0 +1,1037 @@
+[
+ {
+  "code": "broker_dust",
+  "level": "info",
+  "scope": "symbol",
+  "response": "report",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-broker-dust"
+ },
+ {
+  "code": "drift_inside_band",
+  "level": "info",
+  "scope": "symbol",
+  "response": "report",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-drift-inside-band"
+ },
+ {
+  "code": "cycle_slow",
+  "level": "info",
+  "scope": "portfolio",
+  "response": "report",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-cycle-slow"
+ },
+ {
+  "code": "late_child_fill_already_booked",
+  "level": "info",
+  "scope": "symbol",
+  "response": "report; only the excess was booked",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-late-child-fill-already-booked"
+ },
+ {
+  "code": "waiting_first_open",
+  "level": "info",
+  "scope": "portfolio",
+  "response": "report; the next pre_open sends the book's orders",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-waiting-first-open"
+ },
+ {
+  "code": "notification_channel_down",
+  "level": "warning",
+  "scope": "account",
+  "response": "other channels continue; outbox keeps the message",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-notification-channel-down"
+ },
+ {
+  "code": "report_failed",
+  "level": "warning",
+  "scope": "account",
+  "response": "none",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-report-failed"
+ },
+ {
+  "code": "cycle_log_reseeded",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "review reseed from broker truth",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-cycle-log-reseeded"
+ },
+ {
+  "code": "deploy_apply_interrupted",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the deploy did not commit; check the closes and deploy again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-deploy-apply-interrupted"
+ },
+ {
+  "code": "waiting_exit_dropped",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "a reseed dropped this market exit still waiting for an open; it is carried and paged: a person sends it if it is still owed after one event",
+  "clears": "auto_on_proof",
+  "clear_rule": "Clears by itself only when its proof holds on 2 consecutive complete checks (journaled).",
+  "runbook": "photontest_live/README.md#fault-waiting-exit-dropped"
+ },
+ {
+  "code": "data_source_changed",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "report; the version keeps its first recorded data source; trading continues",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-data-source-changed"
+ },
+ {
+  "code": "engine_version_refused",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "that deployment's events skip (no orders) until its pinned engine code and packages are installed or it is deployed with an upgrade report; the rest of the daemon runs",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-engine-version-refused"
+ },
+ {
+  "code": "reseed_boundary_unproved",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "that deployment's engine does not step (no new decisions) until the market data has the bar its last step stepped; restore that bar at the provider or in the panel file; the next event retries by itself; required protection stays; the rest of the daemon runs",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-reseed-boundary-unproved"
+ },
+ {
+  "code": "seed_residual_held",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "a fresh seed could not settle that symbol now (stale bar, outside regular hours, or a fill it cannot read yet): that symbol held, no orders on it this event; the next event retries it; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-seed-residual-held"
+ },
+ {
+  "code": "deployment_start_failed",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "that deployment does not run; the rest of the daemon does",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-deployment-start-failed"
+ },
+ {
+  "code": "cycle_log_lost_residual",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "a seed (a fresh enable, a lost or unusable cycle log, or an owner reseed) found the broker holding more or less of that symbol than its owners, too much to adopt (over the book's mismatch_adopt limits) or with no single owner: that symbol held like a split hold: no order of any kind on it and no change to its stops (the existing ones keep working), nothing sold or bought; the rest trades; close or book the difference by hand; clears when the broker matches the book after the fills are booked",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-cycle-log-lost-residual"
+ },
+ {
+  "code": "seed_residual_adopted",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a seed (a fresh enable, a lost or unusable cycle log, or an owner reseed) found the broker holding a little more or less of that symbol than its only owner (under the book's mismatch_adopt limits): the owner took the broker quantity (the opening records both values); trading continues; check the broker if it repeats",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-seed-residual-adopted"
+ },
+ {
+  "code": "activation_validation_failed",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "that deployment no longer passes activation and is disabled: no orders, no fill-driven exits between events (resting broker stops stay); the daemon log names the failed rules; fix the strategies or install the runtime they need, then enable it; the rest of the daemon runs",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-activation-validation-failed"
+ },
+ {
+  "code": "pre_submit_drift_after_re_evaluation",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the account moved again after the event re-evaluated: that symbol's orders wait for the next event (with no symbol named, every entry of this event waits); the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-pre-submit-drift-after-re-evaluation"
+ },
+ {
+  "code": "moved_during_event",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a position moved after this open event's read (a fill of our stop, target or entry, or an outside trade): that symbol's orders wait, its stops stay; the next event books the fill and decides; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-moved-during-event"
+ },
+ {
+  "code": "fill_driven_exit_requires_engine_protection",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "an entry with fill-time exits came without engine-path protection: it and the entries after it were not sent; exits and required stops continue; redeploy on the engine path",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-fill-driven-exit-requires-engine-protection"
+ },
+ {
+  "code": "outside_boundary_symbol_held",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the Binance account holds a position or order on a symbol outside this book's fixed symbol set (a hand trade): PhotonTest sends, cancels and closes nothing on it; the rest trades; close or cancel it by hand, or add the symbol to the book",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-outside-boundary-symbol-held"
+ },
+ {
+  "code": "trigger_session_unresolved",
+  "level": "degraded",
+  "scope": "deployment",
+  "response": "the session calendar did not resolve that deployment's trigger: the event skipped (an order past its session boundary would be a different trade); check the calendar data; the next trigger retries",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-trigger-session-unresolved"
+ },
+ {
+  "code": "deploy_cleanup_incomplete",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "inspect cleanup and redeploy; required protection continues",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-deploy-cleanup-incomplete"
+ },
+ {
+  "code": "engine_switch_incomplete",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "the deploy committed but its opening record or handler did not install: required protection continues; the next event finishes the switch by itself; fix the cause (disk, permissions) and do not deploy again before it clears",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-engine-switch-incomplete"
+ },
+ {
+  "code": "position_cleanup_increase_not_permitted",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "a fresh seed would have had to buy back a broker shortfall to reach the owner book: never bought; required protection continues; inspect the symbol, flatten it or correct the owner book, then enable",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-position-cleanup-increase-not-permitted"
+ },
+ {
+  "code": "unsupported_scheduled_product",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "the installed runtime no longer supports this deployment's scheduled product: no scheduled operation reads or mutates its broker; resolve its positions at the broker; the rest of the daemon runs",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-unsupported-scheduled-product"
+ },
+ {
+  "code": "clock_skew",
+  "level": "warning",
+  "scope": "account",
+  "response": "report; no trading effect",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-clock-skew"
+ },
+ {
+  "code": "entry_missed",
+  "level": "info",
+  "scope": "symbol",
+  "response": "fed back as actual quantity; not chased",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-entry-missed"
+ },
+ {
+  "code": "passive_limit_missed",
+  "level": "info",
+  "scope": "symbol",
+  "response": "same as entry_missed; counted for the miss-rate report",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-passive-limit-missed"
+ },
+ {
+  "code": "venue_symbol_unavailable",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "order dropped from the plan, never sent; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-venue-symbol-unavailable"
+ },
+ {
+  "code": "plan_risk_limit",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "every entry this event dropped; exits and protection continue",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-plan-risk-limit"
+ },
+ {
+  "code": "broker_positions_stale",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's reduction skipped (a filled close still listed); the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-broker-positions-stale"
+ },
+ {
+  "code": "order_size_limit",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that entry dropped, never sent; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-order-size-limit"
+ },
+ {
+  "code": "target_fifo_unreconciled",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the named target owner's FIFO lots do not add up to its quantity: orders, owner quantities and protection unchanged; its stored lots kept until it closes; a deploy rebuilds it as one lot at its recorded entry; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-target-fifo-unreconciled"
+ },
+ {
+  "code": "target_plan_failed",
+  "level": "warning",
+  "scope": "strategy",
+  "response": "that target owner's plan failed at this boundary (engine warning runtime/target_plan): it places no orders this event and its working orders are dropped; its position is held; the rest trades; the next event plans again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-target-plan-failed"
+ },
+ {
+  "code": "learn_refit_failed",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the Learn refit did not finish; trading continues on the last published fit; the next batch starts the refit again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-learn-refit-failed"
+ },
+ {
+  "code": "learn_fit_stale",
+  "level": "degraded",
+  "scope": "strategy",
+  "response": "that owner places no new entries (next open and closing auction); its exits and protection continue; the rest trades; clears at the first event where no forecast within the owner's fixed lookback is stale or missing (a fresh fit published, and the stale bars older than its lookback)",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-learn-fit-stale"
+ },
+ {
+  "code": "failed_weight_majority",
+  "level": "critical",
+  "scope": "portfolio",
+  "response": "owners whose plan failed hold half the book's allocation or more: the book places no new exposure this event; exits, reductions and protection continue; the next event plans again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-failed-weight-majority"
+ },
+ {
+  "code": "outside_trade_restored",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a trade PhotonTest did not send (proven by venue fills) is undone toward the model target at stepping events; repeats while waiting; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-outside-trade-restored"
+ },
+ {
+  "code": "venue_forced_exit",
+  "level": "critical",
+  "scope": "account",
+  "response": "a close the venue forced (liquidation, auto-deleveraging) is booked as its owners' exit, pro rata, and never restored; the book keeps trading",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-venue-forced-exit"
+ },
+ {
+  "code": "cleanup_unconfirmed",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's close not confirmed: its stops restored, its orders dropped this event; the next event retries; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-cleanup-unconfirmed"
+ },
+ {
+  "code": "cleanup_rejected",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's close refused or not sent (rate limit, ban): its stops restored, its orders dropped this event; the next event retries; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-cleanup-rejected"
+ },
+ {
+  "code": "auction_exit_held",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "that symbol's auction exit was missed and it was not closed this event (its market close refused, or the wait for the open too long): the position is held to the next event (overnight at the close); its stops restored, its orders dropped this event; the next event closes again; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-auction-exit-held"
+ },
+ {
+  "code": "auction_missed_market",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's auction exit was not admitted (PhotonOMS sealed its MOC batch first, or the event reached the exit between the open sending cutoff and the open): a market order is tried once in the same event (after the open at an open event; the position may already be flat or the send refused); the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-auction-missed-market"
+ },
+ {
+  "code": "position_cleanup_pending",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a seed residual close still working: cancelled and verified, that symbol held with its remainder unowned, the rest seeded and trading; the next event closes it (a lost cancel skips the event and the next one cancels and closes again)",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-position-cleanup-pending"
+ },
+ {
+  "code": "position_cleanup_halted",
+  "level": "halt",
+  "scope": "deployment",
+  "response": "an activation-seed or deploy residual close was still working after its window (or its cancel was not confirmed): the deployment is halted, no orders; it resumes by itself after two events in a row prove every attempted close terminal and its fill booked once (HALT-GATE)",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-position-cleanup-halted"
+ },
+ {
+  "code": "stop_through_market",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that owner's quantity closed reduce-only at market as its stop (or target) exit; trading continues",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-stop-through-market"
+ },
+ {
+  "code": "writer_busy",
+  "level": "warning",
+  "scope": "account",
+  "response": "event skipped; the newest event runs next",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-writer-busy"
+ },
+ {
+  "code": "event_interrupted",
+  "level": "warning",
+  "scope": "deployment",
+  "response": "the daemon stopped during this event (crash or restart): it is not re-run; its recorded but unconfirmed orders are looked up exactly by the next event, which reads broker truth and cancels and recreates ordinary orders; check the broker's orders and positions now",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-event-interrupted"
+ },
+ {
+  "code": "bar_restated",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's past bars changed at the provider (a split or a data fix): it steps as missing, its position held and stops kept, until the deployment is re-warmed; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-bar-restated"
+ },
+ {
+  "code": "symbol_quarantined",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's data was left out (detail: the defect): a market-cap defect gives it no market cap (no entry where a filter needs one); a catalog defect makes it load-only (no entry, exits and reductions continue); the rest trades; clears when the data is valid",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-symbol-quarantined"
+ },
+ {
+  "code": "market_cap_stale",
+  "level": "warning",
+  "scope": "deployment",
+  "response": "market caps older than the freshness limit (detail: the newest snapshot and how many contracts): the last accepted caps are used and every symbol trades; clears when the sidecar is fresh",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-market-cap-stale"
+ },
+ {
+  "code": "market_cap_feed_dead",
+  "level": "critical",
+  "scope": "deployment",
+  "response": "the newest market cap is more than 30 days old (detail: its date and age): pages critical; the last accepted caps are used and every symbol trades; clears when the sidecar is fresh",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-market-cap-feed-dead"
+ },
+ {
+  "code": "symbol_bar_missing",
+  "level": "info",
+  "scope": "symbol",
+  "response": "no entry in that symbol this event; the rest trades",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-symbol-bar-missing"
+ },
+ {
+  "code": "symbol_data_stale",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "engine steps with that symbol's bar missing; model position held; broker stops kept",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-symbol-data-stale"
+ },
+ {
+  "code": "market_data_incomplete",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "engine does not step; reduce-only",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-market-data-incomplete"
+ },
+ {
+  "code": "exit_rule_undefined",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the exit rule had no value on this bar: the position is held, as in a backtest",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-exit-rule-undefined"
+ },
+ {
+  "code": "session_gap_stepped",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "a session is missing for every symbol: the engine stepped; exits, stops and protection ran; on a proven XNYS gap that bar's new entries were not sent; the next bar trades normally",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-session-gap-stepped"
+ },
+ {
+  "code": "engine_cycle_failed",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "reduce-only",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-engine-cycle-failed"
+ },
+ {
+  "code": "engine_core_fallback",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the Rust step refused or failed; this event ran on Python from the same inputs; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-engine-core-fallback"
+ },
+ {
+  "code": "engine_cycle_timeout",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "reduce-only",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-engine-cycle-timeout"
+ },
+ {
+  "code": "engine_core_ambiguous_fill",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "the Rust step refused a fill it cannot place against a waiting exit: the step stopped; nothing was sent or cut this event and the book does not step again; required protection continues; an operator checks the broker against the book and decides",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-engine-core-ambiguous-fill"
+ },
+ {
+  "code": "close_event_no_forming_bar",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "close event plans nothing",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-event-no-forming-bar"
+ },
+ {
+  "code": "close_entry_expired",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the symbol's close entry legs were not sent: past the entry freeze F (close - 11:50) or its MOC was past the send deadline M or refused at PhotonOMS's seal; they settle 0, the exits it still owes go exit-only (MOC before M, MARKET until X); the rest of the event trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-entry-expired"
+ },
+ {
+  "code": "close_reentry_refused",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "an owner both exits and enters the symbol at one close: its entry is dropped before netting, its exit goes; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-reentry-refused"
+ },
+ {
+  "code": "forming_late",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the symbol's forming row may hold prints after the decision end D: no close entries on it, its exits use the row; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-forming-late"
+ },
+ {
+  "code": "forming_input_missing",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a point-in-time column of the forming row (Q-half: INSP) has no value for the session: no close entries on the symbol, its exits go; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-forming-input-missing"
+ },
+ {
+  "code": "close_replan_refused",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a second close event in one session: an earlier event's close plan already names the symbol on this bar, so this event plans no close legs on it and holds it (no orders, owners, broker position and stops kept); it settles from the earlier plan; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-replan-refused"
+ },
+ {
+  "code": "close_event_skipped",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the close step did not run, failed or finished after X (close - 3 min): no close legs, the bar stays native (the next event completes its exits); ordinary gaps are still cleaned",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-event-skipped"
+ },
+ {
+  "code": "close_commitment_unresolved",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "a frozen close commitment's outcome is not established (its exact lookup did not answer, or its order still works): the book does not step (its new entries wait); reduce-only from the last complete step, whose exits still go; clears at the next event whose lookups answer, which settles the commitment on its own bar",
+  "clears": "auto_on_exact_lookup",
+  "clear_rule": "Clears by itself when an exact order lookup resolves every unknown order.",
+  "runbook": "photontest_live/README.md#fault-close-commitment-unresolved"
+ },
+ {
+  "code": "close_settlement_failed",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "the engine refused a proven close fill on the symbol (its position state cannot be established): no entries on it, reductions only, every event until the operator books or closes it and redeploys; the rest trades",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-close-settlement-failed"
+ },
+ {
+  "code": "close_settlement_deferred",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a frozen close commitment's bar has no usable close for the symbol: its proven close fill waits as ordinary fill feedback and is booked on the symbol's next good bar (an entry at that bar's model open, an exit at the broker's fill price); meanwhile the symbol is held (no orders, owners, broker position and stops kept); clears by itself once booked; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-close-settlement-deferred"
+ },
+ {
+  "code": "fill_feedback_unknown",
+  "level": "degraded",
+  "scope": "portfolio",
+  "response": "For a named symbol, verify the order status and fills at the broker. Trading on that symbol waits for an exact answer. An account-wide fault pauses engine steps.",
+  "clears": "auto_on_exact_lookup",
+  "clear_rule": "Clears by itself when an exact order lookup resolves every unknown order.",
+  "runbook": "photontest_live/README.md#fault-fill-feedback-unknown"
+ },
+ {
+  "code": "missed_cycles",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "reconcile first; step over missed bars (their orders unsent, never chased); the newest bar trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-missed-cycles"
+ },
+ {
+  "code": "model_broker_drift",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "broker and model differ on that symbol (detail: both quantities and why it was not adopted): that symbol held, nothing bought or sold to fix it, no new orders on it; its exits and protection continue; the rest trades; clears when broker and model agree or the gap becomes adoptable",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-model-broker-drift"
+ },
+ {
+  "code": "unowned_position",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "a position no owner of this deployment holds or explains: never sold; that symbol held, no new orders on it; the rest trades; close it by hand or book it; clears when it is gone",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-unowned-position"
+ },
+ {
+  "code": "mismatch_unsettled",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a small mismatch (detail: broker and model quantities) not yet seen on two settled reads: nothing sent to fix it, the symbol trades on; the next read adopts or holds it",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-mismatch-unsettled"
+ },
+ {
+  "code": "position_adopted",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a small settled mismatch (detail: broker and model quantities, value share of the book) was adopted: no order sent to fix it, the symbol trades on; clears when broker and model agree",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-position-adopted"
+ },
+ {
+  "code": "order_rejected",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that order was refused (by the venue, or before sending): never sent; the reason is in the detail; a rejected exit leaves its position open until the next event closes it; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-order-rejected"
+ },
+ {
+  "code": "symbol_settings_mismatch",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "that symbol's new exposure was not sent: it is flat and its venue leverage or margin mode could not be set to the book's (detail: what differs or why it could not be set); its exits and stops go on; the rest trades; each event sets it again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-symbol-settings-mismatch"
+ },
+ {
+  "code": "symbol_settings_open_position",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol holds a position whose venue leverage or margin mode is not the book's; it was not changed under the position: its orders go on as normal; the rest trades; clears when the setting matches or the symbol is flat (its next entry sets it)",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-symbol-settings-open-position"
+ },
+ {
+  "code": "entry_hold_repeated_containment",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "that symbol: no new entries after repeated containment (the venue refused its stop); positions and exits continue; the rest trades; ends after one trading day or on enable",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-entry-hold-repeated-containment"
+ },
+ {
+  "code": "order_cancel_unconfirmed",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "a working order on that symbol could not be confirmed cancelled (cancel timed out, refused or still listed): nothing else is sent on that symbol this event; the next event looks it up and cancels again; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-order-cancel-unconfirmed"
+ },
+ {
+  "code": "unsupported_instrument_held",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the account holds a position in an instrument PhotonTest does not trade (an option, a future in a stock account): nothing is sent, cancelled or closed on that symbol; the rest trades; close it by hand or move it",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-unsupported-instrument-held"
+ },
+ {
+  "code": "containment_cleared",
+  "level": "warning",
+  "scope": "deployment",
+  "response": "the containment halt named in the subject cleared by itself: a complete broker read proved the account safe (every unknown order resolved, ordinary orders gone, every contained symbol flat or covered); entries resume",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-containment-cleared"
+ },
+ {
+  "code": "exit_unfilled",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "own exit did not fill: closed again now; other symbols trade",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-exit-unfilled"
+ },
+ {
+  "code": "corporate_action_unexplained",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "that symbol: model exits to flat only; nothing adopted",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-corporate-action-unexplained"
+ },
+ {
+  "code": "split_pending",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "a split the broker reported (detail: ratio, quantities, the action): that symbol steps as missing (not counted as a data outage), its position held with no protective order, PhotonTest sends and cancels nothing on it (no protection in pre-split units) and no drift, until its model is flat or the deployment is re-warmed; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-split-pending"
+ },
+ {
+  "code": "protection_held_position_changed",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the broker quantity of that symbol changed with no own fill (a split, an outside trade): its protective orders are neither re-placed nor cancelled until the next event explains it; the rest is protected; nothing halts",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-held-position-changed"
+ },
+ {
+  "code": "protection_target_refused",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that symbol's take-profit is not working (detail: the refusal): each protection pass asks for it again; its stop, if it has one, keeps working, nothing halts and the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-target-refused"
+ },
+ {
+  "code": "protective_overfill",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "exit fills took an owner of that symbol through zero: recorded and alerted; the same pass closes the excess with one recorded reduce-only market order against fresh broker truth; any correction problem holds that symbol, never contains it; a refused one leaves the excess to the next event's ordinary cleanup; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protective-overfill"
+ },
+ {
+  "code": "protection_unverified",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "bounded close of that symbol, verified",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-unverified"
+ },
+ {
+  "code": "protection_close_working",
+  "level": "info",
+  "scope": "symbol",
+  "response": "a close of ours is working on that symbol (an auction close resting until the open): held, nothing else sent or cancelled on it; protection_uncovered pages what it does not cover",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-protection-close-working"
+ },
+ {
+  "code": "order_unconfirmed",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "PhotonOMS could not confirm this order at the broker; nothing is resent; read the broker's order by its client id and the day's executions for it; with no fill, run `photontest-live resolve-order <deployment> <client id> --broker-status not_found|canceled --executions-checked`; a late real fill must first be booked to the order by PhotonOMS",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-order-unconfirmed"
+ },
+ {
+  "code": "stop_held_watched",
+  "level": "info",
+  "scope": "symbol",
+  "response": "counted as protection while PhotonOMS shows the watch working and the hold is from today; otherwise it is protection_uncovered as before",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-stop-held-watched"
+ },
+ {
+  "code": "protection_uncovered",
+  "level": "degraded",
+  "scope": "symbol",
+  "response": "that symbol's position is not fully covered (detail: how much): it pages on every protection pass until covered, closed or flat; that symbol is held, the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-uncovered"
+ },
+ {
+  "code": "protection_stop_unplaced",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "an obsolete stop of that symbol was cancelled and no protection pass has read the account since: its new stop set is not placed (the position may be unprotected); every pass retries, nothing is closed; it resolves when a pass reads again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-stop-unplaced"
+ },
+ {
+  "code": "execution_store_unavailable",
+  "level": "degraded",
+  "scope": "account",
+  "response": "no increase; known cancellations, bounded reductions and required stops",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-execution-store-unavailable"
+ },
+ {
+  "code": "broker_truth_unavailable",
+  "level": "halt",
+  "scope": "account",
+  "response": "no broker mutation at all",
+  "clears": "auto_on_complete_read",
+  "clear_rule": "Clears by itself when a complete broker read succeeds.",
+  "runbook": "photontest_live/README.md#fault-broker-truth-unavailable"
+ },
+ {
+  "code": "submission_ambiguous",
+  "level": "halt",
+  "scope": "account",
+  "response": "no increase; exact lookup first, then cancel, restore stop, bounded reduce",
+  "clears": "auto_on_exact_lookup",
+  "clear_rule": "Clears by itself when an exact order lookup resolves every unknown order.",
+  "runbook": "photontest_live/README.md#fault-submission-ambiguous"
+ },
+ {
+  "code": "protection_owner_mismatch",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "that symbol covered reduce-only and held (nothing else sent on it); the rest trades; the next complete event re-anchors it and the hold clears",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-protection-owner-mismatch"
+ },
+ {
+  "code": "containment_failed",
+  "level": "halt",
+  "scope": "account",
+  "response": "containment continues; no increase until a complete read proves it done",
+  "clears": "auto_on_complete_read",
+  "clear_rule": "Clears by itself when a complete broker read succeeds.",
+  "runbook": "photontest_live/README.md#fault-containment-failed"
+ },
+ {
+  "code": "account_identity_mismatch",
+  "level": "halt",
+  "scope": "account",
+  "response": "no automatic mutation, including protection",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-account-identity-mismatch"
+ },
+ {
+  "code": "second_writer_detected",
+  "level": "halt",
+  "scope": "account",
+  "response": "no automatic mutation, including protection",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-second-writer-detected"
+ },
+ {
+  "code": "portfolio_loss_limit",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "no entries; required stops and model exits continue",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-portfolio-loss-limit"
+ },
+ {
+  "code": "engine_replay_mismatch",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "no engine step; required protection continues",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-engine-replay-mismatch"
+ },
+ {
+  "code": "engine_core_mismatch",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "no engine step: the installed Rust core cannot replay this book's cycle log, or is not the build that wrote this session (the fault names both builds' SOURCE_DIGEST, or unknown); nothing is sent; required protection continues; an operator installs the core build that wrote the log, then enables",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-engine-core-mismatch"
+ },
+ {
+  "code": "operator_halt",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "required reduce-only stops kept; flatten available",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-operator-halt"
+ },
+ {
+  "code": "kill_switch_active",
+  "level": "halt",
+  "scope": "global",
+  "response": "existing kill-switch rules",
+  "clears": "operator",
+  "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
+  "runbook": "photontest_live/README.md#fault-kill-switch-active"
+ },
+ {
+  "code": "disable_incomplete",
+  "level": "halt",
+  "scope": "account",
+  "response": "continue only the original containment; end DISABLED",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-disable-incomplete"
+ },
+ {
+  "code": "flatten_incomplete",
+  "level": "halt",
+  "scope": "account",
+  "response": "continue only the original containment; end DISABLED",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-flatten-incomplete"
+ },
+ {
+  "code": "heartbeat_missed",
+  "level": "warning",
+  "scope": "deployment",
+  "response": "alert from the external checker",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-heartbeat-missed"
+ },
+ {
+  "code": "held_orders_expired",
+  "level": "info",
+  "scope": "deployment",
+  "response": "a held list ended unapproved (deadline, newer run, restart or change): nothing of it was sent; the next run builds a new list",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-held-orders-expired"
+ },
+ {
+  "code": "held_orders_stale",
+  "level": "info",
+  "scope": "deployment",
+  "response": "the account changed after the list was built: nothing more was sent; the next run builds a new list and asks again",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "photontest_live/README.md#fault-held-orders-stale"
+ }
+]

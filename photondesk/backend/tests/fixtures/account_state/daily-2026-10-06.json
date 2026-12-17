@@ -1,0 +1,576 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "account-state:dep-demo:2026-10-06:demo",
+  "view": "daily",
+  "identity": {
+    "deployment_id": "dep-demo",
+    "deployment_name": "Crypto daily (Binance Demo)",
+    "portfolio_version": "demo-portfolio-v1",
+    "engine_release": "0.10.0:demo-build",
+    "broker": "binanceusdm",
+    "environment": "demo",
+    "account_ref": "DEMO-USDM",
+    "account_id": "DEMO-ACCOUNT-1"
+  },
+  "time": {
+    "generated_at": "2026-10-07T00:15:04+00:00",
+    "as_of": "2026-10-07T00:00:00+00:00",
+    "reporting_day": "2026-10-06",
+    "period": {
+      "start": "2026-10-06T00:00:00+00:00",
+      "end": "2026-10-07T00:00:00+00:00"
+    },
+    "account_observed_at": "2026-10-06T01:10:38+00:00",
+    "account_event_id": "2026-10-06T01:10:00Z",
+    "account_snapshot_row_id": 1,
+    "model_observed_at": "2026-10-06T01:10:41+00:00",
+    "model_event_id": "2026-10-06T01:10:00Z",
+    "protection_observed_at": "2026-10-06T01:10:44+00:00",
+    "last_completed_cycle": "2026-10-06T01:10:41+00:00",
+    "next_due_cycle": "2026-10-07T01:10:00+00:00",
+    "since_start_at": "2026-10-02T01:10:30+00:00"
+  },
+  "capital": {
+    "equity": 10300,
+    "currency": "USDT",
+    "buying_power": null,
+    "available_margin": 7800,
+    "initial_margin_used": 2500,
+    "cash_by_currency": {
+      "USDT": 10100,
+      "BNB": 0.05
+    },
+    "cash_basis": "observed native wallet balances"
+  },
+  "exposure": {
+    "gross_notional": 6698,
+    "net_notional": 5306,
+    "currency": "USDT",
+    "gross_to_equity": 0.650291,
+    "net_to_equity": 0.515146,
+    "known_gross_by_currency": {
+      "USDT": 6698
+    },
+    "known_net_by_currency": {
+      "USDT": 5306
+    },
+    "coverage": "OBSERVED",
+    "missing_reasons": []
+  },
+  "physical_positions": [
+    {
+      "symbol": "BTCUSDT",
+      "side": "long",
+      "quantity": 0.02,
+      "avg_entry_price": 50000,
+      "signed_notional": 1020,
+      "currency": "USDT",
+      "unrealized_pnl": 20,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "symbol": "ETHUSDT",
+      "side": "long",
+      "quantity": 1.25,
+      "avg_entry_price": 1500,
+      "signed_notional": 1900,
+      "currency": "USDT",
+      "unrealized_pnl": 25,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "symbol": "SOLUSDT",
+      "side": "long",
+      "quantity": 8.0,
+      "avg_entry_price": 100,
+      "signed_notional": 832,
+      "currency": "USDT",
+      "unrealized_pnl": 32,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "symbol": "XRPUSDT",
+      "side": "short",
+      "quantity": -1200.0,
+      "avg_entry_price": 0.6,
+      "signed_notional": -696,
+      "currency": "USDT",
+      "unrealized_pnl": 24,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "side": "long",
+      "quantity": 18000.0,
+      "avg_entry_price": 0.12,
+      "signed_notional": 2250,
+      "currency": "USDT",
+      "unrealized_pnl": 90,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    }
+  ],
+  "strategy_positions": [
+    {
+      "owner_key": "crypto_trend",
+      "strategy_id": "crypto_trend",
+      "symbol": "BTCUSDT",
+      "quantity": 0.02,
+      "source": "cycle_model_estimate",
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "event_id": "2026-10-06T01:10:00Z"
+    },
+    {
+      "owner_key": "crypto_trend",
+      "strategy_id": "crypto_trend",
+      "symbol": "ETHUSDT",
+      "quantity": 1.25,
+      "source": "cycle_model_estimate",
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "event_id": "2026-10-06T01:10:00Z"
+    },
+    {
+      "owner_key": "crypto_breakout",
+      "strategy_id": "crypto_breakout",
+      "symbol": "SOLUSDT",
+      "quantity": 8.0,
+      "source": "cycle_model_estimate",
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "event_id": "2026-10-06T01:10:00Z"
+    },
+    {
+      "owner_key": "crypto_breakout",
+      "strategy_id": "crypto_breakout",
+      "symbol": "XRPUSDT",
+      "quantity": 500,
+      "source": "cycle_model_estimate",
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "event_id": "2026-10-06T01:10:00Z"
+    },
+    {
+      "owner_key": "crypto_meanrev",
+      "strategy_id": "crypto_meanrev",
+      "symbol": "XRPUSDT",
+      "quantity": -1700,
+      "source": "cycle_model_estimate",
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "event_id": "2026-10-06T01:10:00Z"
+    }
+  ],
+  "position_drift": [
+    {
+      "symbol": "BTCUSDT",
+      "model_quantity": 0.02,
+      "physical_quantity": 0.02,
+      "residual_quantity": 0.0,
+      "basis": "committed owner estimate vs physical observation; source times may differ"
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "model_quantity": 0,
+      "physical_quantity": 18000.0,
+      "residual_quantity": 18000.0,
+      "basis": "committed owner estimate vs physical observation; source times may differ"
+    },
+    {
+      "symbol": "ETHUSDT",
+      "model_quantity": 1.25,
+      "physical_quantity": 1.25,
+      "residual_quantity": 0.0,
+      "basis": "committed owner estimate vs physical observation; source times may differ"
+    },
+    {
+      "symbol": "SOLUSDT",
+      "model_quantity": 8.0,
+      "physical_quantity": 8.0,
+      "residual_quantity": 0.0,
+      "basis": "committed owner estimate vs physical observation; source times may differ"
+    },
+    {
+      "symbol": "XRPUSDT",
+      "model_quantity": -1200.0,
+      "physical_quantity": -1200.0,
+      "residual_quantity": 0.0,
+      "basis": "committed owner estimate vs physical observation; source times may differ"
+    }
+  ],
+  "standing_orders": [
+    {
+      "broker_order_id": "DEMO-ORDER-BTC",
+      "client_order_id": "DEMO-STOP-BTC",
+      "symbol": "BTCUSDT",
+      "side": "sell",
+      "order_type": "stop_market",
+      "status": "open",
+      "surface": "algo",
+      "quantity": 0.02,
+      "filled_quantity": 0.0,
+      "remaining_quantity": 0.02,
+      "limit_price": null,
+      "stop_price": 48500,
+      "time_in_force": "GTC",
+      "reduce_only": false,
+      "protective": true,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "broker_order_id": "DEMO-ORDER-ETH",
+      "client_order_id": "DEMO-STOP-ETH",
+      "symbol": "ETHUSDT",
+      "side": "sell",
+      "order_type": "stop_market",
+      "status": "open",
+      "surface": "algo",
+      "quantity": 1.25,
+      "filled_quantity": 0.0,
+      "remaining_quantity": 1.25,
+      "limit_price": null,
+      "stop_price": 1450,
+      "time_in_force": "GTC",
+      "reduce_only": true,
+      "protective": true,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    },
+    {
+      "broker_order_id": "DEMO-ORDER-SOL",
+      "client_order_id": "DEMO-ENTRY-SOL",
+      "symbol": "SOLUSDT",
+      "side": "buy",
+      "order_type": "limit",
+      "status": "partially_filled",
+      "surface": "ordinary",
+      "quantity": 6,
+      "filled_quantity": 2,
+      "remaining_quantity": 4,
+      "limit_price": 100,
+      "stop_price": null,
+      "time_in_force": "GTC",
+      "reduce_only": false,
+      "protective": false,
+      "observed_at": "2026-10-06T01:10:38+00:00"
+    }
+  ],
+  "subsequent_requests": [
+    {
+      "id": 1,
+      "event_id": "2026-10-06T01:10:00Z",
+      "client_order_id": "DEMO-STOP-SOL",
+      "broker_order_id": null,
+      "phase": "ack",
+      "local_timestamp": "2026-10-06T01:10:43+00:00"
+    }
+  ],
+  "protection": {
+    "event_id": "2026-10-06T01:10:00Z",
+    "observed_at": "2026-10-06T01:10:44+00:00",
+    "symbols": [
+      {
+        "symbol": "BTCUSDT",
+        "owner_quantity": 0.02,
+        "owners": [
+          {
+            "strategy_id": "crypto_trend",
+            "quantity": 0.02,
+            "stop_price": 48500,
+            "target_price": null
+          }
+        ],
+        "broker_quantity": 0.02,
+        "drift": null,
+        "stop_required": true,
+        "status": "working",
+        "order_mode": "plain",
+        "children": [
+          {
+            "client_order_id": "DEMO-STOP-BTC",
+            "kind": "stop",
+            "plain": true,
+            "side": "sell",
+            "quantity": 0.02,
+            "price": 48500
+          }
+        ]
+      },
+      {
+        "symbol": "ETHUSDT",
+        "owner_quantity": 1.25,
+        "owners": [
+          {
+            "strategy_id": "crypto_trend",
+            "quantity": 1.25,
+            "stop_price": 1450,
+            "target_price": null
+          }
+        ],
+        "broker_quantity": 1.25,
+        "drift": null,
+        "stop_required": true,
+        "status": "working",
+        "order_mode": "reduce_only",
+        "children": [
+          {
+            "client_order_id": "DEMO-STOP-ETH",
+            "kind": "stop",
+            "plain": false,
+            "side": "sell",
+            "quantity": 1.25,
+            "price": 1450
+          }
+        ]
+      },
+      {
+        "symbol": "SOLUSDT",
+        "owner_quantity": 8.0,
+        "owners": [
+          {
+            "strategy_id": "crypto_breakout",
+            "quantity": 8.0,
+            "stop_price": 90,
+            "target_price": null
+          }
+        ],
+        "broker_quantity": 8.0,
+        "drift": null,
+        "stop_required": true,
+        "status": "pending",
+        "order_mode": null,
+        "children": []
+      }
+    ],
+    "basis": "stored protection pass; not a fresh broker verification"
+  },
+  "activity": {
+    "fills": [
+      {
+        "fill_key": "binanceusdm:SOLUSDT:DEMO-FILL-SOL",
+        "venue_fill_id": "DEMO-FILL-SOL",
+        "broker_order_id": "DEMO-ORDER-SOL",
+        "client_order_id": "DEMO-ENTRY-SOL",
+        "symbol": "SOLUSDT",
+        "side": "buy",
+        "quantity": 2,
+        "price": 99.5,
+        "fee": 0.06,
+        "fee_currency": "USDT",
+        "filled_at": "2026-10-06T01:10:39+00:00",
+        "realized_pnl": 0,
+        "pnl_currency": "USDT",
+        "allocations": [
+          {
+            "strategy_id": "crypto_breakout",
+            "sleeve_id": null,
+            "quantity": 2,
+            "fee": 0.06,
+            "fee_currency": "USDT",
+            "realized_pnl": 0
+          }
+        ],
+        "allocation_basis": "approximate owner allocation"
+      },
+      {
+        "fill_key": "binanceusdm:XRPUSDT:DEMO-FILL-XRP",
+        "venue_fill_id": "DEMO-FILL-XRP",
+        "broker_order_id": "DEMO-ORDER-XRP",
+        "client_order_id": "DEMO-REBALANCE-XRP",
+        "symbol": "XRPUSDT",
+        "side": "sell",
+        "quantity": 300,
+        "price": 0.58,
+        "fee": 0.09,
+        "fee_currency": "USDT",
+        "filled_at": "2026-10-06T01:10:40+00:00",
+        "realized_pnl": -2,
+        "pnl_currency": "USDT",
+        "allocations": [
+          {
+            "strategy_id": "crypto_meanrev",
+            "sleeve_id": null,
+            "quantity": 300,
+            "fee": 0.09,
+            "fee_currency": "USDT",
+            "realized_pnl": -2
+          }
+        ],
+        "allocation_basis": "approximate owner allocation"
+      }
+    ],
+    "funding": [
+      {
+        "funding_key": "DEMO-FUNDING-BTC",
+        "symbol": "BTCUSDT",
+        "paid_at": "2026-10-06T08:00:00+00:00",
+        "amount": -0.2,
+        "currency": "USDT"
+      },
+      {
+        "funding_key": "DEMO-FUNDING-XRP",
+        "symbol": "XRPUSDT",
+        "paid_at": "2026-10-06T08:00:00+00:00",
+        "amount": 0.1,
+        "currency": "USDT"
+      }
+    ],
+    "fees_by_currency": {
+      "USDT": 0.15
+    },
+    "funding_by_currency": {
+      "USDT": -0.1
+    },
+    "coverage": "NOT_PROVEN",
+    "missing_reasons": [
+      "collection cursor does not establish exhaustive history"
+    ],
+    "operator_actions": []
+  },
+  "pnl": {
+    "day": {
+      "value": null,
+      "currency": "USDT",
+      "start": "2026-10-06T00:00:00+00:00",
+      "end": "2026-10-06T01:10:38+00:00",
+      "basis": "total account net PnL unavailable",
+      "coverage": "NOT_PROVEN",
+      "missing_reasons": [
+        "non-trade cash flows unavailable",
+        "exhaustive fill/funding history unavailable",
+        "aligned start/end marks unavailable"
+      ]
+    },
+    "since_start": {
+      "value": null,
+      "currency": "USDT",
+      "start": "2026-10-02T01:10:30+00:00",
+      "end": "2026-10-06T01:10:38+00:00",
+      "basis": "total account net PnL unavailable",
+      "coverage": "NOT_PROVEN",
+      "missing_reasons": [
+        "non-trade cash flows unavailable",
+        "exhaustive fill/funding history unavailable",
+        "aligned start/end marks unavailable"
+      ]
+    },
+    "broker_unrealized": {
+      "value": 191,
+      "currency": "USDT",
+      "basis": "observed broker component"
+    },
+    "broker_realized": {
+      "value": null,
+      "currency": "USDT",
+      "basis": "observed broker realized today component; costs may already be included"
+    },
+    "recorded_realized_by_currency": {
+      "USDT": -2
+    },
+    "fees_by_currency": {
+      "USDT": 0.15
+    },
+    "funding_by_currency": {
+      "USDT": -0.1
+    },
+    "equity_change": {
+      "value": 300,
+      "currency": "USDT",
+      "start": "2026-10-02T01:10:30+00:00",
+      "end": "2026-10-06T01:10:38+00:00",
+      "basis": "observation-to-observation equity change; not net PnL",
+      "coverage": "OBSERVED",
+      "missing_reasons": []
+    }
+  },
+  "execution": {
+    "state": "active",
+    "reason": "",
+    "kill_switch": false
+  },
+  "faults": [
+    {
+      "code": "symbol_data_stale",
+      "subject": "SOLUSDT",
+      "execution_level": "warning",
+      "delivery_severity": "warning",
+      "response": "Skip new entries for the symbol; exits and stops continue.",
+      "clear_rule": "fresh_data",
+      "runbook": "Check the data feed for SOLUSDT; the fault clears on the next fresh bar.",
+      "occurred_at": "2026-10-06T01:10:41+00:00",
+      "last_observed_at": "2026-10-06T01:10:41+00:00",
+      "occurrence_basis": "last stored result; occurrence state unavailable"
+    }
+  ],
+  "drift": {
+    "date": "2026-10-05",
+    "status": "NOT_PROVEN",
+    "summary": "dep-demo 2026-10-05 NOT_PROVEN: cash flow and exhaustive history coverage unavailable",
+    "tables": {}
+  },
+  "freshness": {
+    "account": {
+      "observed_at": "2026-10-06T01:10:38+00:00",
+      "status": "OBSERVED",
+      "missing_reasons": []
+    },
+    "model": {
+      "observed_at": "2026-10-06T01:10:41+00:00",
+      "status": "OBSERVED",
+      "missing_reasons": []
+    },
+    "protection": {
+      "observed_at": "2026-10-06T01:10:44+00:00",
+      "status": "OBSERVED",
+      "missing_reasons": []
+    },
+    "report": {
+      "observed_at": "2026-10-06T00:15:10+00:00",
+      "status": "OBSERVED",
+      "missing_reasons": []
+    },
+    "missing_reasons": [],
+    "fills_after_account_observation": true,
+    "fill": {
+      "observed_at": "2026-10-06T23:50:02+00:00",
+      "status": "complete",
+      "reason": "",
+      "cursor": "DEMO-FILL-XRP",
+      "coverage": "NOT_PROVEN"
+    },
+    "funding": {
+      "observed_at": "2026-10-06T23:50:02+00:00",
+      "status": "complete",
+      "reason": "",
+      "cursor": "DEMO-FUNDING-XRP",
+      "coverage": "NOT_PROVEN"
+    }
+  },
+  "delivery": {
+    "channels": {
+      "telegram": {
+        "pending": 0,
+        "retry": 0,
+        "claimed": 0,
+        "delivered": 14,
+        "dead": 0,
+        "superseded": 0,
+        "deferred": 0,
+        "last_success": "2026-10-06T00:06:02+00:00",
+        "last_failure": null,
+        "last_attempt_succeeded": true,
+        "last_attempt_id": 14,
+        "last_attempt_at": "2026-10-06T00:06:02+00:00"
+      },
+      "email": {
+        "pending": 0,
+        "retry": 1,
+        "claimed": 0,
+        "delivered": 3,
+        "dead": 1,
+        "superseded": 0,
+        "deferred": 0,
+        "last_success": "2026-10-05T00:15:20+00:00",
+        "last_failure": "2026-10-06T00:15:31+00:00",
+        "last_attempt_succeeded": false,
+        "last_attempt_id": 5,
+        "last_attempt_at": "2026-10-06T00:15:31+00:00"
+      }
+    },
+    "basis": "stored delivery health; acceptance is not recipient receipt"
+  }
+}

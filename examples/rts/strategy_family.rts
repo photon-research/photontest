@@ -1,0 +1,240 @@
+// Thirty-two strategies that share their formulas.
+//
+// What it shows:
+// - Data items are computed once per symbol and bar, then every strategy
+//   reads them by name.
+// - A Library item with an argument (Arg1): write the rule once and call it
+//   with a different number in each strategy, for example Breakout(1.5).
+// - A Template holds the items every strategy shares. Each strategy picks
+//   it up with Using: and adds only what is different.
+// - StatsGroup and Combined put caps on groups of strategies and on the
+//   whole account, so 32 strategies still share one pot of money.
+//
+// The idea: a two-day breakout, traded long (new high) and short (new low),
+// with sixteen different margins from 0% to 3% above or below the old
+// high or low. Each strategy exits after one day.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+
+Data:
+    High48: Highest(H, 48)[1]    // highest high of the 48 bars before this one
+    Low48: Lowest(L, 48)[1]      // lowest low of the 48 bars before this one
+    Momentum: ROC(C, 24)         // change over the last 24 bars, in percent
+
+Library:
+    Breakout: C > High48 * (1 + Arg1 / 100)    // close at least Arg1 % above the old high
+    Breakdown: C < Low48 * (1 - Arg1 / 100)    // close at least Arg1 % below the old low
+
+Template: Base
+    QtyType: Percent
+    Quantity: 4
+    MaxPositions: 2
+    ExitRule: BarsHeld >= 24
+    Commission: 0.0005 * Shares * FillPrice
+
+Strategy: Long00
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(0.0)
+    SetupScore: Momentum
+
+Strategy: Short00
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(0.0)
+    SetupScore: -Momentum
+
+Strategy: Long02
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(0.2)
+    SetupScore: Momentum
+
+Strategy: Short02
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(0.2)
+    SetupScore: -Momentum
+
+Strategy: Long04
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(0.4)
+    SetupScore: Momentum
+
+Strategy: Short04
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(0.4)
+    SetupScore: -Momentum
+
+Strategy: Long06
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(0.6)
+    SetupScore: Momentum
+
+Strategy: Short06
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(0.6)
+    SetupScore: -Momentum
+
+Strategy: Long08
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(0.8)
+    SetupScore: Momentum
+
+Strategy: Short08
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(0.8)
+    SetupScore: -Momentum
+
+Strategy: Long10
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(1.0)
+    SetupScore: Momentum
+
+Strategy: Short10
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(1.0)
+    SetupScore: -Momentum
+
+Strategy: Long12
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(1.2)
+    SetupScore: Momentum
+
+Strategy: Short12
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(1.2)
+    SetupScore: -Momentum
+
+Strategy: Long14
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(1.4)
+    SetupScore: Momentum
+
+Strategy: Short14
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(1.4)
+    SetupScore: -Momentum
+
+Strategy: Long16
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(1.6)
+    SetupScore: Momentum
+
+Strategy: Short16
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(1.6)
+    SetupScore: -Momentum
+
+Strategy: Long18
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(1.8)
+    SetupScore: Momentum
+
+Strategy: Short18
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(1.8)
+    SetupScore: -Momentum
+
+Strategy: Long20
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(2.0)
+    SetupScore: Momentum
+
+Strategy: Short20
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(2.0)
+    SetupScore: -Momentum
+
+Strategy: Long22
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(2.2)
+    SetupScore: Momentum
+
+Strategy: Short22
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(2.2)
+    SetupScore: -Momentum
+
+Strategy: Long24
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(2.4)
+    SetupScore: Momentum
+
+Strategy: Short24
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(2.4)
+    SetupScore: -Momentum
+
+Strategy: Long26
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(2.6)
+    SetupScore: Momentum
+
+Strategy: Short26
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(2.6)
+    SetupScore: -Momentum
+
+Strategy: Long28
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(2.8)
+    SetupScore: Momentum
+
+Strategy: Short28
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(2.8)
+    SetupScore: -Momentum
+
+Strategy: Long30
+    Using: Base
+    Side: Long
+    EntrySetup: Breakout(3.0)
+    SetupScore: Momentum
+
+Strategy: Short30
+    Using: Base
+    Side: Short
+    EntrySetup: Breakdown(3.0)
+    SetupScore: -Momentum
+
+StatsGroup: Longs
+    Using: Long00, Long02, Long04, Long06, Long08, Long10, Long12, Long14, Long16, Long18, Long20, Long22, Long24, Long26, Long28, Long30
+    MaxPositions: 12
+
+StatsGroup: Shorts
+    Using: Short00, Short02, Short04, Short06, Short08, Short10, Short12, Short14, Short16, Short18, Short20, Short22, Short24, Short26, Short28, Short30
+    MaxPositions: 12
+
+Combined:
+    MaxPositions: 20

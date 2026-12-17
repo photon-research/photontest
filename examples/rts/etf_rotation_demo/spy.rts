@@ -1,0 +1,10 @@
+// Buy SPY at the first close after the same 252-session warm-up.
+Include: demo_settings.rts
+
+Strategy: BuyAndHold
+    Using: LongETF
+    EntrySetup: Symbol = $SPY and BarNum = 253
+    EntryTime: ThisClose
+    ExitRule: False
+    Quantity: 100
+    MaxPositions: 1

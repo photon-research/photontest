@@ -1,0 +1,70 @@
+# Long-Short Equity Portfolio
+# Demonstrates: Settings (SharedCash, AllocatorMode), Data (shared signals),
+#   deep template chain (Base -> LongSleeve/ShortSleeve -> strategies),
+#   long + short portfolio construction
+
+Portfolio: Long-Short Equity
+    Capital: 1000000
+    Data: yfinance:SPY,QQQ,IWM,DIA,XLK,XLF,XLE,XLV,XLI,XLP
+    Benchmark: yfinance:SPY
+    StartDate: 2018-01-01
+    EndDate: 2024-12-31
+
+Settings:
+    SharedCash: true
+    AllocatorMode: realtest
+    UseArrays: true
+
+Data:
+    uptrend: C > MA(C, 200)
+    overbought: RSI(14) > 70
+    oversold: RSI(14) < 30
+    strong_mom: ROC(63) > 5
+    weak_mom: ROC(63) < -5
+
+Parameters:
+    long_stop: 0.08
+    short_stop: 0.08
+
+Template: Base
+    Slippage: 0.001 * fill_price
+
+Template: LongSleeve
+    Using: Base
+    Side: Long
+    Quantity: 10%
+    MaxPositions: 5
+    ExitStop: fill_price * (1 - long_stop)
+
+Template: ShortSleeve
+    Using: Base
+    Side: Short
+    Quantity: 8%
+    MaxPositions: 3
+    ExitStop: fill_price * (1 + short_stop)
+
+Strategy: Momentum Long
+    Using: LongSleeve
+    EntrySetup: uptrend & strong_mom
+    ExitRule: ~uptrend | bars_held >= 60
+    SetupScore: ROC(63)
+
+Strategy: Dip Buy Long
+    Using: LongSleeve
+    EntrySetup: uptrend & oversold
+    ExitRule: RSI(14) > 50 | bars_held >= 10
+    SetupScore: -RSI(14)
+    MaxPositions: 3
+    Quantity: 8%
+
+Strategy: Mean Reversion Short
+    Using: ShortSleeve
+    EntrySetup: ~uptrend & overbought
+    ExitRule: RSI(14) < 50 | bars_held >= 10
+    SetupScore: RSI(14)
+
+Strategy: Momentum Short
+    Using: ShortSleeve
+    EntrySetup: ~uptrend & weak_mom
+    ExitRule: uptrend | bars_held >= 30
+    SetupScore: -ROC(63)

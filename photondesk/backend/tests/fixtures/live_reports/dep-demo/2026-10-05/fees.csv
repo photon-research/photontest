@@ -1,0 +1,3 @@
+currency,live_fee,model_fee,status,model_basis
+EUR,0.2,,NOT_PROVEN,completed trade commissions; open entry fees unavailable
+USD,0.1,0.4,NOT_PROVEN,completed trade commissions; open entry fees unavailable

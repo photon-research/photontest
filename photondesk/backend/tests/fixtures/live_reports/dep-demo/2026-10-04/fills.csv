@@ -1,0 +1,3 @@
+owner,symbol,side,model_quantity,live_quantity,model_price,fill_price,status,slippage_bps,association
+crypto_trend,ETHUSDT,buy,4.0,4.0,100.0,100.0,filled,0.0,day_owner_symbol_side
+crypto_trend,ETHUSDT,sell,2.0,2.0,105.0,105.0,filled,-0.0,day_owner_symbol_side

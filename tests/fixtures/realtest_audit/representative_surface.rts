@@ -1,0 +1,63 @@
+Data:
+    MarketCapRank: #rank Extra
+
+DataValue:
+    File: external_values.csv
+
+Library:
+    SpyRegime: Extern($SPY, RSI(2) > 50)
+
+Strategy: Representative
+    Side: Long
+    EntrySetup: Shares = 0 and Ref(C, 1) > MA(C, 20) and RSI(C, 2) > 30
+    ExitRule: S.Equity > 0 and Ref(C, 2) < C
+    EntryLimit: L - ATR(5)
+    SetupScore: MarketCapRank
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 10
+    Pyramiding: 2
+    AccountCurrency: EUR
+    DataCurrency: USD
+    BarProcessing: OpenIntradayClose
+    CustomOutput: C - Ref(C, 1)
+
+Strategy: Leader
+    Side: Long
+    EntrySetup: S.M2M > 0 and C > O
+    ExitRule: C < O
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 10
+
+Strategy: Follower
+    Side: Long
+    EntrySetup: Extern(@Leader, FillPrice > 0) and Extern(@Leader, Shares = 0)
+    ExitRule: C < O
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 10
+
+Orders:
+    Output: Tomorrow
+
+OrderSettings:
+    Generate: Tomorrow
+
+Events:
+    File: events.csv
+
+Optimizer:
+    Parameter: fastLen 5 20 5
+
+Optimize:
+    Objective: NetProfit
+
+Scan:
+    Output: scan.csv
+
+TradeList:
+    File: tradelist.csv
+
+Benchmark:
+    Strategy: BuyHold

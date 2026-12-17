@@ -1,0 +1,45 @@
+// Starter book from the Python strategy library. This is a learning example, not advice.
+// Global trend targets 8% of the account per qualifying ETF. Compare the month-end close
+// with the last ten month-end closes, then rebalance at the next open (Faber, 2007).
+// QQQ buys a weak close and sells above the prior high, both at that close (Pagonidis, 2014).
+// All fills pay 0.01% slippage per side. The final session closes any open holdings.
+
+Settings:
+    DataFile: starter.parquet
+    AccountSize: 1000000
+    StartDate: Earliest
+    EndDate: Latest
+    EndOfTestExits: True
+    BarSize: Daily
+
+Data:
+    QqqDip: H > L and (C - L) / (H - L) < 0.20
+    QqqExit: C > H[1]
+
+Template: Base
+    QtyType: Percent
+    QtyRound: 0
+    PriceRound: 0
+    Slippage: 0.0001 * FillPrice
+
+Strategy: GlobalTrendAllocation
+    Using: Base
+    Symbols: SPY, EFA, IEF, VNQ, DBC
+    DynamicSizing: True
+    MaxPerTurn: 0
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    // fetch_data.py computes this column from the last ten NYSE month-end closes.
+    Quantity: trend_target
+
+Strategy: IBS_QQQ
+    Using: Base
+    Side: Long
+    Symbols: QQQ
+    // Both signals at one close mean no new position is carried to the next day.
+    EntrySetup: QqqDip and not QqqExit
+    EntryTime: ThisClose
+    ExitRule: QqqExit
+    ExitTime: ThisClose
+    MaxPositions: 1
+    Quantity: 30

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "dataset_sha256": "ccf27b58abe224b2217f5592aaf85abb8305207ff1550e87f6e74447d0205e64",
+  "data_source_id": "synthetic:pit-membership-transition-v1",
+  "price_source": "synthetic-test-fixture",
+  "price_revision": "v1",
+  "membership_source": "synthetic-index-history",
+  "membership_revision": "v1",
+  "adjustment_policy": "adjusted_no_separate_actions",
+  "applies_separate_corporate_actions": false,
+  "calendar": "XNYS",
+  "timezone": "America/New_York",
+  "membership_announcement_convention": "not_available_in_fixture",
+  "membership_effective_date_convention": "visible_on_effective_session_only",
+  "as_of": "2020-01-05T23:59:59Z",
+  "built_at": "2026-07-17T00:00:00Z",
+  "delisted_history": "included_when_available; DEAD ends on 2020-01-03",
+  "missing_row_semantics": "unknown_not_false",
+  "membership_column": "is_in_universe",
+  "membership_policy": "explicit_entry_gate"
+}

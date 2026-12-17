@@ -1,0 +1,31 @@
+// Hourly trend follower with no Import section.
+//
+// What it shows:
+// - No Import section. PhotonTest runs it on your default data:
+//   the --data option first, then the PHOTONTEST_DEFAULT_DATA variable,
+//   then the default_data setting.
+// - EndDate: Latest. The test runs to the last bar of that data.
+//
+// The idea: buy a coin when its one-day average crosses above its four-day
+// average. Sell when the one-day average falls back below. Hold at most
+// five coins, 20% of equity each, and prefer the coins that rose most today.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+
+Data:
+    DayAvg: MA(C, 24)         // average of the last 24 hourly closes
+    FourDayAvg: MA(C, 96)     // average of the last 96 hourly closes
+
+Strategy: HourlyTrend
+    Side: Long
+    EntrySetup: Cross(DayAvg, FourDayAvg)
+    SetupScore: ROC(C, 24)
+    ExitRule: DayAvg < FourDayAvg
+    QtyType: Percent
+    Quantity: 20
+    MaxPositions: 5
+    Commission: 0.0005 * Shares * FillPrice   // 0.05% of the traded value

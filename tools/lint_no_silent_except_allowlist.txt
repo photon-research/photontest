@@ -1,0 +1,6 @@
+# Reviewed broad handler outside live execution.
+#
+# Identity format:
+#   path::enclosing.scope::kind::guarded-and-handler-body-hash.occurrence
+
+photontest/engine/driver_fill_math.py::resolve_missing_price_round_step::silent_constant_return::9ed9efac102b08ed.1  # Raw user bar values that cannot convert to finite floats are intentionally ignored by this pure fallback policy.

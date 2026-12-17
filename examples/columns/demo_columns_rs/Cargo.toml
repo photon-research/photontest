@@ -1,0 +1,22 @@
+# Example PhotonTest column whose work is done in Rust (PyO3).
+# Build and install it with: pip install examples/columns/demo_columns_rs
+# Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+[package]
+name = "demo_columns_rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# The compiled module is demo_columns_rs._native (see pyproject.toml).
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.27", features = ["abi3-py310"] }
+numpy = "0.27"
+
+# Its own workspace, so it builds the same inside or outside a larger repository.
+[workspace]

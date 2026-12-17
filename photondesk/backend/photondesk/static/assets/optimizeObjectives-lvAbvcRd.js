@@ -1,0 +1,1 @@
+const a=[{value:"sharpe",direction:"max"},{value:"car_mdd",direction:"max"},{value:"cagr",direction:"max"},{value:"max_drawdown",direction:"min"}],i=Object.fromEntries(a.map(e=>[e.value,e.direction]));function r(e){return i[e]??"max"}export{a as O,r as o};

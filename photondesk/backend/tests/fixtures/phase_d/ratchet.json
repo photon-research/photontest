@@ -1,0 +1,36 @@
+{
+  "schema": "recon_ratchet_baseline/4",
+  "counts": {
+    "both": 9,
+    "rt_only": 1,
+    "pt_only": 2,
+    "total_rows": 12,
+    "match_rate": 0.75
+  },
+  "economics": {
+    "rt_trades": 10,
+    "pt_trades": 11,
+    "rt_total_pnl": 100.0,
+    "pt_total_pnl": 99.0
+  },
+  "economics_derived": {
+    "pnl_gap": 1.0,
+    "trade_count_gap": -1
+  },
+  "inputs": [
+    {
+      "path": "fixture.rts",
+      "role": "rts_path",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 10
+    }
+  ],
+  "window": {
+    "simulation_start": "2020-01-01",
+    "simulation_end": "2020-01-31",
+    "source_data_start": "2020-01-01",
+    "source_data_end": "2020-01-31"
+  },
+  "harness_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "source_commit": "fixture-commit"
+}

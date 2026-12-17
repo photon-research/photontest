@@ -1,0 +1,32 @@
+// Synthetic per-strategy missing/zero-volume policy control.
+Import:
+    DataSource: CSV
+    CSVFields: Date,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    BarSize: Daily
+    CSVFile: bar_policy_daily.csv
+    StartDate: 2025-01-06
+    EndDate: 2025-01-10
+Settings:
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-10
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+Strategy: Probe
+    BarSize: Daily
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    EntrySetup: BarDate = 20250106
+    EntryTime: NextOpen
+    ExitRule: BarsHeld >= 1
+    ExitTime: NextOpen
+    MaxPositions: 10
+    AllowMissingBar: True
+    AllowNoVolume: True
+    Commission: 0
+    Slippage: 0

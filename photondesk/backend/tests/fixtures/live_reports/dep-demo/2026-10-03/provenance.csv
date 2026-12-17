@@ -1,0 +1,3 @@
+event_id,engine_release,portfolio_version,options_digest,identity_status
+2026-10-03:cycle-0,offline-test-pin,fixture-v1,8407cb1ae898b06329622139d50a4dfb0127336471a1496e58455c3eaba01cda,MATCH
+2026-10-03:cycle-1,offline-test-pin,fixture-v1,8407cb1ae898b06329622139d50a4dfb0127336471a1496e58455c3eaba01cda,MATCH

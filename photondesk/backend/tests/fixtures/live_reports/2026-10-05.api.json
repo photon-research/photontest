@@ -1,0 +1,282 @@
+{
+  "schema": "photontest.live-daily-report.v1",
+  "deployment_id": "dep-demo",
+  "date": "2026-10-05",
+  "summary": "dep-demo 2026-10-05 MISMATCH: 2 cycles, 2 exact replays; 2 missed/partial fill groups; coverage NOT_PROVEN (stored observations only)",
+  "status": "MISMATCH",
+  "tables": {
+    "cycles": [
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "bar": "2026-10-05T00:00:00+00:00",
+        "replay_status": "MATCH",
+        "exact_orders": true,
+        "engine_pin": true,
+        "options_digest": true,
+        "dependencies": true
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "bar": "2026-10-05T12:00:00+00:00",
+        "replay_status": "MATCH",
+        "exact_orders": true,
+        "engine_pin": true,
+        "options_digest": true,
+        "dependencies": true
+      }
+    ],
+    "orders": [],
+    "positions": [
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "owner": "crypto_trend",
+        "symbol": "ETHUSDT",
+        "live_quantity": 1.0,
+        "model_quantity": 2.0,
+        "status": "MISMATCH",
+        "live_basis": "recorded owner estimate"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "owner": "crypto_trend",
+        "symbol": "ETHUSDT",
+        "live_quantity": 1.0,
+        "model_quantity": 2.0,
+        "status": "MISMATCH",
+        "live_basis": "recorded owner estimate"
+      }
+    ],
+    "fills": [
+      {
+        "owner": "crypto_trend",
+        "symbol": "ETHUSDT",
+        "side": "buy",
+        "model_quantity": 4.0,
+        "live_quantity": 1.0,
+        "model_price": 100.0,
+        "fill_price": 102.0,
+        "status": "partial",
+        "slippage_bps": 200.0,
+        "association": "day_owner_symbol_side"
+      },
+      {
+        "owner": "crypto_trend",
+        "symbol": "ETHUSDT",
+        "side": "sell",
+        "model_quantity": 2.0,
+        "live_quantity": 1.0,
+        "model_price": 105.0,
+        "fill_price": 105.0,
+        "status": "partial",
+        "slippage_bps": -0.0,
+        "association": "day_owner_symbol_side"
+      }
+    ],
+    "fees": [
+      {
+        "currency": "EUR",
+        "live_fee": 0.2,
+        "model_fee": null,
+        "status": "NOT_PROVEN",
+        "model_basis": "completed trade commissions; open entry fees unavailable"
+      },
+      {
+        "currency": "USD",
+        "live_fee": 0.1,
+        "model_fee": 0.4,
+        "status": "NOT_PROVEN",
+        "model_basis": "completed trade commissions; open entry fees unavailable"
+      }
+    ],
+    "funding": [
+      {
+        "currency": "USD",
+        "live_amount": -0.5,
+        "model_amount": 0.0,
+        "status": "MISMATCH",
+        "evidence": "plain model funding accrual disabled"
+      },
+      {
+        "currency": "USDT",
+        "live_amount": -0.25,
+        "model_amount": null,
+        "status": "NOT_PROVEN",
+        "evidence": "public result does not expose complete daily funding cash flow"
+      }
+    ],
+    "equity": [
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "currency": "USD",
+        "status": "MATCH",
+        "live": 1010.0,
+        "model": 1010.0,
+        "delta": 0.0,
+        "live_basis": "cycle account observation; timing can precede model bar close",
+        "model_cash": null,
+        "live_cash": null,
+        "basis": null
+      },
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "currency": "USD",
+        "status": "MATCH",
+        "live": null,
+        "model": null,
+        "delta": null,
+        "live_basis": null,
+        "model_cash": 810.0,
+        "live_cash": 810.0,
+        "basis": "model terminal free cash; snapshot cash at observation, no FX conversion"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "currency": "USD",
+        "status": "MATCH",
+        "live": 1010.0,
+        "model": 1010.0,
+        "delta": 0.0,
+        "live_basis": "cycle account observation; timing can precede model bar close",
+        "model_cash": null,
+        "live_cash": null,
+        "basis": null
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "currency": "USD",
+        "status": "MATCH",
+        "live": null,
+        "model": null,
+        "delta": null,
+        "live_basis": null,
+        "model_cash": 810.0,
+        "live_cash": 810.0,
+        "basis": "model terminal free cash; snapshot cash at observation, no FX conversion"
+      }
+    ],
+    "drift": [
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "cause": "unexplained",
+        "changed": false,
+        "evidence": "activation seed or stale-data input; no unique cause established"
+      },
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "cause": "fill_feedback",
+        "changed": true,
+        "evidence": "ordered counterfactual sensitivity"
+      },
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "cause": "account_value",
+        "changed": false,
+        "evidence": "ordered counterfactual sensitivity"
+      },
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "cause": "data_restatement",
+        "changed": null,
+        "evidence": "NOT_PROVEN: revised bars not supplied"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "cause": "unexplained",
+        "changed": false,
+        "evidence": "activation seed or stale-data input; no unique cause established"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "cause": "fill_feedback",
+        "changed": true,
+        "evidence": "ordered counterfactual sensitivity"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "cause": "account_value",
+        "changed": false,
+        "evidence": "ordered counterfactual sensitivity"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "cause": "data_restatement",
+        "changed": null,
+        "evidence": "NOT_PROVEN: revised bars not supplied"
+      }
+    ],
+    "provenance": [
+      {
+        "event_id": "2026-10-05:cycle-0",
+        "engine_release": "offline-test-pin",
+        "portfolio_version": "fixture-v1",
+        "options_digest": "8407cb1ae898b06329622139d50a4dfb0127336471a1496e58455c3eaba01cda",
+        "identity_status": "MATCH"
+      },
+      {
+        "event_id": "2026-10-05:cycle-1",
+        "engine_release": "offline-test-pin",
+        "portfolio_version": "fixture-v1",
+        "options_digest": "8407cb1ae898b06329622139d50a4dfb0127336471a1496e58455c3eaba01cda",
+        "identity_status": "MATCH"
+      }
+    ],
+    "slippage_samples": [
+      {
+        "venue": "alpaca",
+        "order_type": "market",
+        "symbol": "ETHUSDT",
+        "side": "buy",
+        "quantity": 1.0,
+        "order_quantity": 1.0,
+        "model_price": 100.0,
+        "fill_price": 102.0,
+        "point_value": 1.0,
+        "currency": "USD",
+        "fill_key": "2026-10-05:buy",
+        "association": "day_owner_symbol_side",
+        "approximate": true,
+        "benchmark_status": "single_price"
+      },
+      {
+        "venue": "alpaca",
+        "order_type": "market",
+        "symbol": "ETHUSDT",
+        "side": "sell",
+        "quantity": 1.0,
+        "order_quantity": 1.0,
+        "model_price": 105.0,
+        "fill_price": 105.0,
+        "point_value": 1.0,
+        "currency": "USD",
+        "fill_key": "2026-10-05:sell",
+        "association": "day_owner_symbol_side",
+        "approximate": true,
+        "benchmark_status": "single_price"
+      }
+    ],
+    "coverage": [
+      {
+        "status": "NOT_PROVEN",
+        "evidence": "stored fills/funding and snapshots do not establish exhaustive reporting-day coverage"
+      }
+    ],
+    "slippage_stats": [
+      {
+        "venue": "alpaca",
+        "order_type": "market",
+        "currency": "USD",
+        "size_bucket": "<1k",
+        "count": 2.0,
+        "excluded": 0.0,
+        "ambiguous": 0.0,
+        "approximate": 2.0,
+        "association": "single_price_day_owner_symbol_side",
+        "notional": 205.0,
+        "mean_bps": 100.0,
+        "weighted_bps": 97.5609756097561,
+        "median_bps": 100.0,
+        "p95_bps": 200.0
+      }
+    ]
+  }
+}

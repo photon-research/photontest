@@ -1,0 +1,28 @@
+// Rank ETFs at the month's last close. Rebalance at the next session's open.
+Include: demo_settings.rts
+
+Data:
+    Momentum: (ROC(C, 21) + ROC(C, 63) + ROC(C, 126) + ROC(C, 252)) / 4
+    MonthEnd: EndOfMonth
+    Positive: InSet(Symbol, $SPY, $QQQ, $EFA, $EEM, $TLT, $IEF, $GLD, $DBC) and Momentum > 0
+    PositiveCount: #Sum IF(Positive, 1, 0)
+    Ready: C[252] > 0
+
+Strategy: Rotation
+    Using: LongETF
+    EntrySetup: RotationOn and Ready[FillDelay] and MonthEnd[FillDelay] and Positive[FillDelay]
+    SetupScore: Momentum[FillDelay]
+    EntryTime: NextOpen
+    ExitRule: MonthEnd[FillDelay]
+    ExitTime: NextOpen
+    Quantity: 100 / 3
+    MaxPositions: 3
+
+Strategy: Reserve
+    Using: LongETF
+    EntrySetup: RotationOn and Symbol = $BIL and Ready[FillDelay] and MonthEnd[FillDelay] and PositiveCount[FillDelay] < 3
+    EntryTime: NextOpen
+    ExitRule: MonthEnd[FillDelay]
+    ExitTime: NextOpen
+    Quantity: (3 - Min(3, PositiveCount[FillDelay])) * 100 / 3
+    MaxPositions: 1

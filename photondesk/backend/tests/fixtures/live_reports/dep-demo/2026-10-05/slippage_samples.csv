@@ -1,0 +1,3 @@
+venue,order_type,symbol,side,quantity,order_quantity,model_price,fill_price,point_value,currency,fill_key,association,approximate,benchmark_status
+alpaca,market,ETHUSDT,buy,1.0,1.0,100.0,102.0,1.0,USD,2026-10-05:buy,day_owner_symbol_side,True,single_price
+alpaca,market,ETHUSDT,sell,1.0,1.0,105.0,105.0,1.0,USD,2026-10-05:sell,day_owner_symbol_side,True,single_price

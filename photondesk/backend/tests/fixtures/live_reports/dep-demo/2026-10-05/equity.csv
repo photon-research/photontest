@@ -1,0 +1,5 @@
+event_id,currency,status,live,model,delta,live_basis,model_cash,live_cash,basis
+2026-10-05:cycle-0,USD,MATCH,1010.0,1010.0,0.0,cycle account observation; timing can precede model bar close,,,
+2026-10-05:cycle-0,USD,MATCH,,,,,810.0,810.0,"model terminal free cash; snapshot cash at observation, no FX conversion"
+2026-10-05:cycle-1,USD,MATCH,1010.0,1010.0,0.0,cycle account observation; timing can precede model bar close,,,
+2026-10-05:cycle-1,USD,MATCH,,,,,810.0,810.0,"model terminal free cash; snapshot cash at observation, no FX conversion"

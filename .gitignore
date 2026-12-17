@@ -1,0 +1,148 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+# numba @njit(cache=True) on-disk caches (live inside __pycache__/, but ignore by
+# pattern too so a stray cache never gets committed) — R1.8
+*.nbi
+*.nbc
+.Python
+build/
+photontest_live/build/
+photontest_live/photontest_live/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Node / frontend
+node_modules/
+*.tsbuildinfo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local-only artifacts
+.git_nested/
+private_realtest_evidence/
+.playwright-cli/
+reconciliation_outputs/
+
+# Nested setuptools build/ (build/lib copies under the live package) — P3.1
+photontest_live/build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Private strategies, configs and portfolios never go in this repository
+notebooks/private/
+configs/private/
+photontest_live/portfolios/private/
+
+# Temporary/debug output
+tmp/
+*.log
+photontest_control/frontend/e2e/artifacts/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local data folder at the repository root (market data stays outside git)
+/data/
+
+# Local browser/test artifacts (from main)
+photondesk/frontend/.tmp/
+.tmp/
+
+# Local secrets (never commit)
+secrets/
+!secrets/
+!secrets/*.env.example
+*.env
+.env*
+
+# Agent workspace files (not part of project)
+SOUL.md
+AGENTS.md
+# The root agent guide and the client-facing MCP agent guide are product documentation.
+!/AGENTS.md
+!docs/agent/AGENTS.md
+# Maintainer-only workspace rules beside the root guide.
+/AGENTS.local.md
+MEMORY.md
+HEARTBEAT.md
+memory/
+.superpowers/
+.claude/local/
+
+# Performance workstream raw artifacts (keep *_summary.md and PHASE0_FINDINGS.md tracked)
+output/perf/*.svg
+output/perf/*.prof
+output/perf/*.txt
+output/perf/*.parquet
+output/perf/*.npy
+output/perf/golden_*/
+
+# --- Repo-hygiene hardening (WS6.G.c) — block new DB/data/artifact commits ---
+# SQLite live state & Playwright tmp DBs (never tracked going forward)
+*.db
+*.db-wal
+# Large root/data market-data CSVs (kept out of git; use a data dir / LFS)
+/all_futures_daily.csv
+/data/binance_futures_daily*.csv
+# Run output scratch (keep curated *_summary.md / PHASE0_FINDINGS.md via negation below)
+output/
+!output/**/*_summary.md
+!output/perf/PHASE0_FINDINGS.md
+
+scratchpad/
+
+# pytest temporary roots (a basetemp corpus was accidentally committed in d42c0e84)
+.pytest_tmp*/
+.pytest-tmp-*/
+
+# live-test generated artifact roots (accidentally committed once in 4c93ef07)
+pt_generated_reports/
+pt_live_selector_tmp*/
+pt_pytest_tmp*/
+pt_pytest_config*/
+pt_rail_debug*/
+pt_pytest_final*/
+pt_target_*/
+pt_patch_*.diff
+pt_apply_*.txt
+pt_live_selector*.out
+pt_live_selector*.err
+pt_fixture_*.diff
+pt_live_*/
+pt_daemon_*/
+snapshot_failures/
+/data/binancevision_um_top200_5y.parquet
+
+# Task worktrees (git worktree add under the repository)
+.worktrees/

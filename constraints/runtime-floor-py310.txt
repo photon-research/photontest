@@ -1,0 +1,10 @@
+# Lowest supported direct runtime stack for the Python 3.10 compatibility lane.
+# This is a test profile, not a lockfile for ordinary users.
+numpy==2.0.0
+pandas==2.2.2
+lark==1.2.2
+numba==0.60.0
+bottleneck==1.4.0
+pandas-ta-classic==0.6.20
+scipy==1.13.0
+platformdirs==3.0.0

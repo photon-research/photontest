@@ -1,0 +1,22 @@
+// learn_auto.rts: a Learn that picks its own model and settings inside each training window (budget = normal).
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Pred: Learn(target = FwdRet(5), features = [IBS, RSI(C, 2), Stretch], budget = normal, window = 250)
+
+Strategy: Auto
+    Side: Long
+    EntrySetup: Pred > 0 and C > MA(C, 50)
+    ExitRule: Pred < 0
+    SetupScore: Pred
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 30

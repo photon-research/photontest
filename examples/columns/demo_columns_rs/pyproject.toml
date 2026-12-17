@@ -1,0 +1,24 @@
+# Example column package with a Rust core. Install it into the environment that has PhotonTest:
+#     pip install examples/columns/demo_columns_rs
+# pip fetches maturin to build it, so you need a Rust toolchain (https://rustup.rs) and a network
+# connection the first time. The entry point below is what makes PhotonTest trust the function.
+
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "photontest-demo-columns-rs"
+version = "0.1.0"
+description = "Example PhotonTest column computed in Rust"
+requires-python = ">=3.10"
+# PhotonTest, NumPy and pandas come from the environment you install into.
+dependencies = []
+
+[project.entry-points."photontest.columns"]
+momentum_z = "demo_columns_rs:momentum_z"
+
+[tool.maturin]
+python-source = "python"
+module-name = "demo_columns_rs._native"
+features = ["pyo3/extension-module"]

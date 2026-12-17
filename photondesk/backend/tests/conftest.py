@@ -1,0 +1,23 @@
+"""Keep backend test defaults inside one writable process-local directory."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+
+
+_TEST_ROOT = Path(tempfile.gettempdir()) / f"photondesk-pytest-{os.getpid()}"
+# B19: forced, not setdefault: an inherited PHOTONDESK_DATA_DIR/DB_PATH must
+# never point tests at the owner's real database.
+os.environ["PHOTONDESK_DATA_DIR"] = str(_TEST_ROOT / "photondesk")
+os.environ.pop("PHOTONDESK_DB_PATH", None)
+# The startup engine warm-up runs real backtests; tests that start the app skip it.
+os.environ["PHOTONDESK_PREWARM"] = "0"
+# New scripts, the first-run script and opened RTS examples never land in the owner's ~/PhotonTest.
+os.environ["PHOTONDESK_SCRIPTS_DIR"] = str(_TEST_ROOT / "scripts")
+os.environ.setdefault(
+    "PHOTONTEST_TRIAL_REGISTRY_PATH", str(_TEST_ROOT / "trial_registry.sqlite3")
+)
+os.environ.setdefault("PHOTONTEST_GUI_DATA_DIR", str(_TEST_ROOT / "photontest_gui"))
+os.environ.setdefault("PHOTONTEST_LIVE_DATA_DIR", str(_TEST_ROOT / "live_data"))

@@ -1,0 +1,31 @@
+// learn_meta.rts: learn which trades of a setup to take, from the setup's own past trades (meta-labeling).
+// Base is a Template: it never trades here. The Learn backtests it alone first, labels each of its trades 1 when it
+// closed with a net profit, and learns that from the features on the bar where the trade was decided.
+// Filtered takes the setup's trades only when the odds are good. Compare it with Base alone:
+//     photontest learn compare learn_meta.rts --strategies Base,Filtered
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: 2021-02-01
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Setup: C > MA(C, 50) and IBS < 0.5
+    Won: Learn(target = TradeWon(Base), features = [IBS, RSI(C, 2), Stretch], rows = Setup, model = logistic, window = 250)
+
+Template: Base
+    Side: Long
+    EntrySetup: Setup
+    ExitRule: BarsHeld >= 10
+    SetupScore: 1 - IBS
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 20
+
+Strategy: Filtered
+    Using: Base
+    EntrySetup: Setup and Won > 0.55

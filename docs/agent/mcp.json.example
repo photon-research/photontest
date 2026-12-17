@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "photontest": {
+      "command": "photontest-mcp",
+      "args": ["--profile", "rts", "--data-root", "/abs/path/project"]
+    }
+  }
+}

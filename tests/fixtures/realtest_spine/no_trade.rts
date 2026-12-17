@@ -1,0 +1,7 @@
+Strategy: NoTrade
+    Side: Long
+    EntrySetup: False
+    ExitRule: BarsHeld >= 1
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 10

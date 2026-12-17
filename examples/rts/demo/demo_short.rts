@@ -1,0 +1,51 @@
+// Textbook demo book, short form. Guide: docs/guides/RTS_SHORTHAND.md
+
+Settings:
+    DataFile: etf_demo.parquet
+    AccountSize: 1000000
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Parameters:
+    SizeDip: 40
+    SizeTrend: 30
+    SizeRotation: 30
+
+Data:
+    Rsi2: RSI(C, 2)
+    Oversold: Rsi2 < 10
+    MarketUp: Extern($SPY, C > MA(C, 200))
+    InRotation: Symbol = $SPY or Symbol = $QQQ or Symbol = $IWM or Symbol = $GLD or Symbol = $TLT
+    MomRank: #Rank IF(InRotation, ROC(C, 120), -999)
+
+Template: Base
+    Side: Long
+    EntryTime: ThisClose
+    ExitTime: ThisClose
+    QtyType: Percent
+    QtyRound: 0
+    Commission: 0
+
+Default: Base
+
+Strategy: index_dip             // 1. RSI(2) dip: QQQ, SPY 2 : 1 while RSI(2) is below 10
+    Symbols: QQQ 2, SPY 1
+    Hold: While Oversold
+    Quantity: SizeDip
+
+Strategy: ma_trend              // 2. SPY above its 50-, 100- and 200-day average, one third each
+    Symbols: SPY
+    Hold: While C > MA(C, Ensemble(50, 100, 200))
+    Quantity: SizeTrend
+
+Strategy: rotation              // 3. the 3 of 5 ETFs with the best 120-day return, weights 3 : 2 : 1
+    EntrySetup: InRotation and MomRank <= Ensemble(1, 2, 3)
+    ExitRule: MomRank > Ensemble(1, 2, 3)
+    Quantity: SizeRotation / 2
+
+Strategy: overnight_dip         // 4. buy SPY at the close after a down day in an uptrend, sell next open
+    Symbols: SPY
+    EntrySetup: MarketUp and C < C[1]
+    Hold: Overnight
+    Quantity: 20

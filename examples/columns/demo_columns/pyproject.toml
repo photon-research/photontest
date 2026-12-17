@@ -1,0 +1,22 @@
+# Example column package. Install it into the environment that has PhotonTest:
+#     pip install -e examples/columns/demo_columns
+# The entry points below are what makes PhotonTest trust these functions.
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photontest-demo-columns"
+version = "0.1.0"
+description = "Example PhotonTest columns written in Python"
+requires-python = ">=3.10"
+# PhotonTest and pandas come from the environment you install into.
+dependencies = []
+
+[project.entry-points."photontest.columns"]
+momentum_z = "demo_columns.features:momentum_z"
+channel = "demo_columns.features:channel"
+
+[tool.setuptools]
+packages = ["demo_columns"]

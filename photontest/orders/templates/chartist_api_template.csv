@@ -1,0 +1,2 @@
+Symbol,Type,Expiry,Strike,P/C,Multiplier,Trading Class,Exchange,Primary Exchange,Currency,Comb Legs,Leave This Empty,Action,Quantity,Order Type,Lmt Price,Aux Price,Ctrl,Id,Status,Filled,Remaining,Ave Fill Price,Last Fill Price,Parent Id,Time In Force,Strategy Name,Max Fills
+sym,sectype,,,,,,exch,,curr,,,act,qty,type,lmt,,,id,,,,,,,DAY,strat,maxent

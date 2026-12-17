@@ -1,0 +1,332 @@
+"""
+Core MetricsCalculator - Unified interface for all PhotonTest engine outputs
+
+Invariants / gotchas:
+- `exposure` is a gross exposure **fraction series** (0..1 typical) aligned to `equity_curve`.
+- Prefer engine-provided `gross_exposure_frac`/`net_exposure_frac` when present; never treat
+  raw position counts as exposure.
+- Intraday results are aggregated to session closes for risk metrics; exposure
+  statistics retain every bar, including holdings closed before the session end.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from typing import TYPE_CHECKING, Dict, List, Any, Optional, Union
+
+if TYPE_CHECKING:
+    from .intraday_aggregation import _ReportSessionCache
+
+# RealTest accounting a Test result carries (engine/results.py); every metric surface keeps it so the
+# testlist, Desk and sweep answer from the same series (Wave D2).
+REALTEST_ACCOUNTING_KEYS = (
+    "realtest_compounded", "realtest_drawdown_compounded", "realtest_start_equity",
+    "realtest_first_entry_date", "realtest_period_profit", "realtest_period_allocation",
+)
+
+
+def calendar_periods_per_year(bar_dates: Any, declared: Optional[int] = None,
+                              session_labels: Any = None) -> int:
+    """Daily periods per year: a declared basis other than the default 252 as set; otherwise the
+    data's own calendar, 365 for 24/7 data and 252 for the rest.
+
+    24/7 means Saturdays and Sundays are each at least 10% of the days. One weekend day alone is
+    not: CME and FX open on Sunday evening, Asian night sessions run into Saturday. Intraday
+    results count their sessions (``session_labels``) when they have them."""
+    fallback = int(declared or 252)
+    if fallback != 252 or bar_dates is None or len(bar_dates) == 0:  # a basis the user set wins over the calendar
+        return fallback
+    try:
+        if session_labels is not None and len(session_labels) == len(bar_dates):
+            from .intraday_aggregation import _engine_session_dates, _reporting_session_key
+            labels = pd.Series(list(session_labels), dtype=object).unique()
+            days = _engine_session_dates(labels)
+            if days is None:
+                days = pd.to_datetime([_reporting_session_key(label) for label in labels])
+        else:
+            # A stored ISO string's first ten characters are its local date, whatever its UTC offset.
+            dates = [value[:10] for value in bar_dates] if isinstance(next(iter(bar_dates)), str) else bar_dates
+            days = pd.DatetimeIndex(pd.to_datetime(dates)).normalize().unique()
+    except (ValueError, TypeError):  # labels that are not dates have no calendar to read
+        return fallback
+    weekend_days = min(np.count_nonzero(days.day_of_week == 5), np.count_nonzero(days.day_of_week == 6))
+    return 365 if weekend_days and weekend_days >= 0.1 * len(days) else fallback
+
+
+class MetricsCalculator:
+    """
+    Unified metrics calculator that handles all PhotonTest engine output formats
+    
+    Supports normalized result mappings from the current engine entry points.
+    """
+    
+    def __init__(self, results: Dict[str, Any], risk_free_rate: float = 0.0,
+                 periods_per_year: Optional[int] = None, *, _session_cache: _ReportSessionCache | None = None):
+        """
+        Initialize metrics calculator
+        
+        Args:
+            results: Backtest results from any PhotonTest engine
+            risk_free_rate: Annual risk-free rate (default 0.0)
+            periods_per_year: Explicit annualization basis. When omitted, the data's own
+                calendar decides (``calendar_periods_per_year``): 365 when it trades on
+                weekends, else the result's ``trading_days_per_year`` (252 by default).
+        """
+        if periods_per_year is not None:
+            resolved_periods_per_year = int(periods_per_year)
+        elif _session_cache is not None:
+            resolved_periods_per_year = _session_cache.periods_per_year(
+                results.get("bar_dates"), results.get("trading_days_per_year"),
+                results.get("session_labels"), calendar_periods_per_year,
+            )
+        else:
+            resolved_periods_per_year = calendar_periods_per_year(
+                results.get("bar_dates"), results.get("trading_days_per_year"), results.get("session_labels"),
+            )
+        # Auto-aggregate intraday results to daily for standard risk metrics
+        if results.get("is_intraday") and "bar_dates" in results:
+            from .intraday_aggregation import aggregate_results_to_daily
+            results = aggregate_results_to_daily(results, _session_cache=_session_cache)
+        self._session_cache = _session_cache
+        self.results = results
+        self.risk_free_rate = risk_free_rate
+        self.periods_per_year = resolved_periods_per_year
+
+        # Normalize results to standard format
+        self._normalize_results()
+        
+        # Calculate derived time series
+        self._calculate_derived_series()
+    
+    def _normalize_results(self):
+        """Normalize different engine outputs to standard format"""
+        # Extract core data
+        self.trades = self.results.get('trades', [])
+        self.equity_curve = np.array(self.results.get('equity_curve', []))
+        self.initial_capital = self.results.get('initial_capital', 100000.0)
+        self.final_equity = self.results.get('final_equity', self.initial_capital)
+        
+        # Handle different engine-specific fields
+        self.strategy_name = self.results.get('strategy_name', 'Unknown')
+        self.position_history = self.results.get('position_history', [])
+        self.order_history = self.results.get('order_history', [])
+        self.symbols_traded = self.results.get('symbols_traded', [])
+        # Optional engine-emitted exposure series (fractions, aligned to equity_curve)
+        self.gross_exposure_frac = self.results.get("gross_exposure_frac")
+        self.net_exposure_frac = self.results.get("net_exposure_frac")
+        self.long_exposure_frac = self.results.get("long_exposure_frac")
+        self.short_exposure_frac = self.results.get("short_exposure_frac")
+        
+        # Validate data
+        if len(self.equity_curve) == 0:
+            self.equity_curve = np.array([self.initial_capital])
+        
+        self.periods = len(self.equity_curve)
+        
+    def _calculate_derived_series(self):
+        """Calculate derived time series for metrics"""
+        if self.results.get("realtest_compounded") is not None:
+            profits = np.asarray(self.results["realtest_period_profit"], dtype=float)
+            allocations = np.asarray(self.results["realtest_period_allocation"], dtype=float)
+            start = float(self.results["realtest_start_equity"])
+            self.returns = np.divide(profits, allocations, out=np.zeros_like(profits), where=allocations != 0)
+            self.net_pct = self.returns * 100.0
+            dd_compounded = self.results.get("realtest_drawdown_compounded", self.results["realtest_compounded"])
+            # An intraday session's highest within-session profit raises the drawdown peak, as the
+            # RTS report does (realtest_execution._rts_stat_series; native intraday_reports/dd_probe).
+            high = self.results.get("realtest_session_high")
+            high = None if high is None else np.maximum(np.asarray(high, dtype=float), profits)
+            if dd_compounded and self.results["realtest_compounded"]:
+                equity = np.cumprod(1.0 + self.returns)
+                marks = equity if high is None else np.maximum(
+                    np.r_[1.0, equity[:-1]] * (1.0 + np.divide(high, allocations, out=np.zeros_like(profits),
+                                                               where=allocations != 0)), equity)
+                peak = np.maximum.accumulate(np.r_[1.0, marks])[1:]
+                self.drawdown_pct = np.divide((equity - peak) * 100.0, peak,
+                                              out=np.zeros_like(profits), where=peak != 0)
+                self.max_dd_pct = float(np.min(self.drawdown_pct)) if len(profits) else 0.0
+                self.exposure = self._calculate_exposure()
+                return
+            equity = start + np.cumsum(profits)
+            marks = equity if high is None else np.r_[start, equity[:-1]] + high
+            peak = np.maximum.accumulate(np.r_[start, marks])[1:]
+            denominator = peak if dd_compounded else np.full(len(peak), start)
+            self.drawdown_pct = np.divide((equity - peak) * 100.0, denominator,
+                                          out=np.zeros_like(profits), where=denominator != 0)
+            self.max_dd_pct = float(np.min(self.drawdown_pct)) if len(profits) else 0.0
+            self.exposure = self._calculate_exposure()
+            return
+        include_opening = bool(self.results.get("sample_returns_from_initial_capital"))
+        if len(self.equity_curve) < 2 and not include_opening:
+            self.returns = np.array([0.0])
+            self.net_pct = np.array([0.0])
+            self.drawdown_pct = np.array([0.0])
+            self.max_dd_pct = 0.0
+            self.exposure = self._calculate_exposure()
+            return
+        eq = np.asarray(self.equity_curve, dtype=float)
+        # Calculate period returns (guard divide-by-zero)
+        return_equity = eq
+        if include_opening:
+            return_equity = np.concatenate(([float(self.initial_capital)], eq))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rets = np.diff(return_equity) / return_equity[:-1]
+        if include_opening and float(self.initial_capital) == 0.0:
+            rets = rets[1:]
+        self.returns = np.nan_to_num(rets, nan=0.0, posinf=0.0, neginf=0.0)
+        # Net percentage returns (compatible with RealTest S.NetPct)
+        self.net_pct = self.returns * 100.0
+        # Calculate drawdowns (guard divide-by-zero)
+        drawdown_equity = return_equity if include_opening else eq
+        peak = np.maximum.accumulate(drawdown_equity)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            dd = (drawdown_equity - peak) / peak * 100.0
+        if include_opening:
+            dd = dd[1:]
+        self.drawdown_pct = np.nan_to_num(dd, nan=0.0, posinf=0.0, neginf=0.0)
+        self.max_dd_pct = float(np.min(self.drawdown_pct)) if len(self.drawdown_pct) else 0.0
+        
+        # Calculate exposure (simplified - can be enhanced)
+        self.exposure = self._calculate_exposure()
+        
+    def _calculate_exposure(self) -> np.ndarray:
+        """Calculate gross exposure fraction series (0..1 typical).
+
+        Preferred: engine-emitted `gross_exposure_frac` aligned to equity_curve.
+        Fallback: approximate from (a) trade bar indices, or (b) position counts
+        with per-position weight implied by strategy config (`qty_type/quantity`
+        or `max_positions`).
+        """
+        n = len(self.equity_curve)
+        if n == 0:
+            return np.asarray([], dtype=float)
+        bars = self.results.get("gross_exposure_frac_bars")
+        if isinstance(bars, (list, tuple, np.ndarray)) and len(bars):
+            return np.nan_to_num(np.asarray(bars, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+        eng = self.gross_exposure_frac
+        if isinstance(eng, (list, tuple, np.ndarray)) and len(eng) == n:
+            arr = np.asarray(eng, dtype=float)
+            return np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+        if self.trades and n >= 2:
+            exp = self._exposure_from_trades(n)
+            if exp is not None:
+                return exp
+        if self.position_history is not None and len(self.position_history) == n:
+            counts = np.asarray(list(self.position_history), dtype=float)
+            per_pos = self._estimate_per_position_weight()
+            exp = counts * per_pos
+            exp = np.nan_to_num(exp, nan=0.0, posinf=0.0, neginf=0.0)
+            return np.clip(exp, 0.0, 1.0).astype(float)
+        return np.zeros(n, dtype=float)
+    
+    def _exposure_from_trades(self, n: int) -> Optional[np.ndarray]:
+        """Build per-bar exposure fraction from individual trades with bar indices.
+
+        Each trade contributes ``abs(shares) × entry_price`` to notional exposure
+        on each bar it is active. The result is normalized by `equity_curve` so
+        values are fractions (1.0 = 100% of equity).
+        """
+        entries = []
+        for t in self.trades:
+            ed = t.get("entry_bar_idx", t.get("entry_date_idx", t.get("entry_date")))
+            xd = t.get("exit_bar_idx", t.get("exit_date_idx", t.get("exit_date")))
+            sh = t.get("shares", 0)
+            ep = t.get("entry_price", t.get("fill_price", 0))
+            try:
+                ei = int(ed)
+                xi = int(xd)
+            except (TypeError, ValueError):
+                return None
+            try:
+                pos_val = abs(float(sh)) * float(ep)
+            except (TypeError, ValueError):
+                continue
+            entries.append((ei, xi, float(pos_val)))
+        if not entries:
+            return None
+        exposure_dollar = np.zeros(n, dtype=float)
+        for ei, xi, pv in entries:
+            ei = max(0, ei)
+            xi = min(int(xi), n - 1)
+            if xi < 0 or ei >= n:
+                continue
+            exposure_dollar[ei:xi + 1] += pv
+        eq = np.asarray(self.equity_curve, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            frac = exposure_dollar / eq
+        return np.nan_to_num(frac, nan=0.0, posinf=0.0, neginf=0.0).astype(float)
+    
+    def _estimate_per_position_weight(self) -> float:
+        """Estimate per-position weight as a fraction of equity (0..1 typical)."""
+        qty_type = self.results.get("qty_type", "")
+        quantity = self.results.get("quantity", 0)
+        if qty_type in ("percent", "fraction") and 0 < float(quantity) <= 1:
+            return float(quantity)
+        max_pos = self.results.get("max_positions", 0)
+        if max_pos and int(max_pos) > 0:
+            return 1.0 / float(max_pos)
+        # Last resort: assume roughly 20% per position (only used if we have counts but no config).
+        return 0.2
+        
+    
+    def calculate_all(self) -> Dict[str, Any]:
+        """Calculate all available metrics"""
+        from .basic_metrics import BasicMetrics
+        from .risk_metrics import RiskMetrics  
+        from .trade_metrics import TradeMetrics
+        from .advanced_metrics import AdvancedMetrics
+        
+        metrics = {}
+        
+        # Basic performance metrics
+        basic = BasicMetrics(self)
+        metrics.update(basic.calculate())
+        
+        # Risk metrics
+        risk = RiskMetrics(self)
+        metrics.update(risk.calculate())
+        
+        # Trade statistics  
+        trade = TradeMetrics(self)
+        metrics.update(trade.calculate())
+        
+        # Advanced metrics
+        advanced = AdvancedMetrics(self)
+        metrics.update(advanced.calculate())
+        
+        return metrics
+    
+    def get_trade_data(self) -> pd.DataFrame:
+        """Convert trades to DataFrame for analysis"""
+        if not self.trades:
+            return pd.DataFrame()
+            
+        df = pd.DataFrame(self.trades)
+        
+        # Standardize column names across different engines
+        if 'pnl' in df.columns:
+            df['net_pct'] = df['pnl'] / self.initial_capital * 100
+        elif 'profit' in df.columns:
+            df['net_pct'] = df['profit'] / self.initial_capital * 100
+        
+        # Calculate trade percentage returns
+        if 'pnl' in df.columns and 'entry_price' in df.columns and 'shares' in df.columns:
+            cap = (df['entry_price'].astype(float).abs() * df['shares'].astype(float).abs()).to_numpy()
+            pnl = df['pnl'].astype(float).to_numpy()
+            with np.errstate(divide="ignore", invalid="ignore"):
+                pct = pnl / cap * 100.0
+            df['trade_pct'] = np.nan_to_num(pct, nan=0.0, posinf=0.0, neginf=0.0)
+            
+        return df
+    
+    def get_equity_series(self) -> pd.Series:
+        """Get equity curve as pandas Series"""
+        return pd.Series(self.equity_curve)
+    
+    def get_returns_series(self) -> pd.Series:
+        """Get returns as pandas Series"""
+        return pd.Series(self.returns)
+    
+    def get_drawdown_series(self) -> pd.Series:
+        """Get drawdown series as pandas Series"""
+        return pd.Series(self.drawdown_pct)

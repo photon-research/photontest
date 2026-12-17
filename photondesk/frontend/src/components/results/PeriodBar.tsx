@@ -1,0 +1,70 @@
+// G3: the one period control of the results view. Chips for All / 3Y / 1Y / YTD
+// and the custom range a drag on the equity chart picked; every tab follows it.
+
+import { X } from "lucide-react";
+import { PRESET_PERIODS, presetAvailable, type PresetPeriod, type ResultPeriod, type ResultWindow } from "@/utils/resultPeriod";
+
+const LABELS: Record<PresetPeriod, string> = { all: "All", "3y": "3Y", "1y": "1Y", ytd: "YTD" };
+const TITLES: Record<PresetPeriod, string> = {
+  all: "The whole run",
+  "3y": "The last 3 years of the run",
+  "1y": "The last year of the run",
+  ytd: "From 1 January of the run's last year",
+};
+
+interface Props {
+  period: ResultPeriod;
+  /** The period resolved against the run (its first and last bar). */
+  window: ResultWindow | null;
+  dates: string[];
+  onChange: (period: ResultPeriod) => void;
+}
+
+export default function PeriodBar({ period, window: win, dates, onChange }: Props) {
+  const custom = period.kind === "custom";
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-3 py-1 border-b border-slate-800 bg-slate-950 flex-shrink-0" data-testid="period-bar">
+      <span className="text-mini uppercase tracking-wider text-slate-500">Period</span>
+      <div role="radiogroup" aria-label="Results period" className="inline-flex rounded border border-slate-700 overflow-hidden">
+        {PRESET_PERIODS.map((kind) => {
+          const available = presetAvailable(kind, dates);
+          const active = period.kind === kind;
+          return (
+            <button
+              key={kind}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={!available}
+              data-period={kind}
+              title={available ? TITLES[kind] : `${TITLES[kind]}: the run is not longer than that`}
+              onClick={() => onChange({ kind })}
+              className={`px-2 py-0.5 text-mini font-medium border-r border-slate-700 last:border-r-0 ${
+                active
+                  ? "bg-indigo-600/80 text-white"
+                  : available
+                    ? "bg-slate-900 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    : "bg-slate-900 text-slate-700 cursor-not-allowed"
+              }`}
+            >
+              {LABELS[kind]}
+            </button>
+          );
+        })}
+      </div>
+      {custom && (
+        <span className="inline-flex items-center gap-1 rounded bg-indigo-600/30 border border-indigo-500/50 px-2 py-0.5 text-mini text-indigo-200" data-testid="period-custom">
+          {period.start} → {period.end}
+          <button type="button" aria-label="Back to the whole run" title="Back to the whole run" onClick={() => onChange({ kind: "all" })} className="cursor-pointer text-indigo-300 hover:text-white">
+            <X size={11} aria-hidden="true" />
+          </button>
+        </span>
+      )}
+      {win && (
+        <span className="text-mini text-slate-500 font-mono" data-testid="period-span">
+          {win.start} → {win.end} · {win.i1 - win.i0 + 1} bars
+        </span>
+      )}
+    </div>
+  );
+}

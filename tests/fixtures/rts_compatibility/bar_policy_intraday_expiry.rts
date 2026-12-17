@@ -1,0 +1,80 @@
+// Synthetic intraday limit lifetime control across a missing nominal hour.
+Import:
+    DataSource: CSV
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    BarSize: Hourly
+    CSVFile: bar_policy_intraday_expiry.csv
+    StartDate: 2025-01-06
+    EndDate: 2025-01-06
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06 09:00
+    EndDate: 2025-01-06 13:00
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+Strategy: MissFalse
+    BarSize: Hourly
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    EntrySetup: Symbol = $MISS and BarTime = 900
+    EntryTime: Intraday
+    EntryLimit: C - 1
+    ExitRule: False
+    MaxPositions: 10
+    AllowMissingBar: False
+    AllowNoVolume: False
+    Commission: 0
+    Slippage: 0
+Strategy: MissTrue
+    BarSize: Hourly
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    EntrySetup: Symbol = $MISS and BarTime = 900
+    EntryTime: Intraday
+    EntryLimit: C - 1
+    ExitRule: False
+    MaxPositions: 10
+    AllowMissingBar: True
+    AllowNoVolume: False
+    Commission: 0
+    Slippage: 0
+Strategy: TouchFalse
+    BarSize: Hourly
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    EntrySetup: Symbol = $TOUCH and BarTime = 900
+    EntryTime: Intraday
+    EntryLimit: C - 1
+    ExitRule: False
+    MaxPositions: 10
+    AllowMissingBar: False
+    AllowNoVolume: False
+    Commission: 0
+    Slippage: 0
+Strategy: TouchTrue
+    BarSize: Hourly
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    EntrySetup: Symbol = $TOUCH and BarTime = 900
+    EntryTime: Intraday
+    EntryLimit: C - 1
+    ExitRule: False
+    MaxPositions: 10
+    AllowMissingBar: True
+    AllowNoVolume: False
+    Commission: 0
+    Slippage: 0

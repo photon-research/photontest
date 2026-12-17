@@ -1,0 +1,25 @@
+// channel.rts: two outputs of one column, a Parameters value and formulas over a column.
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Parameters:
+    Len: 20
+
+Data:
+    Pos: Column("demo_columns.features:channel", out = "pos", length = Len)
+    Width: Column("demo_columns.features:channel", out = "width", length = Len)
+    Calm: Width < MA(Width, 50)
+
+Strategy: ChannelDip
+    Side: Long
+    EntrySetup: Pos < 0.1 and Calm
+    ExitRule: Pos > 0.6 or BarsHeld >= 10
+    SetupScore: 1 - Pos
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 30

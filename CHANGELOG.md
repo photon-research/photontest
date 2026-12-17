@@ -1,0 +1,341 @@
+# Changelog
+
+## Unreleased
+
+- A runtime `StrategyScore`, `EntryScore` or `SetupScore` runs on the Rust core when it reads the settled strategy
+  statistics (`S.TWEQ`, `S.NetPct[1]`, `S.DDPct`, also periods back) or, for StrategyScore and EntryScore, `NetExp`
+  and its parts on the bar's opening book; a SetupScore reads them through `Extern(@Strategy, ...)` or
+  `Extern(@Combined, ...)`. Rust equals the Python loop: a StrategyScore is scored once per bar for each strategy
+  with a candidate (it keeps its last score otherwise) and orders the turns; EntryScore ranks a strategy's entries;
+  SetupScore ranks its setups. Such runs used to hand the whole run to Python. On the Python loop a StrategyScore or
+  EntryScore reading those statistics used to stop the run ("Source statistic and calendar runtime reads require AST
+  evaluation"); it now runs. Still refused on Rust (the run goes to Python): scores reading `S.Positions`, `Cash`,
+  `Equity`, `OrderSum` or other book state that moves between turns (RealTest re-scores at each turn, both cores
+  once per bar), a StrategyScore reading market data, the sequential selector, strategy clocks, Sessions, NextClose
+  entries and target mode. `SetupSum` in `SetupScore` now runs on the Python loop as RealTest measured it (RES-6):
+  the running count of the bar's setups in symbol order, the scored one included; it used to raise. Inside
+  `Extern`/`Combined` it is still refused, and Rust still refuses `SetupSum`. (543 P1-b6, rows 12, 27, 28)
+- A strategy that is the first member of several StatsGroups with a `MaxNewPos` formula (for example its own
+  `MaxNewPos` formula and a shared group budget) runs on the Rust core (543 P3-b7, row 30; it used to hand the run to
+  Python, results are the Python loop's): each group's formula is evaluated on its own and checked against that
+  group's count. **Behaviour change (Rust only):** a `MaxNewPos` formula reading the caller's own position
+  memory (`BarsSinceEntry`, `BarsSinceExit`) is now refused on Rust; it read the best-ranked candidate's
+  symbol, the Python loop cannot run it, and RealTest gives capacity formulas no symbol context (native probe
+  pending). Still refused on Rust: a `MaxNewPos` formula with `ThisClose` entries or a close-entry first member
+  (both cores), Cash or the equity statistics in one on a coarser or named clock, and entries decided at different
+  closes in one bar.
+- Rust core, capital sizing (`capital_factor` or `fixed_sizing_capital`) after the account equity falls to zero or
+  below (543 rows 66a-66d): the run now stays on Rust and does what the Python loop does. New entries are blocked
+  (an entry sizes zero and is reported as `zero_sizing`, or `qty_zero_after_sizing` with the sequential selector;
+  a RealTest order sized earlier is refused at its fill as `capital_sizing_equity_nonpositive`), exits keep
+  running, and the `capital_sizing_equity_nonpositive` warning comes once. The check runs at the open and at the
+  close valuation before the bar's stop and limit exits, as in Python, and entries resume when the equity is
+  positive again. Before, such a run fell back to Python as a whole (or, when only the close valuation was at or
+  below zero, kept a close entry Python refuses). Target-mode books keep the fallback. The other three run-time
+  refusals of this row (OwnEquity, AccountEquity or PrevExit on a row without the symbol's bar) stay: the forms
+  the Rust core accepts do not reach them (PrevExit only in a rare tracker-on-a-clock shape, which falls back).
+
+- An `ExitLimit` or `ExitStop` of exactly 0 is no price, as the RTS guide says and as for an entry leg, on
+  Rust, the Python loop, the Python bar core, RTS Orders and live fill-time exits. `IF(switch, level, 0)` turns a
+  target or stop off. **Behaviour change:** a long's target or a short's stop at 0 used to be a real level, through
+  at once, so the position closed at the next open (or, live, at once after its fill). A long's stop and a short's
+  target at 0 never fired, so they are unchanged. `PrevExitStop` and `PrevExitLimit` still read the 0.
+- `photontest quickstart`: the first run (`photontest demo` still works). It downloads free daily prices for nine
+  ETFs from Yahoo Finance (no key; saved in `~/PhotonTest/scripts/data`, reused later, `--refresh` for newer bars),
+  runs the Classic ETF Portfolio (`photontest/quickstart/classic_etf_portfolio.rts`: six textbook rules in one
+  margin account: a monthly ETF rotation, an SPY-or-TLT switch, a TLT and GLD trend, a QQQ dip, a weak-close rule
+  on SPY and QQQ and TLT over each month's last five sessions; 1 bp slippage, no commission; borrowed cash at 5% a
+  year) on the Rust core and writes a dark standalone HTML report: the book against SPY and an equal-weight mix,
+  holdings and interest, drops, every year, higher costs, one session later, leverage 1.5, how the book was picked.
+  `--json` for agents, `--offline` for made-up prices (labeled, own report folder). The MCP server has a matching
+  `run_quickstart` tool (`run_demo` still works; saved run, inside the data root). A fresh PhotonDesk opens this
+  book when its prices exist. `photontest doctor` ends with a pointer to it. The Starter Book's optional
+  single-stock sleeve was removed. PhotonDesk's built frontend ships with the source, so `photondesk` runs without
+  Node.js. `examples/strategy_library/rotation/dual_momentum.py` is now `equity_momentum_switch.py`.
+- Live daemons, `portfolio_options.core: rust` (DECISIONS 563/576): no event reruns on Python any more. A Rust
+  refusal or failure at an event fails that step (`engine_cycle_failed`, reduce-only, nothing sent; the two
+  missed-open refusals still halt). Enable and deploy, which already refused a book the Rust core cannot run, also
+  try a book that enters at the close in its close-event shape, so such a book is refused while it asks for Rust.
+  A Rust book's opening (warm-up, activation and seed models, which the deploy compares and continues from) now
+  runs on Rust too; it ran on Python. A portfolio rollback keeps the deployment's core; it dropped it, so a
+  rolled-back Rust book stepped on the default core until the next restart.
+
+- `Median(x, n)` follows RealTest's window rule on both cores. With `UseAvailableBars: False` (the RTS default, or
+  `rt_use_available_bars: False`) it is missing until the symbol has n bars of its own; with available bars (the
+  Python API default) it is the median of the bars so far, as before. A window longer than a symbol's bars, a late
+  listing for example, no longer stops the run (both cores raised). Changed values: strict-window runs used to
+  read partial medians on each symbol's first n - 1 bars; those rows are now missing, as in RealTest.
+- `T.DateIn` and `T.DateOut` in strategy formulas (SetupSkip, exit fields, a `TradeStat` item) are now the trade's
+  entry and exit date as a number yyyymmdd (`20240108`), as in RealTest, on the Python loop, the Python bar core and
+  Rust; intraday it is the bar's date on the calendar `EntryDate` reads. They used to read the trade's grid row
+  number on Python (so `T.DateOut == 20240108` was never true, and `T.DateOut - T.DateIn` counted rows, not a date
+  difference) and were refused on Rust. **Behaviour change:** a formula that used them as row numbers now reads
+  dates; no such formula was found. Data with integer bar dates refuses them. `TradeStat*(value, count, symbol)`,
+  the third argument keeping the trades on one symbol (`Symbol`: its own), now runs on Rust too (it ran on the
+  Python loop only; the Python bar core still hands such a run to the loop; a text or Extern filter such as `"SPY"` stays
+  on Python, as does an RTS symbol reference, KNOWN_BUGS TradeStat-Symbol-RTS-1). **Behaviour change:** a filtered
+  `TradeStat` over `T.QtyIn` or `T.NetPct` after partial exits now reads Rust's per-piece values on Rust (`T.QtyIn`
+  the piece's own quantity, as RealTest; the Python loop reads the whole entry's, KNOWN_BUGS Trade-Record-1), as
+  the unfiltered form already did. Rust refuses `T.DateIn`/`T.DateOut` on non-UTC calendar
+  dates, as it does `EntryDate`.
+- Strategy statistics read inside formulas (`S.TWEQ`, `S.NetPct`, `S.DDPct`, `S.DDDlr`, drawdowns, own, StatsGroup
+  and Combined) now include the carry a strategy's positions earn or pay in a shared account (dividends, futures
+  funding, roll costs, financing), as RealTest and the Rust core do and as `Graphs`/`Results` already showed
+  (native `combined_dividends_statistics`). Behaviour change on the Python loop and Numba core: a shared-cash book
+  that reads its own or a group's statistics in a formula and holds such carry now gets the carry-inclusive value.
+  An own-basis strategy's statistics allocation now uses the same net previous row on every core (Rust too). Sizing (`S.Equity`,
+  `OwnEquity`, own-basis allocation) is unchanged. (543 X1)
+- `FeesList` / `CashList` owner flows run on the Rust core (it used to hand the whole run to Python). The amounts
+  post at the start of their session, before its fills, so a same-day deposit can fund an order. The equity
+  statistics read in formulas leave CashList amounts out (as native `wave_v/cashlist`); before, Python refused those
+  reads. `S.DDDlr`/`S.MaxDDDlr` with a `FeesList` stay refused on every core until a native probe. (543 row 22)
+- Rust core: runs that went to Python now run on Rust with the same results: `rt_rank_mode="realtest"`,
+  `qty_type="fraction"` (the order's dollars are Quantity times the account's cash, or the strategy's own cash with
+  separate cash; fraction under the sequential selector, with pyramiding, in Orders mode or on a strategy clock
+  still goes to Python), `HVOL` on a symbol with a single bar (no return, so missing on both cores), and
+  `S.Number`, `S.StartEquity` and `S.Exposure` in trading formulas on intraday bars (a day count, `S.Number`,
+  `S.WinAmt`, `EntryDate` or `RTBarDate`, on a decision clock whose local bar dates differ from the UTC ones,
+  e.g. a timezone declared only in the frame metadata, goes to Python). Changed on Rust (daily bars
+  too): `S.Exposure` in a trading formula marks a held symbol at the formula bar's own close; on a malformed bar
+  (`data_validation_mode` warn/off) that is the supplied close, or the fill price when the close is missing, as
+  the Python loop does (Rust used to carry the last valid close). The trade-count statistics (`S.Entries`, `S.WinPct`, ...) stay refused on
+  intraday bars on both cores until RealTest's intraday answer is measured.
+- `accrue_funding=True` on perpetuals without a `funding_rate` column raises its error on the Rust path directly (the
+  run no longer goes to Python to fail there). Changed: with `asset_class="crypto_linear_perp"` (or perpetual
+  instrument metadata) and no `account_model`, the Rust core used to run such a backtest without funding; it now
+  raises the same error as Python. A computed `funding_rate` (a Library or Data item, a feature provider output, a
+  Learn forecast) still supplies the rates (that run goes to Python).
+- StratData over a StatsGroup of more than one strategy stores the group equity statistics (`S.TWEQ`, `S.NetPct`,
+  `S.DDPct`, ... and their `MaxDD` forms), the same values `Extern(@Group, S.DDPct)` reads. Such runs used to stop
+  with "StratData cannot use unsettled statistics over a multi-strategy StatsGroup"; other statistics
+  (`S.Entries`, `S.WinPct`, ...) keep that error, and so does a group of trackers only (it has no non-tracker P&L,
+  as `Extern(@Group, S.NetPct)` refuses).
+- RealTest's intraday bar size names after `~` now parse: `Extern(~4-Hour, x)`, `Extern(~30-Minute, x)` (any
+  `~N-Hour` or `~N-Minute` with a PhotonTest clock); they used to stop both cores with "timeframe Extern requires a
+  named timeframe". A size without a clock (`~2-Hour`) stops with the list of clocks. Data `BarSize`, Session and
+  strategy clocks take the same names (`decision_timeframe="4-Hour"` used to be an error). An hourly book reading a
+  4-hour Data item or `Extern(~4-Hour, x)` runs on the Rust core also without a 4-hour strategy.
+- Rust core: `BarDateTime` (the bar's end as `YYYYMMDDHHMM`, also through `Extern(~Daily, ...)`, `Extern(~4-Hour,
+  ...)` and on Session clocks) runs on Rust with Python's values; it fell back to Python. Still on Python: a data
+  column named `BarDateTime` (the core read the column, Python its own value) and `Extern(~Daily, BarDateTime)` on
+  intraday data whose days end before midnight without a declared session (Python stamps the day's last bar).
+- Behaviour change: `Extern($SYM, x)` is now `NaN` on a row where SYM has no bar (a hole in its data, before it
+  lists, after its data ends), whatever x is, in Data items and in strategy formulas, on every clock. The RealTest
+  guide says a reference to a symbol on a date without its bar returns nan. Before, the Python engine gave x there
+  when x had a value without the bar: `Extern($BTCUSDT, BarDateTime) = BarDateTime` was true on every row, also
+  where BTCUSDT had no bar, and `Extern($SYM, NoNaN(C, 0))` was 0. Lags and windows in x count SYM's own bars, as
+  before. Such Data items on the test's own clock now run on the Rust core with the same values; they fell back to
+  Python. A native RealTest check follows.
+- Rust core: a Data item whose lag or window reads values a symbol has before it lists (`NoNaN(C, 0)[5]`,
+  `MA(NoNaN(C, 0), 20)`) runs on Rust on late-listed symbols, with Python's values; it fell back to Python. Still on
+  Python: the same read in a recursive Data item, on a Data or Session clock other than the test's, over a
+  cross-symbol rank or a Data value file with values before the listing, and in target mode.
+
+- `walk_forward_script(end=...)`: every run (candidates, stitched, baseline and the shared load) now hides the bars
+  after `end` as a sealed holdout does, so `EndDate: Latest` and `NumBars` count from the last bar on or before `end`
+  and the result equals a run on the file cut at `end` (bars after `end` used to move every window, and a long tail
+  emptied the first). A tz-aware `end` keeps its whole calendar day. Hourly walk-forward works (session labels were
+  read as 1970). An `Offsets:` script and a Parent `tf_data` source refuse `end` (Offsets used to run past it).
+- Live and paper: a strategy that reads `Highest`, `Lowest`, `HHV` or `LLV` of a `Learn` output (`Highest(Pred, 3)`),
+  or of a Library item that reads one, is no longer refused at the enable with "Unknown variable 'highest_PRED_3'".
+  The Python core, which live trading steps on, read such a call as a prepared indicator that exists for price
+  fields only; it now evaluates the call over the forecasts, as the Rust core of a backtest does, also inside a
+  `RankN` or `PercentRankN` operand and beside a Data item with its own clock. Books without a `Learn` compile as
+  before. Live admission now refuses reads the stale-forecast check cannot follow: `PercentRank` of a `Learn` (it
+  skips missing forecasts, so it reads past any fixed number of bars), a lag inside a cross-symbol function
+  (`#Avg(Pred[3])`, also through a Library item: it runs on symbols without the decision bar too), and a stats group
+  limit that reads a `Learn` (a stale forecast blocks the strategies whose own formulas read it, not a group's
+  members). With UseAvailableBars off it also refuses `MA`, `Highest`, `Lowest`, `HHV` and `LLV` of a `Learn` in a
+  strategy formula or a Library item it reads (live takes them over the bars available, a backtest over full
+  windows only). Still refused on the Python core, for any series:
+  `Sum(x, n)` in a formula that reads the position (an ExitRule with `BarsHeld`); a Library item holding the call
+  works there.
+- Learn trade targets (meta-labeling from real trades): `TradeWon(Base)` (1 when a trade made a net profit) and
+  `TradeRet(Base)` (its net P&L over its entry value) learn from the trades of a primary, a `Template` or `Strategy`
+  of the script. Before the fits the run backtests the primary alone (the first pass) with the script's data,
+  capital and costs, from the first loaded bar to the test end, on the core the run is on. Each trade's label sits
+  on the bar where it was decided and is known at its last exit fill: every refit, its feature baseline and its
+  search keep only the trades closed by the refit bar first, `TradeRet` is never clipped, and `weights = unique`
+  spans each trade to its exit. Trades open at the test end, or closed only by its forced exit, have no label yet; an
+  exit because the data ended follows the delisting rule. The report adds a `primary` line and the take or skip
+  table with trade returns; the audit's cut test backtests the primary again on each cut and compares its known
+  labels directly. Refused: primaries whose entries are not daily next-open market orders that cannot carry
+  (`AllowMissingBar: True`, limit, stop or this-close entries, another clock, `entry_order_days` above 1, a volume
+  cap with `volume_overflow = spill`), a Benchmark, an Ensemble block, a primary that scales in or reads any `Learn`,
+  a primary that reads `?StartDate` or `?EndDate` (directly or through Data and Library items; a run binds them from
+  its whole test window, so the first pass and the audit's cuts would read the full run's end), a first pass with
+  futures roll costs applied (the roll cash is not in the trade record), a run that charges or credits interest on
+  the primary's positions (`ShortLoanIntPct` and `ShortPrcdsIntPct` for a short primary, `MarginIntPct` or
+  `RiskFreeRateSym` on a Margin account, `accrue_financing_interest` with the side's financing rate; the account
+  books it, not the trade record; `CashIntPct` on idle cash stays allowed), `TradeRet` with a `budget`, and trade
+  targets in live and paper trading (activation and `photontest learn fit --deployment`). `learn compare` keeps a
+  left-out `Strategy` primary as the primary only. New example `examples/columns/learn_meta.rts`. Every other
+  Learn item keeps its forecasts, trades, fit store keys and report. Guide: `docs/guides/COLUMNS_AND_LEARN.md`,
+  sections 12, 13, 15, 17 and 21.
+- Learn `weights = unique` (`pt.Learn(..., weights="unique")`): each training row's weight is also its average
+  uniqueness, the mean over the bars its label spans of 1 over the number of the refit's training rows of that
+  symbol spanning the bar, so a cluster of overlapping labels counts about as much as one label alone. Only the
+  refit's own training rows count. The report adds `weights: unique (mean uniqueness ...)` (`weights` in the JSON)
+  and the pinned line shows it. It works in live and paper trading. The audit's placebo spans each row over its
+  shifted outcome (its fit store keys name the shift), and the count is done a block of symbols at a time, so a
+  wide, sparse panel needs no dense bars by symbols matrices. The default, `weights = dates`, keeps every
+  existing forecast, trade, fit store key and report. Guide: `docs/guides/COLUMNS_AND_LEARN.md`, sections 13 and 14.
+- Learn: is the filter worth it? An item with `rows` or a `Barrier` target gets a take or skip table in its report
+  (`filter` in the JSON): coverage counts first (setup signals, forecasts, completed labels, scored cells), then the
+  hit rate and mean outcome of all scored cells, of those the model would take (forecast strictly above 0.5, 0 or
+  50, so a tie skips) and of those it would skip, take minus all with a paired error, and five forecast buckets.
+  Every error groups cells by date and allows for overlapping trades. A `Barrier` outcome is the bracket order's
+  return before costs, with the engine's gap rule and, on a bar that touches both levels, the engine's same-bar
+  rule, as the `Barrier` label now is too. An error needs cells on at least the horizon plus 3 dates, else it (and take minus all) shows n/a. New
+  command `photontest learn compare SCRIPT [--strategies A,B]` runs each Strategy alone (a Template runs as its own
+  baseline, with the script's Combined settings; a StatsGroup gets no row) on the same data, bindings and holdout
+  and prints NetProfit, CAGR, MaxDD, Sharpe, MAR, Trades and the core. Rows on different cores (a Rust fallback)
+  are an error, and the files a script saves never leave each run's temporary folder. New example
+  `examples/columns/learn_filter.rts` (a setup alone, filtered and sized by a `Learn`). Other items keep their
+  report, and `learn.csv` its columns. Guide: `docs/guides/COLUMNS_AND_LEARN.md`, section 15.
+- Alone runs (each Strategy run by itself: `rts_variants.alone` in the Python API, MCP and PhotonDesk) keep a
+  `StatsGroup` without `Using` as written. The engine puts no strategy in such a group, so its limits (such as
+  `MaxPositions`) no longer apply to the alone run; before, the alone run listed the strategy in the group and
+  applied them, unlike the full run. Scripts with such a group get different, now correct, alone rows.
+- A sealed holdout on a CSV read by the generic reader (no Import recipe) with no declared date format: the reader
+  picks day-first or month-first only from rows that lie before the holdout in both readings. Before, a sealed
+  row with a day above 12 could turn a visible history whose dates fit both orders day-first, and change its dates,
+  trades and forecasts (also for runs without `Learn`). Runs without a holdout read their bars as before.
+- The test window of such a CSV (a `DataFile` with no Import recipe and no declared date format) comes from its
+  dates read in the bar loader's one order: day-first or month-first for the whole file, with a sealed holdout from
+  the visible rows alone. Before, the window reader read each row on its own, month first when it fit, so in a
+  day-first file 09/06/2023 became 6 September: `StartDate: Earliest`, `EndDate: Latest`, `NumBars` and the
+  `?StartDate` and `?EndDate` they bind could fall outside the file or count other days (also in runs without a
+  holdout or `Learn`), and a sealed row such as 06/07/2023 (read as 7 June) moved the visible test end,
+  its bars, trades and forecasts. Files with ISO dates or a declared `CSVDateFmt` read as before.
+- Learn `Barrier` targets: `Barrier(up, down, bars, side = short)` labels a short sale (profit level below the next
+  open, stop above it), and `up` and `down` may be formulas read on the signal bar, such as
+  `Barrier(2 * ATR(14) / C, ATR(14) / C, 10)`. A level formula follows the feature rules and may call a Library
+  function. A row whose level is missing or out of range has no label; the report counts it (`rows.bad_level`) and
+  adds a note. The audit's cut test computes such an item's features and levels again on the cut data, and its
+  cuts lie in the test window. An audit whose cut test cannot run fails (exit code 1). Backtests, `-check`, live
+  activation and `photontest learn fit --deployment` refuse a Learn whose feature, `rows` or level reads
+  `?StartDate` or `?EndDate` (their value moves with the data's end). With a sealed holdout, `EndDate: Latest`,
+  `NumBars` and the `?StartDate` and `?EndDate` they set come from the last bar before the holdout, so the sealed
+  bars change nothing before it (`-test` and `-optimize`); Import `RemoveLatest` drops the last day before the
+  holdout. A cut test inside one refit's forecasts (a short test) cuts at its first forecast in the test window.
+  `-check --mode optimize` refuses a test-date read that only another candidate's parameters keep. New example
+  `examples/columns/learn_barrier_short.rts`. Learn
+  items without these forms keep their forecasts, trades, fit store keys and report. Guide:
+  `docs/guides/COLUMNS_AND_LEARN.md`, section 12.
+- Live and paper trading run `Column(...)` and `Learn(...)` items on the daily base clock (ridge, logistic and
+  trees). Guide: `docs/guides/COLUMNS_AND_LEARN.md`, section 21.
+  - Learn never trains inside an order run. `photontest learn fit --deployment ID` trains the approved version on
+    the deployment's committed bars and publishes the newest refit, the one before it and the history forecasts.
+    The daemon runs it in the background after a run when a refit is due, with outside limits (30 minutes, 8 GB,
+    `nice 10`) and one fit per machine at a time.
+  - Each step forecasts its new bars with the published model. The forecasts and the model behind each bar are
+    written to the cycle log, so replay, restart and a check after the fits are deleted read the same numbers.
+    Books without `Column` or `Learn` write nothing new.
+  - The first enable without a published fit is refused and starts the fit; enable again once it is done.
+    A fit made on other bars than the opening uses (any revised input column, a corrected delisting date, or a
+    dropped row) is refused too. One deployment version has at most one fit waiting or running.
+  - A refit with no training rows is published as an empty model: its bars get no forecast, as in a backtest.
+  - A strategy that reads an earlier bar's forecast (`Pred[1]`) stays blocked while any forecast it can read came
+    from a stale fit. A deploy that removes a `Learn` item a holding strategy reads is refused.
+  - An installed `Column` package runs from its own files: the approval pins the file of each module the column
+    imports (source or compiled) and an enable refuses one that changed, such as a new compiled build of a helper.
+    A new approved build of a module the daemon already imported, or one whose build is unknown, is refused until
+    the service restarts.
+  - New fault codes: `learn_refit_failed` (warning) and `learn_fit_stale` (that strategy opens no new positions;
+    exits and stops go on).
+  - `tools/live_learn_parity.py` compares a deployment's logged forecasts with a backtest over the same bars.
+  - The engine takes the logged forecasts as given values (`learn_values`) and fits nothing; only then does
+    Orders mode accept `Learn`.
+- Script columns (backtests only): a `Column("module:function", ...)` Data item, `pt.Column(...)` and
+  `@pt.column` let trusted Python or Rust code make a named column before the bar loop, on both cores.
+  Trust comes from a `photontest.columns` entry point or `PHOTONTEST_TRUSTED_COLUMN_MODULES`. Each column
+  passes look-ahead checks before use, and `causal_check = "off"` skips them with a note. Live and paper
+  activation refuse scripts with columns. Guide: `docs/guides/COLUMNS_AND_LEARN.md`.
+  - Look-ahead checks cut history at three dates (one is the second-to-last bar) and also remove some later bars.
+  - The short-history check matches to about six significant digits; the others to about nine.
+  - A remembered pass follows the column's own file and its parameters, defaults included.
+  - The function sees only symbols with a bar by the test end; the column is missing before a symbol's first bar.
+  - In `-orders`, a column is missing on the made-up order bar.
+  - On the Rust core, a column's own error shows as is, with no fallback rerun, when every provider is a column.
+  - `-test`, `--json`, `-optimize`, `-orders` and MCP `run_rts_script` show the `causal_check = "off"` note.
+  - An empty `feature_providers` override (`None` or `""`) keeps a script's columns.
+- Learn forecasts (backtests only): a `Learn(target = ..., features = [...])` Data item and `pt.Learn(...)` train a
+  model walk-forward before the bar loop and make a column of its forecasts, on both cores. Strategies, Data items
+  and formulas read it by name. Guide: `docs/guides/COLUMNS_AND_LEARN.md`, sections 11 to 18.
+  - Targets: `FwdRet(n)` (next open to the open `n` bars later), `FwdRet(n, Close)`, `FwdVol(n)`,
+    `#PercentRank FwdRet(n)` and yes/no comparisons of `FwdRet`. These forward names are allowed only as a `Learn`
+    target; anywhere else they are an error.
+  - Each refit trains only on rows whose outcome is known at its close and forecasts from the next bar. Fits and the
+    report stop at the test end date; bars before the test start are training history.
+  - Learn forecasts and script columns are known at the bar's close only, like `C`: a same-bar-open entry or an
+    open or intrabar fill formula that reads one on its own bar is refused as look-ahead.
+  - Models: `trees` (the default, LightGBM from the new `photontest[ml]` extra), `ridge` and `logistic` (built in).
+    A missing LightGBM is a run error with the fix; `-check` warns. No model is swapped in silently.
+  - Settings: `model`, `retrain`, `window`, `pool` and `seed`, with documented defaults. The report prints one
+    pinned `Learn(...)` line with every setting filled in.
+  - Report: rank correlation per date by year with an overlap-aware standard error, calibration for yes/no
+    targets, QLIKE and error for volatility, and baselines picked on training dates, each next to the model's
+    score on the same rows. `--json` (`learn`) and MCP `run_rts_script` show it; `learn.csv` and the PhotonDesk
+    "Learn skill" table show the skill by period. `photontest learn export` writes the dated forecasts.
+  - `-check`, `expand` and agent validation never train. `photontest doctor` shows the learners.
+  - Refused for now, with the item named: live and paper activation, `-scan`, `-orders`, `Offsets:`, other clocks,
+    and features that read ahead, read another `Learn`, `Extern`, position values or items on another clock.
+  - `tools/perf_learn_bench.py` measures time and peak memory of a large panel on both cores, and fails when the
+    forecasts or the trades differ between them.
+  - Fits are stored on disk in safe formats (JSON numbers, LightGBM text; no pickle) and reused when nothing they
+    used changed, so a second run trains nothing. `PHOTONTEST_LEARN_STORE` moves the store or turns it `off`, and
+    `PHOTONTEST_LEARN_STORE_MAX_GB` (default 2) caps its size. `photontest learn clean` deletes it.
+  - `photontest learn audit SCRIPT` runs a placebo (outcomes a year later) and the cut test on each `Learn`, and
+    exits with code 1 when a cut test fails or cannot run. `#OnePerSym` is refused in `Learn` features. A fit store that
+    cannot be opened, read or written gives one warning and the run goes on with fresh fits.
+- Learn: more targets, learners and manual knobs. Live and paper run `Barrier`, `rows`, `recency` and `monotone`
+  with ridge, logistic and trees; activation refuses a spec with another model, by name.
+  Guide: `docs/guides/COLUMNS_AND_LEARN.md`, sections 12 to 14; example `examples/columns/learn_barrier.rts`.
+  - `Barrier(up, down, bars)`: a yes/no target, 1 when a High reaches the profit level before a Low reaches the
+    stop within `bars` bars, as a bracket order on the next open trades it. The entry is `O[t+1]` rounded to the
+    tick as the backtest books it (the symbol's `TickSize` from a `SymInfoFile`, else 0.01, 0.0001 below a price
+    of 1).
+    The levels are the entry times `1 + up` and `1 - down`, each rounded to the tick (on the entry bar itself, the
+    unrounded open times the factor). A bar that touches both is decided by the engine's default same-bar rule (an
+    open beyond a level, else the bar's shape; a flat bar is the stop). The outcome in the take or skip table is
+    the exit at the level reached, or at the open when the bar opened beyond it, else the close of bar `t+bars`
+    (or of a delisting's last bar), each rounded to the tick, against the rounded entry. The label is known only at
+    the close of bar `t+bars`. Like `FwdRet`, it is allowed only as a `Learn` target.
+  - `rows = <condition>` trains and forecasts only where the condition holds; the report scores only those rows
+    and names the condition.
+  - `recency = <half-life in bars>` weights recent rows more; `monotone = [1, 0, -1]` keeps a forecast moving one
+    way with a feature (`trees`, `xgboost`, `catboost`).
+  - New models: `lasso`, `elastic_net`, `random_forest`, `extra_trees` and any `sk("module:Class", ...)`
+    (scikit-learn, now in `photontest[ml]`; a module outside `sklearn.` needs the trust of a column module), and
+    `xgboost` and `catboost` in the new `photontest[ml_more]` extra. Each uses one thread and the seed.
+  - The fit store also keeps `xgboost` fits (its JSON model). Other new models are not stored and the report says
+    so. Scripts without the new keywords give the same forecasts, report and pinned lines as before.
+  - A `Barrier` level counts when a price touches it exactly, at the precision of the stored prices, and a level reached
+    before a dated delisting decides the label without waiting for the delisting day. A refit window where no row
+    passes `rows` leaves its forecasts missing for every model. `recency` weights stay finite for any half-life.
+    CatBoost forecasts a weighted constant on one row, flat labels or features that cannot split, and prepares
+    data and predicts on one thread. An `sk(...)` model
+    sees the target as it is. High and Low are read only for a `Barrier` target.
+- Learn auto search: `budget = normal | thorough` (`Learn(..., budget = ...)`, `pt.Learn(...,
+  budget=...)`) makes each refit pick its model and settings from a fixed ladder and short grids, scored on the
+  last 20% of its own training window after a gap as long as the horizon, on the observed outcomes. The previous
+  pick stays unless the best beats it by more than one standard error; otherwise the simplest candidate within one
+  standard error of the best wins. With `model` it searches that model's grid (every built-in model has one).
+  `fast`, the default, searches nothing and changes nothing.
+  The report adds the picks per refit and how often the pick changed; the held-out scores are stored, so a warm
+  rerun makes the same picks without training. Guide section 20; example `examples/columns/learn_auto.rts`.
+  Live and paper accept a budget only when every model it may pick is ridge, logistic or trees (`normal`, or any
+  budget with one of them as the model); each live refit searches again as the backtest's refit does.
+- `DataValueFile` also reads `.parquet` files in the same long layout as CSV (needs `photontest[parquet]`). A date
+  or text DelistDate, Delist_Date, Currency or PointValue column there is read only as delisting evidence.
+- Fix: one strategy passed on its own (not in a list) together with any feature provider crashed the Rust core
+  with a TypeError before any fallback. It now runs on Rust, as a one-item list does.
+- Target mode on the Rust core: a book is no longer refused for a symbol whose data starts later or ends earlier
+  than the panel (a single stock, a young ETF) when no target strategy may trade that symbol, nor when a target
+  formula reads `BarNum` or `Extern`. Such books ran on the Python core before. A calendar or data column, a
+  cross-sectional value (`#rank` and friends) and another clock still refuse on a symbol's partial range.
+
+## 0.10.2
+
+First public snapshot of PhotonTest. Earlier history is not included.

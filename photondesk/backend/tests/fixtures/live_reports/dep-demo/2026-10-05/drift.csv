@@ -1,0 +1,9 @@
+event_id,cause,changed,evidence
+2026-10-05:cycle-0,unexplained,False,activation seed or stale-data input; no unique cause established
+2026-10-05:cycle-0,fill_feedback,True,ordered counterfactual sensitivity
+2026-10-05:cycle-0,account_value,False,ordered counterfactual sensitivity
+2026-10-05:cycle-0,data_restatement,,NOT_PROVEN: revised bars not supplied
+2026-10-05:cycle-1,unexplained,False,activation seed or stale-data input; no unique cause established
+2026-10-05:cycle-1,fill_feedback,True,ordered counterfactual sensitivity
+2026-10-05:cycle-1,account_value,False,ordered counterfactual sensitivity
+2026-10-05:cycle-1,data_restatement,,NOT_PROVEN: revised bars not supplied

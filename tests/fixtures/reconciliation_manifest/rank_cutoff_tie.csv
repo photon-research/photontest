@@ -1,0 +1,4 @@
+Symbol,Date,Score,ExpectedTiePolicyRank
+AAA,2024-01-02,1.00,1
+BBB,2024-01-02,1.00,2
+CCC,2024-01-02,0.90,3

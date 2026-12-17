@@ -1,0 +1,250 @@
+@import "tailwindcss";
+@import "flexlayout-react/style/dark.css";
+
+/* Semantic status colors (positive / negative / warning).
+ * Registering them in @theme makes Tailwind generate `text-positive`,
+ * `bg-positive`, `border-positive`, … utilities that resolve to the CSS
+ * variables below — which are themed per `[data-theme]` so they re-color in
+ * light mode instead of the literal `emerald/red/amber` that fail WCAG-AA on
+ * white. Values mirror the chart tokens in `src/constants/tokens.ts`. */
+@theme {
+  --color-positive: #10b981;
+  --color-negative: #ef4444;
+  --color-warning: #f59e0b;
+
+  /* Phase 4 — semantic surface/text tokens (`bg-surface-1`, `border-line`,
+   * `text-muted`, `text-accent`, …). They resolve to the themed slate scale, so
+   * new and restyled panels follow dark/light without raw palette classes. */
+  --color-surface-0: var(--color-slate-950);
+  --color-surface-1: var(--color-slate-900);
+  --color-surface-2: var(--color-slate-800);
+  --color-line: var(--color-slate-800);
+  --color-line-strong: var(--color-slate-700);
+  --color-fg: var(--color-slate-200);
+  --color-muted: var(--color-slate-500);
+  --color-accent: #6366f1;
+
+  /* L6 — Centralized typography scale.
+   * The dense PhotonDesk UI previously hardcoded ~560 one-off `text-[Npx]`
+   * arbitrary values across 90+ files. These named tokens replace them so the
+   * type scale lives in ONE place and can be rescaled globally by the density
+   * toggle (see `[data-density]` below). Each token resolves to a density
+   * variable, so switching density re-sizes every label without touching
+   * markup. At "comfortable" density the px values are IDENTICAL to the old
+   * arbitrary values, so the refactor is visually behavior-preserving. */
+  --text-nano: var(--ptd-text-nano);
+  --text-micro: var(--ptd-text-micro);
+  --text-mini: var(--ptd-text-mini);
+  --text-tiny: var(--ptd-text-tiny);
+  --text-cozy: var(--ptd-text-cozy);
+  --text-snug: var(--ptd-text-snug);
+  --text-reg: var(--ptd-text-reg);
+}
+
+/* L6 — Density scale. `comfortable` (default) keeps the original px sizes;
+ * `compact` shrinks the scale ~1px per step for power users who want more on
+ * screen. The attribute lives on <html> (set in main.tsx before first paint to
+ * avoid a reflow flash) and is driven by the settings store. */
+:root,
+[data-density="comfortable"] {
+  --ptd-text-nano: 8px;
+  --ptd-text-micro: 9px;
+  --ptd-text-mini: 10px;
+  --ptd-text-tiny: 11px;
+  --ptd-text-cozy: 12px;
+  --ptd-text-snug: 13px;
+  --ptd-text-reg: 14px;
+}
+
+[data-density="compact"] {
+  --ptd-text-nano: 7px;
+  --ptd-text-micro: 8px;
+  --ptd-text-mini: 9px;
+  --ptd-text-tiny: 10px;
+  --ptd-text-cozy: 11px;
+  --ptd-text-snug: 12px;
+  --ptd-text-reg: 13px;
+}
+
+/* Dark theme (default) */
+[data-theme="dark"] {
+  --color-positive: #10b981;
+  --color-negative: #ef4444;
+  --color-warning: #f59e0b;
+  --color-slate-950: #0d0d1a;
+  --color-slate-900: #1a1a2e;
+  --color-slate-800: #2a2a3e;
+  --color-slate-700: #3a3a4e;
+  --color-slate-600: #606080;
+  --color-slate-500: #858598;
+  --color-slate-400: #a0a0b0;
+  --color-slate-300: #c0c0d0;
+  --color-slate-200: #d4d4e0;
+  --color-slate-100: #e8e8f0;
+  --color-slate-50: #f5f5ff;
+}
+
+/* Light theme */
+[data-theme="light"] {
+  /* WCAG-AA-on-white positive/negative/warning (matches tokens.ts LIGHT). */
+  --color-positive: #16a34a;
+  --color-negative: #dc2626;
+  --color-warning: #b45309;
+  --color-slate-950: #f8f9fa;
+  --color-slate-900: #f1f3f5;
+  --color-slate-800: #e9ecef;
+  --color-slate-700: #dee2e6;
+  --color-slate-600: #adb5bd;
+  --color-slate-500: #868e96;
+  --color-slate-400: #495057;
+  --color-slate-300: #343a40;
+  --color-slate-200: #212529;
+  --color-slate-100: #1a1a2e;
+  --color-slate-50: #0d0d1a;
+}
+
+/* Text utilities need their own light-theme contrast values. The slate tokens are
+ * also used for pale surfaces, so changing the shared token would turn borders and
+ * disabled backgrounds dark. Keep the surface palette and strengthen only text. */
+[data-theme="light"] .text-slate-500,
+[data-theme="light"] .text-slate-600 {
+  color: #1f2937 !important;
+}
+
+[data-theme="light"] .text-indigo-300 {
+  color: #3730a3 !important;
+}
+
+[data-theme="light"] .text-amber-300 {
+  color: #78350f !important;
+}
+
+/* Base styles */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* L6 — Smooth theme transition.
+ * When the theme flips, animate color/background/border so the whole DOM
+ * cross-fades instead of hard-cutting. Scoped to the transition window via the
+ * `theme-transition` class (added briefly by the theme store) so it never adds
+ * latency to ordinary interactions (hover/focus colors stay instant). */
+html.theme-transition,
+html.theme-transition * {
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease,
+    fill 200ms ease,
+    stroke 200ms ease;
+}
+
+/* L6 — Respect prefers-reduced-motion: kill the theme cross-fade (and any
+ * other transition/animation) for users who ask the OS to reduce motion. */
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transition,
+  html.theme-transition * {
+    transition: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Global keyboard-focus ring.
+ * Many controls set `focus:outline-none`; this restores a visible, subtle accent
+ * ring for keyboard users (`:focus-visible` only, so mouse clicks stay clean).
+ * Uses box-shadow so it never shifts layout and rounds with the element. */
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-slate-950, #0d0d1a),
+    0 0 0 4px #6366f1;
+  border-radius: 3px;
+}
+
+/* Don't double-ring native form controls that already have outline support. */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  box-shadow: 0 0 0 2px #6366f1;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 3px;
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: #ccc;
+  border-radius: 3px;
+}
+
+/* FlexLayout theme overrides */
+.flexlayout__layout {
+  --color-1: var(--color-slate-950);
+  --color-2: var(--color-slate-900);
+  --color-3: var(--color-slate-800);
+  --color-text: var(--color-slate-300);
+  --color-drag1: #6366f1;
+  --color-drag2: #818cf8;
+  --color-tabset-header-background: var(--color-slate-900);
+  --color-tabset-background: var(--color-slate-950);
+  --color-border-background: var(--color-slate-900);
+  --color-splitter: var(--color-slate-800);
+  --color-tab-selected: var(--color-slate-100);
+  --color-tab-selected-background: var(--color-slate-950);
+  --color-tab-unselected: var(--color-slate-500);
+  --color-tab-unselected-background: var(--color-slate-900);
+}
+
+.flexlayout__tab_button {
+  font-size: 11px !important;
+  padding: 3px 10px !important;
+}
+
+.flexlayout__tab_button--selected {
+  border-bottom: 2px solid #6366f1 !important;
+}
+
+.flexlayout__tab_button--unselected {
+  opacity: 0.6;
+}
+
+.flexlayout__tab_button--unselected:hover {
+  opacity: 0.85;
+}
+
+/* G7 phone layout: inputs at 16 px or more so phones do not zoom on focus. */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea,
+  .cm-editor .cm-content {
+    font-size: 16px !important;
+  }
+}

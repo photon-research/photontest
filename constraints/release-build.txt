@@ -1,0 +1,6 @@
+# Exact PEP 517/build frontend used by the 0.8.x release rehearsal.
+build==1.5.0
+setuptools==83.0.0
+wheel==0.47.0
+twine==6.2.0
+pip-audit==2.10.1

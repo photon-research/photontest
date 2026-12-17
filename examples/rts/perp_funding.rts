@@ -1,0 +1,37 @@
+// Long and short trend book on perpetual futures, with funding.
+//
+// What it shows:
+// - Funding: FundingFee. Perpetual futures pay or receive funding
+//   while a position is open. FundingFee is the funding rate column of the
+//   data. Leave the line out and the test charges no funding at all.
+// - Write Funding: FundingFee * 2 to see how the result holds up when
+//   funding costs twice as much.
+//
+// The idea: go long coins above their four-day average and short coins
+// below it. Leave after two days, or when the trend turns.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+    Funding: FundingFee
+
+Data:
+    Trend: MA(C, 96)
+
+Strategy: TrendLong
+    Side: Long
+    EntrySetup: C > Trend and C[1] <= Trend[1]
+    ExitRule: C < Trend or BarsHeld >= 48
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 4
+
+Strategy: TrendShort
+    Side: Short
+    EntrySetup: C < Trend and C[1] >= Trend[1]
+    ExitRule: C > Trend or BarsHeld >= 48
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 4

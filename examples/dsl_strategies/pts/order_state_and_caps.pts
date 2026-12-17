@@ -1,0 +1,19 @@
+Portfolio: OrderStateAndCaps
+    Data: synthetic
+
+Settings:
+    AllocatorMode: realtest
+    MaxGrossExposure: 1.00
+    MinNetExposure: -0.25
+    MaxNetExposure: 0.75
+
+Strategy: ScopedOrders
+    Side: long
+    EntrySetup: C > 0
+    ExitRule: False
+    # Static score is supported; this changes SetupSum's running-count ordering semantics.
+    SetupScore: 1
+    SetupSkip: OrderSum(1) > 2
+    EntrySkip: OrderSum(1) > 3
+    QuantityExpr: 1 + OrderSum(1) * 0
+    MaxPositions: 4

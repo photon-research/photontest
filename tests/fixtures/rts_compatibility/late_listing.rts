@@ -1,0 +1,24 @@
+Import:
+    DataSource: CSV
+    CSVFile: late_listing.csv
+    CSVFields: Date,Symbol,Open,High,Low,Close,Volume
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+Settings:
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+    AccountSize: 100000
+Data:
+    BarSize: Daily
+    ListingPeak: if(BarNum = 1 or C > ListingPeak[1], C, ListingPeak[1])
+Strategy: Probe
+    BarSize: Daily
+    Side: Long
+    EntrySetup: BarNum = 1 and ListingPeak > 0
+    EntryTime: NextOpen
+    ExitRule: BarsHeld >= 1
+    QtyType: Shares
+    Quantity: 1
+    MaxPositions: 10

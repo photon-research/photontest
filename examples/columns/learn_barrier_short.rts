@@ -1,0 +1,24 @@
+// learn_barrier_short.rts: the chance that a short sale reaches its profit level before its stop, with levels
+// in ATRs, learned only where the setup holds.
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Setup: C < MA(C, 50)
+    Fade: Learn(target = Barrier(2 * ATR(14) / C, ATR(14) / C, 10, side = short), features = [IBS, RSI(C, 2), Stretch], rows = Setup, model = logistic, window = 250)
+
+Strategy: Fade
+    Side: Short
+    EntrySetup: Setup and Fade > 0.3
+    ExitRule: BarsHeld >= 10
+    SetupScore: Fade
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 30

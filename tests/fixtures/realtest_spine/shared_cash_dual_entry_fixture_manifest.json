@@ -1,0 +1,37 @@
+{
+  "bar_size": "daily",
+  "data": {
+    "path": "tests/fixtures/realtest_spine/simple_synthetic_ohlcv.csv",
+    "sha256": "f7409c9d34869316ccb5c983272595f7be82a01f25a25a470552ab0985070bff",
+    "size_bytes": 1751
+  },
+  "end_date": "2024-02-14",
+  "engine_options": {
+    "allocator_mode": "realtest",
+    "engine": "photon",
+    "include_allocator_debug": true,
+    "liquidate_on_end": true,
+    "qty_round_mode": "round",
+    "qty_round_step": 1,
+    "selector_mode": "realtest",
+    "shared_cash": true,
+    "trace_strategies": [
+      "SharedCashAlpha",
+      "SharedCashBeta"
+    ],
+    "use_available_bars": true,
+    "use_prev_bar_for_entries": false
+  },
+  "fixture_id": "shared-cash-dual-entry-synthetic",
+  "initial_capital": "100000",
+  "schema_version": "photontest.realtest.fixture-manifest.v1",
+  "source": {
+    "path": "tests/fixtures/realtest_spine/shared_cash_dual_entry.rts",
+    "sha256": "099038961dbb01659855044443a7d0e744d26ebf72827b83d293e40aa5b4c4a7",
+    "size_bytes": 406
+  },
+  "start_date": "2024-01-01",
+  "symbols": [
+    "SYNTH"
+  ]
+}

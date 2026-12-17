@@ -1,0 +1,32 @@
+// Hourly entries filtered by daily bars.
+//
+// What it shows:
+// - Data items computed on daily bars (BarSize: Daily inside Data).
+// - Extern(~Daily, x) reads a daily value from an hourly formula. It always
+//   sees the last finished day, never the day still in progress.
+// - Extern(~Daily, ...) in EntrySetup and in SetupScore. The run and
+//   rt-audit both accept these.
+//
+// The idea: buy a short dip on the hourly chart, but only in coins whose
+// daily close is above their 20-day average. Rank the dips by five-day
+// momentum, so the strongest coins are bought first.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+
+Data:
+    BarSize: Daily
+    DayTrend: MA(C, 20)       // 20-day average of daily closes
+    DayMomentum: ROC(C, 5)    // five-day change in percent
+
+Strategy: DailyFilteredDip
+    Side: Long
+    EntrySetup: Extern(~Daily, C > DayTrend) and RSI(C, 6) < 25
+    SetupScore: Extern(~Daily, DayMomentum)
+    ExitRule: RSI(C, 6) > 60 or BarsHeld >= 24
+    QtyType: Percent
+    Quantity: 20
+    MaxPositions: 3

@@ -1,0 +1,107 @@
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import RunHeader from "../RunHeader";
+import type { RunResult } from "@/types/run";
+
+const RUN: RunResult = {
+  id: "r2",
+  session_id: "s1",
+  run_number: 2,
+  status: "completed",
+  error_message: null,
+  metrics: { "Initial Capital": 100000, "Final Equity": 112345.6, Sharpe: 1.2 },
+  equity_series: { dates: ["2025-01-04", "2025-01-05", "2025-01-06"], curves: { Combined: [1, 2, 3] } },
+  trades: [],
+  duration_ms: 3240,
+  created_at: "2026-11-14T00:00:00Z",
+  logs: [],
+  kind: "rts_test",
+  rts: {
+    kind: "rts_test",
+    tables: {},
+    files: [],
+    warnings: [],
+    data_used: {
+      source: "/data/crypto/funded.csv",
+      origin: "script",
+      rows: 960,
+      symbols: 2,
+      first_bar: "2025-01-04 00:00:00",
+      last_bar: "2025-01-23 23:00:00",
+    },
+    funding: -139.79,
+  },
+};
+
+const BASE: RunResult = { ...RUN, id: "r1", run_number: 1, label: null, created_at: new Date(Date.now() - 12 * 3600_000).toISOString() };
+
+const props = { sessionName: "trend.rts", isBaseline: false, onPin: vi.fn(), onUnpin: vi.fn() };
+
+describe("RunHeader", () => {
+  it("names the script, money in and out, symbols, bars, seconds, data and funding", () => {
+    render(<RunHeader run={RUN} baseline={null} {...props} />);
+    expect(screen.getByRole("button", { name: /trend\.rts/ })).toBeTruthy();
+    expect(screen.getByTestId("run-header-capital").textContent).toBe("100,000 → 112,346");
+    expect(screen.getByText("2 symbols")).toBeTruthy();
+    expect(screen.getByText("3 bars")).toBeTruthy();
+    expect(screen.getByText("3.2 s")).toBeTruthy();
+    const data = screen.getByTestId("run-header-data");
+    expect(data.textContent).toBe("Data: funded.csv (960 rows, 2025-01-04 to 2025-01-23 23:00)");
+    expect(data.getAttribute("title")).toBe("/data/crypto/funded.csv");
+    expect(screen.getByTestId("run-header-funding").textContent).toContain("-139.79 paid");
+    expect(screen.queryByTestId("run-header-default-data")).toBeNull();
+  });
+
+  it("warns when the default dataset stood in for a missing Import", () => {
+    const run = { ...RUN, rts: { ...RUN.rts!, data_used: { ...RUN.rts!.data_used!, origin: "default (default_data setting)" } } };
+    render(<RunHeader run={run} baseline={null} {...props} />);
+    expect(screen.getByTestId("run-header-default-data").textContent).toBe(
+      "This script has no Import, so it ran on the default dataset funded.csv (from the default_data setting).",
+    );
+  });
+
+  it("names the env or --data origin as is", () => {
+    const run = { ...RUN, rts: { ...RUN.rts!, data_used: { ...RUN.rts!.data_used!, origin: "default (--data)" } } };
+    render(<RunHeader run={run} baseline={null} {...props} />);
+    expect(screen.getByTestId("run-header-default-data").textContent).toContain("(from --data)");
+  });
+
+  it("hides funding when the run charged none, and shows a plain backtest's data source", () => {
+    const run: RunResult = { ...RUN, kind: null, rts: null, portfolio_config: { data_source: "demo_etf" } };
+    render(<RunHeader run={run} baseline={null} {...props} />);
+    expect(screen.queryByTestId("run-header-funding")).toBeNull();
+    expect(screen.getByTestId("run-header-data").textContent).toBe("Data: demo_etf");
+    expect(screen.queryByText(/symbols?$/)).toBeNull();
+  });
+
+  it("says what it compares with: relative time, or the baseline's label", () => {
+    const { rerender } = render(<RunHeader run={RUN} baseline={{ run: BASE, pinned: true }} {...props} />);
+    const compare = screen.getByTestId("run-header-compare");
+    expect(compare.textContent).toBe("vs 12h ago");
+    expect(compare.getAttribute("title")).toContain("run #1, the pinned baseline");
+    rerender(<RunHeader run={RUN} baseline={{ run: { ...BASE, label: "before stops" }, pinned: false }} {...props} />);
+    expect(screen.getByTestId("run-header-compare").textContent).toBe("vs before stops");
+    expect(screen.getByTestId("run-header-compare").getAttribute("title")).toContain("previous run");
+  });
+
+  it("pins this run, or marks and unpins the baseline", () => {
+    const onPin = vi.fn();
+    const onUnpin = vi.fn();
+    const { rerender } = render(<RunHeader run={RUN} baseline={null} {...props} onPin={onPin} onUnpin={onUnpin} />);
+    fireEvent.click(screen.getByRole("button", { name: /Pin as baseline/ }));
+    expect(onPin).toHaveBeenCalled();
+    rerender(<RunHeader run={RUN} baseline={null} {...props} isBaseline onPin={onPin} onUnpin={onUnpin} />);
+    expect(screen.getByTestId("run-header-baseline").textContent).toBe("Baseline");
+    fireEvent.click(screen.getByRole("button", { name: /Unpin/ }));
+    expect(onUnpin).toHaveBeenCalled();
+  });
+
+  it("opens the script's portfolio from its name", () => {
+    const seen = vi.fn();
+    window.addEventListener("photondesk:open-session", seen);
+    render(<RunHeader run={RUN} baseline={null} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: /trend\.rts/ }));
+    window.removeEventListener("photondesk:open-session", seen);
+    expect((seen.mock.calls[0][0] as CustomEvent).detail).toEqual({ sessionId: "s1", name: "trend.rts", runId: "r2" });
+  });
+});

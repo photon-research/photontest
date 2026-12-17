@@ -1,0 +1,34 @@
+// Synthetic order-price versus fill-price sizing comparison.
+Import:
+    DataSource: CSV
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    BarSize: Hourly
+    CSVFile: gap_sizing.csv
+    StartDate: 2025-01-06
+    EndDate: 2025-01-06
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06 09:00
+    EndDate: 2025-01-06 15:00
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+Strategy: Probe
+    BarSize: Hourly
+    Side: Long
+    QtyType: Percent
+    Quantity: 10
+    QtyPrice: FillPrice
+    QtyRound: 0
+    PriceRound: 0
+    Compounded: True
+    MarkToMarket: True
+    EntrySetup: BarTime = 900 or BarTime = 1200
+    EntryLimit: C + 30
+    MaxPositions: 1
+    ExitStop: FillPrice * 0.9
+    ExitRule: BarsHeld >= 1
+    ExitTime: NextOpen
+    Commission: 0
+    Slippage: 0

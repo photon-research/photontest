@@ -1,0 +1,61 @@
+{
+  "name": "photondesk-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b --pretty false",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "audit:security": "npm audit --audit-level=high",
+    "audit:security:prod": "npm audit --omit=dev --audit-level=high"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.1",
+    "@codemirror/commands": "^6.10.3",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/language": "^6.12.3",
+    "@codemirror/lint": "^6.9.5",
+    "@codemirror/search": "^6.6.0",
+    "@codemirror/state": "^6.6.0",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.40.0",
+    "@tanstack/react-virtual": "^3.14.2",
+    "codemirror": "^6.0.2",
+    "flexlayout-react": "^0.8.19",
+    "lightweight-charts": "^5.2.0",
+    "lucide-react": "^1.18.0",
+    "plotly.js": "^3.4.0",
+    "plotly.js-cartesian-dist-min": "^3.4.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-plotly.js": "^2.6.0",
+    "vite-plugin-pwa": "^1.3.0",
+    "zustand": "^5.0.12"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.12.1",
+    "@playwright/test": "^1.58.2",
+    "@tailwindcss/vite": "^4.3.2",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/jest-dom": "^6.6.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/react-plotly.js": "^2.6.4",
+    "@vitejs/plugin-react": "^5.2.0",
+    "happy-dom": "^20.10.6",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.3",
+    "vite": "^7.3.6",
+    "vitest": "^4.1.1"
+  },
+  "overrides": {
+    "brace-expansion": "5.0.9",
+    "nanoid": "3.3.18"
+  }
+}

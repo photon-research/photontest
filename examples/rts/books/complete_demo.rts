@@ -1,0 +1,64 @@
+// Complete Demo from the Python strategy library. This is a learning example, not advice.
+// Three sleeves share one cash account. Signals read the close; every fill is at the next open.
+// TrendSPY: SPY above its 50-, 100- and 200-day averages, target weight up to 40%, scaled to 15%
+// yearly volatility and rebalanced each session (moving-average timing, Faber 2007).
+// MomentumRotation: at each month-end rank nine funds by the average 1-, 3-, 6- and 12-month
+// return. Hold the risky ones in the top three with a positive score, 20% each, capped at 10%
+// yearly volatility (Jegadeesh and Titman 1993; Moskowitz, Ooi and Pedersen 2012).
+// CashReserve: BIL holds the part of the rotation's 60% that the slots leave unused.
+// Each fill pays 0.01% slippage and no commission. The final session sells all holdings.
+// Source: examples/strategy_library/showcase/complete_demo_portfolio.py.
+
+Settings:
+    DataFile: complete_demo.parquet
+    AccountSize: 100000
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+    Calendar: NYSE
+    EndOfTestExits: True
+
+Data:
+    Ready: C[252] > 0
+    Momentum: (ROC(C, 21) + ROC(C, 63) + ROC(C, 126) + ROC(C, 252)) / 4
+    MomRank: #Rank Momentum
+    // BIL is ranked too, so it can take a slot.
+    Selected: Ready and Momentum > 0 and MomRank <= 3
+    SlotScale: Min(1, 10 / HVOL(20))
+    UsedSlots: #Sum IF(Selected, SlotScale, 0)
+    TrendLayers: ((C > MA(C, 50)) + (C > MA(C, 100)) + (C > MA(C, 200))) / 3
+
+Template: Base
+    Side: Long
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    PriceRound: 0
+    Slippage: 0.0001 * FillPrice
+
+Strategy: TrendSPY
+    Using: Base
+    Symbols: SPY
+    StrategyScore: 3
+    DynamicSizing: True
+    Quantity: IF(Ready, 40 * TrendLayers * Min(1, 15 / HVOL(20)), 0)
+
+Strategy: MomentumRotation
+    Using: Base
+    Symbols: SPY, QQQ, EFA, EEM, TLT, IEF, GLD, DBC
+    StrategyScore: 2
+    EntrySetup: EndOfMonth and Selected
+    SetupScore: Momentum
+    ExitRule: EndOfMonth
+    MaxPositions: 3
+    Quantity: 20 * SlotScale
+
+Strategy: CashReserve
+    Using: Base
+    Symbols: BIL
+    StrategyScore: 1
+    EntrySetup: EndOfMonth and Ready
+    ExitRule: EndOfMonth
+    MaxPositions: 1
+    // On BIL's own row, Selected and SlotScale are BIL's, so its own slot comes back.
+    Quantity: 20 * (3 - UsedSlots + IF(Selected, SlotScale, 0))

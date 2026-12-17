@@ -1,0 +1,36 @@
+// learn_filter.rts: is the filter worth it? One setup, the odds that its trade reaches a profit level before a stop,
+// and three strategies: the setup alone, the setup filtered by the odds, and the setup sized by the odds.
+// Compare them: photontest learn compare learn_filter.rts
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: 2021-02-01
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Setup: C > MA(C, 50) and IBS < 0.5
+    Odds: Learn(target = Barrier(0.03, 0.03, 10), features = [IBS, RSI(C, 2), Stretch], rows = Setup, model = logistic, window = 250)
+
+Template: Common
+    Side: Long
+    EntrySetup: Setup
+    ExitRule: BarsHeld >= 10
+    SetupScore: 1 - IBS
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 20
+
+Strategy: Base
+    Using: Common
+
+Strategy: Filtered
+    Using: Common
+    EntrySetup: Setup and Odds > 0.5
+
+Strategy: Sized
+    Using: Common
+    Quantity: 10 + 40 * Max(0, Odds - 0.5)

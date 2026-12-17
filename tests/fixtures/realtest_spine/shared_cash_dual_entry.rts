@@ -1,0 +1,17 @@
+Strategy: SharedCashAlpha
+    Side: Long
+    EntrySetup: Close > MA(C, 20) and Shares = 0
+    ExitRule: BarsHeld >= 3
+    SetupScore: ROC(C, 20)
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 60
+
+Strategy: SharedCashBeta
+    Side: Long
+    EntrySetup: Close > MA(C, 20) and Shares = 0
+    ExitRule: BarsHeld >= 3
+    SetupScore: ROC(C, 20)
+    MaxPositions: 1
+    QtyType: Percent
+    Quantity: 60

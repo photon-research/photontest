@@ -1,0 +1,125 @@
+// Classic ETF Portfolio: the book `photontest quickstart` runs. Six textbook rules share one account.
+// A learning example, not investment advice.
+//
+// Monthly parts, decided at the close and filled at the next open:
+//   Rotation (40%)       the three best of eight ETFs by the average of their 1, 3, 6 and 12 month returns,
+//                        a third each, only if positive; an empty slot holds SHY (1-3 year Treasuries).
+//   SPY or TLT (10%)     whichever of SPY and TLT rose more over the last 63 sessions.
+// Daily trend part, decided at the close and filled at the next open:
+//   Bond and gold (15%)  TLT and GLD, each held while its close is above its 200-day average.
+// Short trades, filled at the signal close (a market-on-close order):
+//   QQQ dip (20%)        buy when QQQ closes more than three average daily ranges (25 days) below its 10-day high;
+//                        sell at the close above the prior day's high, or after 10 sessions.
+//   Weak close (20%)     SPY and QQQ, 10% each: buy when the close is in the bottom fifth of the day's range (IBS
+//                        below 0.2), sell at the next close.
+//   TLT month-end (20%)  hold TLT over the last five sessions of each month.
+// The parts add up to more than 100% only when the short trades overlap; then the account borrows, and borrowed
+// cash costs 5% a year. Leverage scales every part (1.5 is shown in the report).
+// Costs: 1 basis point (0.01%) slippage per fill, no commission, as for liquid ETFs at a commission-free broker.
+//
+// Sources: Jegadeesh and Titman (1993) and Moskowitz, Ooi and Pedersen (2012), momentum; Faber (2007, 2010),
+// trend and ETF rotation; Antonacci (2014), rotation with a cash rule; Connors and Alvarez (2008) and Pagonidis
+// (2014), short dips and IBS in index ETFs; the Treasury month-end effect (Quantpedia).
+// `photontest quickstart` downloads the prices and runs this file. Change your own copy in ~/PhotonTest/scripts.
+
+Settings:
+    DataFile: data/quickstart_etfs.parquet
+    BarSize: Daily
+    // A PhotonTest addition (the check notes it): month ends follow NYSE holidays.
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    AccountSize: 100000
+    AccountType: Margin
+    MarginIntPct: 5
+    EndOfTestExits: True
+
+Parameters:
+    Leverage: 1
+    SlipBp: 1
+    PerShare: 0
+    FillDelay: 0
+
+Data:
+    Score: (ROC(C, 21) + ROC(C, 63) + ROC(C, 126) + ROC(C, 252)) / 4
+    Ranked: InSet(Symbol, $SPY, $QQQ, $EFA, $EEM, $TLT, $IEF, $GLD, $DBC)
+    Positive: Ranked and Score > 0
+    PositiveCount: #Sum IF(Positive, 1, 0)
+    Ready: C[252] > 0
+    Rebalance: EndOfMonth[FillDelay] and Ready[FillDelay]
+    AboveTrend: C > MA(C, 200)
+    SpyMom: Extern($SPY, ROC(C, 63))
+    TltMom: Extern($TLT, ROC(C, 63))
+    DipSignal: C < Highest(H, 10) - 3 * MA(H - L, 25)
+    Rebound: C > H[1]
+    LowIbs: (C - L) / Max(H - L, 0.0001) < 0.2
+    MonthEndWindow: TradingDaysLeftInMonth = 5
+
+Template: Fund
+    Side: Long
+    Compounded: True
+    QtyType: Percent
+    PriceRound: 0
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    Commission: PerShare * Shares
+    Slippage: SlipBp / 10000 * FillPrice
+
+Strategy: Rotation
+    Using: Fund
+    EntrySetup: Rebalance and Positive[FillDelay]
+    SetupScore: Score[FillDelay]
+    ExitRule: Rebalance
+    Quantity: Leverage * 40 / 3
+    MaxPositions: 3
+
+Strategy: Reserve
+    Using: Fund
+    EntrySetup: Rebalance and Symbol = $SHY and PositiveCount[FillDelay] < 3
+    ExitRule: Rebalance
+    Quantity: Leverage * (3 - PositiveCount[FillDelay]) * 40 / 3
+    MaxPositions: 1
+
+Strategy: SpyOrTlt
+    Using: Fund
+    EntrySetup: Rebalance and ((Symbol = $SPY and SpyMom[FillDelay] >= TltMom[FillDelay]) or (Symbol = $TLT and TltMom[FillDelay] > SpyMom[FillDelay]))
+    ExitRule: Rebalance
+    Quantity: Leverage * 10
+    MaxPositions: 1
+
+Strategy: BondGoldTrend
+    Using: Fund
+    EntrySetup: (Symbol = $TLT or Symbol = $GLD) and Ready[FillDelay] and AboveTrend[FillDelay]
+    ExitRule: not AboveTrend[FillDelay]
+    Quantity: Leverage * 15 / 2
+    MaxPositions: 2
+
+Strategy: QqqDip
+    Using: Fund
+    EntrySetup: Symbol = $QQQ and Ready[FillDelay] and DipSignal[FillDelay]
+    EntryTime: ThisClose
+    ExitRule: Rebound[FillDelay] or BarsHeld >= 10
+    ExitTime: ThisClose
+    Quantity: Leverage * 20
+    MaxPositions: 1
+
+Strategy: WeakClose
+    Using: Fund
+    EntrySetup: (Symbol = $SPY or Symbol = $QQQ) and Ready[FillDelay] and LowIbs[FillDelay]
+    EntryTime: ThisClose
+    ExitRule: BarsHeld >= 1
+    ExitTime: ThisClose
+    Quantity: Leverage * 20 / 2
+    MaxPositions: 2
+
+Strategy: TltMonthEnd
+    Using: Fund
+    EntrySetup: Symbol = $TLT and Ready[FillDelay] and MonthEndWindow[FillDelay]
+    EntryTime: ThisClose
+    ExitRule: EndOfMonth[FillDelay]
+    ExitTime: ThisClose
+    Quantity: Leverage * 20
+    MaxPositions: 1
+
+Combined:
+    MaxSameSym: 4

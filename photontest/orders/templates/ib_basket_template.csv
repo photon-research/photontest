@@ -1,0 +1,2 @@
+Action,Quantity,Symbol,SecType,Exchange,Currency,TimeInForce,GoodTilDate,GoodAfterTime,OrderType,LmtPrice,AuxPrice,OcaGroup,OrderId,ParentOrderId,BasketTag,Account
+act,qty,sym,sectype,exch,curr,tif,gtd,gat,type,lmt,stp,oca,id,parent,strat,DU0000000

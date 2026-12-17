@@ -1,0 +1,63 @@
+// PhotonTest expression grammar — Lark LALR
+// Covers the full expression language: boolean, comparison, arithmetic,
+// functions, cross-aggregation (#rank, #sum, etc.), and offset syntax.
+
+?start: expr
+
+// --- Boolean layer ---
+?expr: or_expr
+?or_expr: and_expr (OR_OP and_expr)*
+?and_expr: not_expr (AND_OP not_expr)*
+?not_expr: comparison
+         | NOT_OP not_expr
+
+OR_OP.2: "|" | /or(?![a-zA-Z0-9_])/i
+AND_OP.2: "&" | /and(?![a-zA-Z0-9_])/i
+NOT_OP.2: "~" | /not(?![a-zA-Z0-9_])/i
+
+// --- Comparison layer ---
+?comparison: arith_expr (COMP_OP arith_expr)*
+COMP_OP: ">=" | "<=" | "==" | "!=" | ">" | "<"
+
+// --- Arithmetic layer ---
+?arith_expr: term ((ADD_OP) term)*
+ADD_OP: "+" | "-"
+?term: factor ((MUL_OP) factor)*
+MUL_OP: "//" | "*" | "/" | "%" | /mod(?![a-zA-Z0-9_.])/i
+POW_OP.3: "**"
+// RealTest power x ^ y: binds tighter than * and /, looser than a sign (-2 ^ 2 is 4), left to right
+// (2 ^ 3 ^ 2 is 64), a zero base gives 0 (native control realtest_controls/wave_v/pow_caret).
+CARET: "^"
+?factor: unary (CARET unary)* -> caret
+?unary: ADD_OP unary    // unary +/-
+     | power
+?power: atom
+      | atom POW_OP unary -> power
+
+// --- Atoms ---
+// Offset [n] is allowed after variables, function calls, and parenthesized exprs.
+?atom: func_call offset? -> func_with_offset
+     | cross_agg
+     | DOLLAR_SYMBOL -> static_symbol
+     | NAME offset? -> variable
+     | STRING
+     | NUMBER
+     | "(" expr ")" offset? -> paren_with_offset
+
+func_call: NAME "(" [expr ("," expr)*] ")"
+cross_agg: "#" NAME "(" [expr ("," expr)*] ")"
+offset: "[" arith_expr "]"
+
+// --- Terminals ---
+// NAME allows dots for RT compat: S.Equity, S.M2M, S.Positions.
+// A leading ? denotes explicitly supplied instrument metadata. A leading @ is
+// accepted for bounded RealTest group references such as
+// Extern(@shorts, Shares = 0); compiler contracts decide where that form is legal.
+NAME: /[?@]?[a-zA-Z_][a-zA-Z0-9_.]*/
+DOLLAR_SYMBOL: /\$[^\W\d][\w.]*/
+NUMBER: /(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/
+%import common.ESCAPED_STRING -> STRING
+
+%import common.WS
+%ignore WS
+%ignore /\/\*[\s\S]*?\*\//

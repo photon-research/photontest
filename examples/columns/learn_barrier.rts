@@ -1,0 +1,23 @@
+// learn_barrier.rts: the chance that a profit level comes before a stop, learned only where the setup holds.
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Setup: C > MA(C, 50)
+    Odds: Learn(target = Barrier(0.04, 0.03, 10), features = [IBS, RSI(C, 2), Stretch], rows = Setup, model = logistic, window = 250)
+
+Strategy: Odds
+    Side: Long
+    EntrySetup: Setup and Odds > 0.45
+    ExitRule: BarsHeld >= 10
+    SetupScore: Odds
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 30

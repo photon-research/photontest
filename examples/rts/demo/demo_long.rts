@@ -1,0 +1,84 @@
+// Textbook demo book, long form (plain RealTest). Guide: docs/guides/RTS_SHORTHAND.md
+
+Settings:
+    DataFile: etf_demo.parquet
+    AccountSize: 1000000
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Parameters:
+    SizeDip: 40
+    SizeTrend: 30
+    SizeRotation: 30
+
+Data:
+    Rsi2: RSI(C, 2)
+    Oversold: Rsi2 < 10
+    MarketUp: Extern($SPY, C > MA(C, 200))
+    InRotation: Symbol = $SPY or Symbol = $QQQ or Symbol = $IWM or Symbol = $GLD or Symbol = $TLT
+    MomRank: #Rank IF(InRotation, ROC(C, 120), -999)
+
+Template: Base
+    EntryTime: ThisClose
+    ExitTime: ThisClose
+    QtyType: Percent
+    QtyRound: 0
+    Commission: 0
+
+Strategy: index_dip
+    Using: Base
+    Side: Long
+    EntrySetup: (Symbol = $SPY or Symbol = $QQQ) and Oversold
+    ExitRule: not Oversold
+    Quantity: SizeDip * IF(Symbol = $QQQ, 2 / 3, 1 / 3)
+
+Strategy: ma_trend__50
+    Using: Base
+    Side: Long
+    EntrySetup: Symbol = $SPY and C > MA(C, 50)
+    ExitRule: not (C > MA(C, 50))
+    Quantity: SizeTrend / 3
+
+Strategy: ma_trend__100
+    Using: Base
+    Side: Long
+    EntrySetup: Symbol = $SPY and C > MA(C, 100)
+    ExitRule: not (C > MA(C, 100))
+    Quantity: SizeTrend / 3
+
+Strategy: ma_trend__200
+    Using: Base
+    Side: Long
+    EntrySetup: Symbol = $SPY and C > MA(C, 200)
+    ExitRule: not (C > MA(C, 200))
+    Quantity: SizeTrend / 3
+
+Strategy: rotation__1
+    Using: Base
+    Side: Long
+    EntrySetup: InRotation and MomRank <= 1
+    ExitRule: MomRank > 1
+    Quantity: SizeRotation / 6
+
+Strategy: rotation__2
+    Using: Base
+    Side: Long
+    EntrySetup: InRotation and MomRank <= 2
+    ExitRule: MomRank > 2
+    Quantity: SizeRotation / 6
+
+Strategy: rotation__3
+    Using: Base
+    Side: Long
+    EntrySetup: InRotation and MomRank <= 3
+    ExitRule: MomRank > 3
+    Quantity: SizeRotation / 6
+
+Strategy: overnight_dip
+    Using: Base
+    Side: Long
+    EntrySetup: Symbol = $SPY and MarketUp and C < C[1]
+    ExitRule: 1
+    ExitTime: NextOpen
+    Quantity: 20

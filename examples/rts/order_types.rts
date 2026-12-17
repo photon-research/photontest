@@ -1,0 +1,56 @@
+// Limit and stop orders, a profit target, a stop loss and a time stop.
+//
+// What it shows:
+// - EntryLimit: buy only at this price or lower (a dip buy).
+// - EntryStop: buy only once the price rises to this level (a breakout).
+// - ExitLimit: sell at this price or higher. For a long trade this is the
+//   profit target.
+// - ExitStop: sell at this price or lower. For a long trade this is the
+//   stop loss.
+// - ExitRule with BarsHeld: leave after a fixed number of bars.
+// - EntryTime and ExitTime: when market orders fill.
+//
+// A price order is placed at the close and works during the next bar. If
+// the price never gets there, the order is dropped.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+
+Data:
+    Trend: MA(C, 96)
+    Range24: ATR(24)
+
+Strategy: DipLimit
+    Side: Long
+    EntrySetup: C > Trend
+    EntryLimit: C - Range24          // one average hourly range below the close
+    ExitLimit: FillPrice * 1.03      // take profit at +3%
+    ExitStop: FillPrice * 0.98       // cut the loss at -2%
+    ExitRule: BarsHeld >= 48         // or leave after two days
+    ExitTime: ThisClose
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 3
+
+Strategy: BreakoutStop
+    Side: Long
+    EntrySetup: C > Trend
+    EntryStop: Highest(H, 24)        // buy when the price takes out the 24-hour high
+    ExitStop: Lowest(L, 12)          // trail: sell below the 12-hour low
+    ExitRule: BarsHeld >= 72
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 3
+
+Strategy: CloseToOpen
+    Side: Long
+    EntrySetup: C > Trend and C < C[1] * 0.99
+    EntryTime: ThisClose             // market order filled at this bar's close
+    ExitRule: BarsHeld >= 1
+    ExitTime: NextOpen               // market exit at the next bar's open
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 3

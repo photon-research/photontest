@@ -1,0 +1,60 @@
+{
+  "bar_size": "daily",
+  "data": {
+    "path": "tests/fixtures/realtest_spine/multi_symbol_rank_ohlcv.csv",
+    "sha256": "32eef7ffe6626fe9e14229f08ee8151e8d6edf0a49bf4897127708ad6d82dc75",
+    "size_bytes": 5940
+  },
+  "end_date": "2024-02-14",
+  "engine_options": {
+    "allocator_mode": "realtest",
+    "engine": "photon",
+    "full_rt_compatibility": true,
+    "liquidate_on_end": true,
+    "selector_mode": "realtest",
+    "shared_cash": true,
+    "use_available_bars": true,
+    "use_library_data_block": true
+  },
+  "fixture_id": "multi-symbol-rank-synthetic",
+  "initial_capital": "100000",
+  "profile_audit": {
+    "fields": [
+      {
+        "end_date": "2024-02-14",
+        "field_name": "MarketCapRank_full",
+        "freshness_timestamp": "2024-02-15T00:00:00+00:00",
+        "profile_id": "multi-symbol-rank-synthetic",
+        "rank_direction": "ascending",
+        "row_count": 45,
+        "source_file": "multi_symbol_rank_profile.csv",
+        "start_date": "2024-01-01",
+        "symbol": "ALPHA"
+      },
+      {
+        "end_date": "2024-02-14",
+        "field_name": "CanTrade",
+        "freshness_timestamp": "2024-02-15T00:00:00+00:00",
+        "profile_id": "multi-symbol-rank-synthetic",
+        "row_count": 45,
+        "source_file": "multi_symbol_rank_profile.csv",
+        "start_date": "2024-01-01",
+        "symbol": "ALPHA"
+      }
+    ],
+    "profile_id": "multi-symbol-rank-synthetic",
+    "source_file": "multi_symbol_rank_profile.csv"
+  },
+  "schema_version": "photontest.realtest.fixture-manifest.v1",
+  "source": {
+    "path": "tests/fixtures/realtest_spine/multi_symbol_rank.rts",
+    "sha256": "03b9108e8ce50fcf3d6d9fe30580f0cadfab0da2e6ca112e874a78e5d2264349",
+    "size_bytes": 349
+  },
+  "start_date": "2024-01-01",
+  "symbols": [
+    "ALPHA",
+    "BETA",
+    "GAMMA"
+  ]
+}

@@ -1,0 +1,366 @@
+{
+  "schema_version": 1,
+  "starters": {
+    "momentum-demo": {
+      "source_example": "examples/strategy_library/product_starters.py",
+      "portfolio_config": {
+        "name": "MomentumDemo",
+        "description": "Synthetic first-run example: buy when price is above its 20-day average and 5-day ROC is positive.",
+        "strategies": [
+          {
+            "name": "MomentumDemo",
+            "side": "long",
+            "entry_setup": "(C > ma_20) & (roc_5 > 1)",
+            "exit_rule": "(C < ma_20) | (bars_held >= 10)",
+            "setup_score": "roc_5",
+            "max_positions": 3,
+            "qty_type": "percent",
+            "quantity": 0.25,
+            "slippage": "0.001 * fill_price",
+            "indicators": [
+              "ma",
+              "roc"
+            ]
+          }
+        ],
+        "data_source": "demo_etf",
+        "engine_options": {}
+      },
+      "frontend": {
+        "title": "Momentum Demo",
+        "description": "First-launch example using a synthetic, steadily rising ETF fixture.",
+        "category": "teaching",
+        "tags": [
+          "demo",
+          "momentum",
+          "starter"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "starter",
+        "recommended": true
+      }
+    },
+    "intraday-rth-demo": {
+      "source_example": "examples/strategy_library/product_starters.py",
+      "portfolio_config": {
+        "name": "IntradayRTHSessionDemo",
+        "description": "Offline synthetic 5-minute equities with New York regular-session bars.",
+        "strategies": [
+          {
+            "name": "Opening continuation",
+            "side": "long",
+            "entry_setup": "SessionBarNum <= 3 & C > O",
+            "exit_rule": "EndOfDay == 1",
+            "qty_type": "percent",
+            "quantity": 0.25
+          }
+        ],
+        "data_source": "demo_intraday",
+        "start_date": "2024-01-02",
+        "end_date": "2024-01-31",
+        "engine_options": {
+          "engine": "photon",
+          "asset_class": "equity",
+          "timeframe": "5m",
+          "market": "us_equities",
+          "timezone": "America/New_York",
+          "bars_per_session": 78
+        }
+      },
+      "frontend": {
+        "title": "Intraday RTH Session Demo",
+        "description": "Offline synthetic 5-minute equities with explicit New York regular-session timing.",
+        "category": "teaching",
+        "tags": [
+          "intraday",
+          "sessions",
+          "offline",
+          "synthetic"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "intermediate",
+        "recommended": false
+      }
+    },
+    "always-in-single-instrument": {
+      "source_example": "examples/strategy_library/product_starters.py",
+      "portfolio_config": {
+        "name": "MA10TrendFilter",
+        "description": "A 10-day moving-average trend filter applied independently to each demo ETF symbol.",
+        "strategies": [
+          {
+            "name": "MA10TrendFilter",
+            "side": "long",
+            "entry_setup": "C > ma_10",
+            "exit_rule": "C < ma_10",
+            "qty_type": "percent",
+            "quantity": 0.2,
+            "indicators": [
+              "ma"
+            ]
+          }
+        ],
+        "data_source": "demo_etf"
+      },
+      "frontend": {
+        "title": "MA10 Trend Filter",
+        "description": "A 10-day moving-average filter applied independently to each demo ETF symbol.",
+        "category": "diagnostic",
+        "tags": [
+          "moving-average",
+          "trend",
+          "diagnostic"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "starter",
+        "recommended": false
+      }
+    },
+    "multi-etf-rotation": {
+      "source_example": "examples/strategy_library/product_starters.py",
+      "portfolio_config": {
+        "name": "TwoMovingAverageSleeves",
+        "description": "Two independent moving-average strategies on the demo ETF fixture; this is not a rotation rule.",
+        "strategies": [
+          {
+            "name": "MA50 Sleeve",
+            "side": "long",
+            "entry_setup": "C > ma_50",
+            "exit_rule": "C < ma_50",
+            "qty_type": "percent",
+            "quantity": 0.2
+          },
+          {
+            "name": "MA100 Sleeve",
+            "side": "long",
+            "entry_setup": "C > ma_100",
+            "exit_rule": "C < ma_100",
+            "qty_type": "percent",
+            "quantity": 0.1
+          }
+        ],
+        "data_source": "demo_etf"
+      },
+      "frontend": {
+        "title": "Two Moving-Average Sleeves",
+        "description": "Two independent moving-average strategies on the demo ETF fixture.",
+        "category": "teaching",
+        "tags": [
+          "moving-average",
+          "portfolio",
+          "multi-strategy"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "intermediate",
+        "recommended": false
+      }
+    },
+    "rsi-mean-reversion": {
+      "source_example": "examples/strategy_library/mean_reversion/rsi_oversold_long.py",
+      "portfolio_config": {
+        "name": "MeanReversionRSILong",
+        "description": "Buy when RSI < 30 and below MA, sell when RSI > 50",
+        "strategies": [
+          {
+            "slippage": "0.0001 * fill_price",
+            "name": "RSIOversoldLong",
+            "side": "long",
+            "entry_setup": "(rsi_14 < 30) & (C < ma_20)",
+            "exit_rule": "(rsi_14 > 50) | (bars_held >= 10)",
+            "setup_score": "-rsi_14",
+            "max_positions": 3,
+            "qty_type": "percent",
+            "quantity": 0.2,
+            "indicators": [
+              "rsi",
+              "ma"
+            ]
+          }
+        ],
+        "data_source": "yfinance:SPY,QQQ,IWM,DIA",
+        "start_date": "2015-01-01",
+        "end_date": "2024-01-01",
+        "initial_capital": 100000.0,
+        "engine_options": {
+          "engine": "advanced_fast",
+          "allocator_mode": "fast",
+          "instrument_metadata_by_symbol": {
+            "SPY": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "QQQ": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "IWM": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "DIA": {
+              "price_currency": "USD",
+              "point_value": 1
+            }
+          }
+        }
+      },
+      "frontend": {
+        "title": "RSI Mean Reversion",
+        "description": "Buy when RSI(14) is below 30 and price is below its 20-day average; exit above RSI 50 or after 10 bars.",
+        "category": "teaching",
+        "tags": [
+          "mean-reversion",
+          "rsi",
+          "oscillator",
+          "intermediate"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "intermediate",
+        "recommended": false
+      }
+    },
+    "atr-breakout": {
+      "source_example": "examples/strategy_library/trend/breakout_trailing_stop.py",
+      "portfolio_config": {
+        "name": "BreakoutWithTrailingStop",
+        "description": "Buy on 20-day high breakout, exit on 2x ATR trailing stop",
+        "strategies": [
+          {
+            "name": "BreakoutTrailingStop",
+            "side": "long",
+            "entry_setup": "C > HHV(H, 20)[1]",
+            "exit_rule": "(C < close_high_since_entry - 2 * atr_14) | (bars_held >= 60)",
+            "setup_score": "roc_20",
+            "max_positions": 2,
+            "qty_type": "percent",
+            "quantity": 0.25,
+            "indicators": [
+              "atr",
+              "hhv",
+              "roc"
+            ]
+          }
+        ],
+        "data_source": "yfinance:SPY,QQQ,IWM,EFA",
+        "start_date": "2015-01-01",
+        "end_date": "2024-01-01",
+        "initial_capital": 100000.0,
+        "engine_options": {
+          "engine": "photon",
+          "allocator_mode": "fast",
+          "instrument_metadata_by_symbol": {
+            "SPY": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "QQQ": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "IWM": {
+              "price_currency": "USD",
+              "point_value": 1
+            },
+            "EFA": {
+              "price_currency": "USD",
+              "point_value": 1
+            }
+          }
+        }
+      },
+      "frontend": {
+        "title": "Breakout With Trailing Stop",
+        "description": "Enter above the prior 20-day high and exit below the 2x ATR close-high trailing stop or after 60 bars.",
+        "category": "teaching",
+        "tags": [
+          "breakout",
+          "trend",
+          "atr",
+          "volatility",
+          "advanced"
+        ],
+        "instrument_scope": "multi",
+        "complexity": "advanced",
+        "recommended": false
+      }
+    }
+  },
+  "domain_demos": {
+    "MomentumDemo": {
+      "name": "MomentumDemo",
+      "description": "Synthetic first-run example: buy when price is above its 20-day average and 5-day ROC is positive.",
+      "strategies": [
+        {
+          "name": "MomentumDemo",
+          "side": "long",
+          "entry_setup": "(C > ma_20) & (roc_5 > 1)",
+          "exit_rule": "(C < ma_20) | (bars_held >= 10)",
+          "setup_score": "roc_5",
+          "max_positions": 3,
+          "qty_type": "percent",
+          "quantity": 0.25,
+          "slippage": "0.001 * fill_price",
+          "indicators": [
+            "ma",
+            "roc"
+          ]
+        }
+      ],
+      "data_source": "demo_etf",
+      "engine_options": {
+        "instrument_metadata_by_symbol": {
+          "SPY": {
+            "price_currency": "USD",
+            "point_value": 1
+          },
+          "QQQ": {
+            "price_currency": "USD",
+            "point_value": 1
+          },
+          "IWM": {
+            "price_currency": "USD",
+            "point_value": 1
+          }
+        }
+      }
+    },
+    "MeanReversionDemo": {
+      "name": "MeanReversionDemo",
+      "description": "Synthetic demo: buy oversold (RSI < 30), sell when RSI recovers above 60 or after five bars.",
+      "strategies": [
+        {
+          "name": "MeanReversionDemo",
+          "side": "long",
+          "entry_setup": "(rsi_14 < 30) & (C < ma_20)",
+          "exit_rule": "(rsi_14 > 60) | (bars_held >= 5)",
+          "setup_score": "-rsi_14",
+          "max_positions": 3,
+          "qty_type": "percent",
+          "quantity": 0.25,
+          "slippage": "0.001 * fill_price",
+          "indicators": [
+            "rsi",
+            "ma"
+          ]
+        }
+      ],
+      "data_source": "demo_etf",
+      "engine_options": {
+        "instrument_metadata_by_symbol": {
+          "SPY": {
+            "price_currency": "USD",
+            "point_value": 1
+          },
+          "QQQ": {
+            "price_currency": "USD",
+            "point_value": 1
+          },
+          "IWM": {
+            "price_currency": "USD",
+            "point_value": 1
+          }
+        }
+      }
+    }
+  }
+}

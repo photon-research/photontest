@@ -1,0 +1,2 @@
+venue,order_type,currency,size_bucket,count,excluded,ambiguous,approximate,association,notional,mean_bps,weighted_bps,median_bps,p95_bps
+alpaca,market,USD,<1k,2,0,0,2,single_price_day_owner_symbol_side,205.0,100.0,97.5609756097561,100.0,200.0

@@ -1,0 +1,32 @@
+// 10-minute book that reads hourly open interest: a point dataset.
+//
+// What it shows:
+// - StoreValue(metrics_1h, oi) reads open interest, one reading at each
+//   whole hour. A reading counts for one hour (its max_age), so on
+//   10-minute bars the 11:00 reading is read from the bar that ends at
+//   11:00 up to the bar that ends at 11:50. A missing reading stays
+//   missing: nothing older is carried into its hour.
+// - Needs a PhotonData store that holds metrics_5m (metrics_1h is a view
+//   of it) and PhotonData's 10-minute Binance bars as the data. A big
+//   10-minute panel needs a lot of memory: see docs/LIMITATIONS.md.
+//
+// The idea: buy a coin that rises while open interest grows by more
+// than 1% in an hour. Leave after four hours.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: 10-Minute
+
+Data:
+    OI: StoreValue(metrics_1h, oi)
+    OIGrowth: OI / OI[6] - 1        // six 10-minute bars back is the hour before
+
+Strategy: OIBreakout
+    Side: Long
+    EntrySetup: OIGrowth > 0.01 and C > Highest(H, 36)[1]
+    ExitRule: BarsHeld >= 24
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 5

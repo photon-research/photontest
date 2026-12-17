@@ -1,0 +1,227 @@
+[build-system]
+requires = ["setuptools>=83.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photontest"
+version = "0.10.2"
+description = "High-performance general backtesting framework with declarative strategy definition and RealTest compatibility"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Photon Research", email = "photonresearchhq@gmail.com"}]
+readme = "README.md"
+requires-python = ">=3.10"
+classifiers = [
+    # NOTE: the MIT license is declared via the PEP 639 SPDX `license = "MIT"`
+    # expression above. setuptools>=77 FORBIDS also listing the deprecated
+    # `License :: OSI Approved :: MIT License` trove classifier here (it raises
+    # InvalidConfigError at build time), so it is intentionally omitted.
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Developers",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "numpy>=2.0.0,<2.3",
+    "pandas>=2.2.2",
+    "pandas-market-calendars>=4.0.0",
+    "lark>=1.2.2",
+    "numba>=0.60.0",
+    "bottleneck>=1.4.0",
+    "pandas-ta-classic>=0.6.20,<0.7",
+    "platformdirs>=3.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/photon-research/photontest"
+Documentation = "https://github.com/photon-research/photontest/tree/main/docs"
+Repository = "https://github.com/photon-research/photontest"
+Changelog = "https://github.com/photon-research/photontest/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+dev = [
+    "photontest[data,plot]",
+    "pytest>=6.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-xdist>=3.6",
+    "pytest-cov",
+    "black",
+    "isort",
+    "flake8",
+    "build>=1.0",
+    "twine>=5.0",
+    "pip-audit>=2.10.1,<2.11",
+    "psutil>=5.9",
+    "ipykernel>=6.0.0",
+    "jupyter>=1.0.0",
+    "jupyterlab>=3.0.0",
+]
+data = [
+    "photontest[yfinance,parquet]",
+]
+yfinance = [
+    "yfinance>=0.2.0",
+]
+parquet = [
+    "pyarrow>=10.0.0",
+]
+visual = [
+    "playwright>=1.49.0",
+]
+plot = [
+    "matplotlib>=3.5.0",
+    "plotly>=5.0.0",
+    "scipy>=1.13.0",
+    "seaborn>=0.11.0",
+]
+plot_images = [
+    "kaleido>=0.2.1",
+]
+notebook = [
+    "ipykernel>=6.0.0",
+    "jupyter>=1.0.0",
+    "jupyterlab>=3.0.0",
+    "matplotlib>=3.5.0",
+    "scipy>=1.13.0",
+    "seaborn>=0.11.0",
+    "plotly>=5.0.0",
+]
+gui = [
+    "fastapi>=0.115.0",
+    "starlette>=1.3.1",
+    "uvicorn[standard]>=0.34.0",
+    "httpx>=0.24.0",
+]
+# DISTRIBUTION-SPLIT NOTE (P2.17): these `live_*` extras pull the runtime broker /
+# server deps for the **editable / source-tree dev** path, where `photontest_live/`
+# is present on disk. They do NOT — and must not — ship the BSL `photontest_live`
+# package itself: that code lives only in the separate `photontest-live-pro`
+# distribution (see `photontest_live/pyproject.toml`). So a *published* MIT-Core
+# wheel installed with `[live_*]` resolves the broker dep but does NOT deliver the
+# live daemon; install `photontest-live-pro[<broker>]` for the runnable live stack.
+# The extras-matrix clean-venv smoke (tests/test_wheel_build_smoke.py) enforces this:
+# from an isolated cwd it asserts `photontest_live` is ABSENT from every MIT-Core
+# wheel install while the requested broker dep IS present — so the on-disk source
+# tree can never false-green the MIT/BSL split.
+live_core = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "httpx>=0.24.0",
+    "pyyaml>=6.0",
+]
+# single-package aliases = the one place each broker/notify package version is declared
+crypto = [
+    "ccxt==4.5.40",
+    "aiohttp>=3.14.3",
+    "cryptography>=50.0.0",
+]
+telegram = [
+    "python-telegram-bot>=21.0",
+]
+email = [
+    "yagmail>=0.15.293",
+]
+# broker extras compose live_core + the relevant single-package alias (spec 6.E)
+live_alpaca = [
+    "photontest[live_core]",
+    "alpaca-py>=0.43.2",
+    "msgpack>=1.2.1",
+]
+# PhotonOMS books (the live factory imports `photonoms.connectors.photontest`).
+# Install the separate PhotonOMS distribution before selecting this extra.
+live_photonoms = [
+    "photontest[live_core]",
+    "photonoms>=2.0.0.dev0",
+]
+live_crypto = [
+    "photontest[live_core,crypto]",
+]
+live_all = [
+    "photontest[live_alpaca,live_crypto,telegram]",
+]
+live = [
+    "photontest[live_alpaca]",
+]
+live_notifications = [
+    "photontest[telegram,email]",
+]
+mcp = [
+    "mcp>=1.0.0,<2; python_version>='3.10'",
+]
+# optional accelerator for the Bayesian Searcher (photontest.research.search). NEVER required:
+# the searcher falls back to a pure-python random+local-refinement path when optuna is absent, and
+# grid/random search never touch it ("runs anywhere").
+research = [
+    "optuna>=3.0.0",
+]
+# Learn(model = trees), the default Learn learner: LightGBM (pulls SciPy and narwhals). ridge and logistic are plain
+# NumPy in the base install. LightGBM needs the OpenMP runtime: libgomp1 on Linux, `brew install libomp` on macOS.
+# Floor 4.4.0: its Python code uses no API that NumPy 2 removed, and it fits and predicts under NumPy 2.x.
+# scikit-learn serves lasso, elastic_net, random_forest, extra_trees and sk(...); 1.4.2 is its first NumPy 2 release.
+ml = [
+    "lightgbm>=4.4.0",
+    "scikit-learn>=1.4.2",
+]
+# Learn(model = xgboost | catboost). The CPU-only XGBoost wheel (xgboost-cpu) leaves out the CUDA libraries the
+# Linux xgboost wheel pulls in; macOS has no xgboost-cpu wheel, and its xgboost wheel is CPU-only anyway.
+ml_more = [
+    "xgboost-cpu>=2.1; sys_platform != 'darwin'",
+    "xgboost>=2.1; sys_platform == 'darwin'",
+    "catboost>=1.2.7",
+]
+
+[project.scripts]
+photontest = "photontest.cli:main"
+photontest-agent = "photontest_agent.__main__:main"
+photontest-opt = "photontest.research.cli:main"
+photontest-mcp = "photontest_mcp.server:main"
+photondesk = "photondesk.launcher:main"
+photontest-example = "photontest.examples.research_journey:main"
+photontest-support = "photontest.support_bundle:main"
+
+[tool.setuptools.package-data]
+# expr_parser.py reads expression_grammar.lark at import-time via Path(__file__);
+# without this it is dropped from the wheel and a clean-venv install crashes with
+# FileNotFoundError (caught by tests/test_wheel_build_smoke.py extras-matrix).
+# `photontest reference check` with no pack reads the shipped demo pack (JSON + .rts + CSV).
+"photontest" = ["*.lark", "reference_packs/*"]
+"photontest.examples" = ["data/*"]
+"photontest.quickstart" = ["*.rts"]
+"photontest.orders" = ["templates/*.csv"]
+"photondesk" = ["static/*", "static/assets/*"]
+
+# Keep numba `@njit(cache=True)` caches (`.nbi`/`.nbc`) and any `__pycache__`/`.pyc`
+# byte-cache out of the WHEEL: bdist_wheel otherwise copies the `__pycache__/`
+# dirs it finds inside each package (the MANIFEST only governs the sdist). The `*`
+# key applies to every package. Guarded by tests/test_wheel_build_smoke.py (R1.8).
+[tool.setuptools.exclude-package-data]
+"*" = ["*.nbi", "*.nbc", "*.pyc", "__pycache__/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short -p pytest_asyncio"
+asyncio_mode = "auto"
+markers = [
+    "gui: marks tests as GUI tests (may be slower, use: pytest -m gui)",
+    "perf: marks opt-in performance tests (use: pytest -m perf)",
+    "slow: marks tests as slow (may take longer; use: pytest -m 'not slow')",
+    "external_broker: requires an explicitly authorized real broker session (default skipped)",
+    "external_host: requires an explicitly authorized installed-host session (default skipped)",
+    "network: marks tests which require internet/network access (disabled by default; set PHOTONTEST_RUN_NETWORK_TESTS=1)",
+    "legacy_portfolio: marks tests that intentionally validate retired portfolio-engine compatibility surfaces",
+    "legacy_wrapper: marks tests that intentionally validate retired wrapper/registry compatibility surfaces",
+]
+
+[tool.black]
+line-length = 88
+target-version = ['py310']
+
+[tool.isort]
+profile = "black"

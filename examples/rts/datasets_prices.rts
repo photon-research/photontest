@@ -1,0 +1,32 @@
+// Hourly breakout book that trades on the Binance mark price.
+//
+// What it shows:
+// - Prices: mark_1h takes each bar's O H L C from the hourly mark price
+//   candles. Fills, stops and every formula on O H L C use them. V and
+//   the other columns stay from the trade bars.
+// - The dataset's candles must be the size of the bars: hourly here.
+//   A bar without a mark candle becomes a missing price bar (no fill),
+//   and the run reports how many.
+// - Needs a PhotonData store that holds mark_1h for these coins, and
+//   PhotonData's hourly Binance bars as the data. Live and paper trading
+//   refuse Prices:.
+//
+// The idea: buy a two-day high above the 200-hour average, with a stop
+// 5% under the entry. Sell when the price falls below its 50-hour
+// average or after three days.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+    Prices: mark_1h
+
+Strategy: MarkBreakout
+    Side: Long
+    EntrySetup: C > Highest(H, 48)[1] and C > MA(C, 200)
+    ExitRule: C < MA(C, 50) or BarsHeld >= 72
+    ExitStop: FillPrice * 0.95
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 5

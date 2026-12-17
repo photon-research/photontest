@@ -1,0 +1,6 @@
+# Tracked refused-gap scripts: path<TAB>comma-separated error codes.
+# Refresh after reviewing outcomes: python tools/rts_scoreboard.py --update-known-gaps
+tests/fixtures/realtest_audit/representative_surface.rts	script.error
+tests/fixtures/realtest_workflows/optimize/scoped_alias/script.rts	script.error
+tests/fixtures/realtest_workflows/optimize/wfo/script.rts	script.error
+tests/fixtures/realtest_ws_lang/compounding45/fees_true/case.rts	script.error

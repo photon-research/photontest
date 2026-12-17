@@ -1,0 +1,41 @@
+{
+  "schema_version": "photontest.realtest.reconciliation.v1",
+  "status": "mismatched",
+  "case_id": "phase-d-fixture",
+  "source": {
+    "name": "fixture.rts"
+  },
+  "realtest_exports": {
+    "trades": {
+      "path": "fixture-rt-trades.csv"
+    }
+  },
+  "photontest_artifacts": {
+    "trades": {
+      "path": "fixture-pt-trades.csv"
+    }
+  },
+  "artifact_summaries": {
+    "realtest_trades": {
+      "rows": 2
+    },
+    "photontest_trades": {
+      "rows": 2
+    }
+  },
+  "mismatch_buckets": {
+    "formula_or_runtime_mismatch": 1
+  },
+  "mismatches": [
+    {
+      "bucket": "formula_or_runtime_mismatch",
+      "field": "total_pnl",
+      "realtest_value": 12.0,
+      "photontest_value": 11.5,
+      "tolerance": 0.1,
+      "evidence": "fixture evidence",
+      "hypothesis": "fixture rounding",
+      "next_action": "inspect stored cost model"
+    }
+  ]
+}

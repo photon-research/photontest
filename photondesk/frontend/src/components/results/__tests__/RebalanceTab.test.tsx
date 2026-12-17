@@ -1,0 +1,55 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import RebalanceTab from "../RebalanceTab";
+
+describe("RebalanceTab", () => {
+  it("shows a clear empty state for ordinary runs", () => {
+    render(<RebalanceTab target={null} />);
+    expect(screen.getByText(/No target-position activity/)).toBeTruthy();
+  });
+
+  it("renders compact adjustments and fill details", () => {
+    render(
+      <RebalanceTab
+        target={{
+          schema_version: "photontest.target-result.v1",
+          decisions: [],
+          adjustments: [{
+            adjustment_id: "a1",
+            strategy_name: "allocator",
+            symbol: "SPY",
+            target_quantity: 10,
+            approved_delta: 4,
+            reason: "planned",
+          }],
+          orders: [{ metadata: { target_adjustment_id: "a1" } }],
+          fills: [{ adjustment_id: "a1", signed_quantity: 4 }],
+          trade_episodes: [],
+          metrics: {
+            requested_notional: 400,
+            filled_notional: 400,
+            turnover: 0.04,
+            tracking_error_notional: 0,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("grid", { name: "Target adjustments" }).querySelector('tr[data-row-key="a1"]')).toBeTruthy();
+    expect(screen.getByText("SPY")).toBeTruthy();
+    expect(screen.getByText("1 order / 1 fill")).toBeTruthy();
+  });
+
+  it("says when no target changes were required", () => {
+    render(
+      <RebalanceTab
+        target={{
+          schema_version: "photontest.target-result.v1",
+          decisions: [], adjustments: [], orders: [], fills: [], trade_episodes: [], metrics: {},
+        }}
+      />,
+    );
+    expect(screen.getByText("No target changes were required.")).toBeTruthy();
+  });
+});

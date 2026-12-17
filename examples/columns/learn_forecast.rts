@@ -1,0 +1,25 @@
+// learn_forecast.rts: three Learn forecasts from formulas and a column, read by a strategy.
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    IBS: (C - L) / (H - L)
+    MomZ: Column("demo_columns.features:momentum_z", lookback = 60)
+    Pred: Learn(target = FwdRet(5), features = [IBS, RSI(C, 2), ROC(C, 5), MomZ], model = ridge, window = 250)
+    Best: Learn(target = #PercentRank FwdRet(5), features = [IBS, RSI(C, 2), MomZ], model = ridge, window = 250)
+    Risk: Learn(target = FwdVol(20), features = [ATR(14) / C, StdDev(ROC(C, 1), 20)], model = ridge, window = 250)
+    Size: Min(30, 0.2 / Risk)
+
+Strategy: Leaders
+    Side: Long
+    EntrySetup: Pred > 0 and C > MA(C, 50)
+    ExitRule: Pred < 0
+    SetupScore: Best
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: Size

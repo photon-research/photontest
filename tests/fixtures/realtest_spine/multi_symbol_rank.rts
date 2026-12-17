@@ -1,0 +1,17 @@
+Import:
+    DataFile: public_prices.csv
+    DataSource: CSV
+
+Data:
+    MarketCapRank: #rank Extra
+    CanTrade: MarketCapRank <= 200
+
+Strategy: MultiSymbolRank
+    Side: Long
+    EntrySetup: CanTrade and C > MA(C, 20)
+    ExitRule: BarsHeld >= 6
+    SetupScore: ROC(C, 20)
+    MaxPositions: 2
+    MaxPerTurn: 2
+    QtyType: Percent
+    Quantity: 10

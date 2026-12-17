@@ -1,0 +1,5 @@
+/etf_demo_data.parquet
+/etf_demo_data.parquet.tmp
+/.cache/
+/results/
+/__pycache__/

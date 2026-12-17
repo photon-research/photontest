@@ -1,0 +1,630 @@
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+
+vi.mock("@/utils/csv", () => ({
+  downloadCsv: vi.fn(),
+}));
+
+const downloadXlsxMock = vi.fn();
+vi.mock("@/utils/xlsx", () => ({
+  downloadXlsx: (...args: unknown[]) => downloadXlsxMock(...args),
+}));
+
+const downloadTextFileMock = vi.fn();
+vi.mock("@/utils/download", () => ({
+  downloadTextFile: (...args: unknown[]) => downloadTextFileMock(...args),
+}));
+
+const exportRunCodeMock = vi.fn();
+vi.mock("@/api/runs", () => ({
+  exportRunCode: (...args: unknown[]) => exportRunCodeMock(...args),
+}));
+
+const getRunCachedMock = vi.fn();
+vi.mock("@/stores/runCache", () => ({
+  getRunCached: (...args: unknown[]) => getRunCachedMock(...args),
+}));
+
+vi.mock("../OverviewTab", () => ({
+  default: (props: {
+    baseline?: { run: { id: string; metrics: unknown }; pinned: boolean } | null;
+    onOpenTrade?: (i: number) => void;
+    window?: { label: string; i0: number; i1: number } | null;
+    onRangeChange?: (r: [string, string] | null) => void;
+  }) => (
+    <div
+      data-testid="overview-tab"
+      data-prev-metrics={JSON.stringify(props.baseline?.run.metrics ?? null)}
+      data-baseline-id={props.baseline?.run.id ?? ""}
+      data-baseline-pinned={String(!!props.baseline?.pinned)}
+      data-window={props.window ? `${props.window.label}:${props.window.i0}-${props.window.i1}` : ""}
+    >
+      <button data-testid="open-trade-btn" onClick={() => props.onOpenTrade?.(2)}>open trade 2</button>
+      <button data-testid="drag-range-btn" onClick={() => props.onRangeChange?.(["2020-01-03", "2020-01-06"])}>drag</button>
+      <button data-testid="reset-range-btn" onClick={() => props.onRangeChange?.(null)}>reset</button>
+    </div>
+  ),
+}));
+vi.mock("../TradesTab", () => ({
+  default: (props: {
+    sessionId?: string;
+    runId?: string;
+    strategyFilter?: string;
+    symbolFilter?: string;
+    openTradeIndex?: number | null;
+    window?: { label: string } | null;
+  }) => (
+    <div
+      data-testid="trades-tab"
+      data-window={props.window?.label ?? ""}
+      data-session-id={props.sessionId}
+      data-run-id={props.runId}
+      data-strategy-filter={props.strategyFilter ?? ""}
+      data-symbol-filter={props.symbolFilter ?? ""}
+      data-open-trade-index={props.openTradeIndex ?? ""}
+    />
+  ),
+}));
+vi.mock("../StrategiesTab", () => ({
+  default: (props: { onSelectStrategy?: (n: string) => void }) => (
+    <div data-testid="strategies-tab">
+      <button data-testid="select-strategy-btn" onClick={() => props.onSelectStrategy?.("Beta")}>
+        select Beta
+      </button>
+    </div>
+  ),
+}));
+vi.mock("../SymbolsTab", () => ({
+  default: (props: { onSelectSymbol?: (s: string) => void }) => (
+    <div data-testid="symbols-tab">
+      <button data-testid="select-symbol-btn" onClick={() => props.onSelectSymbol?.("QQQ")}>
+        select QQQ
+      </button>
+    </div>
+  ),
+}));
+vi.mock("../robustness/RobustnessTab", () => ({
+  default: (p: { sessionId: string; runIsVariant?: boolean }) => <div data-testid="robustness-tab" data-session={p.sessionId} data-variant={String(!!p.runIsVariant)} />,
+}));
+vi.mock("../alone/AloneTab", () => ({
+  default: (p: { sessionId: string }) => <div data-testid="alone-tab" data-session={p.sessionId} />,
+}));
+vi.mock("../MonthlyTab", () => ({
+  default: (p: { window?: { label: string } | null }) => <div data-testid="monthly-tab" data-window={p.window?.label ?? ""} />,
+}));
+vi.mock("../PeriodsTab", () => ({
+  default: (p: { onPick: (period: { kind: string }) => void }) => (
+    <div data-testid="periods-tab"><button data-testid="pick-1y" onClick={() => p.onPick({ kind: "1y" })}>1Y</button></div>
+  ),
+}));
+vi.mock("../RollingTab", () => ({ default: () => <div data-testid="rolling-tab" /> }));
+vi.mock("../CorrelationTab", () => ({ default: () => <div data-testid="correlation-tab" /> }));
+vi.mock("../ExposureTab", () => ({ default: () => <div data-testid="exposure-tab" /> }));
+vi.mock("../AnalysisTab", () => ({
+  default: () => <div data-testid="analysis-tab" />,
+}));
+vi.mock("../JournalTab", () => ({
+  default: () => <div data-testid="journal-tab" />,
+}));
+
+vi.mock("../RunsCompareTab", () => ({
+  default: (p: { focusRunId?: string | null; focusSignal?: number }) => (
+    <div data-testid="runs-compare-tab" data-focus={p.focusRunId ?? ""} data-signal={String(p.focusSignal ?? 0)} />
+  ),
+}));
+
+import ResultsPanel from "../ResultsPanel";
+import { useResultsViewStore } from "@/stores/resultsViewStore";
+import { RESULTS_VIEW_EVENT } from "@/stores/agentFollowStore";
+import type { RunResult } from "@/types/run";
+
+const COMPLETED_RUN: RunResult = {
+  id: "r001",
+  session_id: "s001",
+  run_number: 1,
+  status: "completed",
+  error_message: null,
+  metrics: { Sharpe: 1.42, CAGR: 0.12 },
+  equity_series: {
+    dates: ["2020-01-02"],
+    curves: { Combined: [100000] },
+    drawdowns: { Combined: [0] },
+  },
+  trades: [],
+  duration_ms: 1500,
+  created_at: "2026-01-01T00:00:00Z",
+  logs: [],
+};
+
+const FAILED_RUN: RunResult = {
+  ...COMPLETED_RUN,
+  status: "failed",
+  error_message: "Something broke",
+  metrics: null,
+  equity_series: null,
+  trades: null,
+};
+
+describe("ResultsPanel", () => {
+  it("shows placeholder when run is null", () => {
+    render(<ResultsPanel run={null} />);
+    expect(screen.getByText(/No results yet/)).toBeTruthy();
+  });
+
+  it("shows loading state for running status", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, status: "running", metrics: null }} />);
+    expect(screen.getByText(/Running/)).toBeTruthy();
+  });
+
+  it("running state uses an accessible spinner", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, status: "running", metrics: null }} />);
+    const status = screen.getByRole("status", { name: "Running backtest..." });
+    expect(status.querySelector(".animate-spin")).toBeTruthy();
+  });
+
+  it("renders the null-run placeholder as an empty state", () => {
+    render(<ResultsPanel run={null} />);
+    expect(screen.getByTestId("empty-state")).toBeTruthy();
+  });
+
+  it("shows error message for failed run", () => {
+    render(<ResultsPanel run={FAILED_RUN} />);
+    expect(screen.getByText(/Something broke/)).toBeTruthy();
+  });
+
+  it("shows an actionable hint alongside the error for a failed run", () => {
+    render(<ResultsPanel run={FAILED_RUN} />);
+    // Beyond the raw error, give the user something to do next.
+    expect(screen.getByText(/check/i)).toBeTruthy();
+  });
+
+  it("shows 0-trades guidance for a completed run that produced no trades", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    // COMPLETED_RUN has trades: [] — surface actionable guidance.
+    expect(screen.getByText(/0 trades/i)).toBeTruthy();
+    expect(screen.getAllByText(/entry condition/i).length).toBeGreaterThan(0);
+  });
+
+  it("surfaces engine warnings in the 0-trades guidance", () => {
+    render(
+      <ResultsPanel
+        run={{
+          ...COMPLETED_RUN,
+          logs: [
+            {
+              ts: 1,
+              type: "log",
+              level: "warning",
+              message: "Entry signal matched 0 of 504 bars",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Entry signal matched 0 of 504 bars/)).toBeTruthy();
+  });
+
+  it("does not show 0-trades guidance when the run has trades", () => {
+    render(
+      <ResultsPanel
+        run={{
+          ...COMPLETED_RUN,
+          trades: [
+            {
+              symbol: "AAPL",
+              side: "long",
+              entry_date: "2020-01-02",
+              exit_date: "2020-01-15",
+              entry_price: 150,
+              exit_price: 160,
+              pnl: 10,
+              pnl_pct: 0.067,
+              bars_held: 10,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByText(/0 trades/i)).toBeNull();
+  });
+
+  it("shows target activity without mislabeling it as closed trades", () => {
+    render(
+      <ResultsPanel
+        run={{
+          ...COMPLETED_RUN,
+          metrics: { Trades: 0 },
+          target: {
+            schema_version: "photontest.target-result.v1",
+            decisions: [],
+            adjustments: [],
+            orders: [],
+            fills: [{}, {}],
+            trade_episodes: [{}],
+            metrics: { fill_count: 2 },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/Target activity: 2 fills · 1 position episode/i)).toBeTruthy();
+    expect(screen.getByText(/0 closed trades/i)).toBeTruthy();
+    expect(screen.queryByText(/entry condition never matched/i)).toBeNull();
+  });
+
+  it("never shows the 0-trades guidance for a target book saved without its fills", () => {
+    render(
+      <ResultsPanel
+        run={{
+          ...COMPLETED_RUN,
+          trades: [],
+          metrics: { Trades: 0 },
+          target: null,
+          portfolio_config: { strategies: [{ name: "Allocator", position_mode: "target" }] },
+        }}
+      />,
+    );
+
+    expect(screen.queryByText(/Completed with 0 trades/i)).toBeNull();
+    expect(screen.getByText(/saved without its fills; run it again/i)).toBeTruthy();
+  });
+
+  it("renders the result tabs for a completed run, without empty ones (G3)", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    // No target positions: no Rebalance; reconciliation is its own tool now.
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Overview", "Runs", "Trades", "Symbols", "Strategies", "Breakdown", "Periods", "Monthly", "Rolling", "Correlation", "Exposure",
+      "Analysis", "Journal",
+    ]);
+  });
+
+  it("shows Rebalance only for a run with target positions", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, target: { fills: [], trade_episodes: [] } } as unknown as RunResult} />);
+    expect(screen.getByRole("tab", { name: "Rebalance" })).toBeTruthy();
+  });
+
+  it("puts every export under one Export menu", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    expect(screen.queryByTitle("Export metrics CSV")).toBeNull();
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "HTML report", "PDF (print)", "Metrics CSV", "Metrics XLSX", "Python code",
+    ]);
+  });
+  it("shows OverviewTab by default", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    expect(screen.getByTestId("overview-tab")).toBeTruthy();
+  });
+
+  it("switches to TradesTab on click", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByText("Trades"));
+    expect(screen.getByTestId("trades-tab")).toBeTruthy();
+  });
+
+  it("switches to StrategiesTab on click", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByText("Strategies"));
+    expect(screen.getByTestId("strategies-tab")).toBeTruthy();
+  });
+
+  it.each([
+    ["Symbols", "symbols-tab"], ["Periods", "periods-tab"], ["Monthly", "monthly-tab"], ["Rolling", "rolling-tab"],
+    ["Correlation", "correlation-tab"], ["Exposure", "exposure-tab"],
+  ])("switches to the %s tab on click", (tab, testId) => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByRole("tab", { name: tab }));
+    expect(screen.getByTestId(testId)).toBeTruthy();
+  });
+
+  it("shows Metrics CSV button for completed run", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    expect(screen.getByTitle("Export metrics CSV")).toBeTruthy();
+  });
+
+  // L13: Export Code action fetches a runnable .py for the run and downloads it.
+  it("exports runnable code for the run and triggers a download", async () => {
+    exportRunCodeMock.mockResolvedValue({ filename: "Alpha.py", code: "# code\n" });
+    downloadTextFileMock.mockClear();
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /python code/i }));
+    await waitFor(() => {
+      expect(exportRunCodeMock).toHaveBeenCalledWith("s001", "r001");
+    });
+    await waitFor(() => {
+      expect(downloadTextFileMock).toHaveBeenCalledWith(
+        "Alpha.py",
+        "# code\n",
+        expect.stringContaining("python"),
+      );
+    });
+  });
+
+  it("an RTS run has no Export Code and its refusal shows verbatim with the run id under Details", () => {
+    const rts = { ...COMPLETED_RUN, kind: "rts_test" as const };
+    const { unmount } = render(<ResultsPanel run={rts} onProbe={() => {}} />);
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    expect(screen.queryByRole("menuitem", { name: /python code/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /count entry signals/i })).toBeNull();
+    unmount();
+    const message = "RTS Orders: OrdersFile /data/x.rts would overwrite its source";
+    render(<ResultsPanel run={{ ...FAILED_RUN, kind: "rts_orders", error_message: message }} onProbe={() => {}} />);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText("run_id=r001")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /probe/i })).toBeNull();
+  });
+
+  it("shows the RTS core used and its fallback reason", () => {
+    const rts = {
+      ...COMPLETED_RUN,
+      kind: "rts_test" as const,
+      rts: { kind: "rts_test" as const, tables: {}, files: [], warnings: [], core_path: "python", core_fallback: { requested: "rust", reason: "unsupported input" } },
+    };
+    render(<ResultsPanel run={rts} />);
+    expect(screen.getByTestId("rts-core-result").textContent).toContain("Core: python");
+    expect(screen.getByTestId("rts-core-result").textContent).toContain("Fallback: unsupported input");
+  });
+
+  it("Robustness and Alone and missed are tabs of RTS sessions only", () => {
+    const { unmount } = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s1" />);
+    expect(screen.queryByRole("tab", { name: "Robustness" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Alone and missed" })).toBeNull();
+    unmount();
+    const rts = { ...COMPLETED_RUN, kind: "rts_test" as const };
+    render(<ResultsPanel run={rts} sessionId="s1" allRuns={[]} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Robustness" }));
+    expect(screen.getByTestId("robustness-tab").getAttribute("data-session")).toBe("s1");
+    expect(screen.getByTestId("robustness-tab").getAttribute("data-variant")).toBe("false");
+    fireEvent.click(screen.getByRole("tab", { name: "Alone and missed" }));
+    expect(screen.getByTestId("alone-tab")).toBeTruthy();
+  });
+
+  it("renders Analysis tab on click", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    const tab = screen.getByText("Analysis");
+    expect(tab).toBeTruthy();
+    fireEvent.click(tab);
+    expect(screen.getByTestId("analysis-tab")).toBeTruthy();
+  });
+
+  it("switches to JournalTab on click", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByText("Journal"));
+    expect(screen.getByTestId("journal-tab")).toBeTruthy();
+  });
+
+  it("strategy row selection switches to Trades and applies the strategy filter", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByText("Strategies"));
+    fireEvent.click(screen.getByTestId("select-strategy-btn"));
+    // Now on the Trades tab, with the filter pre-set to "Beta".
+    const tradesTab = screen.getByTestId("trades-tab");
+    expect(tradesTab).toBeTruthy();
+    expect(tradesTab.getAttribute("data-strategy-filter")).toBe("Beta");
+    // The symbol filter is cleared so the strategy filter applies cleanly.
+    expect(tradesTab.getAttribute("data-symbol-filter")).toBe("");
+  });
+
+  // A Symbols-tab row click switches to Trades and pre-fills the symbol filter.
+  it("symbol row selection switches to Trades and applies the symbol filter", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Symbols" }));
+    fireEvent.click(screen.getByTestId("select-symbol-btn"));
+    const tradesTab = screen.getByTestId("trades-tab");
+    expect(tradesTab).toBeTruthy();
+    expect(tradesTab.getAttribute("data-symbol-filter")).toBe("QQQ");
+    // And clears any strategy filter so the symbol filter applies cleanly.
+    expect(tradesTab.getAttribute("data-strategy-filter")).toBe("");
+  });
+
+  // X14: clicking a trade marker on the Overview equity curve opens that trade
+  // in the Trades tab (switch tab + thread the original trade index through).
+  it("equity-curve marker click opens the trade in the Trades tab (X14)", () => {
+    const RUN_WITH_TRADES: RunResult = {
+      ...COMPLETED_RUN,
+      trades: [
+        { symbol: "AAPL", side: "long", entry_date: "2020-01-02", exit_date: "2020-01-15",
+          entry_price: 150, exit_price: 160, pnl: 10, pnl_pct: 0.067, bars_held: 10 },
+      ],
+    };
+    render(<ResultsPanel run={RUN_WITH_TRADES} />);
+    // Overview is the default tab; click its trade-marker callback (index 2).
+    fireEvent.click(screen.getByTestId("open-trade-btn"));
+    const tradesTab = screen.getByTestId("trades-tab");
+    expect(tradesTab).toBeTruthy();
+    expect(tradesTab.getAttribute("data-open-trade-index")).toBe("2");
+    // Filters are cleared so the addressed trade is reachable.
+    expect(tradesTab.getAttribute("data-strategy-filter")).toBe("");
+    expect(tradesTab.getAttribute("data-symbol-filter")).toBe("");
+  });
+
+  // X9: ResultsPanel sources the previous completed run's metrics for KPI deltas.
+  describe("run-to-run delta wiring (X9)", () => {
+    const RUN_3: RunResult = { ...COMPLETED_RUN, id: "r003", run_number: 3 };
+    const ALL_RUNS = [
+      { id: "r001", session_id: "s001", run_number: 1, status: "completed", sharpe: 1.0, error_message: null, created_at: "", duration_ms: 100, warning_count: 0 },
+      { id: "r002", session_id: "s001", run_number: 2, status: "failed", sharpe: null, error_message: "boom", created_at: "", duration_ms: 100, warning_count: 0 },
+      { id: "r003", session_id: "s001", run_number: 3, status: "completed", sharpe: 1.4, error_message: null, created_at: "", duration_ms: 100, warning_count: 0 },
+    ] as const;
+
+    it("fetches the previous COMPLETED run and forwards its metrics to OverviewTab", async () => {
+      getRunCachedMock.mockResolvedValue({ ...COMPLETED_RUN, id: "r001", metrics: { Sharpe: 1.0 } });
+      render(<ResultsPanel run={RUN_3} sessionId="s001" allRuns={[...ALL_RUNS]} />);
+      await waitFor(() => {
+        const prev = JSON.parse(screen.getByTestId("overview-tab").getAttribute("data-prev-metrics") || "null");
+        expect(prev?.Sharpe).toBe(1.0);
+      });
+      // It must skip the FAILED r002 and pick the prior COMPLETED r001.
+      expect(getRunCachedMock).toHaveBeenCalledWith("s001", "r001");
+    });
+
+    it("forwards null prevMetrics when there is no earlier completed run", async () => {
+      getRunCachedMock.mockClear();
+      const firstRun: RunResult = { ...COMPLETED_RUN, id: "r001", run_number: 1 };
+      render(<ResultsPanel run={firstRun} sessionId="s001" allRuns={[ALL_RUNS[0]]} />);
+      await waitFor(() => {
+        expect(screen.getByTestId("overview-tab")).toBeTruthy();
+      });
+      const prev = JSON.parse(screen.getByTestId("overview-tab").getAttribute("data-prev-metrics") || "null");
+      expect(prev).toBeNull();
+      expect(getRunCachedMock).not.toHaveBeenCalled();
+    });
+
+    // G2: a pinned baseline (the run tag) replaces the previous run.
+    it("compares with the pinned baseline instead of the previous run", async () => {
+      getRunCachedMock.mockReset();
+      getRunCachedMock.mockImplementation(async (_s: string, id: string) => ({ ...COMPLETED_RUN, id, metrics: { Sharpe: id === "r001" ? 0.5 : 9 } }));
+      const runs = [
+        { ...ALL_RUNS[0], tags: ["baseline"] },
+        { ...ALL_RUNS[2], id: "r002", run_number: 2, status: "completed" as const },
+        ALL_RUNS[2],
+      ];
+      render(<ResultsPanel run={RUN_3} sessionId="s001" allRuns={runs} />);
+      await waitFor(() => expect(screen.getByTestId("overview-tab").getAttribute("data-baseline-id")).toBe("r001"));
+      expect(screen.getByTestId("overview-tab").getAttribute("data-baseline-pinned")).toBe("true");
+      expect(getRunCachedMock).not.toHaveBeenCalledWith("s001", "r002");
+    });
+
+    it("shows the baseline itself without a comparison", async () => {
+      getRunCachedMock.mockReset();
+      const runs = [{ ...ALL_RUNS[0] }, { ...ALL_RUNS[2], tags: ["baseline"] }];
+      render(<ResultsPanel run={RUN_3} sessionId="s001" allRuns={runs} />);
+      expect(screen.getByTestId("run-header-baseline").textContent).toBe("Baseline");
+      expect(screen.getByTestId("overview-tab").getAttribute("data-baseline-id")).toBe("");
+      expect(getRunCachedMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // G5: the address bar holds the run, tab and baseline; a link's tab applies.
+  describe("link state (G5)", () => {
+    it("writes the run and tab to the address bar and applies a linked tab once", async () => {
+      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "trades" } });
+      render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} />);
+      await waitFor(() => expect(screen.getByTestId("trades-tab")).toBeTruthy());
+      expect(useResultsViewStore.getState().pending).toBeNull();
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get("session")).toBe("s001");
+      expect(params.get("run")).toBe("r001");
+      expect(params.get("tab")).toBe("trades");
+      fireEvent.click(screen.getByRole("tab", { name: "Strategies" }));
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBe("strategies"));
+    });
+
+    it("an agent's tab for the shown run survives the later run-completed reset to Overview", async () => {
+      const { rerender } = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} viewResetSignal={0} />);
+      act(() => {
+        useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "trades" } });
+        window.dispatchEvent(new CustomEvent(RESULTS_VIEW_EVENT));
+      });
+      await waitFor(() => expect(screen.getByTestId("trades-tab")).toBeTruthy());
+      rerender(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} viewResetSignal={1} />);
+      expect(screen.getByTestId("trades-tab")).toBeTruthy();
+      // A different run landing still opens on Overview.
+      rerender(<ResultsPanel run={{ ...COMPLETED_RUN, id: "r002", run_number: 2 }} sessionId="s001" allRuns={[]} viewResetSignal={2} />);
+      await waitFor(() => expect(screen.getByTestId("overview-tab")).toBeTruthy());
+    });
+
+    it("an old link to the Charts tab opens Monthly", async () => {
+      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "charts" } });
+      render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} />);
+      await waitFor(() => expect(screen.getByTestId("monthly-tab")).toBeTruthy());
+    });
+  });
+
+  // G3: one period for every tab, in the address bar.
+  describe("results period (G3)", () => {
+    const LONG_RUN: RunResult = {
+      ...COMPLETED_RUN,
+      equity_series: {
+        dates: Array.from({ length: 900 }, (_, i) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10)),
+        curves: { Combined: Array.from({ length: 900 }, (_, i) => 100000 + i) },
+      },
+    };
+
+    it("chips, a drag and a reset set the period that every tab gets, and the link holds it", async () => {
+      render(<ResultsPanel run={LONG_RUN} sessionId="s001" allRuns={[]} />);
+      const overview = () => screen.getByTestId("overview-tab").getAttribute("data-window");
+      expect(overview()).toBe("All:0-899");
+      expect(screen.getByRole("radio", { name: "3Y" }).hasAttribute("disabled")).toBe(true);
+      fireEvent.click(screen.getByRole("radio", { name: "1Y" }));
+      // The last bar is 2022-06-18: the last year starts on 2021-06-19 (bar 535).
+      expect(overview()).toBe("1Y:535-899");
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("period")).toBe("1y"));
+      fireEvent.click(screen.getByTestId("drag-range-btn"));
+      expect(overview()).toBe("2020-01-03 → 2020-01-06:2-5");
+      expect(screen.getByTestId("period-custom").textContent).toContain("2020-01-03 → 2020-01-06");
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("period")).toBe("2020-01-03..2020-01-06"));
+      fireEvent.click(screen.getByRole("tab", { name: "Trades" }));
+      expect(screen.getByTestId("trades-tab").getAttribute("data-window")).toBe("2020-01-03 → 2020-01-06");
+      fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+      fireEvent.click(screen.getByTestId("reset-range-btn"));
+      expect(overview()).toBe("All:0-899");
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("period")).toBeNull());
+    });
+
+    it("applies a linked period, and a Periods row click sets the period", async () => {
+      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "periods", period: "2020-02-01..2020-02-29" } });
+      render(<ResultsPanel run={LONG_RUN} sessionId="s001" allRuns={[]} />);
+      await waitFor(() => expect(screen.getByTestId("periods-tab")).toBeTruthy());
+      expect(screen.getByTestId("period-span").textContent).toContain("2020-02-01 → 2020-02-29 · 29 bars");
+      fireEvent.click(screen.getByTestId("pick-1y"));
+      expect(screen.getByRole("radio", { name: "1Y" }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("hides the period bar on tabs that show the whole run", () => {
+      render(<ResultsPanel run={LONG_RUN} />);
+      expect(screen.getByTestId("period-bar")).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Journal" }));
+      expect(screen.queryByTestId("period-bar")).toBeNull();
+    });
+  });
+
+  it("the C key signal opens the Runs workbench with the newest completed run focused", () => {
+    const runs = [
+      { id: "r001", run_number: 1, status: "completed" },
+      { id: "r002", run_number: 2, status: "completed" },
+      { id: "r003", run_number: 3, status: "failed" },
+    ] as unknown as import("@/types/run").RunSummary[];
+    const view = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} compareSignal={0} />);
+    expect(screen.queryByTestId("runs-compare-tab")).toBeNull();
+    view.rerender(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} compareSignal={1} />);
+    const tab = screen.getByTestId("runs-compare-tab");
+    expect(tab.getAttribute("data-focus")).toBe("r002");
+    expect(tab.getAttribute("data-signal")).toBe("1");
+  });
+
+  it("Metrics XLSX shows a legacy run's MAR and Calmar as Overview does", async () => {
+    // Saved before the 2026-08 engine fix: MAR = ROR / |MaxDD|, 100x too small.
+    const legacy: RunResult = {
+      ...COMPLETED_RUN,
+      metrics: { ROR: 0.0544, MaxDD: 10.7, MAR: 0.0544 / 10.7, Calmar: 0.0018 },
+    };
+    downloadXlsxMock.mockClear();
+    render(<ResultsPanel run={legacy} sessionId="s001" />);
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    fireEvent.click(screen.getByText("Metrics XLSX"));
+    await waitFor(() => expect(downloadXlsxMock).toHaveBeenCalled());
+    const rows = downloadXlsxMock.mock.calls[0][1][0].rows as unknown[][];
+    const byKey = new Map(rows.map((r) => [r[2], r]));
+    expect(byKey.get("MAR")?.[3]).toBeCloseTo(0.0544 / 0.107, 9);
+    expect(byKey.get("MAR")?.[4]).toBe("0.51");
+    expect(byKey.get("Calmar")?.[4]).toBe("0.51");
+  });
+
+  it("exports normalized legacy metrics to CSV", async () => {
+    const { downloadCsv } = await import("@/utils/csv");
+    const legacy: RunResult = {
+      ...COMPLETED_RUN,
+      metrics: { ROR: 0.0544, MaxDD: 10.7, MAR: 0.0544 / 10.7, Calmar: 0.0018 },
+    };
+    render(<ResultsPanel run={legacy} sessionId="s001" />);
+    fireEvent.click(screen.getByTestId("results-export-menu"));
+    fireEvent.click(screen.getByTitle("Export metrics CSV"));
+    const rows = vi.mocked(downloadCsv).mock.calls.at(-1)?.[2] as string[][];
+    const byKey = new Map(rows.map((row) => [row[0], row[1]]));
+    expect(Number(byKey.get("MAR"))).toBeCloseTo(0.0544 / 0.107, 9);
+    expect(Number(byKey.get("Calmar"))).toBeCloseTo(0.0544 / 0.107, 9);
+  });
+});

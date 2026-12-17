@@ -1,0 +1,24 @@
+Settings:
+    DataFile: etf_demo_data.parquet
+    BarSize: Daily
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    AccountSize: 100000
+    AccountType: Margin
+    RiskFreeRateSym: DGS3MO
+    MarginIntPct: 1
+    EndOfTestExits: True
+
+Parameters:
+    CostMultiple: 1
+    RotationOn: 1
+    FillDelay: 0
+
+Template: LongETF
+    Side: Long
+    Compounded: True
+    QtyType: Percent
+    PriceRound: 0
+    Commission: CostMultiple * Max(1, 0.005 * Shares)
+    Slippage: CostMultiple * 0.0002 * FillPrice

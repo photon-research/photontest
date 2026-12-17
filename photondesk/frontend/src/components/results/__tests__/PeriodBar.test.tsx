@@ -1,0 +1,29 @@
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import PeriodBar from "../PeriodBar";
+import { resolveWindow } from "@/utils/resultPeriod";
+
+const dates = Array.from({ length: 500 }, (_, i) => new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, 10));
+const series = { dates, curves: { Combined: dates.map(() => 1) } };
+
+describe("PeriodBar", () => {
+  it("offers the presets the run is long enough for and names the window", () => {
+    const onChange = vi.fn();
+    const period = { kind: "1y" as const };
+    render(<PeriodBar period={period} window={resolveWindow(period, series)} dates={dates} onChange={onChange} />);
+    expect(screen.getByRole("radio", { name: "3Y" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("radio", { name: "1Y" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("period-span").textContent).toBe("2023-05-15 → 2024-05-14 · 366 bars");
+    fireEvent.click(screen.getByRole("radio", { name: "YTD" }));
+    expect(onChange).toHaveBeenCalledWith({ kind: "ytd" });
+  });
+
+  it("shows a custom range with a way back to the whole run", () => {
+    const onChange = vi.fn();
+    const period = { kind: "custom" as const, start: "2023-02-01", end: "2023-02-10" };
+    render(<PeriodBar period={period} window={resolveWindow(period, series)} dates={dates} onChange={onChange} />);
+    expect(screen.getByTestId("period-custom").textContent).toContain("2023-02-01 → 2023-02-10");
+    fireEvent.click(screen.getByRole("button", { name: "Back to the whole run" }));
+    expect(onChange).toHaveBeenCalledWith({ kind: "all" });
+  });
+});

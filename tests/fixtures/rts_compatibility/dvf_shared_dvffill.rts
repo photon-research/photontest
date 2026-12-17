@@ -1,0 +1,24 @@
+Import:
+    DataSource: CSV
+    CSVFile: daily_with_step.csv
+    CSVFields: Date,Symbol,Open,High,Low,Close,Volume,Skip
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+Settings:
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+    AccountSize: 100000
+Data:
+    DataValueFile: ?ScriptPath?import/daily_with_step.csv
+    Step: #DataValueFile #DVFAlign #DVFFill
+Strategy: Probe
+    Side: Long
+    EntrySetup: 1
+    ExitRule: BarsHeld >= 1
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: Step
+    PriceRound: 0
+    MaxPositions: 1

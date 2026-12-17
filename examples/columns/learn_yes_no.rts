@@ -1,0 +1,25 @@
+// learn_yes_no.rts: a yes/no forecast from logistic regression. It needs no outside code.
+// Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Parameters:
+    Win: 250
+
+Data:
+    IBS: (C - L) / (H - L)
+    Stretch: C / MA(C, 20) - 1
+    Up: Learn(target = FwdRet(5) > 0, features = [IBS, RSI(C, 2), Stretch], model = logistic, window = Win)
+
+Strategy: Odds
+    Side: Long
+    EntrySetup: Up > 0.55
+    ExitRule: Up < 0.5 or BarsHeld >= 10
+    SetupScore: Up
+    MaxPositions: 3
+    QtyType: Percent
+    Quantity: 30

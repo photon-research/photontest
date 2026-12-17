@@ -1,0 +1,143 @@
+{
+  "deployment_id": "dep-demo",
+  "days": [
+    {
+      "date": "2026-10-03",
+      "coverage": "NOT_PROVEN",
+      "status": "MISMATCH",
+      "live_return": null,
+      "backtest_return": null,
+      "fill_groups": 2,
+      "missed_partial_groups": 2,
+      "mean_slippage_bps": 100.0,
+      "fees": [
+        {
+          "currency": "EUR",
+          "amount": 0.2
+        },
+        {
+          "currency": "USD",
+          "amount": 0.1
+        }
+      ],
+      "funding": [
+        {
+          "currency": "USD",
+          "amount": -0.5
+        },
+        {
+          "currency": "USDT",
+          "amount": -0.25
+        }
+      ],
+      "summary": "dep-demo 2026-10-03 MISMATCH: 2 cycles, 2 exact replays; 2 missed/partial fill groups; coverage NOT_PROVEN (stored observations only)"
+    },
+    {
+      "date": "2026-10-04",
+      "coverage": "NOT_PROVEN",
+      "status": "NOT_PROVEN",
+      "live_return": null,
+      "backtest_return": null,
+      "fill_groups": 2,
+      "missed_partial_groups": 0,
+      "mean_slippage_bps": 0.0,
+      "fees": [
+        {
+          "currency": "EUR",
+          "amount": 0.2
+        },
+        {
+          "currency": "USD",
+          "amount": 0.1
+        }
+      ],
+      "funding": [
+        {
+          "currency": "USD",
+          "amount": 0.0
+        },
+        {
+          "currency": "USDT",
+          "amount": 0.0
+        }
+      ],
+      "summary": "dep-demo 2026-10-04 NOT_PROVEN: 2 cycles, 2 exact replays; 0 missed/partial fill groups; coverage NOT_PROVEN (stored observations only)"
+    },
+    {
+      "date": "2026-10-05",
+      "coverage": "NOT_PROVEN",
+      "status": "MISMATCH",
+      "live_return": null,
+      "backtest_return": null,
+      "fill_groups": 2,
+      "missed_partial_groups": 2,
+      "mean_slippage_bps": 100.0,
+      "fees": [
+        {
+          "currency": "EUR",
+          "amount": 0.2
+        },
+        {
+          "currency": "USD",
+          "amount": 0.1
+        }
+      ],
+      "funding": [
+        {
+          "currency": "USD",
+          "amount": -0.5
+        },
+        {
+          "currency": "USDT",
+          "amount": -0.25
+        }
+      ],
+      "summary": "dep-demo 2026-10-05 MISMATCH: 2 cycles, 2 exact replays; 2 missed/partial fill groups; coverage NOT_PROVEN (stored observations only)"
+    }
+  ],
+  "trust": {
+    "report_days": 3,
+    "match_days": 0,
+    "mismatch_days": 2,
+    "not_proven_days": 1,
+    "exact_replay_days": 3,
+    "position_mismatch_days": 2,
+    "missed_runs": 0,
+    "failed_reports": 0,
+    "halt_days": 0
+  },
+  "returns_unavailable": "Daily reports do not provide day-start equity; cycle observations do not establish performance returns.",
+  "totals": {
+    "report_days": 3,
+    "live_return": null,
+    "backtest_return": null,
+    "fill_groups": 6,
+    "missed_partial_groups": 4,
+    "mean_slippage_bps": 66.66666666666667,
+    "fees": [
+      {
+        "currency": "EUR",
+        "amount": 0.6000000000000001
+      },
+      {
+        "currency": "USD",
+        "amount": 0.30000000000000004
+      }
+    ],
+    "funding": [
+      {
+        "currency": "USD",
+        "amount": -1.0
+      },
+      {
+        "currency": "USDT",
+        "amount": -0.5
+      }
+    ]
+  },
+  "live_pnl": {
+    "available": false,
+    "reason": "deployment not readable from the daemon",
+    "source": null
+  }
+}

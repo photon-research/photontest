@@ -1,0 +1,81 @@
+# Realistic Equity Portfolio with Fees & Risk Limits
+# Demonstrates: Phase A settings (Commission, Ambiguity, Exposure limits,
+#   MaxSameSymbol), Phase B multi-template Using, Data + Library
+# A production-style long/short portfolio with realistic cost modelling
+
+Portfolio: Realistic Equity Portfolio
+    Capital: 500000
+    Data: yfinance:SPY,QQQ,IWM,DIA,XLK,XLF,XLE,XLV,AAPL,MSFT,AMZN,GOOG
+    Benchmark: yfinance:SPY
+    StartDate: 2020-01-01
+    EndDate: 2024-12-31
+
+Settings:
+    AllocatorMode: realtest
+    SharedCash: true
+    UseArrays: true
+    Ambiguity: stop
+    # Realistic commission model
+    EntryFeeRate: 0.0005
+    ExitFeeRate: 0.0005
+    CommissionFixed: 1.0
+    FeeModel: price_impact
+    # Portfolio risk limits
+    MaxNetExposure: 1.2
+    MaxGrossExposure: 1.8
+    AllowOppositeSameSym: true
+    # Same-symbol cap uses the supported non-side-aware behavior.
+    MaxSameSymbolSideAware: false
+
+Data:
+    uptrend: C > MA(C, 200)
+    strong_mom: ROC(63) > 5
+    weak_mom: ROC(63) < -5
+    overbought: RSI(14) > 70
+    oversold: RSI(14) < 30
+
+Library:
+    min_adv: 500000
+
+Parameters:
+    stop_long: 0.07
+    stop_short: 0.07
+
+# Composable templates: Sizing + RiskControl merged via multi-Using
+Template: Sizing
+    Slippage: 0.001 * fill_price
+
+Template: RiskControl
+    ExitStop: fill_price * (1 - stop_long)
+
+Template: LongSleeve
+    Using: Sizing, RiskControl
+    Side: Long
+    Quantity: 8%
+    MaxPositions: 6
+
+Template: ShortSleeve
+    Using: Sizing
+    Side: Short
+    Quantity: 6%
+    MaxPositions: 3
+    ExitStop: fill_price * (1 + stop_short)
+
+Strategy: Trend Following
+    Using: LongSleeve
+    EntrySetup: uptrend & strong_mom
+    ExitRule: ~uptrend | bars_held >= 60
+    SetupScore: ROC(63)
+
+Strategy: Dip Buyer
+    Using: LongSleeve
+    EntrySetup: uptrend & oversold
+    ExitRule: RSI(14) > 50 | bars_held >= 10
+    SetupScore: -RSI(14)
+    MaxPositions: 4
+
+Strategy: Overvalued Short
+    Using: ShortSleeve
+    EntrySetup: ~uptrend & overbought
+    ExitRule: RSI(14) < 50 | bars_held >= 10
+    SetupScore: RSI(14)

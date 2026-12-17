@@ -1,0 +1,60 @@
+// Public current-beta control for default ambiguity, gap-through protection and
+// same-bar entry/protection.
+
+Import:
+    DataSource: CSV
+    CSVFields: Date,Symbol,Open,High,Low,Close,Volume
+    CSVFile: ambiguity_gap_current_beta.csv
+    StartDate: 2020-01-02
+    EndDate: 2020-01-04
+
+Settings:
+    BarSize: Daily
+    StartDate: 2020-01-02
+    EndDate: 2020-01-04
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+
+Template: ambiguity_common
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+
+Strategy: AmbBull
+    Using: ambiguity_common
+    Side: Long
+    EntrySetup: C < 150 and BarNum = 1
+    ExitLimit: FillPrice * 1.05
+    ExitStop: FillPrice * 0.95
+
+Strategy: AmbBear
+    Using: ambiguity_common
+    Side: Long
+    EntrySetup: C >= 150 and C < 250 and BarNum = 1
+    ExitLimit: FillPrice * 1.05
+    ExitStop: FillPrice * 0.95
+
+Strategy: AmbDoji
+    Using: ambiguity_common
+    Side: Long
+    EntrySetup: C >= 250 and C < 350 and BarNum = 1
+    ExitLimit: FillPrice * 1.05
+    ExitStop: FillPrice * 0.95
+
+Strategy: GapLong
+    Using: ambiguity_common
+    Side: Long
+    EntryTime: ThisClose
+    EntrySetup: C >= 350 and C < 450 and BarNum = 1
+    ExitStop: 380
+    ExitRule: False
+
+Strategy: SameBarLong
+    Using: ambiguity_common
+    Side: Long
+    EntryTime: NextOpen
+    EntrySetup: C >= 450 and BarNum = 1
+    ExitStop: 110
+    ExitRule: False

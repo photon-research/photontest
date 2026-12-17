@@ -1,0 +1,19 @@
+// momentum.rts: a Python column in a script. Guide: docs/guides/COLUMNS_AND_LEARN.md
+
+Settings:
+    DataFile: columns_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    MomZ: Column("demo_columns.features:momentum_z", lookback = 60)
+
+Strategy: Leaders
+    Side: Long
+    EntrySetup: MomZ > 1 and C > MA(C, 50)
+    ExitRule: MomZ < 0
+    SetupScore: MomZ
+    MaxPositions: 2
+    QtyType: Percent
+    Quantity: 45

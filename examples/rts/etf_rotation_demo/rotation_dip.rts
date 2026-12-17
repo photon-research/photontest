@@ -1,0 +1,19 @@
+// Monthly rotation and a QQQ dip trade share one account.
+// Dip signals and fills use the same close (ThisClose). This assumes a near-close
+// signal can be used to send a market-on-close order at the modeled closing price.
+Include: rotation.rts
+Data:
+    DipSignal: C < Highest(H, 10) - 3 * MA(H - L, 25)
+    Rebound: C > H[1]
+
+Strategy: Dip
+    Using: LongETF
+    EntrySetup: Symbol = $QQQ and Ready[FillDelay] and DipSignal[FillDelay]
+    EntryTime: ThisClose
+    ExitRule: Rebound[FillDelay] or BarsHeld >= 10
+    ExitTime: ThisClose
+    Quantity: 100
+    MaxPositions: 1
+
+Combined:
+    MaxSameSym: 2

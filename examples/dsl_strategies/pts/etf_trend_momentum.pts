@@ -1,0 +1,38 @@
+# ETF Trend Momentum
+# Demonstrates: Settings, Data (reusable expressions), unnamed Template, Parameters
+# Two momentum variants on liquid ETFs
+
+Portfolio: ETF Trend Momentum
+    Capital: 100000
+    Data: yfinance:SPY,QQQ,IWM,DIA,EFA
+    Benchmark: yfinance:SPY
+    StartDate: 2015-01-01
+    EndDate: 2024-12-31
+
+Settings:
+    UseArrays: true
+
+Data:
+    trend_up: C > MA(C, 200)
+    mom_strong: ROC(63) > 0
+    vol_ok: StdDev(C, 20) / C < 0.03
+
+Parameters:
+    stop_pct: 0.08
+
+Template:
+    Side: Long
+    Quantity: 20%
+    MaxPositions: 5
+    ExitStop: fill_price * (1 - stop_pct)
+    Slippage: 0.001 * fill_price
+
+Strategy: Absolute Momentum
+    EntrySetup: trend_up & mom_strong
+    ExitRule: ~trend_up | ~mom_strong
+    SetupScore: ROC(63)
+
+Strategy: Low-Vol Momentum
+    EntrySetup: trend_up & mom_strong & vol_ok
+    ExitRule: ~trend_up
+    SetupScore: ROC(63) / StdDev(C, 20)

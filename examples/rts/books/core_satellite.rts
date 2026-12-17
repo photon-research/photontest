@@ -1,0 +1,57 @@
+// Core-satellite book from the Python strategy library. This is a learning example, not advice.
+// SPY follows its 200-day average. The strongest qualifying sector gets a range-based size.
+// IEF uses the Python book's cross-strategy check, which asks about holdings in the current symbol.
+// Signals read the close and orders fill at the next open. Each fill costs 0.01% in slippage.
+// Cap each fill at available cash. Close remaining holdings on the final session.
+// Source: examples/strategy_library/showcase/core_satellite_vol_target.py.
+
+Settings:
+    DataFile: core_satellite.parquet
+    AccountSize: 100000
+    StartDate: Earliest
+    EndDate: Latest
+    EndOfTestExits: True
+    UseAvailableBars: True
+    BarSize: Daily
+
+Library:
+    CashPct: Max(0, 100 * Cash / Equity)
+    SectorSize: Min(25, Max(8, 12 / Max(0.10, (H - L) / C * 7.9373)))
+
+Template: Base
+    Side: Long
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    QtyRound: 0
+    PriceRound: 0
+    Slippage: 0.0001 * FillPrice
+
+Strategy: CoreTrendSPY
+    Using: Base
+    Symbols: SPY
+    StrategyScore: 3
+    EntrySetup: EndOfMonth and C > MA(C, 200)
+    ExitRule: EndOfMonth
+    Quantity: 60
+    QtyFinal: Min(60, CashPct)
+
+Strategy: SatelliteSectorMomentum
+    Using: Base
+    Symbols: XLK, XLY, XLV, XLP, XLU, XLI
+    StrategyScore: 2
+    EntrySetup: EndOfMonth and C[126] > 0 and C > MA(C, 200)
+    ExitRule: EndOfMonth or C < MA(C, 200)
+    SetupScore: 0.7 * ROC(C, 126) + 0.3 * ROC(C, 63)
+    MaxPositions: 1
+    Quantity: SectorSize
+    QtyFinal: Min(SectorSize, CashPct)
+
+Strategy: DefensiveIEF
+    Using: Base
+    Symbols: IEF
+    StrategyScore: 1
+    EntrySetup: Extern(@CoreTrendSPY, Shares = 0) and EndOfMonth
+    ExitRule: EndOfMonth
+    Quantity: 75
+    QtyFinal: Min(75, CashPct)

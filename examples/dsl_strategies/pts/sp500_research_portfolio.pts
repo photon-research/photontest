@@ -1,0 +1,66 @@
+# SP500 Multi-Strategy Research Portfolio
+# Demonstrates: Settings (Universe, PriceOnMarket), Data vs Library,
+#   named templates with inheritance (Base -> Momentum / MeanRev),
+#   strategy-to-strategy inheritance, Parameters
+
+Portfolio: SP500 Research
+    Capital: 1000000
+    Data: flexdata
+    Benchmark: flexdata:SPY
+    StartDate: 2018-01-01
+    EndDate: 2024-12-31
+    Tags: sp500, research
+
+Settings:
+    Universe: sp500
+    Timeframe: 1d
+    UseArrays: true
+    PriceOnMarket: open
+
+Data:
+    regime: C > MA(C, 200)
+    short_dip: RSI(2) < 10
+    vol_norm: ROC(126) / StdDev(C, 60)
+
+Parameters:
+    stop_pct: 0.08
+
+Library:
+    min_volume: 100000
+
+Template: Base
+    Quantity: 5%
+    MaxPositions: 20
+    ExitStop: fill_price * (1 - stop_pct)
+
+Template: Momentum
+    Using: Base
+    Side: Long
+    EntrySetup: EndOfMonth == 1 & regime & ROC(252) > 0
+    ExitRule: EndOfMonth == 1
+    SetupScore: ROC(252)
+
+Template: MeanRev
+    Using: Base
+    Side: Long
+    MaxPositions: 10
+    Quantity: 10%
+
+Strategy: 12m Momentum
+    Using: Momentum
+
+Strategy: Low-Vol Momentum
+    Using: Momentum
+    SetupScore: vol_norm
+
+Strategy: RSI Dip Buy
+    Using: MeanRev
+    EntrySetup: short_dip & regime
+    ExitRule: RSI(2) > 70 | bars_held >= 3
+    SetupScore: -RSI(2)
+
+Strategy: RSI Dip Conservative
+    Using: RSI Dip Buy
+    EntrySetup: RSI(2) < 5 & regime
+    MaxPositions: 5
+    Quantity: 5%

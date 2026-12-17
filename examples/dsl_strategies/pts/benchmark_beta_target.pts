@@ -1,0 +1,19 @@
+Portfolio: BenchmarkBetaTarget
+    Data: synthetic
+
+Settings:
+    AllocatorMode: realtest
+    BetaBenchmark: SPY
+    BetaLookback: 20
+    BetaMinPeriods: 10
+    MinNetBetaExposure: -0.25
+    MaxNetBetaExposure: 0.75
+    MaxGrossBetaExposure: 1.25
+    BetaOverrides: VXX=-4
+
+Strategy: Allocator
+    PositionMode: target
+    QtyType: weight
+    QuantityExpr: target
+    EntryTime: this_close
+    ExitTime: this_close

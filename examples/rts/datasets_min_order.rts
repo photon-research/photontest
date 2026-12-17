@@ -1,0 +1,31 @@
+// Small-account hourly book that respects the exchange minimum order.
+//
+// What it shows:
+// - MinOrder: specs refuses an entry the exchange would refuse for its
+//   size: a rounded quantity below the coin's minimum quantity, or a
+//   notional below its minimum notional (on Binance often 5 USDT, 50 for
+//   BTCUSDT). The refusal reason is below_exchange_minimum. Exits
+//   always trade.
+// - It only checks the minimum. QtyRound stays yours.
+// - Needs a PhotonData store that holds specs. Binance publishes no specs
+//   history, so before the store's first real snapshot the minimums are
+//   the seeded team CSV's. Live and paper trading refuse MinOrder.
+//
+// The idea: a 2,000 USDT account buys hourly breakouts with 2% of
+// equity each, so some orders are too small to send.
+
+Settings:
+    AccountSize: 2000
+    StartDate: 2025-06-01
+    EndDate: Latest
+    BarSize: Hourly
+    MinOrder: specs
+
+Strategy: SmallBreakout
+    Side: Long
+    EntrySetup: C > Highest(H, 48)[1] and C > MA(C, 200)
+    ExitRule: C < MA(C, 50) or BarsHeld >= 72
+    QtyType: Percent
+    Quantity: 2
+    QtyRound: 0.0001
+    MaxPositions: 10

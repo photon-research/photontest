@@ -1,0 +1,52 @@
+// Synthetic P5 example. The Linux test supplies the same explicit hourly source.
+Settings:
+    BarSize: Hourly
+    AccountSize: 100000
+    StartDate: 20250106
+    EndDate: 20250108
+
+Strategy: DailyLimit
+    BarSize: Daily
+    Side: Long
+    DailySetup: V > 0
+    EntrySetup: C > 100
+    EntryTime: Intraday
+    EntryLimit: C - 5
+    ExitRule: BarDate == 20250107
+    ExitTime: ThisClose
+    QtyType: Shares
+    Quantity: 1
+    MaxPositions: 1
+    Commission: 0.5
+    Slippage: 0
+
+Strategy: DailyNextOpen
+    BarSize: Daily
+    Side: Long
+    DailySetup: V > 0
+    EntrySetup: BarDate == 20250107 and C > 100
+    EntryTime: NextOpen
+    ExitRule: BarDate == 20250108
+    ExitTime: ThisClose
+    QtyType: Shares
+    Quantity: 1
+    MaxPositions: 1
+    Commission: 0.5
+    Slippage: 0
+
+Strategy: Hourly
+    BarSize: Hourly
+    Side: Long
+    EntrySetup: BarDate == 20250106 and BarTime == 900
+    EntryTime: ThisClose
+    ExitRule: BarTime == 1000
+    ExitTime: ThisClose
+    QtyType: Shares
+    Quantity: 1
+    MaxPositions: 1
+    Commission: 0.5
+    Slippage: 0
+
+StatsGroup: Combined
+    Using: DailyLimit, DailyNextOpen, Hourly
+    MaxSameSym: 2

@@ -1,0 +1,116 @@
+// Companion to combined_derived_clocks.rts. It composes shared sizing, caps,
+// scoped state, costs, external round steps, and derived-Daily bar policies.
+Import:
+    DataSource: CSV
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: Start
+    CSVFile: combined_dvf_bar_policies.csv
+    BarSize: Hourly
+    StartDate: 2025-01-06
+    EndDate: 2025-01-08
+
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06
+    EndDate: 2025-01-08
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+
+Data:
+    BarSize: Hourly
+    DataValueFile: combined_dvf_bar_policies_steps.csv
+    QtyStep: #DataValueFile #DVFAlign #DVFFill
+    PriceStep: #DataValueFile #DVFAlign #DVFFill
+
+Template: OneShare
+    Side: Long
+    QtyType: Shares
+    Quantity: 1
+    QtyRound: 0
+    PriceRound: 0
+    Compounded: True
+    ExitRule: False
+    MaxPositions: 1
+    Commission: 2
+    Slippage: 0
+
+Strategy: RoundedHourly
+    BarSize: Hourly
+    Side: Long
+    QtyType: Percent
+    Quantity: 0.14
+    QtyPrice: OrderPrice
+    QtyRound: QtyStep
+    PriceRound: PriceStep
+    Compounded: True
+    StrategyScore: 3
+    EntrySetup: Symbol = $ROUND and BarDate = 20250107 and C = 10
+    EntryTime: NextOpen
+    ExitRule: False
+    MaxPositions: 1
+    AllowMissingBar: False
+    AllowNoVolume: False
+    Commission: 1
+    Slippage: 0
+
+Strategy: CapBlocked
+    Using: OneShare
+    BarSize: Hourly
+    StrategyScore: 2
+    EntrySetup: Symbol = $CAP and BarDate = 20250107 and C = 60
+    EntryTime: NextOpen
+    AllowMissingBar: False
+    AllowNoVolume: False
+    Commission: 3
+
+Strategy: ScopedPeer
+    Using: OneShare
+    BarSize: Hourly
+    StrategyScore: 1
+    EntrySetup: Symbol = $PEER and BarDate = 20250107 and C = 70
+    EntryTime: NextOpen
+    EntrySkip: Extern(@RoundedHourly, S.Positions) > 0
+    AllowMissingBar: False
+    AllowNoVolume: False
+    Commission: 4
+
+StatsGroup: PrimaryCap
+    Using: RoundedHourly, CapBlocked
+    MaxEntries: 1
+
+StatsGroup: OverlapCap
+    Using: RoundedHourly, CapBlocked
+    MaxEntries: 2
+
+Strategy: MissingBlocked
+    Using: OneShare
+    BarSize: Daily
+    EntrySetup: Symbol = $GAP_BLOCK and BarDate = 20250106
+    EntryTime: NextOpen
+    AllowMissingBar: False
+    AllowNoVolume: True
+
+Strategy: MissingCarried
+    Using: OneShare
+    BarSize: Daily
+    EntrySetup: Symbol = $GAP_CARRY and BarDate = 20250106
+    EntryTime: NextOpen
+    AllowMissingBar: True
+    AllowNoVolume: True
+
+Strategy: ZeroBlocked
+    Using: OneShare
+    BarSize: Daily
+    EntrySetup: Symbol = $ZERO_BLOCK and BarDate = 20250106
+    EntryTime: NextOpen
+    AllowMissingBar: True
+    AllowNoVolume: False
+
+Strategy: ZeroAllowed
+    Using: OneShare
+    BarSize: Daily
+    EntrySetup: Symbol = $ZERO_ALLOW and BarDate = 20250106
+    EntryTime: NextOpen
+    AllowMissingBar: True
+    AllowNoVolume: True

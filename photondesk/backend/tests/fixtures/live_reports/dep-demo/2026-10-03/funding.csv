@@ -1,0 +1,3 @@
+currency,live_amount,model_amount,status,evidence
+USD,-0.5,0.0,MISMATCH,plain model funding accrual disabled
+USDT,-0.25,,NOT_PROVEN,public result does not expose complete daily funding cash flow

@@ -1,0 +1,234 @@
+# Classification of run_simulation names that tools/loop_state_census.py finds
+# (bound before the bar loop and rebound or changed in place by the loop or a
+# closure). Format: name | category | note. Categories:
+#   carried       survives a bar; part of a loop snapshot
+#   loop_carried  bound only inside the loop but read by a closure, which may
+#                 run in the next bar before the loop rebinds it; its value
+#                 from the previous bar is part of a loop snapshot
+#   state_object  the SimulationState object or an alias of one of its arrays
+#   scratch       reset or rebound before it is read in every bar
+#   cache         derived from the program; setup rebuilds it, never snapshotted
+#   set_once      written only while setting up, before the first bar
+# When unsure between carried and scratch, choose carried: restoring a value
+# that the next bar overwrites is harmless. Never classify a cache as carried.
+_ | scratch | throwaway unpacking target
+_account_event_sequence | carried | nonlocal counter in _record_account_event
+_account_events | carried | append-only account event list
+_account_position_mark_value | carried | last authoritative mark value
+_accounting_side2_degraded_warned | carried | one-shot warning flag
+_allocator_callback_counts_current | carried | allocator diagnostic holder
+_cap_ruin_warned | carried | one-shot warning flag
+_deferred_close_batches | loop_carried | bound in the bar loop, read by closures
+_deferred_close_union | loop_carried | bound in the bar loop, read by closures
+_bp_long_offset | loop_carried | bound in the bar loop, read by closures
+_bp_strat_fees | scratch | per-strategy entry commissions of the bar, zeroed in the bar prelude
+_exp_px | loop_carried | bound in the bar loop, read by closures
+_fast_position_value_sums | scratch | valuation buffers filled on every call
+_is_trk | scratch | per-strategy loop temporary
+_lev_bp_warned | carried | one-shot warning flag
+_liq_warned | carried | one-shot warning flag
+_materialized_setup_current | carried | allocator diagnostic holder
+_own_account_flags | cache | f7a: per-formula flags whether a formula reads OwnEquity / AccountEquity (keyed by the compiled formula)
+_rt_exit_release | loop_carried | bound in the bar loop, read by closures
+_runtime_path_counters | carried | runtime path counters (options object today)
+_si | scratch | comprehension variable
+_sizing_position_reads | cache | per-formula flag whether a sizing formula reads the position or strategy snapshot (keyed by the compiled formula)
+_snapshot_memo | carried | keyed by formula bar; next-open exits at bar t reuse entries memoized late in bar t-1, before the prelude clears it
+_strat_scores | carried | dynamic StrategyScore values
+_tmask | loop_carried | bound in the bar loop, read by closures
+bars_held_prev_close | scratch | copied from state at bar start
+cat_counts | carried | open positions per category
+close_high_since_entry_prev_close | scratch | copied from state at bar start
+close_low_since_entry_prev_close | scratch | copied from state at bar start
+coarse_published_marks | carried | last published coarse marks
+compact_fallback_references | cache | fallback AST references keyed by object identity
+core_pnl | loop_carried | bound in the bar loop, read by closures
+cum_commission_paid | carried | running commission total
+cum_exogenous_carry | carried | running exogenous carry total
+current_period_entries | scratch | reset at bar start
+current_period_exits | scratch | reset at bar start
+current_period_loss_pct | scratch | reset at bar start
+current_period_loss_pct_alloc | scratch | reset at bar start
+current_period_losses | scratch | reset at bar start
+current_period_win_pct | scratch | reset at bar start
+current_period_win_pct_alloc | scratch | reset at bar start
+current_period_wins | scratch | reset at bar start
+entry_allocation_open | carried | open-position entry allocation
+entry_fraction_allocation_open | carried | frozen sizing allocation for pending or held FillFraction
+entry_budget_base_combined | loop_carried | bound in the bar loop, read by closures
+entry_budget_base_strat | loop_carried | bound in the bar loop, read by closures
+entry_commission_open | carried | open-position entry commission
+entry_kind_open | carried | open-position entry kind
+entry_qty_price_open | carried | open-position sizing price
+entry_sizing_trace_details | scratch | cleared at bar start
+entry_target_shares | carried | open-position target shares
+entry_was_reduced | carried | open-position reduction flags
+eq_base_combined | loop_carried | bound in the bar loop, read by closures
+eq_base_strat | loop_carried | bound in the bar loop, read by closures
+eq_close | scratch | closing equity is computed before the same-bar StratData statistic callback reads it
+eq_mtm | loop_carried | bound in the bar loop, read by closures
+eq_open | loop_carried | bound in the bar loop, read by closures
+event_realism_matrix_errors | set_once | collected while resolving event-realism matrices
+exit_volume_consumed | scratch | reset at bar start when used
+exp_group_long_val | carried | exposure-group values, updated incrementally on exits
+exp_group_short_val | carried | exposure-group values, updated incrementally on exits
+fine_published_marks | carried | last published fine marks
+funding_accrued_open | carried | open-position funding accrual
+gi | scratch | per-group loop temporary
+gross_exp_open | loop_carried | bound in the bar loop, read by closures
+group_entry_allowances | carried | group entry allowance for the owner period
+group_entry_counts | carried | group entries in the owner period
+high_since_entry_prev_close | scratch | copied from state at bar start
+ib_open_context | scratch | Wave S: set at the end of each bar's open phase (_set_opening_levels) before a later fill reads it
+ib_resting | scratch | Wave S: the bar's resting intrabar orders, set in the bar and emptied by its intrabar pass
+interest_history | carried | per-bar posted cash interest for S.Interest
+j_ | scratch | rebound before use in Orders-boundary continuation capture
+last_observed_close_marks | carried | rt_source_lifecycle last observed closes
+last_strategy_budget_owner | carried | owner period of each strategy's entry budget
+last_test_budget_owner | carried | owner period of the test entry budget
+last_trade_bars_held | carried | last closed trade per strategy and symbol
+last_trade_profit | carried | last closed trade per strategy and symbol
+last_trade_records | carried | last closed trade per strategy and symbol
+long_exp_open | loop_carried | bound in the bar loop, read by closures
+long_val_open | loop_carried | bound in the bar loop, read by closures
+lot_ | scratch | rebound before use in Orders-boundary continuation capture
+low_since_entry_prev_close | scratch | copied from state at bar start
+members | scratch | per-group loop temporary
+net_exp_open | loop_carried | bound in the bar loop, read by closures
+new_entries_bar | carried | test entry budget used in the owner period
+new_entries_bar_strat | carried | strategy entry budgets used in the owner period
+new_exposure_blocked | carried | capital-ruin block flag
+next_close_cash_base_history | carried | bars-long history read back at earlier rows
+next_close_equity_base_history | carried | bars-long history read back at earlier rows
+open_eligible_bar | loop_carried | bound in the bar loop, read by closures
+order_priority_counter | carried | cumulative pending-order counter
+orders_bar_active | scratch | rebound at the top of every bar
+orders_bar_checked | scratch | written and read only on the Orders bar (the last bar)
+pend_entry_priority | carried | pending-entry priorities
+pend_exit_mkt | state_object | alias of state.pend_next_open_exits
+pend_exit_qty_pct | state_object | alias of state.pend_next_open_exit_qty_pct
+pend_was | loop_carried | bound in the bar loop, read by closures
+pending_owner_expiry_row | carried | pending-entry owner-period expiry rows
+pending_qty_price_reference | carried | pending-entry sizing reference prices
+phase_close_prices | loop_carried | bound in the bar loop, read by closures
+phase_open_prices | loop_carried | bound in the bar loop, read by closures
+plan | scratch | per-strategy loop temporary
+position_sum_cache | cache | PositionSum values, cleared per allocation pass
+position_sum_cache_active | cache | set and cleared inside one allocation pass
+position_sum_cacheability | cache | per-AST cacheability
+prev_close_equity_portfolio | carried | previous close account equity
+prev_close_equity_strat | carried | previous close strategy equity
+prev_period_entries | carried | previous period statistics
+prev_period_exits | carried | previous period statistics
+prev_period_loss_pct | carried | previous period statistics
+prev_period_loss_pct_alloc | carried | previous period statistics
+prev_period_losses | carried | previous period statistics
+prev_period_win_pct | carried | previous period statistics
+prev_period_win_pct_alloc | carried | previous period statistics
+prev_period_wins | carried | previous period statistics
+previous_valuation_close_prices | carried | rt_source_lifecycle valuation closes
+px_close | loop_carried | bound in the bar loop, read by closures
+px_high | loop_carried | bound in the bar loop, read by closures
+px_low | loop_carried | bound in the bar loop, read by closures
+px_open | loop_carried | bound in the bar loop, read by closures
+qty_nonfinite_cell | scratch | A3c: every entry sizing resets the cell before it sizes and the same fill reads it
+raw_entry_open | carried | open-position raw entry price
+recording | scratch | per-bar alias of result recording inside carried rts_output_capture
+realized_pnl | carried | running realized profit per strategy
+roll_accrued_open | carried | open-position roll accrual
+rt_account_history | carried | account equity statistics (and allocation) of the ring's rows (S.DDPct[k], S.Alloc[k] periods back)
+rt_group_history | carried | multi-member StatsGroup equity statistics ring (Extern(@Group, S.DDPct[k]), StdDev(S.NetPct, n))
+rt_group_statistics | carried | completed multi-member StatsGroup equity statistics (changed in place each bar)
+rt_profits_ | scratch | per-strategy statistic profit of this bar, rebound before the statistics advance
+m_ | scratch | member index in generator expressions
+name_ | scratch | loop variable (setup look-ahead guard field name; rebound before every read in the bar loop)
+rt_stat_history | carried | per-strategy equity statistics (and allocation) of the ring's rows (S.DDPct[k], S.Alloc[k] periods back)
+rt_stat_history_rows | carried | which row each slot of the statistics ring holds
+runtime_symbol_views_cache | cache | cleared at bar start
+scheduled_exit_limit_owner_key | carried | scheduled exit orders
+scheduled_exit_limit_px | carried | scheduled exit orders
+scheduled_exit_limit_qty_pct | carried | scheduled exit orders
+scheduled_exit_stop_owner_key | carried | scheduled exit orders
+scheduled_exit_stop_px | carried | scheduled exit orders
+scheduled_exit_stop_qty_pct | carried | scheduled exit orders
+scoped_expr_simple_cache | cache | scoped expression simplification cache
+setup_scores_bar_scratch | scratch | per-bar score buffer
+setupskip_account_exp_for_eval | loop_carried | bound in the bar loop, read by closures
+setupskip_eq_base_combined | loop_carried | bound in the bar loop, read by closures
+setupskip_eq_base_strat | loop_carried | bound in the bar loop, read by closures
+setupskip_eq_mtm | loop_carried | bound in the bar loop, read by closures
+setupskip_gross_exp_for_eval | loop_carried | bound in the bar loop, read by closures
+setupskip_long_exp_for_eval | loop_carried | bound in the bar loop, read by closures
+setupskip_net_exp_for_eval | loop_carried | bound in the bar loop, read by closures
+setupskip_short_exp_for_eval | loop_carried | bound in the bar loop, read by closures
+short_exp_open | loop_carried | bound in the bar loop, read by closures
+short_val_open | loop_carried | bound in the bar loop, read by closures
+si | scratch | per-strategy loop temporary
+si_ | scratch | rebound before use in Orders-boundary continuation capture
+state | state_object | the SimulationState
+stats_group_cap_handled | carried | StatsGroup cap bookkeeping
+stats_group_cap_long_values | carried | StatsGroup cap bookkeeping
+stats_group_cap_new_counts | carried | StatsGroup cap bookkeeping
+stats_group_cap_position_counts | carried | StatsGroup cap bookkeeping
+stats_group_cap_short_values | carried | StatsGroup cap bookkeeping
+stats_group_cap_zero_materialization | carried | StatsGroup cap bookkeeping
+strat | scratch | per-strategy loop temporary
+strat_data_store | carried | completed per-scope StratData histories and period rows
+strat_drawdown_bars | carried | strategy drawdown bar counts
+strat_equity_live | carried | strategy equity
+strat_equity_peak | carried | strategy equity peaks
+target_volume_consumed | scratch | reset at bar start
+tracker_analytic_carry | carried | tracker analytic carry
+trade_mae_prev_close | scratch | copied from state at bar start
+trade_mfe_prev_close | scratch | copied from state at bar start
+valuation_close_prices | loop_carried | bound in the bar loop, read by closures
+valuation_open_prices | loop_carried | bound in the bar loop, read by closures
+value | scratch | per-bar loop temporary
+volume_consumed | scratch | reset at bar start when used
+
+rt_statistics | carried | completed imported strategy statistics
+rt_account_statistics | carried | completed imported account statistics
+_gi | scratch | enumerate variable while building exposure groups
+bar_ | scratch | closure-local formula bar index
+fm_si_ | scratch | setup loop variable over futures-margin strategies
+lifecycle_ | scratch | per-position seed lookup while restoring step inputs
+strategy | scratch | loop variable
+rts_output_capture | carried | requested RTS output sink (options object), like _runtime_path_counters
+dividend_accrued_open | carried | per-position accrued dividends since entry (S/T dividend reporting)
+entry_trade_value_open | carried | EntryTradeValue captured at the fill, read at exit
+free_cash_history | carried | daily native futures free cash per scope for S.FreeCash
+futures_margin_history | carried | daily futures margin history for S.FuturesMargin
+futures_margin_units | carried | per-position futures margin units
+last_trade_reason | carried | latest native T.Reason event code
+owner_fee_carry | carried | FeesList owner fee carry between bars
+rt_investment | carried | Daily owner invested/long/short/dividend snapshot
+stats_group_cap_category_values | carried | per-category reserved exposure/investment
+stats_group_cap_free_cash | carried | MinFreeCash reserved cash book
+stats_group_cap_new_values | carried | MaxNewExp/MaxNewInv daily selected-addition budgets
+stats_group_cap_session | carried | session identity that resets the daily budgets
+stats_group_cap_symbol_values | carried | per-symbol reserved exposure for MaxSymExp
+book_dead_orders | carried | orders that rested through the bar and died unfilled at its close (next bar's book snapshot)
+book_snapshots | carried | the book at recent bar closes, read by book-reading EntrySetup / ExitRule / MaxNewPos
+book_close_release | carried | close bars by the bar that frees their book snapshot; filled and drained across bars
+book_view | scratch | the snapshot one evaluation reads; set and cleared around that evaluation
+book_view_row | scratch | the close book_view holds; set with book_view and read only while it is set
+item_ | scratch | comprehension / lambda temporary
+stats_group_cap_values | scratch | the MaxNewPos column is rewritten every bar before the allocation reads it; other columns set once
+_j | scratch | setup loop variable (D1 sub_tick_price warnings) and per-candidate loop temporary
+working_entry_order_px | scratch | D3: written at a working order's fill (NaN for a direct open) and read only by an exit attached on that fill bar
+entry_order_dropped | scratch | E3: reset at bar start, set when an entry order is dropped at creation (zero shares, or a price order that can neither fill nor rest), read by that bar's ThisClose release pass
+ib_copy_wanted | scratch | 8b B: set by each fill pass before its opening levels read it
+ib_open_account | scratch | 8b B: the opening account copy, set when the bar's opening levels are set, read after them
+split_units_row | scratch | 8b C: the row whose share units the live state is in, set at the top of every bar
+_strategy | scratch | setup loop variable over the strategies, rebound by a later generator before any read
+_close_decision_window | scratch | Stage 9 S5.1: set at the close phase of the close decision bar, cleared before the bar ends
+_settled_cell_masks | cache | Stage 9 S5.1: derived from this run's close_settlements input
+_settled_exit_shares | scratch | Stage 9 S5.1: keyed by bar, written in that bar's close phase and read only by that bar's fill feedback
+marks | scratch | setup temporary for malformed-bar marks; closures rebind their own before reading
+prior_close_cash | scratch | 486: account cash at the top of every target-mode bar, before interest; read by that bar's NextOpen/NextClose target boundary
+prior_close_cash_strat | scratch | 486: per-strategy cash taken with prior_close_cash, same bar
+prior_close_shares | scratch | 486: shares in this bar's split units, taken after the split adjustment of every target-mode bar; read later in that bar
+prior_close_sides | scratch | 486: effective sides taken with prior_close_shares, same bar
+prior_rows | scratch | setup temporary for malformed-bar marks; closures rebind their own before reading
+_deferred_exit_rescaled | scratch | keyed by bar, written by that bar's deferred exits at its start and read only by that bar's fill feedback
+_deferred_exits_booked | scratch | keyed by bar, written by that bar's deferred exits (at its start or after its deferred entries) and read only within that bar

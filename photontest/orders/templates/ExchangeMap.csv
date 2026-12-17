@@ -1,0 +1,17 @@
+Exchange,Primary,Market,Match1,Match2,HasOpg,HasMoc,HasLoc,TimeZone,LastMocTime,NearCloseTime,EarlyLastMocTime,EarlyNearCloseTime,LateLocTime,EarlyLateLocTime,WeeklyLastMocTime,LastOpenTime,AllHours
+TSX,TSE,,*.CA,*.TO,0,1,1,US/Eastern,15:48:00,15:58:00,12:48:00,12:58:00,,,15:48:00,9:31:00,0
+TSX Venture,VENTURE,,*.CA,,0,1,1,US/Eastern,15:48:00,15:58:00,12:48:00,12:58:00,,,15:48:00,9:31:00,0
+TSX Venture NEX,NEX,,*.CA,,0,0,1,US/Eastern,15:48:00,15:58:00,12:48:00,12:58:00,,,15:48:00,9:31:00,0
+CSE,PURE,,*.CA,,0,1,1,US/Eastern,15:48:00,15:58:00,12:48:00,12:58:00,,,15:48:00,9:31:00,0
+NEO,AEQLIT,,*.CA,,0,1,1,US/Eastern,15:48:00,15:58:00,12:48:00,12:58:00,,,15:48:00,9:31:00,0
+ASX,ASX,,*.AX,*.AU,0,0,1,Australia/Sydney,15:59:00,15:59:00,13:59:00,13:59:00,16:05:00,14:05:00,15:59:00,10:01:00,0
+LSE,LSE,,*.L,,0,0,0,Europe/London,16:29:00,16:29:00,12:29:00,12:29:00,,,16:29:00,08:01:00,0
+LSEETF,LSEETF,,*.L,,0,0,0,Europe/London,16:29:00,16:29:00,12:29:00,12:29:00,,,16:29:00,08:01:00,0
+GER,IBIS,,*.DE,*.BN,0,0,0,Europe/Berlin,17:29:00,17:29:00,13:59:00,13:59:00,,,17:29:00,09:01:00,0
+IBIS2,IBIS2,,*.DE,,0,0,0,Europe/Berlin,17:29:00,17:29:00,13:59:00,13:59:00,,,17:29:00,09:01:00,0
+PAR,SBF,,*.PA,,0,0,0,Europe/Paris,17:29:00,17:29:00,13:54:00,13:54:00,,,17:29:00,09:01:00,0
+AMS,AEB,,*.AS,,0,0,0,Europe/Amsterdam,17:29:00,17:29:00,13:54:00,13:54:00,,,17:29:00,09:01:00,0
+BVME,BVME,,*.MI,,0,0,0,Europe/Rome,17:29:00,17:29:00,,,,,17:29:00,09:01:00,0
+BVME.ETF,BVME.ETF,,*.MI,,0,0,0,Europe/Rome,17:29:00,17:29:00,,,,,17:29:00,09:05:00,0
+EBS,EBS,,*.SW,,0,0,0,Europe/Zurich,17:19:00,17:19:00,,,,,17:19:00,09:02:00,0
+*,AMEX,,*,,0,1,1,US/Eastern,15:40:00,15:58:00,12:48:00,12:58:00,,,15:40:00,9:31:00,0

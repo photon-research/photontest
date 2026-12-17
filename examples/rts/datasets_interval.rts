@@ -1,0 +1,30 @@
+// Hourly perp book that reads the Binance premium index: an interval dataset.
+//
+// What it shows:
+// - StoreValue(premium_1h, close) reads the close of the premium index
+//   candle. Each candle covers one hour, so the 10:00-11:00 candle is
+//   first read at the close of the bar that ends at 11:00, like C.
+// - [1] reads the bar before, as on any column.
+// - Needs a PhotonData store that holds premium_1h for these coins, and
+//   PhotonData's hourly Binance bars as the data. Live and paper trading
+//   refuse StoreValue.
+//
+// The idea: buy a coin while its perp trades below its index for two
+// hours in a row (a discount). Sell when the discount is gone.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: Latest
+    BarSize: Hourly
+
+Data:
+    Premium: StoreValue(premium_1h, close)
+
+Strategy: CheapPerp
+    Side: Long
+    EntrySetup: Premium < -0.0005 and Premium[1] < -0.0005
+    ExitRule: Premium > 0 or BarsHeld >= 24
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 5

@@ -1,0 +1,37 @@
+// Public current-beta control for Shares, FillPrice, IsExit, Commission and Slippage.
+
+Import:
+    DataSource: CSV
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    CSVFile: cost_controls_current_beta.csv
+    StartDate: 2025-01-06
+    EndDate: 2025-01-06
+
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06
+    EndDate: 2025-01-06
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+
+Template: cost_control_common
+    QtyType: Shares
+    Quantity: 10
+    QtyRound: 0
+    PriceRound: 0
+    EntryTime: ThisClose
+    ExitRule: BarsHeld >= 2
+    Commission: 1 + 0.01 * Shares + 0.001 * FillPrice + if(IsExit, 2, 0)
+    Slippage: 0.001 * FillPrice - if(IsExit, 0.001 * FillPrice, 0)
+
+Strategy: CostLong
+    Using: cost_control_common
+    Side: Long
+    EntrySetup: C < 150 and BarDate = 20250106 and BarTime = 900
+
+Strategy: CostShort
+    Using: cost_control_common
+    Side: Short
+    EntrySetup: C > 150 and BarDate = 20250106 and BarTime = 900

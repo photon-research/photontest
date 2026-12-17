@@ -1,0 +1,44 @@
+// Hourly trend book charged with real funding settlements: an event dataset.
+//
+// What it shows:
+// - Funding: StoreValue(funding, rate_x_mark) charges each Binance
+//   funding settlement on the bar it ends in: the rate times the mark
+//   price at the settlement, per unit held. Longs pay when the rate is
+//   positive, shorts receive it.
+// - The run stops, naming the symbol and dates, when a bar it could
+//   hold lies outside the stored funding (Binance Vision has monthly
+//   files only, so the current month is missing until its file
+//   appears). So EndDate is a fixed day a day before the end of the
+//   last stored month (the last hourly bar of a day ends at the next
+//   midnight); move it forward as new monthly files arrive.
+// - Needs a PhotonData store that holds funding and mark_1h for these
+//   coins. Live and paper trading refuse it.
+//
+// The idea: the trend book of perp_funding.rts, with funding from the
+// settlements instead of the data's own funding column.
+
+Settings:
+    AccountSize: 100000
+    StartDate: 2025-01-01
+    EndDate: 2026-10-30
+    BarSize: Hourly
+    Funding: StoreValue(funding, rate_x_mark)
+
+Data:
+    Trend: MA(C, 96)
+
+Strategy: TrendLong
+    Side: Long
+    EntrySetup: C > Trend and C[1] <= Trend[1]
+    ExitRule: C < Trend or BarsHeld >= 48
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 4
+
+Strategy: TrendShort
+    Side: Short
+    EntrySetup: C < Trend and C[1] >= Trend[1]
+    ExitRule: C > Trend or BarsHeld >= 48
+    QtyType: Percent
+    Quantity: 10
+    MaxPositions: 4

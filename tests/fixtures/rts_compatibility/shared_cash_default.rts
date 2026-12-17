@@ -1,0 +1,46 @@
+// Synthetic shared-cash default probe: two simultaneous 75% entries.
+Import:
+    DataSource: CSV
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    BarSize: Hourly
+    CSVFile: shared_cash_default.csv
+    StartDate: 2025-01-06
+    EndDate: 2025-01-06
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06 09:00
+    EndDate: 2025-01-06 11:00
+    AccountSize: 10000
+    KeepTrades: All
+    SaveTradesType: Full
+Strategy: SharedCashAAA
+    BarSize: Hourly
+    Side: Long
+    QtyType: Percent
+    Quantity: 75
+    QtyRound: 0
+    Compounded: True
+    EntryTime: NextOpen
+    EntrySetup: C < 150 and BarTime = 900
+    SetupScore: C
+    MaxPositions: 1
+    ExitTime: NextOpen
+    ExitRule: BarsHeld >= 1
+    Commission: 0
+    Slippage: 0
+Strategy: SharedCashBBB
+    BarSize: Hourly
+    Side: Long
+    QtyType: Percent
+    Quantity: 75
+    QtyRound: 0
+    Compounded: True
+    EntryTime: NextOpen
+    EntrySetup: C > 150 and BarTime = 900
+    SetupScore: C
+    MaxPositions: 1
+    ExitTime: NextOpen
+    ExitRule: BarsHeld >= 1
+    Commission: 0
+    Slippage: 0

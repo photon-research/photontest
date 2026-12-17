@@ -1,0 +1,58 @@
+# MIT-core sdist manifest (P0.4).
+#
+# The published `photontest` sdist is MIT-licensed and must NOT ship the BSL
+# `photontest_live` tree (a separately-licensed `photontest-live-pro` dist).
+# PhotonDesk's MIT backend and built production assets ship with Core; its Node
+# development tree does not. These directives keep the source archive split-clean,
+# and the `graft`s keep every MIT-core package explicitly present.
+
+# --- MIT-core packages that MUST ship in the sdist ---
+graft photontest
+graft photontest_mcp
+graft photontest_agent
+graft photontest_bootstrap
+graft photondesk/backend/photondesk
+graft docs
+graft photondesk/docs
+include photondesk/README.md
+
+# --- top-level metadata kept in the archive ---
+include LICENSE
+include README.md
+include CHANGELOG.md
+include pyproject.toml
+include setup.py
+include constraints/release-build.txt
+
+# --- BSL / non-MIT-core trees that MUST NOT ship ---
+prune photontest_live
+
+# --- internal planning, spec, review and history notes are not public docs (owner, 2026-12-02) ---
+prune docs/historical
+prune docs/plans
+prune docs/reviews
+prune docs/specs
+prune docs/superpowers
+prune docs/dev
+# The one current authority the document map routes published readers to.
+include docs/dev/WINDOWS_REALTEST_ORACLE_RECEIPT_2026-08-07.md
+
+# --- never publish databases, byte-caches, numba caches, or stray build/egg metadata ---
+# NOTE: `global-exclude __pycache__` only matches a FILE literally named
+# `__pycache__` (there is none); it does NOT strip files INSIDE a `__pycache__/`
+# directory. After an `@njit(cache=True)` run the grafted packages' `__pycache__/`
+# fill with `.nbi`/`.nbc` numba caches (+ `.pyc`), which a plain `graft` then
+# drags into the sdist. `global-exclude *.nbi *.nbc *.pyc` strips the cache FILES
+# by pattern, and a per-package `recursive-exclude <pkg> __pycache__/*` removes
+# the directory contents wholesale (recursive => any nesting depth).
+global-exclude *.db *.db-wal *.sqlite *.pyc *.nbi *.nbc
+recursive-exclude photontest __pycache__/*
+# Exchange-derived research snapshots remain usable from an authorized source
+# checkout, but are not redistributable Core artifacts without an owner rights
+# decision. Public wheels/sdists therefore never include them.
+recursive-exclude photontest/assets *.parquet
+recursive-exclude photontest_mcp __pycache__/*
+recursive-exclude photontest_agent __pycache__/*
+recursive-exclude photontest_bootstrap __pycache__/*
+recursive-exclude photondesk/backend/photondesk __pycache__/*
+prune photontest.egg-info

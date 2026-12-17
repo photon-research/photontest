@@ -1,0 +1,4 @@
+Date,Time,Symbol,QtyStep,PriceStep
+2025-01-07,01:00,ROUND,4,0.5
+2025-01-07,02:00,ROUND,4,0.5
+2025-01-08,01:00,ROUND,7,2

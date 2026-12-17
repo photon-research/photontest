@@ -1,0 +1,86 @@
+// Small public synthetic combined-clock compatibility fixture.
+// Daily parent plus full-session hourly child; no private portfolio logic.
+Import:
+    DataSource: CSV {"daily"}
+    CSVFields: Date,Symbol,Open,High,Low,Close,Volume
+    CSVFile: combined_clocks_daily.csv
+    BarSize: Daily
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+
+    DataSource: CSV
+    Parent: "daily"
+    CSVFields: Date,Time,Symbol,Open,High,Low,Close,Volume
+    BarTimes: End
+    CSVFile: combined_clocks_hourly.csv
+    BarSize: Hourly
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+
+Settings:
+    BarSize: Hourly
+    StartDate: 2025-01-06
+    EndDate: 2025-01-09
+    AccountSize: 100000
+    KeepTrades: All
+    SaveTradesType: Full
+
+Template: SharedClock
+    QtyType: Percent
+    Quantity: 10
+    QtyPrice: OrderPrice
+    QtyRound: 1
+    Compounded: True
+    PriceRound: if(V > 1200, 0.1, 0.5)
+
+Strategy: DailyClock
+    Using: SharedClock
+    BarSize: Daily
+    Side: Long
+    EntrySetup: Symbol = $AAA and BarDate = 20250106
+    EntryTime: NextOpen
+    ExitRule: BarsHeld >= 1
+    ExitTime: NextOpen
+    MaxPositions: 1
+    Commission: 0.5
+    Slippage: 0
+
+Strategy: HourlyCapA
+    Using: SharedClock
+    BarSize: Hourly
+    Side: Long
+    EntrySetup: Symbol = $BBB and BarTime = 900
+    EntryTime: ThisClose
+    ExitRule: BarsHeld >= 3
+    ExitTime: ThisClose
+    MaxPositions: 1
+    Commission: 1
+    Slippage: 0
+
+Strategy: HourlyCapB
+    Using: SharedClock
+    BarSize: Hourly
+    Side: Long
+    EntrySetup: Symbol = $CCC and BarTime = 900
+    EntryTime: ThisClose
+    ExitRule: BarsHeld >= 3
+    ExitTime: ThisClose
+    MaxPositions: 1
+    Commission: 2
+    Slippage: 0
+
+StatsGroup: HourlyBook
+    Using: HourlyCapA, HourlyCapB
+    MaxEntries: 1
+
+Strategy: ScopedPeer
+    Using: SharedClock
+    BarSize: Hourly
+    Side: Long
+    EntrySetup: Symbol = $AAA and BarTime = 1200 and Extern(~Daily, C) > 0
+    EntryTime: ThisClose
+    EntrySkip: Extern(@HourlyCapA, S.Positions) + Extern(@HourlyCapB, S.Positions) > 0
+    ExitRule: False
+    MaxPositions: 1
+    Commission: 3
+    Slippage: 0
