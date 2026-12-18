@@ -8,6 +8,7 @@ import pytest
 from tools import generate_llms_txt as gen
 
 
+@pytest.mark.bookkeeping  # a derived file or hand list is behind: python tools/refresh_generated.py
 def test_committed_llms_files_are_current() -> None:
     assert gen.main(["--check"]) == 0
 

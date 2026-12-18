@@ -730,7 +730,8 @@ def _reject_explicit_clock_forms(node: Expr, *, strategy: str, field: str) -> No
             )
 
 
-_SESSION_OHL_NAMES = {"sessionopen": "SessionOpen", "sessionhigh": "SessionHigh", "sessionlow": "SessionLow"}
+_SESSION_OHL_NAMES = {"sessionopen": "SessionOpen", "sessionhigh": "SessionHigh", "sessionlow": "SessionLow",
+                      "sessionvwap": "SessionVWAP"}
 
 
 def _clock_request_key(node: Expr, preferred_name: str | None, clock_read: bool) -> str:
@@ -1935,9 +1936,10 @@ def _prepare_strategy_clock_expressions(
                 })
                 if session_names:
                     reason = (
-                        f"a {plan.bar_size} bar spans several sessions, so it has no single session open, high or low"
+                        f"a {plan.bar_size} bar spans several sessions, so it has no single session open, high, "
+                        "low or VWAP"
                         if plan.bar_size in {"weekly", "monthly", "1w", "1mo"}
-                        else "session open, high and low are prepared only on the base clock"
+                        else "session open, high, low and VWAP are prepared only on the base clock"
                     )
                     raise ValueError(
                         f"{', '.join(session_names)} cannot be evaluated on the {plan.bar_size} strategy clock: "

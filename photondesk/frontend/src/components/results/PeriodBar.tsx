@@ -1,6 +1,7 @@
 // G3: the one period control of the results view. Chips for All / 3Y / 1Y / YTD
 // and the custom range a drag on the equity chart picked; every tab follows it.
 
+import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { PRESET_PERIODS, presetAvailable, type PresetPeriod, type ResultPeriod, type ResultWindow } from "@/utils/resultPeriod";
 
@@ -18,9 +19,11 @@ interface Props {
   window: ResultWindow | null;
   dates: string[];
   onChange: (period: ResultPeriod) => void;
+  /** More controls on the same row. */
+  children?: ReactNode;
 }
 
-export default function PeriodBar({ period, window: win, dates, onChange }: Props) {
+export default function PeriodBar({ period, window: win, dates, onChange, children }: Props) {
   const custom = period.kind === "custom";
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-1 border-b border-slate-800 bg-slate-950 flex-shrink-0" data-testid="period-bar">
@@ -39,7 +42,7 @@ export default function PeriodBar({ period, window: win, dates, onChange }: Prop
               data-period={kind}
               title={available ? TITLES[kind] : `${TITLES[kind]}: the run is not longer than that`}
               onClick={() => onChange({ kind })}
-              className={`px-2 py-0.5 text-mini font-medium border-r border-slate-700 last:border-r-0 ${
+              className={`px-2 py-0.5 pointer-coarse:min-h-[40px] pointer-coarse:min-w-[40px] text-mini font-medium border-r border-slate-700 last:border-r-0 ${
                 active
                   ? "bg-indigo-600/80 text-white"
                   : available
@@ -53,9 +56,9 @@ export default function PeriodBar({ period, window: win, dates, onChange }: Prop
         })}
       </div>
       {custom && (
-        <span className="inline-flex items-center gap-1 rounded bg-indigo-600/30 border border-indigo-500/50 px-2 py-0.5 text-mini text-indigo-200" data-testid="period-custom">
+        <span className="inline-flex items-center gap-1 rounded bg-indigo-600/30 border border-indigo-500/50 px-2 py-0.5 text-mini text-indigo-300" data-testid="period-custom">
           {period.start} → {period.end}
-          <button type="button" aria-label="Back to the whole run" title="Back to the whole run" onClick={() => onChange({ kind: "all" })} className="cursor-pointer text-indigo-300 hover:text-white">
+          <button type="button" aria-label="Back to the whole run" title="Back to the whole run" onClick={() => onChange({ kind: "all" })} className="inline-flex items-center justify-center pointer-coarse:min-h-[40px] pointer-coarse:min-w-[40px] cursor-pointer text-indigo-300 hover:text-white">
             <X size={11} aria-hidden="true" />
           </button>
         </span>
@@ -65,6 +68,7 @@ export default function PeriodBar({ period, window: win, dates, onChange }: Prop
           {win.start} → {win.end} · {win.i1 - win.i0 + 1} bars
         </span>
       )}
+      {children}
     </div>
   );
 }

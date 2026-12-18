@@ -8,6 +8,9 @@ import {
   rollingStdDev,
   rollingSharpe,
   returnBins,
+  fullYears,
+  hasCashFlows,
+  windowMonthlyReturns,
 } from "../returns";
 
 describe("dailyReturns", () => {
@@ -151,5 +154,37 @@ describe("returnBins", () => {
     expect(new Set(bins.map((b) => b.label)).size).toBe(40);
     expect(bins.filter((b) => b.count > 0).length).toBeGreaterThan(10);
     expect(bins.reduce((s, b) => s + b.count, 0)).toBe(rets.length);
+  });
+});
+
+describe("windowMonthlyReturns", () => {
+  it("leaves out months with a missing bar or no value before them", () => {
+    const dates = ["2020-01-10", "2020-01-31", "2020-02-14", "2020-02-28", "2020-03-31", "2020-04-30"];
+    const months = (values: (number | null)[], opening: number | null) =>
+      windowMonthlyReturns(dates, values, 0, 5, opening).map((m) => m.month);
+    expect(months([10, 10, 10, 10, 10, 10], 10)).toEqual([1, 2, 3, 4]);
+    // The hole in mid February costs that month only; March starts from its end.
+    expect(months([10, 10, null, 10, 10, 10], 10)).toEqual([1, 3, 4]);
+    expect(months([null, 10, 10, 10, 10, 10], null)).toEqual([2, 3, 4]);
+    expect(months([10, 10, 10, null, 10, 10], 10)).toEqual([1, 4]);
+  });
+});
+
+describe("fullYears", () => {
+  it("wants bars by 5 January and from 28 December", () => {
+    const dates = ["2019-01-06", "2019-12-31", "2020-01-05", "2020-12-28", "2021-01-04", "2021-12-27"];
+    expect([...fullYears(dates, 0, 5)]).toEqual([2020]);
+    expect([...fullYears(dates, 3, 5)]).toEqual([]);
+  });
+});
+
+describe("hasCashFlows", () => {
+  const accounting = (profit: number[]) => ({ realtest_start_equity: 1000, realtest_period_profit: profit });
+  it("finds money added or taken out, also when it nets to nothing", () => {
+    expect(hasCashFlows([1000, 1010, 1005], accounting([0, 10, -5]))).toBe(false);
+    expect(hasCashFlows([1000, 1010.004, 1005], accounting([0, 10, -5]))).toBe(false);
+    expect(hasCashFlows([1000, 1510, 1505], accounting([0, 10, -5]))).toBe(true);
+    expect(hasCashFlows([1000, 1510, 1005], accounting([0, 10, -5]))).toBe(true);
+    expect(hasCashFlows([1000, 1510, 1505], null)).toBe(false);
   });
 });

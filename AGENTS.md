@@ -31,9 +31,16 @@ PhotonTest has two backtest cores. The Rust core is the fast one; use it for all
 Python engine is the slow reference. The Rust core needs Python 3.12 or newer. On Python 3.10 or
 3.11 there is no Rust core: do not do research there.
 
-Linux x86-64 with Python 3.12 is the supported install. For a beta release folder, follow its
-`INSTALL.md`. The release includes the compiled Rust core, so you only need Python. Windows is
-experimental and has only been checked under Wine. The backtest beta includes research tools only.
+Windows 10/11 (x64; ARM PCs run the x64 build), macOS (Apple Silicon and Intel) and Linux
+x86-64, with Python 3.12, are the supported installs. To install for a user, run the one-line
+installer for their system (it needs no admin rights and brings its own Python):
+
+- Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"`
+- macOS and Linux: `curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh`
+
+Set `PHOTONTEST_NO_DESK=1` first when you run without a screen. Success is `photontest doctor`
+exiting 0 (the installer runs it). For a beta release folder, follow its `INSTALL.md`. The release
+includes the compiled Rust core, so you only need Python. The backtest beta includes research tools only.
 
 From a source checkout:
 
@@ -151,6 +158,15 @@ the script and data hashes and the expected trades and results.
 - Packs hash the script, bound files and files the script names directly; folders and nested includes
   are not hashed (`not hashed:` lines), so keep the pack beside the script with the same folder layout.
 
+## Sharing results by link
+
+`photontest share`, the MCP tools `share_preview`/`share_upload` and PhotonDesk's Share button publish a page on
+photonresearch.dev. Never upload without the user's yes: first show the user exactly what goes out (`share_preview`'s
+text with its `data_json` file, or `photontest share PATH --dry-run`), ask, and upload only after a clear yes in the
+conversation. A block-list refusal stops the share: tell the user, and change nothing to get past it unless they say
+so. Default to link-only (no `public`) and no script unless the user asks for them. `photontest share rerun ID` runs a
+stranger's script: read it first.
+
 ## Choose a workflow
 
 - Native Python: best when the user wants a runnable `.py` file or notebook.
@@ -255,6 +271,9 @@ Only if you change PhotonTest's own code:
   strategies and their data out of this repository.
 - After you edit `docs/reference/DSL_REFERENCE.md`, `docs/reference/dsl/`, `docs/RTS_LANGUAGE.md` or
   `docs/agent/`, regenerate `llms.txt` and `llms-full.txt` with `python -m tools.generate_llms_txt`.
+- A failing test marked `bookkeeping` means a generated file, copy, count or hand list is behind, not a
+  behaviour fault. Run `python tools/refresh_generated.py` (about a minute): it rebuilds what it can, reruns
+  `pytest -m bookkeeping`, and names any list a person must edit. No new full lane is needed for it.
 
 ## Key docs
 

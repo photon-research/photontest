@@ -39,7 +39,7 @@ class ImportStore:
         if not path.exists():
             return None
         
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         
         imported = ImportedTradeList(**data)
@@ -59,7 +59,7 @@ class ImportStore:
         imports = []
         for path in self.storage_dir.glob("import_*.json"):
             try:
-                with open(path) as f:
+                with open(path, encoding="utf-8") as f:
                     data = json.load(f)
                 imports.append({
                     "id": data["id"],

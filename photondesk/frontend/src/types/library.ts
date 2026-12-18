@@ -36,4 +36,6 @@ export interface LibraryLoadResult {
   origin_path?: string | null;
   /** The .rts file as read (encoding, line ending, size, hash). */
   origin_file?: RtsFileStamp | null;
+  /** First-run starter only: still the shipped example, so it runs once when its tab opens. */
+  run_on_open?: boolean;
 }

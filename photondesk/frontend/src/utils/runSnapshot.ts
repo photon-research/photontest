@@ -43,7 +43,7 @@ export function snapshotFigure(run: RunResult, theme: Theme, title: string) {
       fill: "tozeroy", line: { width: 1, color: "#ef4444" }, showlegend: false,
     });
   }
-  const background = theme === "light" ? "#ffffff" : "#020617";
+  const background = theme === "light" ? "#ffffff" : theme === "paper" ? "#F6F2E9" : "#020617";
   const layout = buildChartLayout(theme, {
     width: SNAPSHOT_WIDTH,
     height: SNAPSHOT_HEIGHT,

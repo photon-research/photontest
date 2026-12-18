@@ -27,6 +27,15 @@
   "runbook": "photontest_live/README.md#fault-cycle-slow"
  },
  {
+  "code": "event_overrun",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "report; trading continues and orders are unchanged; the next bar's event may start late",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-event-overrun"
+ },
+ {
   "code": "late_child_fill_already_booked",
   "level": "info",
   "scope": "symbol",
@@ -63,6 +72,24 @@
   "runbook": "photontest_live/README.md#fault-report-failed"
  },
  {
+  "code": "photonoms_alert",
+  "level": "warning",
+  "scope": "account",
+  "response": "PhotonOMS handles it as its runbook says; relayed",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-photonoms-alert"
+ },
+ {
+  "code": "photonoms_unavailable",
+  "level": "critical",
+  "scope": "account",
+  "response": "the PhotonOMS books' events skip and reconnect; other deployments trade",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-photonoms-unavailable"
+ },
+ {
   "code": "cycle_log_reseeded",
   "level": "warning",
   "scope": "portfolio",
@@ -88,6 +115,24 @@
   "clears": "auto_on_proof",
   "clear_rule": "Clears by itself only when its proof holds on 2 consecutive complete checks (journaled).",
   "runbook": "photontest_live/README.md#fault-waiting-exit-dropped"
+ },
+ {
+  "code": "bounded_roll_deferred",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "report; the session goes on unchanged and the next session's first event tries again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-bounded-roll-deferred"
+ },
+ {
+  "code": "bounded_roll_declined",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "report; the session goes on unchanged and keeps its history (a restart reads more); the next session's first event tries again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-bounded-roll-declined"
  },
  {
   "code": "data_source_changed",
@@ -306,6 +351,15 @@
   "runbook": "photontest_live/README.md#fault-order-size-limit"
  },
  {
+  "code": "stop_limit_entry_unsupported",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "that stop-limit entry dropped from the plan, never sent; the rest trades",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-stop-limit-entry-unsupported"
+ },
+ {
   "code": "target_fifo_unreconciled",
   "level": "warning",
   "scope": "symbol",
@@ -511,6 +565,24 @@
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "photontest_live/README.md#fault-market-data-incomplete"
+ },
+ {
+  "code": "intraday_bar_late",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "engine waits for the next bar; reductions and protection continue",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-intraday-bar-late"
+ },
+ {
+  "code": "not_flat_at_close",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the book should be flat after the close but the broker still holds that symbol (detail: how much and which session): a failed or missed window exit, or a fill after the last one; nothing is sent or held; trading continues; close it by hand if it must not stay overnight; the next session's check replaces it",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-not-flat-at-close"
  },
  {
   "code": "exit_rule_undefined",
@@ -952,6 +1024,15 @@
   "clears": "operator",
   "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
   "runbook": "photontest_live/README.md#fault-portfolio-loss-limit"
+ },
+ {
+  "code": "daily_loss_limit",
+  "level": "halt",
+  "scope": "portfolio",
+  "response": "no entries for the rest of the session: working entries cancelled; required stops and model exits continue; trading resumes at the next session",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-daily-loss-limit"
  },
  {
   "code": "engine_replay_mismatch",

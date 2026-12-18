@@ -31,8 +31,11 @@ _INCREMENTAL_FLUSH_INTERVAL_SEC = 5.0
 
 
 def _memory_mb() -> dict[str, float]:
-    """Process resident memory now and its peak so far (Linux /proc; peak only elsewhere)."""
-    import resource
+    """Process resident memory now and its peak so far (Linux /proc; peak only on macOS; none on Windows)."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return {}
 
     out = {"peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)}
     try:

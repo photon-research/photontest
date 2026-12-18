@@ -36,7 +36,15 @@ function formatSize(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-function RtsTableSection({ name, title, table }: { name: string; title: string; table: RtsTable }) {
+/** A number short enough to read: 2 decimals from 1,000, 4 below, 3 significant digits under 0.001. */
+function shortNumber(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  const size = Math.abs(value);
+  return String(Number(size >= 1000 ? value.toFixed(2) : size >= 0.001 ? value.toFixed(4) : value.toPrecision(3)));
+}
+
+/** `exact`: numbers keep every digit (order prices and quantities). */
+function RtsTableSection({ name, title, table, exact = false }: { name: string; title: string; table: RtsTable; exact?: boolean }) {
   const columns = useMemo<DataColumn<Row>[]>(
     () =>
       table.columns.map((label, index) => {
@@ -47,9 +55,15 @@ function RtsTableSection({ name, title, table }: { name: string; title: string; 
           align: numeric ? "right" : "left",
           value: numeric ? (row: Row) => (typeof row.cells[index] === "number" ? (row.cells[index] as number) : null) : undefined,
           text: (row: Row) => (row.cells[index] == null ? "" : String(row.cells[index])),
+          render: exact ? undefined : (row: Row) => {
+            const cell = row.cells[index];
+            if (typeof cell !== "number") return cell == null ? "" : String(cell);
+            const short = shortNumber(cell);
+            return short === String(cell) ? short : <span title={String(cell)}>{short}</span>;
+          },
         };
       }),
-    [table],
+    [table, exact],
   );
   const rows = useMemo(() => table.rows.map((cells, index) => ({ key: String(index), cells })), [table]);
   return (
@@ -127,7 +141,7 @@ export default function RtsTablesView({ sessionId, run }: { sessionId: string; r
         </pre>
       )}
       {tables.map(([name, table]) => (
-        <RtsTableSection key={name} name={name} title={tableTitle(rts.kind, name)} table={table} />
+        <RtsTableSection key={name} name={name} title={tableTitle(rts.kind, name)} table={table} exact={rts.kind === "rts_orders"} />
       ))}
       {stats && <Suspense fallback={null}><RtsGraphs stats={stats} /></Suspense>}
       {stats && <StatsHistory title={tableTitle(rts.kind, "stats")} table={stats} />}

@@ -64,6 +64,7 @@ from photontest.vars_substitute import apply_strategy_vars
 from photontest.engine import codes
 from photontest.engine.indicator_registry import INDICATOR_REGISTRY, ast_to_indicator_name
 from photontest.engine.options import realtest_allocator_enforces_setup_skip_exposure_guards, realtest_bundle_active
+from photontest.engine.session_risk import exits_at_an_open
 from photontest.engine.setup_scheduler import SetupTask, current_scheduler, take_rows
 from photontest.engine.strategy_clock import CALENDAR_BAR_SIZES, ClockRows, daily_grid_plans
 from photontest.engine.types import (
@@ -539,7 +540,9 @@ _ORDER_LOOKBACK_SOURCE_ALIASES = {
 }
 
 
-_UNOPENED_BAR_NAMES = frozenset({"h", "l", "c", "v", "high", "low", "close", "volume", "vol"})
+_UNOPENED_BAR_NAMES = frozenset({"h", "l", "c", "v", "high", "low", "close", "volume", "vol",
+                                 # session-to-date values that fold in the bar's own high, low, close, volume
+                                 "sessionhigh", "sessionlow", "sessionvwap"})
 # Runtime account/position reads and scoped evaluation: they read bar data only through their arguments.
 _STATE_FUNCTIONS = frozenset({"extern", "combined", "positionsum", "ordersum", "setupsum", "this", "tradestatavg",
                               "tradestatmin", "tradestatmax", "tradestatsum", "tradestatstddev"})
@@ -2365,6 +2368,8 @@ def owner_dated_values(strat: Any, field: str, label: str, dates: Any, d: int, s
     values = np.zeros(d, np.float64)
     for date_value, amount in authored:
         day = pd.Timestamp(date_value).normalize()
+        if day.tz is None:  # a plain date is the bars' own local day
+            day = day.tz_localize(calendar.tz, ambiguous=True, nonexistent="shift_forward")
         value = float(amount)
         if not np.isfinite(value):
             raise ValueError(f"{name}: {label} requires finite amounts")
@@ -3168,7 +3173,13 @@ def _compile_portfolio(
         exit_limit_expr = _strategy_expr("exit_limit")
         exit_stop_expr = _strategy_expr("exit_stop")
         exit_rule_expr = _strategy_expr("exit_rule")
+        if (normalize_exit_rule_time(getattr(strat, "exit_time", None) or opts.get("exit_time")) == "session_close"
+                and str(opts.get("timeframe") or "1d").strip().lower() not in {"1d", "d1", "daily"}
+                and str(getattr(strat, "exit_qty", None) or "").strip()):
+            raise ValueError(f"{name}: exit_time 'session_close' closes the whole position at the session close; a partial exit quantity (exit_qty) is not supported with it")
         if position_mode == "target":
+            if normalize_exit_rule_time(getattr(strat, "exit_time", None) or opts.get("exit_time")) == "session_close":
+                raise ValueError(f"{name}: exit_time 'session_close' is not supported in target mode")
             for skip_field in ("setup_skip", "entry_skip"):
                 skip_value = _strategy_expr(skip_field)
                 if skip_value is not None and str(skip_value).strip():
@@ -4101,13 +4112,14 @@ def _compile_portfolio(
                 default_exit_time = normalize_exit_rule_time(opts.get("exit_time"), default="next_open")
                 close_only = (
                     entry_time in close_times and not has_price_order
-                    and (exit_time or default_exit_time) in close_times
+                    and (exit_time or default_exit_time) in {*close_times, "session_close"}
                     and (exit_stop_expr is None or (exit_stop_time or normalize_exit_order_time(
                         opts.get("exit_stop_time"), default="intraday", field_name="exit_stop_time")) in close_times)
                     and (exit_limit_expr is None or (exit_limit_time or normalize_exit_order_time(
                         opts.get("exit_limit_time"), default="intraday", field_name="exit_limit_time")) in close_times)
                     and _fill_latency_bars_option(opts) == 0
                     and str(opts.get("maintenance_action_mode") or "warn_only").strip().lower() == "warn_only"
+                    and not exits_at_an_open(strat, exit_time or default_exit_time, opts)
                 )
                 if not close_only:
                     raise ValueError(

@@ -135,7 +135,7 @@ def load_default_data_setting() -> Optional[dict]:
     if not path.is_file():
         return None
     try:
-        value = json.loads(path.read_text()).get("default_data")
+        value = json.loads(path.read_text(encoding="utf-8")).get("default_data")
     except (OSError, ValueError, AttributeError):
         return None
     return value or None

@@ -89,7 +89,7 @@ class PortfolioStore:
             if not path.exists():
                 continue
             try:
-                with open(path, "r") as f:
+                with open(path, "r", encoding="utf-8") as f:
                     config = PortfolioConfig.from_dict(json.load(f))
                 self._cache[name] = config
                 return config

@@ -187,6 +187,8 @@ def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: in
     if accounting:
         profit = list(accounting["realtest_period_profit"])
         first = accounting.get("realtest_first_entry_date")
+        if first is not None and not series.get("is_intraday"):
+            first = _day(first)  # daily bars are stored by date; the entry may keep its time and zone
         if first is not None and i0 > 0 and pd.Timestamp(first) < pd.Timestamp(dates[i0]):
             # Held when the window opens: it compounds from the opening-capital bar before it.
             first = dates[i0 - 1]

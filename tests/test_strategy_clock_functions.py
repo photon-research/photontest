@@ -171,7 +171,7 @@ def test_weekly_strategy_score_helpers_equal_the_kernel_on_weekly_bars(expressio
     assert np.isfinite(got).sum() > len(decision_rows)
 
 
-@pytest.mark.parametrize("name", ["SessionOpen", "SessionHigh", "SessionLow"])
+@pytest.mark.parametrize("name", ["SessionOpen", "SessionHigh", "SessionLow", "SessionVWAP"])
 @pytest.mark.parametrize("bar_size", ["weekly", "monthly"])
 def test_session_values_on_multi_session_clock_fail_with_a_reason(name, bar_size):
     with pytest.raises(ValueError, match=f"{name} cannot be evaluated on the {bar_size} strategy clock: "

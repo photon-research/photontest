@@ -199,11 +199,11 @@ test.describe("Results period and tabs", () => {
     expect(Math.abs(num((await avg.textContent()) ?? "") - num(oneYear.AvgExposure))).toBeLessThanOrEqual(0.01);
     if (shots) await page.screenshot({ path: path.join(shots, "tab-exposure.png") });
 
-    // Monthly: only the period's years.
+    // Monthly: only the period's years, and their average.
     await openTab(page, "Monthly");
     await expect(page.getByTestId("exit-reasons")).toBeVisible();
     const heatYears = await page.getByTestId("monthly-tab").locator(".js-plotly-plot").first().evaluate((el: any) => el.data[0].y);
-    expect(heatYears).toEqual(["2024", "2025"]);
+    expect(heatYears).toEqual(["2024", "2025", "Average"]);
     if (shots) await page.screenshot({ path: path.join(shots, "tab-monthly.png") });
 
     // Rolling and Correlation.

@@ -83,7 +83,7 @@ fn truth(x: f64) -> f64 {
 /// the evaluating symbol (`This`).
 pub trait Env {
     fn extern_at(&self, _name: &str) -> Result<Option<PosCtx>, String> { Ok(None) }
-    fn aggregate(&self, _id: usize) -> Result<f64, String> {
+    fn aggregate(&self, _id: usize, _ctx: &PosCtx) -> Result<f64, String> {
         Err("PositionSum/OrderSum are not available in this formula".into())
     }
     fn this(&self, _id: usize) -> Result<f64, String> {
@@ -448,7 +448,7 @@ pub fn eval_with(
             Some(other) => eval_with(program, cols, node.args[0], bar, &other, env)?,
             None => 0.0,
         },
-        Op::Aggregate { .. } => env.aggregate(id)?,
+        Op::Aggregate { .. } => env.aggregate(id, ctx)?,
         Op::This => env.this(node.args[0])?,
         Op::TradeField { field, item } => env.trade_field(*field, *item)?,
         Op::TradeStat { .. } => env.tradestat(id)?,

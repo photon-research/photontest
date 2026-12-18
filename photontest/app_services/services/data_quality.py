@@ -364,7 +364,7 @@ class UniverseStore:
         path = self.storage_dir / f"{name}.json"
         if not path.exists():
             return None
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         universe = SymbolUniverse.from_dict(data)
         self._cache[name] = universe
@@ -384,7 +384,7 @@ class UniverseStore:
         universes = []
         for path in self.storage_dir.glob("*.json"):
             try:
-                with open(path) as f:
+                with open(path, encoding="utf-8") as f:
                     data = json.load(f)
                 universes.append({
                     "name": data["name"],

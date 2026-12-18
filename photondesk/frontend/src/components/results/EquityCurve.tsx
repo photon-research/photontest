@@ -2,6 +2,7 @@ import { useMemo, useState, useCallback, useEffect } from "react";
 import { Plot } from "@/plotly";
 import type { EquitySeries, TradeRecord } from "@/types/run";
 import { extractRelayoutRange } from "@/utils/normalize";
+import { isBenchmark } from "@/utils/benchmarkStats";
 import { downsampleXY } from "@/utils/downsample";
 import { useThemeStore } from "@/stores/themeStore";
 import { buildChartLayout, tokensFor, type Theme } from "@/constants/tokens";
@@ -39,7 +40,18 @@ function legendLabel(name: string): string {
   return name.replace(/\s*\[[^\]]*\]\s*$/, "").trim() || name;
 }
 
-const isBenchmark = (name: string) => name.toLowerCase().startsWith("benchmark");
+/** The curve names sit above the chart; a saved picture carries them itself. */
+const IMAGE_LAYOUT = { showlegend: true, legend: { x: 0.01, y: 0.99, borderwidth: 1, font: { size: 11 } } };
+
+/** A fall from a peak to its recovery (or the period's end), as dates of the axis. */
+export interface ChartFall {
+  number: number;
+  start: string;
+  end: string;
+}
+
+/** Plotly gives "2020-01-06 10:30" for a bar stored as "2020-01-06T10:30:00". */
+const minute = (date: string) => date.replace("T", " ").slice(0, 16).padEnd(16, " 00:00");
 
 // Drag on either chart picks a date range (x only); spikes mark the shared cursor.
 const X_AXIS = {
@@ -57,8 +69,7 @@ function equityLayoutFor(theme: Theme, log: boolean, rebased: string | null) {
     },
     dragmode: "zoom" as const,
     hovermode: "x" as const,
-    showlegend: true,
-    legend: { x: 0.01, y: 0.99, borderwidth: 1, font: { size: 11 } },
+    showlegend: false,
   });
 }
 
@@ -71,6 +82,23 @@ function drawdownLayoutFor(theme: Theme) {
     hovermode: "x" as const,
     showlegend: false,
   });
+}
+
+interface ClickedPoint {
+  x?: unknown;
+  y?: unknown;
+  customdata?: unknown;
+  xaxis?: { d2p?: (value: unknown) => number };
+  yaxis?: { d2p?: (value: unknown) => number };
+}
+
+/** Whether the mouse was on this marker (they are 8 pixels high), not just near its date. */
+function onMarker(point: ClickedPoint, mouse: MouseEvent | undefined): boolean {
+  const area = (mouse?.target as Element | null | undefined)?.getBoundingClientRect?.();
+  const x = point.xaxis?.d2p?.(point.x);
+  const y = point.yaxis?.d2p?.(point.y);
+  return mouse !== undefined && area !== undefined && x !== undefined && y !== undefined
+    && Math.abs(mouse.clientX - area.left - x) <= 8 && Math.abs(mouse.clientY - area.top - y) <= 8;
 }
 
 // Stable props: react-plotly redraws when data, layout or config change identity,
@@ -96,16 +124,22 @@ interface Props {
   window?: ResultWindow | null;
   /** G3: a drag picks a date range, a double-click (null) goes back to the whole run. */
   onRangeChange?: (range: [string, string] | null) => void;
+  /** The falls to shade and number on both charts. */
+  falls?: ChartFall[];
+  /** A click inside a shaded fall, by its number. */
+  onPickFall?: (number: number) => void;
 }
 
 export default function EquityCurve({
-  equitySeries, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange,
+  equitySeries, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall,
 }: Props) {
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
   const [log, setLog] = useState(false);
   // The hovered bar (index into the window) and the chart under the mouse.
   const [hoverState, setHover] = useState<{ idx: number; source: "equity" | "dd"; dates: string[] } | null>(null);
+  // Curves switched off in the legend row, by curve name.
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const palette = paletteFor(useSettingsStore((s) => s.colorBlindSafe));
   const strategyColors = useCompareStore((s) => s.strategyColors);
 
@@ -132,7 +166,7 @@ export default function EquityCurve({
     if (sleeveNames.length > 0) useCompareStore.getState().assignStrategyColors(sleeveNames);
   }, [sleeveNames]);
   const sleeveColors = useMemo(
-    () => distinctRunColors(strategyColors, sleeveNames, palette, [tokens.text]),
+    () => distinctRunColors(strategyColors, sleeveNames, palette, [tokens.text, tokens.chartBg]),
     [strategyColors, sleeveNames, palette, tokens],
   );
   const curveColor = useCallback(
@@ -145,10 +179,18 @@ export default function EquityCurve({
 
   /** Every curve's values inside the window (rebased for a part of the run). */
   const shown = useMemo(() => {
-    if (!equitySeries || !win) return [] as { name: string; values: number[]; opening: number }[];
+    if (!equitySeries || !win || primaryKey === null) return [] as { name: string; values: (number | null)[] }[];
     return Object.entries(equitySeries.curves).map(([name, values]) => {
-      const opening = curveOpening(values, win, name === primaryKey);
-      return { name, values: windowValues(values, win, rebase ? opening : undefined), opening };
+      let opening = curveOpening(values, win, name === primaryKey);
+      if (opening === null) {
+        // No value before the period: the line starts level with the run's own, or
+        // at the money it was bought with when it is bought inside the period.
+        const first = values.findIndex((v, i) => i >= win.i0 && i <= win.i1 && v !== null);
+        const own = equitySeries.curves[primaryKey][first];
+        const bought = values.findIndex((v) => v !== null) === first && values[first] !== own;
+        if (first >= 0 && own) opening = bought ? values[first] : (values[first]! * win.opening) / own;
+      }
+      return { name, values: windowValues(values, win, rebase ? opening : undefined) };
     });
   }, [equitySeries, win, primaryKey, rebase]);
 
@@ -161,12 +203,13 @@ export default function EquityCurve({
         type: "scatter" as const,
         mode: "lines" as const,
         name: legendLabel(name),
+        visible: !hidden.has(name),
         line: isBenchmark(name)
           ? { width: 1.5, dash: "dash" as const, color: tokens.benchmark }
           : { width: 1.5, color: curveColor(name) },
       };
     }),
-    [shown, winDates, tokens, curveColor],
+    [shown, winDates, tokens, curveColor, hidden],
   );
 
   const baselineTraces = useMemo(() => {
@@ -184,13 +227,14 @@ export default function EquityCurve({
       type: "scatter" as const,
       mode: "lines" as const,
       name: baseline.name,
+      visible: !hidden.has(baseline.name),
       // Amber like the Baseline badge, so it is not mistaken for the grey benchmark.
       line: { width: 1.5, dash: "dash" as const, color: tokens.exit },
     }];
-  }, [baseline, win, rebase, tokens]);
+  }, [baseline, win, rebase, tokens, hidden]);
 
   const drawdowns = useMemo(() => {
-    if (!equitySeries || !win) return [] as { name: string; dd: number[] }[];
+    if (!equitySeries || !win) return [] as { name: string; dd: (number | null)[] }[];
     return Object.entries(equitySeries.curves).map(([name, values]) => ({
       name,
       dd: windowDrawdown(values, win, curveOpening(values, win, name === primaryKey)),
@@ -211,6 +255,7 @@ export default function EquityCurve({
         type: "scatter" as const,
         mode: "lines" as const,
         name: legendLabel(name),
+        visible: !hidden.has(name),
         fill: filled ? ("tozeroy" as const) : undefined,
         fillcolor: filled ? `${color}26` : undefined,
         line: isBenchmark(name)
@@ -218,7 +263,23 @@ export default function EquityCurve({
           : { color, width: 1 },
       };
     });
-  }, [drawdowns, winDates, tokens, curveColor]);
+  }, [drawdowns, winDates, tokens, curveColor, hidden]);
+
+  const legend = useMemo(
+    () => [
+      ...shown.map(({ name }) => ({
+        name, label: legendLabel(name), dashed: isBenchmark(name), color: isBenchmark(name) ? tokens.benchmark : curveColor(name),
+      })),
+      ...(baseline && baselineTraces.length ? [{ name: baseline.name, label: baseline.name, dashed: true, color: tokens.exit }] : []),
+    ],
+    [shown, baseline, baselineTraces, tokens, curveColor],
+  );
+  const toggleCurve = (name: string) =>
+    setHidden((current) => {
+      const next = new Set(current);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
 
   const equityLayout = useMemo(
     () => equityLayoutFor(theme, log, rebase && win ? win.start : null),
@@ -227,7 +288,7 @@ export default function EquityCurve({
   const ddLayout = useMemo(() => drawdownLayoutFor(theme), [theme]);
 
   const tradeTraces = useMemo(() => {
-    if (!showTrades || !trades || !trades.length || !equitySeries || !win || primaryKey === null) return [];
+    if (!showTrades || !trades || !trades.length || !equitySeries || !win || primaryKey === null || hidden.has(primaryKey)) return [];
     const dates = equitySeries.dates;
     const values = shown.find((c) => c.name === primaryKey)?.values ?? [];
 
@@ -248,11 +309,11 @@ export default function EquityCurve({
     const inside = (i: number) => i >= win.i0 && i <= win.i1;
 
     const entryX: string[] = [];
-    const entryY: number[] = [];
+    const entryY: (number | null)[] = [];
     const entryText: string[] = [];
     const entryIndex: number[] = [];
     const exitX: string[] = [];
-    const exitY: number[] = [];
+    const exitY: (number | null)[] = [];
     const exitText: string[] = [];
     // X14: per-point original trade index (customdata) so a marker click maps back
     // to the trade; per-point exit color so winners/losers are visually distinct.
@@ -292,23 +353,25 @@ export default function EquityCurve({
         hovertemplate: "%{text}<extra></extra>",
       },
     ];
-  }, [showTrades, trades, equitySeries, win, shown, primaryKey, tokens]);
+  }, [showTrades, trades, equitySeries, win, shown, primaryKey, tokens, hidden]);
 
   // X14: click-to-open — map a clicked marker point back to its trade index via
   // the point's customdata and hand it to the parent. Ignores clicks on the
-  // equity/drawdown line traces (no customdata).
+  // equity/drawdown line traces (no customdata). A click inside a shaded fall
+  // picks that fall, unless it is on a marker: Plotly names every point of the
+  // clicked date, however far above or below.
   const handlePointClick = useCallback(
     (event: Record<string, unknown>) => {
-      if (!onSelectTrade) return;
-      const points = (event?.points as Array<{ customdata?: unknown }> | undefined) ?? [];
-      for (const p of points) {
-        if (typeof p?.customdata === "number") {
-          onSelectTrade(p.customdata);
-          return;
-        }
-      }
+      const points = (event?.points as ClickedPoint[] | undefined) ?? [];
+      const at = minute(String(points[0]?.x ?? ""));
+      const fall = onPickFall && falls?.find((f) => minute(f.start) <= at && at <= minute(f.end));
+      const mouse = event?.event as MouseEvent | undefined;
+      const marker = onSelectTrade && points.find((p) => typeof p.customdata === "number" && (!fall || onMarker(p, mouse)));
+      if (marker) onSelectTrade(marker.customdata as number);
+      // The second click of a double-click goes back to the whole run.
+      else if (fall && mouse?.detail !== 2) onPickFall(fall.number);
     },
-    [onSelectTrade],
+    [onSelectTrade, falls, onPickFall],
   );
 
   // G3: a drag picks the period, a double-click returns to the whole run.
@@ -345,19 +408,25 @@ export default function EquityCurve({
       line: { color: tokens.textMuted, width: 1, dash: "dot" as const },
     }];
   }, [hover, winDates, tokens]);
+  const fallShapes = useMemo(() => (falls ?? []).map((f) => ({
+    type: "rect" as const, xref: "x" as const, yref: "paper" as const, layer: "below" as const,
+    x0: f.start, x1: f.end, y0: 0, y1: 1,
+    fillcolor: `${tokens.negative}1f`, line: { width: 0 },
+    label: { text: String(f.number), textposition: "top center" as const, font: { size: 11, color: tokens.negative } },
+  })), [falls, tokens]);
   const equityLayoutShown = useMemo(() => {
-    const shapes = cursorShape("equity");
+    const shapes = [...fallShapes, ...cursorShape("equity")];
     return shapes.length ? { ...equityLayout, shapes } : equityLayout;
-  }, [equityLayout, cursorShape]);
+  }, [equityLayout, cursorShape, fallShapes]);
   const ddLayoutShown = useMemo(() => {
-    const shapes = cursorShape("dd");
+    const shapes = [...fallShapes, ...cursorShape("dd")];
     return shapes.length ? { ...ddLayout, shapes } : ddLayout;
-  }, [ddLayout, cursorShape]);
+  }, [ddLayout, cursorShape, fallShapes]);
 
   const readout = useMemo(() => {
     if (!equitySeries || !win || primaryKey === null) return null;
     const idx = hoverIdx ?? winDates.length - 1;
-    const curve = equitySeries.curves[primaryKey];
+    const curve = equitySeries.curves[primaryKey] as number[];
     const value = curve[win.i0 + idx];
     const dd = drawdowns.find((d) => d.name === primaryKey)?.dd[idx];
     if (value === undefined) return null;
@@ -365,7 +434,7 @@ export default function EquityCurve({
       date: winDates[idx],
       equity: money(value),
       change: win.opening ? signedPct((value / win.opening - 1) * 100) : "—",
-      dd: dd === undefined ? "—" : `${dd.toFixed(2)}%`,
+      dd: dd === undefined || dd === null ? "—" : `${dd.toFixed(2)}%`,
     };
   }, [equitySeries, win, primaryKey, hoverIdx, winDates, drawdowns]);
 
@@ -390,7 +459,8 @@ export default function EquityCurve({
 
   return (
     <div className="flex flex-col gap-0">
-      <div className="flex items-center gap-3 px-3 pt-1 text-mini text-slate-500" data-testid="chart-readout">
+      {/* The space on the right is for the Falls and Trades buttons. */}
+      <div className="flex flex-wrap items-center gap-x-3 pl-3 pr-36 pt-1 text-mini text-slate-500" data-testid="chart-readout">
         <Segmented
           ariaLabel="Equity scale"
           options={["lin", "log"] as const}
@@ -407,11 +477,31 @@ export default function EquityCurve({
             {" · drawdown "}<span className="text-negative" data-readout="drawdown">{readout.dd}</span>
           </span>
         )}
-        {onRangeChange && <span className="ml-auto pr-24 text-slate-500">Drag on the chart to pick dates · double-click for all</span>}
+        {onRangeChange && <span className="ml-auto text-slate-500 pointer-coarse:hidden">Drag on the chart to pick dates · double-click for all</span>}
+      </div>
+      <div role="group" aria-label="Curves shown" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 pt-1 text-mini">
+        {legend.map(({ name, label, color, dashed }) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={!hidden.has(name)}
+            title={hidden.has(name) ? "Show this curve" : "Hide this curve"}
+            onClick={() => toggleCurve(name)}
+            className={`flex items-center gap-1.5 cursor-pointer ${hidden.has(name) ? "text-slate-500 line-through" : "text-slate-300 hover:text-slate-100"}`}
+          >
+            <span
+              aria-hidden="true"
+              className={`w-4 border-t-2 ${hidden.has(name) ? "opacity-40" : ""}`}
+              style={{ borderColor: color, borderTopStyle: dashed ? "dashed" : "solid" }}
+            />
+            {label}
+          </button>
+        ))}
       </div>
       {/* Equity curve */}
-      <ChartPanel filename="equity-curve" data={equityCsv}>
+      <ChartPanel filename="equity-curve" data={equityCsv} imageLayout={IMAGE_LAYOUT}>
       <div
+        data-chart-box
         className="h-[250px]"
         role="img"
         aria-label={`Equity curve over time for ${Object.keys(equitySeries.curves).join(", ")}`}
@@ -430,8 +520,9 @@ export default function EquityCurve({
       </ChartPanel>
       {/* Drawdown chart */}
       {showDrawdown && drawdownTraces.length > 0 && (
-        <ChartPanel filename="drawdown" data={drawdownData}>
+        <ChartPanel filename="drawdown" data={drawdownData} enlarge={false}>
         <div
+          data-chart-box
           className="h-[120px]"
           role="img"
           aria-label="Drawdown over time (peak-to-trough decline)"
@@ -442,6 +533,7 @@ export default function EquityCurve({
             config={PLOT_CONFIG}
             style={{ width: "100%", height: "100%" }}
             onRelayout={handleRelayout}
+            onClick={handlePointClick}
             onHover={onDdHover}
             onUnhover={onUnhover}
           />

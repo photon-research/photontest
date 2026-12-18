@@ -1,8 +1,12 @@
 // frontend/src/components/results/OverviewTab.tsx
 import { useEffect, useMemo, useState } from "react";
-import { CandlestickChart } from "lucide-react";
+import { CandlestickChart, TrendingDown } from "lucide-react";
 import StatCards from "./StatCards";
 import EquityCurve from "./EquityCurve";
+import ExposureChart from "./ExposureChart";
+import MonthlyHeatmap from "./MonthlyHeatmap";
+import SymbolBars from "./SymbolBars";
+import TradeReturns from "./TradeReturns";
 import FullStatsTable from "./FullStatsTable";
 import DrawdownStatsTable from "./DrawdownStatsTable";
 import RunReceipt from "./RunReceipt";
@@ -11,10 +15,10 @@ import RobustnessCard from "./RobustnessCard";
 import { getExtendedMetrics } from "@/api/runs";
 import { extendedMetricsToDisplay } from "@/utils/metricFormat";
 import { baselineCaption, baselineTitle, runMetricStates, type BaselineRef } from "@/utils/runBaseline";
-import { primaryCurve } from "@/utils/normalize";
+import { computeDrawdownStats, primaryCurve } from "@/utils/normalize";
 import { useWindowMetrics } from "@/stores/periodStats";
-import type { ResultWindow } from "@/utils/resultPeriod";
-import type { EquitySeries, ExtendedMetrics, MetricStates, RunResult } from "@/types/run";
+import { day, type ResultWindow } from "@/utils/resultPeriod";
+import type { BenchmarkMetrics, EquitySeries, ExtendedMetrics, MetricStates, RunResult } from "@/types/run";
 
 interface Props {
   run: RunResult;
@@ -23,6 +27,8 @@ interface Props {
   /** X14: click-to-open — a trade-marker click on the equity curve bubbles the
    *  trade's index here so the parent can open it (e.g. in the Trades tab). */
   onOpenTrade?: (tradeIndex: number) => void;
+  /** A symbol bar opens that symbol's trades. */
+  onSelectSymbol?: (symbol: string) => void;
   onOpenAnalysis?: () => void;
   onOpenOptimize?: () => void;
   /** An RTS script's sweeps (the Robustness tab), linked from the robustness card. */
@@ -31,7 +37,24 @@ interface Props {
   window?: ResultWindow | null;
   /** G3: a drag on the equity chart picks a range (null: the whole run). */
   onRangeChange?: (range: [string, string] | null) => void;
+  /** The numbers of the benchmark picked for the shown period (null: none to
+   *  show). Undefined: nothing was picked, the run's saved benchmark is used. */
+  benchmarkMetrics?: BenchmarkMetrics | null;
 }
+
+/** The deepest falls that are shaded on the chart; the table lists more. */
+const CHART_FALLS = 3;
+
+const COLUMN = "flex min-w-0 flex-col gap-3";
+/** One chart of a column; a chart with nothing to show leaves no empty box. */
+const CARD = "min-w-0 rounded border border-slate-800 bg-slate-900/40 empty:hidden [&>section]:border-b-0";
+
+const toggleClass = (on: boolean) =>
+  `flex items-center gap-1 px-2 py-0.5 rounded text-mini cursor-pointer transition-colors ${
+    on
+      ? "bg-indigo-500/30 text-indigo-300 border border-indigo-500/50"
+      : "bg-slate-800 text-slate-500 hover:text-slate-300 border border-slate-700"
+  }`;
 
 /** The bars of a window, with the bar before it (its opening value) when there is one. */
 function windowSeries(series: EquitySeries | null, win: ResultWindow | null | undefined): EquitySeries | null {
@@ -41,7 +64,8 @@ function windowSeries(series: EquitySeries | null, win: ResultWindow | null | un
   return { ...series, dates: series.dates.slice(from, win.i1 + 1), curves, drawdowns: undefined };
 }
 
-export default function OverviewTab({ run, baseline, onOpenTrade, onOpenAnalysis, onOpenOptimize, onOpenSweeps, window: win, onRangeChange }: Props) {
+export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol, onOpenAnalysis, onOpenOptimize, onOpenSweeps, window: win, onRangeChange, benchmarkMetrics }: Props) {
+  const [showFalls, setShowFalls] = useState(true);
   const [showTrades, setShowTrades] = useState(false);
   const hasTrades = run.trades && run.trades.length > 0;
 
@@ -106,6 +130,31 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onOpenAnalysis
     [baseline, basePeriod, request],
   );
   const shownSeries = useMemo(() => windowSeries(run.equity_series, win), [run.equity_series, win]);
+  const drawdownStats = useMemo(
+    () => (shownSeries ? computeDrawdownStats(shownSeries.dates, primaryCurve(shownSeries), undefined, win?.opening) : null),
+    [shownSeries, win],
+  );
+  // The same falls as dates inside the shown period: a fall from the bar before
+  // the period starts at the period's first bar.
+  const falls = useMemo(() => {
+    if (!shownSeries || !drawdownStats) return [];
+    const { dates } = shownSeries;
+    const first = win && !win.full && win.i0 > 0 ? 1 : 0;
+    const last = dates.length - 1;
+    return drawdownStats.episodes.map((ep, i) => {
+      const from = Math.max(ep.peakIdx, first);
+      const to = ep.recoveryIdx ?? last;
+      return { number: i + 1, start: dates[from], end: dates[to], whole: from === first && to === last };
+    });
+  }, [shownSeries, drawdownStats, win]);
+  const chartFalls = useMemo(() => falls.slice(0, CHART_FALLS).filter((f) => !f.whole), [falls]);
+  const pickFall = useMemo(
+    () => onRangeChange && falls.some((f) => !f.whole) ? (number: number) => {
+      const fall = falls[number - 1];
+      if (fall && !fall.whole) onRangeChange([day(fall.start), day(fall.end)]);
+    } : undefined,
+    [falls, onRangeChange],
+  );
 
   // Only a pinned baseline is drawn: the previous run alone would clutter every chart.
   const baselineCurve = useMemo(() => {
@@ -133,26 +182,42 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onOpenAnalysis
           // Funding is totalled for the whole run only.
           funding={request ? undefined : run.rts?.funding}
           baseline={cardsBaseline}
+          benchmarkMetrics={benchmarkMetrics}
         />
       )}
       {/* The key numbers come first; robustness checks only when some were computed. */}
       <RobustnessCard run={run} onOpenAnalysis={onOpenAnalysis} onOpenOptimize={onOpenOptimize} onOpenSweeps={onOpenSweeps} />
-      <div className="relative">
-        {hasTrades && (
-          <button
-            onClick={() => setShowTrades((v) => !v)}
-            aria-label="Toggle trade markers"
-            title="Toggle trade markers on the equity curve"
-            className={`absolute top-1 right-2 z-10 flex items-center gap-1 px-2 py-0.5 rounded text-mini cursor-pointer transition-colors ${
-              showTrades
-                ? "bg-indigo-500/30 text-indigo-300 border border-indigo-500/50"
-                : "bg-slate-800 text-slate-500 hover:text-slate-300 border border-slate-700"
-            }`}
-          >
-            <CandlestickChart size={11} aria-hidden="true" />
-            Trades
-          </button>
-        )}
+      {!run.equity_series ? (
+        <div className="px-3 py-4 text-tiny text-slate-500" data-testid="no-equity">This run was saved without its equity curve, so there are no charts.</div>
+      ) : (
+      <>
+      <div className="relative" data-enlarge-root>
+        <div className="absolute top-1 right-2 z-10 flex gap-1">
+          {chartFalls.length > 0 && (
+            <button
+              onClick={() => setShowFalls((v) => !v)}
+              aria-label="Toggle worst falls"
+              aria-pressed={showFalls}
+              title="Shade the worst falls on the charts, from peak to recovery. Click a shaded fall to see only its dates."
+              className={toggleClass(showFalls)}
+            >
+              <TrendingDown size={11} aria-hidden="true" />
+              Falls
+            </button>
+          )}
+          {hasTrades && (
+            <button
+              onClick={() => setShowTrades((v) => !v)}
+              aria-label="Toggle trade markers"
+              aria-pressed={showTrades}
+              title="Toggle trade markers on the equity curve"
+              className={toggleClass(showTrades)}
+            >
+              <CandlestickChart size={11} aria-hidden="true" />
+              Trades
+            </button>
+          )}
+        </div>
         <EquityCurve
           equitySeries={run.equity_series}
           trades={run.trades ?? undefined}
@@ -161,21 +226,41 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onOpenAnalysis
           baseline={baselineCurve}
           window={win}
           onRangeChange={onRangeChange}
+          falls={showFalls ? chartFalls : undefined}
+          onPickFall={pickFall}
         />
       </div>
+      {/* Two columns when a column fits the whole monthly table; the editor can sit beside them.
+          Each column stacks on its own: many years of months leave no hole beside them. */}
+      <div className="@container px-3 py-2">
+        <div className="grid grid-cols-1 items-start gap-3 @[84rem]:grid-cols-2" data-testid="overview-charts">
+          <div className={COLUMN}>
+            <div className={CARD}><MonthlyHeatmap equitySeries={run.equity_series} window={win} /></div>
+            <div className={CARD}><TradeReturns trades={run.trades} window={win} /></div>
+          </div>
+          <div className={COLUMN}>
+            <div className={CARD}><ExposureChart key={run.id} run={run} window={win} /></div>
+            <div className={CARD}><SymbolBars trades={run.trades} window={win} onSelectSymbol={onSelectSymbol} /></div>
+          </div>
+        </div>
+      </div>
+      </>
+      )}
       <div className="border-t border-slate-800 pt-1">
         {!period.loading && !period.error && (
           <FullStatsTable
             metrics={period.metrics}
             metricStates={metricStates}
-            // The benchmark's metrics are kept for the whole run only.
-            benchmarkMetrics={request ? null : run.benchmark_metrics}
+            // The saved benchmark's metrics are kept for the whole run only.
+            benchmarkMetrics={benchmarkMetrics !== undefined ? benchmarkMetrics : request ? null : run.benchmark_metrics}
           />
         )}
       </div>
-      <div className="border-t border-slate-800 pt-1">
-        <DrawdownStatsTable equitySeries={shownSeries} />
-      </div>
+      {run.equity_series && (
+        <div className="border-t border-slate-800 pt-1">
+          <DrawdownStatsTable stats={drawdownStats} onPick={pickFall} />
+        </div>
+      )}
       <ExecutionAssumptionPanel run={run} />
       {run.receipt && <RunReceipt receipt={run.receipt} />}
     </div>

@@ -134,6 +134,10 @@ pub struct StrategySpec {
     pub price_round_prior: bool,
     #[serde(default)]
     pub exit_limit_at: u8,
+    /// [PY] driver.py exit_stop_times / exit_limit_times: an ExitStop or ExitLimit time declared at a close, with or
+    /// without its formula (spec.py _close_timed_levels; a close decision's valid-empty exit row reads it).
+    #[serde(default)]
+    pub close_timed_levels: bool,
     /// "next_open", or a market entry deferred to this bar's close.
     pub entry_time: String,
     /// Legacy implicit market timing with unshifted entry context fills this row's open.
@@ -340,6 +344,9 @@ pub struct StatsGroupSpec {
 pub struct FillFeedback {
     /// Sorted by (owner, symbol, order kind). A slot absent from a covered bar has a cap of zero.
     pub entries: Vec<(usize, usize, String, f64)>,
+    /// Sorted by (owner, symbol, order kind), with broker-only shares and average execution price.
+    #[serde(default)]
+    pub physical_entries: Vec<(usize, usize, String, f64, Option<f64>)>,
     /// (owner, symbol, position side, dominant kind, total shares, weighted raw fill price).
     pub exits: Vec<(usize, usize, i8, String, f64, Option<f64>)>,
     /// Target owners' fills by order ([PY] step_inputs.py target_caps): (owner, symbol, "entry" or "exit", position
@@ -400,6 +407,48 @@ pub struct OrdersStepInputs {
     /// [PY] step_inputs.py missed_open_rows, sorted: rows whose pre-open orders were never sent.
     #[serde(default)]
     pub missed_open: Vec<usize>,
+    /// [PY] step_inputs.py close_decision_row: the provisional close decision row (ThisClose entries uncapped by fill
+    /// feedback there; its close decisions are exported).
+    #[serde(default)]
+    pub close_decision_row: Option<usize>,
+    /// [PY] step_inputs.py close_settlements: by row, the legs in input order.
+    #[serde(default)]
+    pub close_settlements: HashMap<usize, Vec<SettlementLeg>>,
+    /// close_decision_bar or close_settlements given (the live close step): a released ThisClose entry is sized
+    /// without the same-close exit proceeds, as [PY] (REVIEW 12:56 #1).
+    #[serde(default)]
+    pub close_inputs: bool,
+    /// [PY] step_inputs.py deferred_exits: by booking row, the proven exits of an earlier no-close bar.
+    #[serde(default)]
+    pub deferred_exits: HashMap<usize, Vec<DeferredExit>>,
+}
+
+/// One close settlement leg ([PY] step_inputs.py SettlementLeg); `si`/`j` are -1 when unresolved and `failure` names
+/// a static failure. The report strings stay with the glue, which reads the outcomes by input ordinal.
+#[derive(Debug, Deserialize, Clone)]
+pub struct SettlementLeg {
+    pub action: String,
+    pub settled: f64,
+    pub intended: f64,
+    pub si: i64,
+    pub j: i64,
+    pub failure: Option<String>,
+    /// The account model refuses the position (`account_capability`, read in its turn after the slot and the close).
+    #[serde(default)]
+    pub account_refused: bool,
+}
+
+/// One deferred exit fill ([PY] step_inputs.py deferred_exits tuple): quantity and price in the units of
+/// `execution_row` (-1: none known).
+#[derive(Debug, Deserialize, Clone)]
+pub struct DeferredExit {
+    pub owner: usize,
+    pub symbol: usize,
+    pub side: f64,
+    pub kind: String,
+    pub quantity: f64,
+    pub price: f64,
+    pub execution_row: i64,
 }
 
 /// One deferred entry fill ([PY] step_inputs.py deferred_entries tuple). Quantities and prices are in the units of
@@ -513,6 +562,28 @@ pub struct PortfolioSpec {
     /// unscheduled Day entry order then rests until the first bar of a later session cancels it.
     #[serde(default)]
     pub session_ids: Vec<i64>,
+    /// Regular session spans on the execution grid; false means the real Orders data ends before the close.
+    #[serde(default)]
+    pub session_close_ranges: Vec<(usize, usize, bool)>,
+    #[serde(default)]
+    pub session_close_pending: bool,
+    /// engine.session_risk flatten_bars_before_close, per row: 0 open, 1 from the cutoff slot (no entry fills,
+    /// working entry orders cancelled), 2 in the window (also a full-size market exit of every held position at the
+    /// open). Empty: off.
+    #[serde(default)]
+    pub flatten_rows: Vec<u8>,
+    /// engine.session_risk daily_loss_limit (0: off) and each row's session id.
+    #[serde(default)]
+    pub daily_loss_limit: f64,
+    #[serde(default)]
+    pub loss_sessions: Vec<i64>,
+    /// Owner 608 ([PY] orders_mode.session_close_ranges): per execution row, how a session_close exit decided there
+    /// fills: 0 at the session close, 1 at the next bar's open, 2 at the next session's open.
+    #[serde(default)]
+    pub session_close_routes: Vec<u8>,
+    /// (row, symbol, price): the official close prints a timely session_close exit fills at.
+    #[serde(default)]
+    pub session_close_prints: Vec<(usize, usize, f64)>,
     /// Q5: symbols whose data ends before the test without a delisting record for that date. They are held at the
     /// last close (no settlement at the last bar; pending orders stay).
     #[serde(default)]
@@ -545,6 +616,9 @@ pub struct PortfolioSpec {
     pub min_order_nodes: Option<[usize; 3]>,
     #[serde(default)]
     pub dividend_node: Option<usize>,
+    /// event_realism's fill blocks: the HaltState, LuldState, CanShort and SsrActive input nodes (empty: off).
+    #[serde(default)]
+    pub event_realism: Vec<Option<usize>>,
     #[serde(default)]
     pub split_node: Option<usize>,
     #[serde(default)]

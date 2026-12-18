@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.10.4
+
+- Known issue: when a run's state is handed over between the Rust core and the Python loop (a live resume), the
+  `daily_loss_limit` reference can differ with futures margin or owner cash flows. Backtests are not affected. The
+  fix comes in the next release.
+- Windows and macOS: one-line installers for Windows 10/11 (`install.ps1`, PowerShell, no admin rights) and macOS
+  (Apple Silicon and Intel, the same `install.sh` as Linux). On Windows and macOS the installer runs the sample book
+  and adds a PhotonDesk icon; `photontest shortcut` makes one later. photon-rust-core 0.1.2 ships prebuilt wheels for
+  Linux x86-64, Windows x64 and both Macs.
+- Share by link: `photontest share` pages show 12 key numbers, each with the benchmark's number and the gap, a
+  one-line summary, a month-by-month heatmap with the benchmark's year, and the average trade after costs. Pages use
+  the photonresearch.dev paper look; `--theme dark` (or the Desk Share dialog, or the MCP `theme` field) gives a
+  dark page. Pages shared before keep working.
+- PhotonDesk: a Paper theme beside Dark and Light (Settings, Theme). Cards show how far ahead or behind the benchmark
+  each number is (+2.14%, 1.6x larger), and the monthly heatmap shows the benchmark's year next to the Year column.
+- Package metadata: PyPI description, keywords and links point to photonresearch.dev/photontest; `glama.json` for the
+  Glama MCP catalogue; GitHub release notes are made from this file.
+- Docs: a Google Colab quick-start notebook, `examples/notebooks/photontest_quickstart.ipynb`, with an Open in Colab
+  badge in the README. It installs PhotonTest from PyPI, runs `photontest quickstart` on free daily prices, shows the
+  key numbers and an equity chart, then changes the rotation's score and compares the two runs.
+- Rust core, Orders mode (owner 563, row 63): a book that buys at the close steps on Rust, as on Python. The live
+  close step's `close_decision_bar` (ThisClose entries uncapped by the bar's fill feedback, the close decisions
+  recorded) and `close_settlements` (named cells take no native close action; each leg closes or opens exactly its
+  settled shares at the close and is reported) run in Rust Orders mode, and so does a deferred exit fill
+  (`deferred_exit_ts`, booked at the next good bar's start, W5 #2). With either close input a released ThisClose
+  entry is sized without the same-close exit proceeds, as on Python (research keeps the RealTest rule). Before, these
+  inputs were refused on Rust, so such a book could not be enabled on the Rust core.
+  A proven exit (a settled or deferred exit fill) books exactly its shares on Rust, as on Python. An
+  `exit_stop_time` / `exit_limit_time` declared at a close without its formula now keeps a same-close slot on Rust (in
+  research too) and gives a valid-empty close decision, as on Python. An explicit empty `close_settlements` is the
+  live close step on Rust too.
+- Live intraday US equities (2026-12-16): a US-equity book on 1, 2, 5, 10, 15 or 30-minute bars runs live with the
+  script of its backtest. New: an equities intraday schedule on bar closes (`interval_minutes` equal to the
+  timeframe, `settle_seconds` delay, events bound to their bar close, admitted until the next bar closes); market
+  data `provider: alpaca` (completed regular-session bars, raw, New York start labels, `vwap`, `trade_count`); a
+  resting entry (`entry_order_days` above 1) kept working at the broker across intraday events; exit timing
+  `session_close` (both cores; live a MOC order on PhotonOMS equities books); a Rust target formula may read a named
+  sleeve's positions (`Extern(@Strategy, PositionSum(...))`). **Behaviour changes:** a broker fill of our own limit or
+  stop entry is booked on its bar when the bar misses the model's price test (it used to be adopted as a mismatch or
+  held as `model_broker_drift`, on daily books too); intraday equity events keep the session's own bars (they were cut,
+  so such a book never stepped); a daily-only market-data provider with an intraday timeframe is refused at
+  validation, and an equities intraday schedule needs `provider: alpaca`; `session_close` with an `exit_qty` is
+  refused on intraday clocks; live (daily books too) an intraday `exit_stop` or `exit_limit` sized to a part of the position
+  (`exit_stop_qty`, `exit_limit_qty`, or `exit_qty` without them) is refused at activation, as scale-out targets and
+  partial stops are not supported live yet (use a rule exit with `exit_qty`); a deploy or repin waits while a closing
+  exit is pending; New York bar labels keep
+  their wall time through the cycle log across DST.
+
+- PhotonDesk results screen:
+  - Compare a finished run with a benchmark, without running it again. On Overview and Monthly, pick SPY, QQQ, DIA, IWM
+    or type a symbol. It is bought at its first close on or after the run's first trade day (the first day for runs that
+    are not scripts) and held. The chart draws it, the cards and the full table show its numbers with better or worse,
+    and a card shows the correlation of returns. Limits: prices come only from the run's own parquet file or from
+    PhotonData's files on this machine, never a download. Daily closes are matched by day, so inside a day the line can be
+    ahead of the clock. There are no numbers when the prices do not cover the period or the script uses its own
+    `Allocation` rule, and no benchmark Max DD and MAR for an intraday script Test.
+  - The equity chart shades the three deepest falls from peak to recovery; a click on one, or on a row of the falls
+    table, shows that period. **Falls** turns the shading off. The curve names sit above the chart; a click hides a curve.
+  - Monthly has an average row and bold best and worst months, and with a benchmark it shows Strategy, benchmark and
+    Difference in points. The yearly average uses full years only, and a script's averages start after its first trade.
+    A script run with deposits or withdrawals shows no Difference, and no benchmark net profit and total return.
+  - Overview shows the main charts on one page: equity, exposure, monthly returns, closed-trade P&L by symbol as winner and
+    loser bars, and a histogram of closed-trade returns, all for the chosen period. Every chart has an Enlarge button. The
+    phone shows the same page, with the period and benchmark choice. The Symbols tab leaves out tracker trades, which are not
+    in the account, and a click on a symbol shows that symbol's trades only.
+  - The label of a card or stats row opens its explanation by click, tap or Enter. Long decimals in script tables are
+    rounded on screen, with the full value on hover; Orders tables keep every digit. A line under the run header names the
+    run id, PhotonTest version, core and script hash, with Copy. A run's note can be edited in its header.
+
 ## 0.10.3
 
 - Releases go to PyPI from a version tag: `pip install "photontest[data]" photon-rust-core` (the Rust core needs

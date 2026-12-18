@@ -53,7 +53,22 @@ keep open, nobody clicking buttons, and your AI agent can run it too.
 
 ## Quick start
 
-On Linux (x86-64), one command installs everything, without root:
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/photon-research/photontest/blob/main/examples/notebooks/photontest_quickstart.ipynb)
+Try it in your browser first: the Colab notebook installs PhotonTest, runs the quickstart book on free daily
+prices, and changes one rule to compare. Nothing to install on your computer.
+
+One line installs everything, without admin rights. Or ask your AI assistant
+to run it for you.
+
+**Windows 10 or 11.** Press the Windows key, type `PowerShell`, open it, paste
+this line and press Enter:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"
+```
+
+**macOS** (Apple Silicon or Intel). Open Terminal (Applications, Utilities),
+paste this line and press Enter. **Linux** (x86-64): the same line.
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
@@ -61,11 +76,19 @@ curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/ins
 
 It gets [uv](https://docs.astral.sh/uv/) (a Python installer) if you do not have
 it, Python 3.12, PhotonTest with PhotonDesk and the MCP server, and the prebuilt
-Rust core. Then it checks the install and runs the sample book once on made-up
-prices. It takes about a minute. `uv tool upgrade photontest` upgrades it;
-`uv tool uninstall photontest` removes it. The script is
-[install.sh](https://github.com/photon-research/photontest/blob/main/install.sh)
-in this repository; read it first if you like. To give an AI agent the MCP
+Rust core, then checks the install. On Windows and macOS it runs the sample book
+on free daily ETF prices, adds a PhotonDesk icon (Start menu and Desktop on
+Windows, Applications on macOS) and opens PhotonDesk, which runs the sample
+book for you. PhotonDesk runs in a window of its own: close that window to stop
+it, and start it again from the icon. On Linux it runs the sample book once on
+made-up prices; start PhotonDesk with `photondesk`. It takes a few minutes.
+
+`uv tool upgrade photontest` upgrades it. To remove it: `photontest shortcut
+--remove` (Windows and macOS), then `uv tool uninstall photontest`. The scripts
+are [install.ps1](https://github.com/photon-research/photontest/blob/main/install.ps1)
+and [install.sh](https://github.com/photon-research/photontest/blob/main/install.sh)
+in this repository; read them first if you like. An agent running the installer
+without a screen sets `PHOTONTEST_NO_DESK=1` first. To give an AI agent the MCP
 server afterwards: `claude mcp add photontest -- photontest mcp` (other MCP
 clients run the same `photontest mcp` command).
 
@@ -137,15 +160,34 @@ prices, labeled as such in the terminal and the report.
 ### See it in PhotonDesk
 
 After `photontest quickstart`, PhotonDesk, the desktop app (it runs locally and
-opens in your browser), opens the same book on its first start. The one-command
-install includes it; after a `pip` install, add it with
-`python -m pip install "photontest[gui]"`.
+opens in your browser), opens the same book on its first start and runs it.
+The one-line install includes it and adds its icon; after a `pip` install, add
+it with `python -m pip install "photontest[gui]"` (`photontest shortcut` adds
+the icon).
 
 ```bash
 photondesk
 ```
 
-Press Ctrl+Enter to run the book. Change a rule and run it again.
+Change a rule and press Ctrl+Enter to run it again.
+
+### Share a result by link
+
+```bash
+photontest share ~/PhotonTest/reports/classic_etf_portfolio   # or a -test --output folder, or a script.rts
+```
+
+It prints what would go out (chart, key numbers, settings, a trade summary; never your data, trade list, account size
+or file paths; the script only with `--with-script`) and saves the exact data as a file you can read, asks, and then
+gives you a link on photonresearch.dev with a "Made with PhotonTest" page. Names you never want published go one per
+line in `~/.config/photontest/share_blocklist.txt` on Linux (or the file `PHOTONTEST_SHARE_BLOCKLIST` names); a share
+that contains one is refused. With the `share` extra (`python -m pip install -e ".[share]"`, which adds Pillow) link
+previews in chat apps and X show that result's own chart. The command also prints a badge line for a README or a post.
+Anyone with the link can see it; search engines are asked to leave it out unless you add `--public`. Add
+`--with-script` so others can run it with `photontest share rerun ID`, or `--hide-symbols`. Pages use the
+photonresearch.dev paper look; `--theme dark` gives a dark page. `photontest share list`
+and `photontest share delete ID` manage your links. PhotonDesk has a Share button on every finished run, and agents
+have the MCP tools `share_preview` and `share_upload`.
 
 ### Next steps
 
@@ -165,6 +207,15 @@ photontest -test strategy.rts --data ./daily_bars.parquet --output ./results
 
 Installing from source (to change PhotonTest or build the Rust core yourself) is
 in the [setup guide](https://github.com/photon-research/photontest/blob/main/SETUP.md).
+
+## Use it from an AI agent (MCP)
+
+[![PhotonTest MCP server](https://glama.ai/mcp/servers/photon-research/photontest/badges/score.svg)](https://glama.ai/mcp/servers/photon-research/photontest)
+
+The MCP server starts with `photontest mcp` (in Claude Code: `claude mcp add photontest -- photontest mcp`).
+It is in the official MCP Registry as `io.github.photon-research/photontest` and on
+[Glama](https://glama.ai/mcp/servers/photon-research/photontest), where you can browse its tools and check its
+quality score before installing.
 
 ## Coming from RealTest
 
@@ -197,8 +248,9 @@ lists what is supported and where results can differ.
   best-covered case. Futures, crypto and intraday work with narrower data and
   execution coverage.
 - Options, FX, bonds and multi-currency portfolios remain unsupported or incomplete.
-- Linux x86-64 is the tested platform. The prebuilt Rust core needs Python 3.12
-  or newer. On Python 3.10 or 3.11, PhotonTest installs without it and runs on
+- Tested on Windows 10/11 (x64; ARM PCs run the x64 build), macOS (Apple
+  Silicon and Intel) and Linux x86-64; live trading (PhotonLive Pro) runs on a
+  Linux server. The prebuilt Rust core needs Python 3.12 or newer. On Python 3.10 or 3.11, PhotonTest installs without it and runs on
   the slower Python engine only; `photontest quickstart` needs the Rust core.
 - You bring the market data: your own files, a supported download, or
   [PhotonData](https://github.com/photon-research/photondata) (`pip install photondata`;
@@ -215,3 +267,5 @@ lists what is supported and where results can differ.
 - [Selector-first guide](https://github.com/photon-research/photontest/blob/main/docs/guides/SELECTOR_FIRST_GUIDE.md) for ranking a stock universe before testing entries
 - [PhotonDesk](https://github.com/photon-research/photontest/blob/main/photondesk/README.md) and the [AI agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md)
 - [Contributing](https://github.com/photon-research/photontest/blob/main/CONTRIBUTING.md)
+
+Release news by email: [photonresearch.dev/photontest#subscribe](https://photonresearch.dev/photontest#subscribe)

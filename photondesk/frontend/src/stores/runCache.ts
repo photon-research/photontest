@@ -14,6 +14,7 @@
  * per-session when a new run completes (`invalidateSessionRunCache`) to bound
  * memory and stay correct if a run is re-executed or deleted.
  */
+import { patchRunLabel } from "@/api/compare";
 import { getRun } from "@/api/runs";
 import { TERMINAL_RUN_STATUSES, type RunResult } from "@/types/run";
 
@@ -70,6 +71,24 @@ export async function getRunCached(
     });
   _inflight.set(runId, p);
   return p;
+}
+
+/** What `saveRunNotes` announces, for views that hold their own copy of the run. */
+export interface RunNotesSaved {
+  runId: string;
+  notes: string;
+}
+
+/**
+ * Save a run's note. Only the note is sent, so the run's label stays. The cached
+ * run is changed in place (other views share the object) and the
+ * `photondesk:run-notes` event tells the open portfolio.
+ */
+export async function saveRunNotes(runId: string, text: string): Promise<void> {
+  const { notes } = await patchRunLabel(runId, { notes: text });
+  const cached = _cache.get(runId);
+  if (cached) cached.notes = notes;
+  window.dispatchEvent(new CustomEvent<RunNotesSaved>("photondesk:run-notes", { detail: { runId, notes } }));
 }
 
 /** Drop a single run from the cache (e.g. when it is deleted). */

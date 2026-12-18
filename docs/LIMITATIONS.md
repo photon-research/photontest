@@ -5,9 +5,10 @@ RealTest migration support. It is not a drop-in RealTest replacement and is not
 a generally certified live-trading product.
 
 **Backtest beta (2026-11).** The beta covers backtesting only. Live and paper trading are not part
-of it. The supported install is Linux x86-64 with Python 3.12, which passed a clean install with the
-prebuilt Rust core. Windows is experimental and not supported: its wheel is included, but it has only
-been checked under Wine with NumPy 2.0.2, never on real Windows. Backtests run on the Rust core by default
+of it. The supported installs are Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Linux x86-64,
+with Python 3.12 and the prebuilt Rust core. Each is checked on real machines in CI through its one-line
+installer (doctor, the sample book, a PhotonDesk run, the MCP server). Live trading stays on Linux servers.
+Backtests run on the Rust core by default
 and fall back to the Python engine, with a `CoreFallbackWarning`, when the Rust core cannot run them.
 Python-engine runs compile on first use (several minutes, more than 6 GB in our check).
 
@@ -39,6 +40,18 @@ half days from their real close). Later reductions use ordinary market orders.
 PhotonOMS equity targets and stops use book reduce-only protection, including
 fill-time targets and daily re-pricing.
 
+US-equity books on 1 to 30-minute bars run live on Alpaca (direct or a PhotonOMS book): one event per completed bar,
+Alpaca bars, resting entries kept working at the broker across events, and `session_close` exits as MOC orders on
+PhotonOMS books only (live README, "Intraday equity books"). Broker stops and targets (`exit_stop`, `exit_limit`)
+also need a PhotonOMS book: the direct Alpaca adapter has no protective order capability, so such a deployment is
+disabled at load. Not live yet: 20-minute and hourly equity bars,
+extended-hours bars, events triggered by a fill, MOC or OPG orders on the direct Alpaca adapter, close entries
+on intraday books, scale-out targets and partial stops (an intraday `exit_stop` or `exit_limit` sized by `exit_stop_qty`,
+`exit_limit_qty` or `exit_qty`: activation refuses it on every live book, daily ones too; use a rule exit with
+`exit_qty`), and stop-limit entries (entry stop with entry limit: activation refuses two literal prices; a
+bar whose formulas price both drops that entry by name, `stop_limit_entry_unsupported`).
+A one-bar order re-issued every bar is cancelled and sent again at each event.
+
 Each live step runs on the Python engine by default. `portfolio_options.core: rust`
 makes a deployment step on the Rust core instead (not pinned). A Rust book never reruns
 an event on Python (DECISIONS 576): enable and deploy refuse a book the Rust core cannot
@@ -48,7 +61,8 @@ reduce-only, nothing sent), except two missed-open refusals (an exit fill beyond
 the model, or an addition, while an exit waits): those halt the book as
 `engine_core_ambiguous_fill` (H-68 ruling (c)). Its opening (warm-up, seed) runs on
 Rust too. Target-mode owners step on Rust as on Python (FIFO legs, lots and planner maps in the
-seed, live fill feedback). Previews stay on Python. Script memory is not
+seed, live fill feedback). A book that enters at the close steps on Rust too: its close decision
+step, close settlements and deferred exit fills run there as on Python. Previews stay on Python. Script memory is not
 usable live yet: `AtEntry`, `BarsSinceEntry` and `BarsSinceExit` are refused in Orders
 mode, and `ValueWhen`, `HighestSince`, `LowestSince` and `BarsSince(cond)` need the Rust
 core, while previews and fallback events run on Python.
@@ -128,6 +142,10 @@ runs are protected. Operators can preview or perform conservative cleanup with
   less than the band allows, on both cores. The cash-factor search can miss a factor that fits.
   It never breaches a cap.
 - In target books on the Python engine, a working remainder may fail to hold its StatsGroup slot.
+- `event_realism` runs on both cores for its fill blocks (halts, LULD pauses, no shares to borrow, SSR). The Rust
+  core refuses its costs by name (`event_realism_participation_bps` above 0, which is the default, a nonzero
+  `SpreadBps` with `event_realism_spread_slippage_factor` above 0, a nonzero `BorrowFee` on a short book) and
+  target-mode books; those run on the Python engine.
 
 **Malformed bars.** With `data_validation_mode` set to `warn` or `off`, a malformed bar (partial or
 non-positive prices, high below low, open or close outside the range) is still read by formulas on every core.

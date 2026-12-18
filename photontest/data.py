@@ -707,10 +707,18 @@ def load_flexdata(
     universe_kwargs: Optional[dict] = None,
     datasets=None,
     prices=None,
+    close_auction: bool = False,
     **fd_kwargs,
 ) -> pd.DataFrame:
     """
     Load OHLCV data from a local flexdata store into photontest format.
+
+    Intraday equity bars load adjusted unless ``adjusted=False``; without an explicit ``adjusted`` one warning says
+    that live trades raw bars. ``df.attrs["adjusted"]`` keeps the basis of an equity load.
+    ``close_auction=True`` (intraday equities, ``adjusted=False`` only, not with ``universe_kwargs``) adds each symbol's
+    official closing auction price as the column ``close_auction`` on the bar that holds the session's scheduled close
+    only; a timely ``exit_time: session_close`` fills there (``df.attrs["close_auction_missing"]`` counts those bars
+    without a print). It is a fill price: a formula that reads it is refused.
 
     ``datasets=[(name, field), ...]`` also adds each catalog dataset field as the column
     ``sv__<name>__<field>`` by the one read rule of ``StoreValue`` (``data_sources.datasets``).
@@ -738,13 +746,27 @@ def load_flexdata(
         ``universe=...`` (routes to ``fd.get(universe=...)``).
       - ``universe_kwargs`` routes to ``fd.universe(**universe_kwargs)`` which
         does not accept ``market``; pass any universe-specific controls inside
-        ``universe_kwargs`` for that legacy path.
+        ``universe_kwargs`` for that legacy path (``adjusted`` too: beside it, it has no effect).
       - Futures ``<root>.n.0`` requests fetch their FlexData root and retain the
         continuous identity in the returned symbol index.
     """
     provided = [symbols is not None, universe_kwargs is not None, universe is not None]
     if sum(int(x) for x in provided) != 1:
         raise ValueError("Provide exactly one of: symbols, universe_kwargs, universe")
+    equities = market is None or str(market).casefold() in {"equities", "equity", "stocks"}
+    # fd.universe() gets only universe_kwargs: its bars and price basis come from there.
+    basis = fd_kwargs if universe_kwargs is None else universe_kwargs
+    loaded_timeframe = timeframe if universe_kwargs is None else universe_kwargs.get("timeframe", "1d")
+    intraday_equities = equities and str(loaded_timeframe).casefold() not in {"1d", "1w", "1mo", "1y"}
+    if close_auction and universe_kwargs is not None:
+        raise ValueError("close_auction=True is not supported with universe_kwargs; load symbols=... or universe=...")
+    if close_auction and not (intraday_equities and basis.get("adjusted") is False):
+        raise ValueError("close_auction=True needs intraday equity bars loaded raw (adjusted=False): the official "
+                         "close print is a raw price")
+    if intraday_equities and "adjusted" not in basis:
+        warnings.warn("load_flexdata: intraday equity bars load adjusted by default, but live trades raw bars; pass "
+                      "adjusted=False to test on live's basis (adjusted=True keeps this and ends the warning)",
+                      UserWarning, stacklevel=2)
 
     # One authoritative session control (S6 / Bug 32). A session request travels to `fd.get`
     # in the symbol-list and `universe=` modes, in whichever spelling it arrives (the nested
@@ -876,6 +898,14 @@ def load_flexdata(
                     remapped.pop(key)
         df.attrs["instrument_metadata_by_symbol"] = remapped
     df.attrs["timeframe"] = timeframe  # secondary hint; options["timeframe"] is primary
+    if equities:
+        df.attrs["adjusted"] = bool(basis.get("adjusted", True))
+    if close_auction:
+        prints = load_flexdata(
+            sorted({str(symbol) for symbol in df.index.get_level_values("symbol")}), start=start, end=end,
+            timeframe="1d", market=market, adjusted=False, get_true_open_close_auction_prices=True,
+            **{key: fd_kwargs[key] for key in ("source",) if key in fd_kwargs})
+        df = _with_close_prints(df, prints, timeframe)
     if datasets or prices:
         from .data_sources.datasets import bind_frame, frame_clock, resolve_binding
 
@@ -885,6 +915,38 @@ def load_flexdata(
                              "df.attrs['bar_label'] or bind with data_sources.datasets.bind_datasets")
         df = bind_frame(df, resolve_binding(datasets or (), prices=prices), flexdata_crypto=crypto)
     return df
+
+
+def _with_close_prints(df: pd.DataFrame, prints: pd.DataFrame, timeframe: str) -> pd.DataFrame:
+    """``df`` with the daily official close print (``prints["close_auction"]``) on the bar that holds the session's
+    scheduled close only (XNYS calendar, half days too; bars are labelled at their start unless
+    ``df.attrs["bar_label"]`` says otherwise). A symbol without that bar gets none (it fills at its last close)."""
+    from .bar_context import resolve_calendar_trading_windows
+    from .engine.strategy_clock import _INTRADAY_TIMEFRAME_MINUTES, _normalize_timeframe_code
+
+    dates = pd.DatetimeIndex(df.index.get_level_values("date"))
+    local = dates if dates.tz is None else dates.tz_convert("America/New_York").tz_localize(None)
+    days = local.normalize()
+    closes = resolve_calendar_trading_windows("XNYS", days.min(), days.max())["end"]
+    closes = pd.DatetimeIndex(closes).tz_convert("America/New_York").tz_localize(None)
+    close = pd.DatetimeIndex(pd.Series(closes, index=closes.normalize()).reindex(days))
+    width = pd.Timedelta(minutes=_INTRADAY_TIMEFRAME_MINUTES[_normalize_timeframe_code(timeframe,
+                                                                                       field_name="timeframe")])
+    starts = local - width if str(df.attrs.get("bar_label") or "").casefold() in {"end", "close"} else local
+    final = np.asarray((starts < close) & (close <= starts + width))
+    column = np.full(len(df), np.nan)
+    if not prints.empty and "close_auction" in prints.columns:
+        daily = pd.DatetimeIndex(prints.index.get_level_values(0))
+        daily = (daily if daily.tz is None else daily.tz_convert("America/New_York").tz_localize(None)).normalize()
+        values = pd.Series(pd.to_numeric(prints["close_auction"], errors="coerce").to_numpy(dtype=float),
+                           index=pd.MultiIndex.from_arrays([daily, prints.index.get_level_values(1).astype(str)]))
+        keys = pd.MultiIndex.from_arrays([days[final], df.index.get_level_values("symbol")[final].astype(str)])
+        column[final] = values[~values.index.duplicated()].reindex(keys).to_numpy(dtype=float)
+    out = df.copy(deep=False)
+    out["close_auction"] = column
+    out.attrs.update(df.attrs)
+    out.attrs["close_auction_missing"] = int(np.count_nonzero(final & ~np.isfinite(column)))
+    return out
 
 
 def load_binance_vision_offset_daily(

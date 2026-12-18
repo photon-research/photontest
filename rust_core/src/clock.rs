@@ -10,6 +10,23 @@
 use crate::data::DAY_MS;
 use serde::Deserialize;
 
+/// Last executable bar of each completed session, indexed by execution row and symbol.
+pub fn session_close_rows(
+    ranges: &[(usize, usize, bool)], symbols: usize,
+    executable: impl Fn(usize, usize) -> bool,
+) -> std::collections::HashSet<(usize, usize)> {
+    let mut last = std::collections::HashSet::new();
+    for &(first, stop, complete) in ranges {
+        if !complete { continue; }
+        for j in 0..symbols {
+            if let Some(t) = (first..stop).rev().find(|&t| executable(t, j)) {
+                last.insert((t, j));
+            }
+        }
+    }
+    last
+}
+
 /// Resolved source/window facts. No expression values or trading decisions are supplied by Python.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionPlan {

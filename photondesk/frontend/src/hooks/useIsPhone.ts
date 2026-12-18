@@ -1,8 +1,8 @@
-// Phone layout (G7) below 768 px wide.
+// Phone layout (G7): below 768 px wide, or a phone held sideways.
 
 import { useEffect, useState } from "react";
 
-export const PHONE_QUERY = "(max-width: 767px)";
+const PHONE_QUERY = "(max-width: 767px), (pointer: coarse) and (max-height: 500px)";
 
 export function useIsPhone(): boolean {
   const [phone, setPhone] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.(PHONE_QUERY).matches);

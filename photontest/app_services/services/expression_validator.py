@@ -428,6 +428,7 @@ CALENDAR_IDENTIFIERS = {
     'SessionOpen': "Session open price for current bar's session",
     'SessionHigh': "Running session high up to current bar",
     'SessionLow': "Running session low up to current bar",
+    'SessionVWAP': "Session VWAP up to current bar: sum((H+L+C)/3 x V) / sum(V) since the session start",
     'SessionBarNum': "1-based bar number within current session",
     'Day': "Day of month (1-31)",
     'DateMonth': "Month (1-12)",

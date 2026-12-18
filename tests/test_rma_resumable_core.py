@@ -23,17 +23,18 @@ def series(seed: int, length: int, missing: float) -> np.ndarray:
     return x
 
 
-CASES = [(seed, length, missing, period)
-         for seed in range(12) for length in (1, 5, 40, 300) for missing in (0.0, 0.2, 0.7)
-         for period in (1, 2, 3, 14, 60)]
-
-
-@pytest.mark.parametrize("seed,length,missing,period", CASES)
-def test_full_runs_are_bit_identical_to_the_previous_kernels(seed, length, missing, period):
-    x = series(seed, length, missing)
-    np.testing.assert_array_equal(_wilder_rma_col(x, period), ref_wilder_rma_col(x.copy(), period))
-    np.testing.assert_array_equal(_wilder_rma_available_bars_col(x, period),
-                                  ref_wilder_rma_available_bars_col(x.copy(), period))
+# One test per series shape; the missing-share and period grid runs inside it (720 cases were separate tests until
+# 2026-12-18, same checks).
+@pytest.mark.parametrize("length", (1, 5, 40, 300))
+@pytest.mark.parametrize("seed", range(12))
+def test_full_runs_are_bit_identical_to_the_previous_kernels(seed, length):
+    for missing in (0.0, 0.2, 0.7):
+        x = series(seed, length, missing)
+        for period in (1, 2, 3, 14, 60):
+            case = f"missing={missing} period={period}"
+            np.testing.assert_array_equal(_wilder_rma_col(x, period), ref_wilder_rma_col(x.copy(), period), case)
+            np.testing.assert_array_equal(_wilder_rma_available_bars_col(x, period),
+                                          ref_wilder_rma_available_bars_col(x.copy(), period), case)
 
 
 def fresh(n: int) -> np.ndarray:

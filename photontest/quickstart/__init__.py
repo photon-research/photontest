@@ -169,10 +169,11 @@ def _years(series: dict[str, pd.Series]) -> list[dict]:
     for end in book.groupby(book.index.year).tail(1).index:
         label = str(end.year)
         if previous.year == end.year and previous.month > 1:
-            label += f" (from {book.index[book.index.get_loc(previous) + 1]:%b %-d})"
+            first = book.index[book.index.get_loc(previous) + 1]
+            label += f" (from {first:%b} {first.day})"  # no %-d: Windows strftime rejects it
         partial = end == book.index[-1] and end < _last_session_of_year(end.year)
         if partial:
-            label += f" (to {end:%b %-d})"
+            label += f" (to {end:%b} {end.day})"
         row = {"label": label, "year": end.year, "full": not partial and not label.endswith(")")}
         row.update({name: float(values[end] / values[previous] - 1) for name, values in series.items()})
         rows.append(row)
@@ -429,6 +430,8 @@ def _terminal(summary: dict[str, Any]) -> str:
             + (f" and held up better when SPY fell ({', '.join(map(str, ys['ahead_in_spy_down_years']))})."
                if ys["ahead_in_spy_down_years"] else "."), ""]),
         f"  Report   {summary['files']['report']}",
+        *([] if summary["made_up"] else [f"  Share    photontest share {Path(summary['files']['report']).parent}"
+                                         " (shows what goes out and asks first)"]),
         f"  Script   {summary['script_copy']} (your copy: edit it, open it in PhotonDesk)",
         "  Next     " + _desk_hint() + "; photontest quickstart --help lists the options",
         "",
@@ -437,9 +440,17 @@ def _terminal(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _has_screen() -> bool:
+    """A desktop the browser can open on: Linux says so with DISPLAY or WAYLAND_DISPLAY; Windows and macOS always
+    have one, except in an SSH session."""
+    if sys.platform in ("win32", "darwin"):
+        return not (os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def _open_in_browser(path: str) -> bool:
     """Open the report when a person is at a graphical terminal; never for agents, pipes or SSH sessions."""
-    if not sys.stdout.isatty() or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if not sys.stdout.isatty() or not _has_screen():
         return False
     import webbrowser
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+import pytest
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "loop_state_census.py"
 

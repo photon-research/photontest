@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
+import * as strategyStats from "@/utils/strategyStats";
 import SymbolsTab from "../SymbolsTab";
 import { resolveWindow } from "@/utils/resultPeriod";
 import type { TradeRecord } from "@/types/run";
@@ -35,5 +36,27 @@ describe("SymbolsTab", () => {
     const empty = resolveWindow({ kind: "custom", start: "2024-01-10", end: "2024-01-10" }, SERIES)!;
     render(<SymbolsTab trades={TRADES} window={empty} />);
     expect(screen.getByText("No trades closed in this period")).toBeTruthy();
+  });
+
+  it("leaves trades outside the account out of the rows, the funding, the total and the bars", () => {
+    const outside = [{ is_tracker: true }, { tracker: true }, { account_participating: false }]
+      .map((flag, i) => ({ ...t(`OUT${i}`, 4, 1000, -9), ...flag }));
+    render(<SymbolsTab trades={[...TRADES, ...outside]} />);
+    const grid = screen.getByRole("grid", { name: "Statistics by symbol" });
+    expect(within(grid).queryByText(/OUT/)).toBeNull();
+    const total = within(grid).getByText("All symbols").closest("tr")!;
+    // 3 trades, 2 won, 50 - 20 + 30 = 60, won 80 against lost 20, funding -1.5 - 0.5 - 2 = -4.
+    expect([...total.querySelectorAll("td")].map((c) => c.textContent)).toEqual(
+      ["All symbols", "3", "66.7%", "$60", "20.00%", "4.00", "1.0", "-4.00"]);
+    const bars = JSON.parse(screen.getByTestId("plotly-chart").getAttribute("data-traces")!)[0];
+    expect(bars.y).toEqual(["BTC", "ETH"]);
+    expect(bars.x).toEqual([80, -20]);
+  });
+
+  it("works out the symbol rows once for the bars and the table", () => {
+    const spy = vi.spyOn(strategyStats, "computeStrategyStats");
+    render(<SymbolsTab trades={TRADES} />);
+    expect(spy).toHaveBeenCalledTimes(2); // the symbols, and the total row
+    spy.mockRestore();
   });
 });

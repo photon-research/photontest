@@ -1,6 +1,8 @@
-import { metricDelta, normalizeDisplayMetrics, type MetricPolarity } from "@/utils/metricFormat";
+import MetricHelp from "@/components/common/MetricHelp";
+import { BENCHMARK_METRIC_KEYS, benchmarkComparison, benchmarkEdge, benchmarkName, finiteOrNull, VERDICT_CLASS } from "@/utils/benchmarkStats";
+import { metricDelta, normalizeDisplayMetrics, num2, type MetricPolarity } from "@/utils/metricFormat";
 import { FALLBACK_REGISTRY, metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
-import type { MetricState, MetricStates } from "@/types/run";
+import type { BenchmarkMetrics, MetricState, MetricStates } from "@/types/run";
 
 // The headline cards (G2), in this order, with short labels. Format, polarity
 // and description come from the engine metric registry, so a value reads the
@@ -69,7 +71,14 @@ interface Props {
   funding?: number | null;
   /** The run each card's change is measured against. */
   baseline?: StatCardsBaseline | null;
+  /** The benchmark picked after the run, for the same period. */
+  benchmarkMetrics?: BenchmarkMetrics | null;
 }
+
+const BENCH_KEYS = new Set<string>(BENCHMARK_METRIC_KEYS);
+
+const CARD = "flex-shrink-0 rounded-md bg-slate-900 border border-slate-800 px-3 py-2 min-w-[92px]";
+const CARD_LABEL = "text-mini text-slate-500 uppercase tracking-wider whitespace-nowrap";
 
 type Cell = { value: number | undefined; state: MetricState | undefined };
 
@@ -89,7 +98,7 @@ function shown(c: Cell, format: (v: number) => string): string {
   return format(c.value);
 }
 
-export default function StatCards({ metrics, metricStates, funding, baseline }: Props) {
+export default function StatCards({ metrics, metricStates, funding, baseline, benchmarkMetrics }: Props) {
   const registry = useMetricRegistry();
   if (!metrics) {
     return (
@@ -103,6 +112,10 @@ export default function StatCards({ metrics, metricStates, funding, baseline }: 
   // change compares the values the cards show.
   const display = normalizeDisplayMetrics(metrics);
   const baseDisplay = baseline ? normalizeDisplayMetrics(baseline.metrics) : null;
+  const benchmark = benchmarkComparison(benchmarkMetrics);
+  const benchName = benchmark && (benchmarkName(benchmark.label) || "Benchmark");
+  const correlation = benchmark ? finiteOrNull(benchmarkMetrics?.relative?.Correlation) : null;
+  const correlationHelp = `How closely the run's daily returns move with ${benchName}: 1 is together, 0 is no link, -1 is opposite.`;
   const fundingOn = funding !== null && funding !== undefined;
 
   return (
@@ -141,6 +154,10 @@ export default function StatCards({ metrics, metricStates, funding, baseline }: 
             : now.state !== undefined || now.value === undefined
               ? "text-slate-500"
               : colorClass(now.value, meta.polarity);
+        const bench = benchmark && BENCH_KEYS.has(key)
+          ? finiteOrNull(benchmark.stats[key as keyof typeof benchmark.stats])
+          : undefined;
+        const edge = now.state === undefined ? benchmarkEdge(key, now.value, bench, meta) : null;
         const tip = meta.description ? `${label}: ${meta.description}` : label;
         return (
           <div
@@ -148,9 +165,9 @@ export default function StatCards({ metrics, metricStates, funding, baseline }: 
             data-kpi={key}
             title={tip}
             aria-label={tip}
-            className="flex-shrink-0 rounded-md bg-slate-900 border border-slate-800 px-3 py-2 min-w-[92px]"
+            className={CARD}
           >
-            <div className="text-mini text-slate-500 uppercase tracking-wider">{label}</div>
+            <div className="text-mini"><MetricHelp label={label} description={meta.description} className={CARD_LABEL} /></div>
             <div className="flex items-baseline gap-1.5 mt-0.5">
               <span className={`text-sm font-mono font-semibold ${valueClass}`}>{text}</span>
               {delta && (
@@ -163,9 +180,22 @@ export default function StatCards({ metrics, metricStates, funding, baseline }: 
                 </span>
               )}
             </div>
+            {benchmark && bench !== undefined && (
+              <div data-kpi-benchmark className="mt-0.5 text-mini text-slate-500 whitespace-nowrap">
+                {benchName} <span className="font-mono">{bench === null ? "—" : meta.format(bench)}</span>
+                {edge && <span data-kpi-edge className={`ml-1 font-mono font-semibold ${VERDICT_CLASS[edge.verdict]}`}>{edge.text}</span>}
+              </div>
+            )}
           </div>
         );
       })}
+      {correlation !== null && (
+        <div data-kpi="Correlation" title={`Correlation: ${correlationHelp}`} className={CARD}>
+          <div className="text-mini"><MetricHelp label="Correlation" description={correlationHelp} className={CARD_LABEL} /></div>
+          <div className="mt-0.5 text-sm font-mono font-semibold text-slate-200">{num2(correlation)}</div>
+          <div className="mt-0.5 text-mini text-slate-500 whitespace-nowrap">with {benchName}</div>
+        </div>
+      )}
     </div>
   );
 }

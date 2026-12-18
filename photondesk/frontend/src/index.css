@@ -103,11 +103,48 @@
   --color-slate-50: #0d0d1a;
 }
 
+/* Paper theme: the photonresearch.dev look (cream paper, ink text, the site's red). Same slate remap as light. */
+[data-theme="paper"] {
+  --color-positive: #2e7d4f;
+  --color-negative: #b3361f;
+  --color-warning: #9a5b0b;
+  --color-slate-950: #ebe4d4;
+  --color-slate-900: #f6f2e9;
+  --color-slate-800: #ece5d6;
+  --color-slate-700: #d6cdbb;
+  --color-slate-600: #b4aa95;
+  --color-slate-500: #6b6458;
+  --color-slate-400: #4a463f;
+  --color-slate-300: #34312c;
+  --color-slate-200: #1c1b19;
+  --color-slate-100: #141311;
+  --color-slate-50: #0b0b0a;
+  /* The accent: the site's ink for filled buttons, its red for accent text and marks, pale paper for tints. */
+  --color-indigo-50: #f6f2e9;
+  --color-indigo-100: #efe9dc;
+  --color-indigo-200: #7a2413;
+  --color-indigo-300: #8f2a17;
+  --color-indigo-400: #b3361f;
+  --color-indigo-500: #b3361f;
+  --color-indigo-600: #1c1b19;
+  --color-indigo-700: #34312c;
+  --color-indigo-800: #e3d9c5;
+  --color-indigo-900: #efe9dc;
+  --color-indigo-950: #f6f2e9;
+}
+
+[data-theme="paper"] h1,
+[data-theme="paper"] h2,
+[data-theme="paper"] h3 {
+  font-family: "Source Serif 4", Georgia, "Times New Roman", serif;
+}
+
 /* Text utilities need their own light-theme contrast values. The slate tokens are
  * also used for pale surfaces, so changing the shared token would turn borders and
  * disabled backgrounds dark. Keep the surface palette and strengthen only text. */
 [data-theme="light"] .text-slate-500,
-[data-theme="light"] .text-slate-600 {
+[data-theme="light"] .text-slate-600,
+[data-theme="paper"] .text-slate-600 {
   color: #1f2937 !important;
 }
 
@@ -115,7 +152,8 @@
   color: #3730a3 !important;
 }
 
-[data-theme="light"] .text-amber-300 {
+[data-theme="light"] .text-amber-300,
+[data-theme="paper"] .text-amber-300 {
   color: #78350f !important;
 }
 
@@ -199,12 +237,19 @@ select:focus-visible {
   border-radius: 3px;
 }
 
-[data-theme="light"] ::-webkit-scrollbar-thumb {
+[data-theme="light"] ::-webkit-scrollbar-thumb,
+[data-theme="paper"] ::-webkit-scrollbar-thumb {
   background: #ccc;
   border-radius: 3px;
 }
 
 /* FlexLayout theme overrides */
+/* flexlayout's dark.css paints the tab bar with a black gradient; the light themes use their own bar colour. */
+[data-theme="light"] .flexlayout__tabset_tabbar_outer,
+[data-theme="paper"] .flexlayout__tabset_tabbar_outer {
+  background-image: none;
+}
+
 .flexlayout__layout {
   --color-1: var(--color-slate-950);
   --color-2: var(--color-slate-900);
@@ -240,11 +285,61 @@ select:focus-visible {
 }
 
 /* G7 phone layout: inputs at 16 px or more so phones do not zoom on focus. */
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   input,
   select,
   textarea,
   .cm-editor .cm-content {
     font-size: 16px !important;
   }
+}
+
+/* An enlarged chart (ChartPanel's Enlarge button) covers the page, under the
+ * command palette. The section fills the window, and everything from it down to
+ * the chart grows with it: fixed heights are for the page only. A list chart
+ * keeps its height as its minimum, and scrolls when it is taller than the window. */
+[data-enlarged] {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-slate-950);
+}
+
+[data-enlarged]:focus-visible {
+  box-shadow: none;
+}
+
+[data-enlarged] [data-chart-panel],
+[data-enlarged] :has([data-chart-box]),
+[data-enlarged] [data-chart-box] {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto !important; /* over the box's inline height */
+}
+
+[data-enlarged] [data-chart-panel],
+[data-enlarged] :has([data-chart-box]) {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Two panels in one section: the first (equity) gets twice the second (drawdown). */
+[data-enlarged] [data-chart-panel]:has(~ [data-chart-panel]) {
+  flex-grow: 2;
+}
+
+/* A container query around the chart would keep it inside that container, and a
+ * dimmed parent (the previous run) would let the page shine through. */
+:has([data-enlarged]) {
+  container-type: normal;
+  opacity: 1;
 }

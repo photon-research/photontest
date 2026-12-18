@@ -109,8 +109,10 @@ pub const NEXT_CLOSE: u8 = 2;
 
 /// The book a decision reads (C14 runtime targets): the account equity and cash, the account's long and short values
 /// at the decision's reference prices, each strategy's held count and each cell's signed shares in the formula row's
-/// units.
-struct DecisionBook { equity: f64, cash: f64, long: f64, short: f64, count: Vec<f64>, signed: Vec<f64> }
+/// units, plus the open positions if a named-sleeve sum is needed.
+struct DecisionBook<'a> {
+    equity: f64, cash: f64, long: f64, short: f64, count: Vec<f64>, signed: Vec<f64>, positions: &'a [AggItem],
+}
 
 fn pymax(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
 fn pymin(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
@@ -720,6 +722,8 @@ pub struct TargetBook {
     /// and open trading) and each held slot's signed shares in this bar's split units.
     snap_cash: f64,
     snap: Vec<(usize, f64)>,
+    reads_positions: bool,
+    snap_positions: Vec<AggItem>,
     td: Vec<[f64; NTD]>,
     ts: Vec<i64>,
     ta: Vec<[f64; NTA]>,
@@ -759,12 +763,15 @@ pub struct Money<'m> {
 struct FillResult { closed: f64, opened: f64, realized: f64, principal: f64, fee: f64 }
 
 impl TargetBook {
-    pub(super) fn new(spec: &PortfolioSpec, n_sym: usize) -> TargetBook {
+    pub(super) fn new(spec: &PortfolioSpec, n_sym: usize, reads_aggregate: &[bool]) -> TargetBook {
         let cells = spec.strategies.len() * n_sym;
+        let reads_positions = spec.strategies.iter().any(|st| st.target.is_some()
+            && st.ids.quantity_expr.is_some_and(|id| reads_aggregate[id]));
         TargetBook { n_sym, is_target: spec.strategies.iter().map(|st| st.target.is_some()).collect(), seq: 0,
             lots: vec![VecDeque::new(); cells], prior_seq: vec![-1; cells], prior: vec![0.0; cells],
             work_seq: vec![-1; cells], work: vec![0.0; cells], vopen: vec![f64::NAN; n_sym], vclose: vec![f64::NAN; n_sym],
             pvc: vec![f64::NAN; n_sym], mk: vec![f64::NAN; n_sym], carried: vec![false; n_sym], tvol: vec![0.0; n_sym], snap_cash: f64::NAN, snap: Vec::new(),
+            reads_positions, snap_positions: Vec::new(),
             td: Vec::new(), ts: Vec::new(), ta: Vec::new(), tf: Vec::new(), te: Vec::new(), outside: HashMap::new(),
             outside_rt: HashMap::new() }
     }
@@ -864,7 +871,7 @@ impl TargetBook {
     /// A target formula on the decision row: its column, or (outside the symbol's range) the dense value. A runtime
     /// formula (C14) reads the decision's book as the cell's strategy sees it.
     #[allow(clippy::too_many_arguments)]
-    fn formula_at(&self, cx: &Ctx, id: usize, j: usize, local: &Local, row: usize, si: usize, book: Option<&DecisionBook>)
+    fn formula_at(&self, cx: &Ctx, id: usize, j: usize, local: &Local, row: usize, si: usize, book: Option<&DecisionBook<'_>>)
         -> Result<f64, String> {
         if let Op::Const(v) = cx.program.nodes[id].op { return Ok(v); }
         let i = local.at(j, row);
@@ -878,7 +885,7 @@ impl TargetBook {
                 portfolio_grossexp: (book.long - book.short) / denom, portfolio_poscount: book.count[si],
                 ..PosCtx::default() };
             if cx.statistics_on { ctx.statistics = target_statistics(cx, &[si], false, None); }
-            let env = TargetEnv { cx, si };
+            let env = TargetEnv { cx, si, local, row, positions: book.positions };
             let name = &cx.spec.strategies[si].name;
             let fail = |e: String| format!("{name}: target formula node {id}, row {row}: {e}");
             if i != usize::MAX { return crate::rt::eval_with(cx.program, &cx.cols[j], id, Some(i), &ctx, &env).map_err(fail); }
@@ -944,6 +951,13 @@ impl TargetBook {
             let p = pos[k].as_ref().unwrap();
             self.snap.push((k, p.side_of(&cx.spec.strategies[k / self.n_sym]) * p.shares));
         }
+    }
+
+    /// Keep the previous close's item shares and prices in that row's units, before applying this bar's splits.
+    pub(super) fn snapshot_positions(&mut self, cx: &Ctx, pos: &Book) {
+        if !self.reads_positions { return; }
+        self.snap_positions.clear();
+        self.snap_positions.extend(pos.active.iter().map(|&k| position_item(cx, k, pos[k].as_ref().unwrap())));
     }
 
     pub(super) fn end_bar(&mut self) { self.pvc.copy_from_slice(&self.vclose); }
@@ -1177,7 +1191,7 @@ impl TargetBook {
         for (action, side, shares) in [("exit", old_side, result.closed), ("entry", new_side, result.opened)] {
             if shares > 0.0 {
                 orders.events.push(OrdersEvent { owner: si, symbol: j, action, side, shares, price: Some(raw), boundary,
-                    synthetic, stop: None, limit: None, attached: false });
+                    synthetic, stop: None, limit: None, attached: false, lifetime: None });
             }
         }
     }
@@ -1346,12 +1360,25 @@ impl TargetBook {
             self.error_decision(t, bnd, due, capital, TGE_EQUITY, -1, -1);
             return Ok(());
         }
+        if this_close {
+            // A ThisClose decision drops a working remainder without a quote before planning, so it holds no cap
+            // room. NextOpen and NextClose cannot know the execution quote, so they keep the remainder in the plan.
+            for &si in due {
+                for j in 0..n {
+                    let k = si * n + j;
+                    if self.work_seq[k] >= 0 && !(raw_px[j].is_finite() && raw_px[j] > 0.0) { self.work_pop(k); }
+                }
+            }
+        }
         // C14 runtime targets: a formula reading the position or the account reads the decision's own book (the
         // previous close's for NextOpen and NextClose, the live close for ThisClose) at the reference prices, before
         // capital sizing; [PY] reads the account after the open's trading (KNOWN_BUGS Target-Prior-Close-1)
         let reads_book = due.iter().any(|&si| {
             spec.strategies[si].ids.quantity_expr.is_some_and(|id| runtime(cx.program, id))
         });
+        let live_positions: Vec<_> = if this_close && self.reads_positions {
+            pos.active.iter().map(|&k| position_item(cx, k, pos[k].as_ref().unwrap())).collect()
+        } else { Vec::new() };
         let book = reads_book.then(|| {
             let mut signed_cells = vec![0.0; spec.strategies.len() * n];
             if this_close {
@@ -1376,7 +1403,8 @@ impl TargetBook {
                 for (k, v) in signed_cells.iter_mut().enumerate() { if *v != 0.0 { *v /= split_at(cx, local, t, k % n); } }
             }
             let cash = if this_close { *money.cash } else { self.snap_cash };
-            DecisionBook { equity: capital, cash, long, short, count, signed: signed_cells }
+            let positions = if this_close { &live_positions } else { &self.snap_positions };
+            DecisionBook { equity: capital, cash, long, short, count, signed: signed_cells, positions }
         });
         if cx.cap_on { capital = effective_capital(spec, capital); }
         // snapshots: the account's net per symbol and the planner's book, in first-appearance order
@@ -1405,17 +1433,6 @@ impl TargetBook {
             }
         }
         let row_of_decision = if this_close { t } else { t - 1 };
-        if this_close {
-            // A ThisClose decision sees its own bar: a working remainder on a symbol without a quote now is dropped
-            // before planning, so it holds no cap room ([PY] drops it after the plan, KNOWN_BUGS Target-Remainder-1).
-            // A NextOpen or NextClose decision cannot know the execution quote and keeps the remainder in its plan.
-            for &si in due {
-                for j in 0..n {
-                    let k = si * n + j;
-                    if self.work_seq[k] >= 0 && !(raw_px[j].is_finite() && raw_px[j] > 0.0) { self.work_pop(k); }
-                }
-            }
-        }
         let mut rows = Vec::with_capacity(due.len());
         for &si in due {
             let st = &spec.strategies[si];
@@ -1839,12 +1856,13 @@ fn target_statistics(cx: &Ctx, members: &[usize], combined: bool, group: Option<
     cx.statistics.borrow().values(members, combined, group, cx.period_numbers[row], f64::NAN, false, cx.intraday)
 }
 
-/// 542: a runtime target formula's statistics beyond its own: k rows back, StdDev(S.NetPct, n) and the Combined /
-/// Extern(@group) / Extern(@strategy) scopes ([PY] the same callbacks an entry formula has). Every other book read
-/// keeps the decision book `formula_at` sets (spec.py refuses position reads inside a scope).
+/// A runtime target's scoped statistics and position sums over the decision close.
 struct TargetEnv<'c, 'a> {
     cx: &'c Ctx<'a>,
     si: usize,
+    local: &'c Local,
+    row: usize,
+    positions: &'c [AggItem],
 }
 
 impl crate::rt::Env for TargetEnv<'_, '_> {
@@ -1864,6 +1882,21 @@ impl crate::rt::Env for TargetEnv<'_, '_> {
             (target_statistics(cx, &[o], false, None), Some(o), None)
         };
         Ok(Some(PosCtx { statistics, stat_scope, stat_group, ..PosCtx::default() }))
+    }
+    fn aggregate(&self, id: usize, ctx: &PosCtx) -> Result<f64, String> {
+        let node = &self.cx.program.nodes[id];
+        let Some(scope) = ctx.stat_scope.filter(|&si| si < self.cx.spec.strategies.len()) else {
+            return Err("target PositionSum requires Extern with a named strategy".into());
+        };
+        let mut total = 0.0;
+        for pos in self.positions.iter().filter(|pos| pos.strategy == scope) {
+            let i = self.local.at(pos.symbol, self.row);
+            let mut item = pos.ctx();
+            item.position_shares = item.shares;
+            total += crate::rt::eval(self.cx.program, &self.cx.cols[pos.symbol], node.args[0],
+                (i != usize::MAX).then_some(i), &item)?;
+        }
+        Ok(total)
     }
     fn book_offset(&self, x: usize, bars: usize, ctx: &PosCtx) -> Result<f64, String> {
         match self.cx.program.nodes[x].op {
@@ -1890,8 +1923,8 @@ fn dense_safe(program: &Program, id: usize, padded: Option<&dyn Fn(usize) -> boo
         // BarNum is not here: it counts the symbol's own finite closes and is 0 on a row without one, so the padded
         // copy gives it the value [PY] does (run.py cumsum of the valid rows, 0 where invalid). A padded Extern read
         // is rebuilt over the whole grid (`prepare`); a data column has no value outside the symbol's own rows.
-        // A scope read (Extern(@x)/Combined, 542) holds only strategy statistics in a target formula (spec.py), which
-        // do not depend on the symbol's rows; its subtree is still checked.
+        // An aggregate item reads the position symbol's rows, independent of the target symbol's data range.
+        if matches!(node.op, Op::Aggregate { .. }) { continue; }
         if matches!(node.op, Op::Cross(..) | Op::ClockRead(..)
             | Op::SessionOhl(_) | Op::SelfRef(_) | Op::Unsupported(_))
             || (matches!(node.op, Op::DataValue) && padded.is_some_and(|grid_leaf| !grid_leaf(k))) { return false; }
@@ -1929,7 +1962,8 @@ fn target_slot(t: usize) -> Pos {
     Pos { shares: 0.0, pyramid_level: 0, entry_qty: 0.0, exit_num: 0.0, category: -1, fill_price: f64::NAN, raw_fill: f64::NAN,
         anchor: f64::NAN, entry_row: t, bars_held: 0.0, bars_prev: 0.0, entry_commission: 0.0, dividends: 0.0, roll_costs: 0.0,
         funding: 0.0, margin_unit: 0.0, entry_trade_value: 0.0, entry_kind: "", allocation_basis: 0.0, fraction: 0.0,
-        fraction_basis: 0.0, exit_queued: false, queued_qty: 0.0, src: 0, level_day: -1, levels: (None, None),
+        fraction_basis: 0.0, exit_queued: false, session_close_decision: None, queued_qty: 0.0,
+        src: 0, level_day: -1, levels: (None, None),
         level_qty: (0.0, 0.0), marks: [f64::NAN; 4], marks_prev: [f64::NAN; 4], excursions: [0.0; 2], excursions_prev: [0.0; 2],
         prev_exit: [f64::NAN; 2], prev_exit_row: [-1; 2], tside: 0.0, holds_fill_close: false, exit_drain: 0.0, exit_num_open: 0.0,
         target_shares: 0.0, held_offset: 0.0, seed_raw: f64::NAN }

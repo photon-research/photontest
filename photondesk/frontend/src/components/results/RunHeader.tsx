@@ -1,9 +1,12 @@
 // The line above a run's results (G2): which script, money in and out, the data
 // it read, funding, and which run the numbers are compared with.
 
+import { useState } from "react";
 import { FileCode2, Pin, PinOff, TriangleAlert } from "lucide-react";
 import { money } from "@/utils/metricFormat";
 import { fundingMoney } from "./StatCards";
+import SessionNotesField from "@/components/session/SessionNotesField";
+import { saveRunNotes } from "@/stores/runCache";
 import { baselineCaption, baselineTitle, type BaselineRef } from "@/utils/runBaseline";
 import type { RunResult } from "@/types/run";
 
@@ -50,6 +53,19 @@ export default function RunHeader({ run, sessionName, baseline, isBaseline, onPi
   const funding = run.rts?.funding;
   const fromDefault = used ? defaultOrigin(used.origin) : null;
   const name = sessionName ?? `Portfolio ${run.session_id.slice(0, 6)}`;
+
+  // Notes being saved or not saved, by run: a failed save keeps its text here.
+  const [drafts, setDrafts] = useState<Record<string, { text: string; failed: boolean } | undefined>>({});
+  const draft = drafts[run.id];
+  const saveNote = async (text: string) => {
+    const id = run.id;
+    const mine = { text, failed: false };
+    const failed = { text, failed: true };
+    setDrafts((all) => ({ ...all, [id]: mine }));
+    const saved = await saveRunNotes(id, text).then(() => true, () => false);
+    // A newer edit of the same note keeps its own state.
+    setDrafts((all) => (all[id] === mine ? { ...all, [id]: saved ? undefined : failed } : all));
+  };
 
   const openScript = () =>
     window.dispatchEvent(
@@ -136,30 +152,41 @@ export default function RunHeader({ run, sessionName, baseline, isBaseline, onPi
           </span>
         )}
       </div>
-      {(dataSource || funding != null) && (
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-slate-500">
-          {dataSource && (
-            <span title={dataSource} data-testid="run-header-data">
-              Data: <span className="text-slate-300">{fileName(dataSource)}</span>
-              {used && (
-                <span>
-                  {" "}({used.rows.toLocaleString()} rows, {shortBar(used.first_bar)} to {shortBar(used.last_bar)})
-                </span>
-              )}
-            </span>
-          )}
-          {funding != null && (
-            <>
-              {dataSource && sep}
-              <span data-testid="run-header-funding" title="Settings Funding summed over all trades; the rates come from the data file">
-                Funding:{" "}
-                <span className={`font-mono ${funding < 0 ? "text-negative" : funding > 0 ? "text-positive" : "text-slate-300"}`}>
-                  {funding > 0 ? "+" : funding < 0 ? "-" : ""}{fundingMoney(Math.abs(funding))}
-                </span>{" "}
-                {funding < 0 ? "paid" : funding > 0 ? "received" : ""}
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-slate-500">
+        <SessionNotesField
+          key={run.id}
+          label="Run note"
+          placeholder="Add a note to this run..."
+          notes={draft?.text ?? run.notes ?? ""}
+          onChange={(text) => void saveNote(text)}
+        />
+        {dataSource && (
+          <span title={dataSource} data-testid="run-header-data">
+            Data: <span className="text-slate-300">{fileName(dataSource)}</span>
+            {used && (
+              <span>
+                {" "}({used.rows.toLocaleString()} rows, {shortBar(used.first_bar)} to {shortBar(used.last_bar)})
               </span>
-            </>
-          )}
+            )}
+          </span>
+        )}
+        {funding != null && (
+          <>
+            {dataSource && sep}
+            <span data-testid="run-header-funding" title="Settings Funding summed over all trades; the rates come from the data file">
+              Funding:{" "}
+              <span className={`font-mono ${funding < 0 ? "text-negative" : funding > 0 ? "text-positive" : "text-slate-300"}`}>
+                {funding > 0 ? "+" : funding < 0 ? "-" : ""}{fundingMoney(Math.abs(funding))}
+              </span>{" "}
+              {funding < 0 ? "paid" : funding > 0 ? "received" : ""}
+            </span>
+          </>
+        )}
+      </div>
+      {draft?.failed && (
+        <div className="mt-0.5 text-negative" role="alert">
+          Could not save the run note (it can hold up to 4,000 characters). Your text is still here.{" "}
+          <button type="button" onClick={() => void saveNote(draft.text)} className="underline cursor-pointer">Try again</button>
         </div>
       )}
       {used && fromDefault && (

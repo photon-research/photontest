@@ -13,8 +13,9 @@ tests/fixtures/native_evidence/**/native/** -text
 *.tsx text eol=lf
 *.ps1 text eol=crlf
 
-# Bundled PhotonDesk assets are build output, not hand-reviewed source.
-photondesk/backend/photondesk/static/** linguist-generated=true
+# Bundled PhotonDesk assets are build output, not hand-reviewed source. Their bytes must not change on checkout
+# (Windows line endings would break the asset manifest hashes and PhotonDesk would refuse to start).
+photondesk/backend/photondesk/static/** linguist-generated=true -text
 
 # RealTest API receipts and pinned input fixtures must retain exact source bytes.
 tests/fixtures/intraday_mtf/native/** -text -whitespace

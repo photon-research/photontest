@@ -7,12 +7,14 @@
 // follow in their fallback group.
 //
 // When the backend supplies canonical benchmark metrics, a comparison column
-// shows those values through the same display formatters as strategy metrics.
+// shows those values through the same display formatters as strategy metrics,
+// with a word saying whether the run did better or worse.
 
 import { useMemo } from "react";
+import MetricHelp from "@/components/common/MetricHelp";
 import { normalizeDisplayMetrics, type MetricPolarity } from "@/utils/metricFormat";
 import { FALLBACK_REGISTRY, useMetricRegistry, type MetricColumnMeta } from "@/utils/metricRegistry";
-import { benchmarkComparison, BENCHMARK_METRIC_KEYS } from "@/utils/benchmarkStats";
+import { benchmarkComparison, benchmarkVerdict, BENCHMARK_METRIC_KEYS, finiteOrNull, VERDICT_CLASS } from "@/utils/benchmarkStats";
 import type { BenchmarkMetrics, MetricState, MetricStates } from "@/types/run";
 
 interface Props {
@@ -137,6 +139,7 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
                   </span>
                 )}
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-tiny border-collapse">
                 <tbody>
                   {rows.map((row) => {
@@ -147,11 +150,12 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
                             row.key as keyof typeof benchmark.strategyStats
                           ]
                         : undefined;
-                    const strategyVal = alignedStrategyVal ?? row.value;
+                    const strategyVal = finiteOrNull(alignedStrategyVal) ?? row.value;
                     const benchVal =
                       benchmark && BENCH_KEYS.has(row.key)
-                        ? benchmark.stats[row.key as keyof typeof benchmark.stats]
-                        : undefined;
+                        ? finiteOrNull(benchmark.stats[row.key as keyof typeof benchmark.stats])
+                        : null;
+                    const verdict = row.state === undefined ? benchmarkVerdict(strategyVal, benchVal, row) : null;
                     return (
                     <tr
                       key={row.key}
@@ -161,7 +165,7 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
                       className="border-b border-slate-800/60 last:border-b-0 hover:bg-slate-800/30"
                     >
                       <td className="px-3 py-1 text-slate-400 whitespace-nowrap">
-                        {row.label}
+                        <MetricHelp label={row.label} description={row.desc} />
                       </td>
                       <td
                         className={`px-3 py-1 text-right font-mono font-medium whitespace-nowrap ${
@@ -183,7 +187,12 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
                           data-testid="bench-cell"
                           className="px-3 py-1 text-right font-mono whitespace-nowrap text-slate-500"
                         >
-                          {benchVal !== undefined ? row.format(benchVal) : "—"}
+                          {benchVal !== null ? row.format(benchVal) : "—"}
+                        </td>
+                      )}
+                      {benchLabel && (
+                        <td data-testid="bench-word" className={`py-1 pr-3 whitespace-nowrap ${verdict ? VERDICT_CLASS[verdict] : ""}`}>
+                          {verdict}
                         </td>
                       )}
                     </tr>
@@ -191,6 +200,7 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
                   })}
                 </tbody>
               </table>
+              </div>
             </section>
           );
         })}

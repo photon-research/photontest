@@ -52,7 +52,10 @@ class DeskBridge:
             pid = runtime['pid']
             if not isinstance(pid, int) or pid <= 0:
                 return None
-            os.kill(pid, 0)
+            if os.name != 'nt':
+                # Signal 0 only asks whether the process exists. On Windows os.kill(pid, 0) sends CTRL_C_EVENT
+                # instead, so there the health request below is the whole check.
+                os.kill(pid, 0)
             bridge = cls(runtime)
             if bridge.request('GET', '/api/health').get('status') == 'ok':
                 return bridge

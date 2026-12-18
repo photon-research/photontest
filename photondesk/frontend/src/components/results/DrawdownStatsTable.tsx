@@ -4,18 +4,17 @@
 // underwater profile (computed once, framework-free, in utils/normalize.ts)
 // into a readable summary + a worst-episodes table: worst depth, longest
 // drawdown, longest time-to-recovery, total time-in-drawdown, and the deepest
-// peak→trough→recovery episodes with their dates and bar spans.
+// peak→trough→recovery episodes with their dates and bar spans. The episodes are
+// numbered worst first, as on the equity chart.
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
-import { computeDrawdownStats, primaryCurve } from "@/utils/normalize";
-import type { DrawdownEpisode } from "@/utils/normalize";
-import type { EquitySeries } from "@/types/run";
+import type { DrawdownEpisode, DrawdownStats } from "@/utils/normalize";
 
 interface Props {
-  equitySeries: EquitySeries | null;
-  /** Worst N episodes to list. Defaults to 5. */
-  topN?: number;
+  stats: DrawdownStats | null;
+  /** Click or Enter on an episode, by its number. */
+  onPick?: (number: number) => void;
 }
 
 const fmtPct = (v: number): string => `${v.toFixed(2)}%`;
@@ -23,6 +22,7 @@ const fmtBars = (v: number): string => `${v} bar${v === 1 ? "" : "s"}`;
 
 interface EpisodeRow extends DrawdownEpisode {
   rowKey: string;
+  number: number;
 }
 
 function dateColumn(key: string, label: string, text: (ep: EpisodeRow) => string): DataColumn<EpisodeRow> {
@@ -30,6 +30,7 @@ function dateColumn(key: string, label: string, text: (ep: EpisodeRow) => string
 }
 
 const EPISODE_COLUMNS: DataColumn<EpisodeRow>[] = [
+  { key: "number", label: "#", align: "left", value: (ep) => ep.number, text: (ep) => String(ep.number), numFmt: "0" },
   {
     key: "depth",
     label: "Depth",
@@ -71,21 +72,14 @@ interface Summary {
   desc: string;
 }
 
-export default function DrawdownStatsTable({ equitySeries, topN = 5 }: Props) {
-  const stats = useMemo(() => {
-    if (!equitySeries) return null;
-    const values = primaryCurve(equitySeries);
-    if (values.length < 2) return null;
-    const s = computeDrawdownStats(equitySeries.dates, values, topN);
-    return s.episodes.length === 0 ? null : s;
-  }, [equitySeries, topN]);
-
+export default function DrawdownStatsTable({ stats, onPick }: Props) {
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const episodes = useMemo<EpisodeRow[]>(
-    () => (stats?.episodes ?? []).map((ep, i) => ({ ...ep, rowKey: `${ep.peakIdx}-${ep.troughIdx}-${i}` })),
+    () => (stats?.episodes ?? []).map((ep, i) => ({ ...ep, number: i + 1, rowKey: `${ep.peakIdx}-${ep.troughIdx}-${i}` })),
     [stats],
   );
 
-  if (!stats) {
+  if (!stats || episodes.length === 0) {
     return (
       <div
         data-testid="drawdown-stats-table"
@@ -153,12 +147,18 @@ export default function DrawdownStatsTable({ equitySeries, topN = 5 }: Props) {
       <div className="rounded-md border border-slate-800 bg-slate-900/40 overflow-hidden">
         <div className="px-3 py-1.5 text-mini font-semibold uppercase tracking-wider text-slate-400 bg-slate-900/80 border-b border-slate-800">
           Worst Episodes
+          {onPick && <span className="ml-2 font-normal normal-case tracking-normal text-slate-500">Click a row to see its dates on the chart</span>}
         </div>
         <DataTable
           columns={EPISODE_COLUMNS}
           rows={episodes}
           rowKey={(ep) => ep.rowKey}
           ariaLabel="Worst drawdown episodes"
+          focusedKey={focusedKey}
+          onFocusChange={setFocusedKey}
+          onRowClick={onPick && ((ep) => onPick(ep.number))}
+          onRowKeyDown={(ep, event) => { if (event.key === "Enter") onPick?.(ep.number); }}
+          rowClassName={() => (onPick ? "cursor-pointer" : "")}
         />
       </div>
     </div>

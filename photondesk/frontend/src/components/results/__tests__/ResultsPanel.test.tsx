@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { useState } from "react";
 
 vi.mock("@/utils/csv", () => ({
   downloadCsv: vi.fn(),
@@ -25,13 +26,23 @@ vi.mock("@/stores/runCache", () => ({
   getRunCached: (...args: unknown[]) => getRunCachedMock(...args),
 }));
 
+const getRunBenchmarkMock = vi.fn();
+vi.mock("@/api/compare", async (original) => ({
+  ...(await original<typeof import("@/api/compare")>()),
+  getRunBenchmark: (...args: unknown[]) => getRunBenchmarkMock(...args),
+}));
+
+const overviewProps = vi.fn();
+const monthlyProps = vi.fn();
+const rollingProps = vi.fn();
 vi.mock("../OverviewTab", () => ({
   default: (props: {
     baseline?: { run: { id: string; metrics: unknown }; pinned: boolean } | null;
     onOpenTrade?: (i: number) => void;
     window?: { label: string; i0: number; i1: number } | null;
     onRangeChange?: (r: [string, string] | null) => void;
-  }) => (
+    onSelectSymbol?: (symbol: string) => void;
+  }) => overviewProps(props) ?? (
     <div
       data-testid="overview-tab"
       data-prev-metrics={JSON.stringify(props.baseline?.run.metrics ?? null)}
@@ -42,6 +53,7 @@ vi.mock("../OverviewTab", () => ({
       <button data-testid="open-trade-btn" onClick={() => props.onOpenTrade?.(2)}>open trade 2</button>
       <button data-testid="drag-range-btn" onClick={() => props.onRangeChange?.(["2020-01-03", "2020-01-06"])}>drag</button>
       <button data-testid="reset-range-btn" onClick={() => props.onRangeChange?.(null)}>reset</button>
+      <button data-testid="overview-symbol-btn" onClick={() => props.onSelectSymbol?.("IWM")}>IWM</button>
     </div>
   ),
 }));
@@ -90,16 +102,21 @@ vi.mock("../alone/AloneTab", () => ({
   default: (p: { sessionId: string }) => <div data-testid="alone-tab" data-session={p.sessionId} />,
 }));
 vi.mock("../MonthlyTab", () => ({
-  default: (p: { window?: { label: string } | null }) => <div data-testid="monthly-tab" data-window={p.window?.label ?? ""} />,
+  default: (p: { window?: { label: string } | null }) => monthlyProps(p) ?? <div data-testid="monthly-tab" data-window={p.window?.label ?? ""} />,
 }));
 vi.mock("../PeriodsTab", () => ({
   default: (p: { onPick: (period: { kind: string }) => void }) => (
     <div data-testid="periods-tab"><button data-testid="pick-1y" onClick={() => p.onPick({ kind: "1y" })}>1Y</button></div>
   ),
 }));
-vi.mock("../RollingTab", () => ({ default: () => <div data-testid="rolling-tab" /> }));
+vi.mock("../RollingTab", () => ({ default: (p: object) => rollingProps(p) ?? <div data-testid="rolling-tab" /> }));
 vi.mock("../CorrelationTab", () => ({ default: () => <div data-testid="correlation-tab" /> }));
-vi.mock("../ExposureTab", () => ({ default: () => <div data-testid="exposure-tab" /> }));
+vi.mock("../ExposureTab", () => ({
+  default: function ExposureTabMock({ run }: { run: { id: string } }) {
+    const [mountedFor] = useState(run.id);
+    return <div data-testid="exposure-tab" data-mounted-for={mountedFor} />;
+  },
+}));
 vi.mock("../AnalysisTab", () => ({
   default: () => <div data-testid="analysis-tab" />,
 }));
@@ -114,6 +131,7 @@ vi.mock("../RunsCompareTab", () => ({
 }));
 
 import ResultsPanel from "../ResultsPanel";
+import { clearBenchmarks, useBenchmarkStore } from "@/stores/benchmarkStore";
 import { useResultsViewStore } from "@/stores/resultsViewStore";
 import { RESULTS_VIEW_EVENT } from "@/stores/agentFollowStore";
 import type { RunResult } from "@/types/run";
@@ -204,6 +222,13 @@ describe("ResultsPanel", () => {
     expect(screen.getByText(/Entry signal matched 0 of 504 bars/)).toBeTruthy();
   });
 
+  it("says nothing about entries for an optimizer trial: its trades were not saved", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, metrics: { Trades: 12 }, equity_series: null, portfolio_config: { optimization_result_kind: "config_only" } }} />);
+    expect(screen.queryByText(/0 trades/i)).toBeNull();
+    expect(screen.queryByTestId("period-bar")).toBeNull();
+    expect(screen.getByTestId("overview-tab")).toBeTruthy();
+  });
+
   it("does not show 0-trades guidance when the run has trades", () => {
     render(
       <ResultsPanel
@@ -291,6 +316,12 @@ describe("ResultsPanel", () => {
       "HTML report", "PDF (print)", "Metrics CSV", "Metrics XLSX", "Python code",
     ]);
   });
+  it("has a Share button for a finished run", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    expect(screen.getByTestId("results-share").textContent).toBe("Share");
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
+  });
+
   it("shows OverviewTab by default", () => {
     render(<ResultsPanel run={COMPLETED_RUN} />);
     expect(screen.getByTestId("overview-tab")).toBeTruthy();
@@ -417,6 +448,19 @@ describe("ResultsPanel", () => {
     expect(tradesTab.getAttribute("data-symbol-filter")).toBe("QQQ");
     // And clears any strategy filter so the symbol filter applies cleanly.
     expect(tradesTab.getAttribute("data-strategy-filter")).toBe("");
+  });
+
+  it("a symbol bar on Overview opens its trades, as a Symbols row does", () => {
+    render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByTestId("overview-symbol-btn"));
+    expect(screen.getByTestId("trades-tab").getAttribute("data-symbol-filter")).toBe("IWM");
+  });
+
+  it("the Exposure tab starts again for another run", () => {
+    const view = render(<ResultsPanel run={COMPLETED_RUN} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Exposure" }));
+    view.rerender(<ResultsPanel run={{ ...COMPLETED_RUN, id: "r002" }} />);
+    expect(screen.getByTestId("exposure-tab").getAttribute("data-mounted-for")).toBe("r002");
   });
 
   // X14: clicking a trade marker on the Overview equity curve opens that trade
@@ -578,6 +622,81 @@ describe("ResultsPanel", () => {
       expect(screen.getByTestId("period-bar")).toBeTruthy();
       fireEvent.click(screen.getByRole("tab", { name: "Journal" }));
       expect(screen.queryByTestId("period-bar")).toBeNull();
+    });
+  });
+
+  describe("benchmark picked after the run", () => {
+    const DATES = ["2023-01-03", "2023-06-01", "2024-01-02", "2024-06-03"];
+    const BENCH_RUN: RunResult = {
+      ...COMPLETED_RUN,
+      metrics: { Sharpe: 1.42, InformationRatio: 0.5 },
+      benchmark_metrics: { status: "available", benchmark_id: "QQQ", benchmark_label: "Benchmark: QQQ", benchmark: { CAGR: 0.2 } },
+      equity_series: { dates: DATES, curves: { Combined: [100, 110, 120, 130], "Benchmark: QQQ": [100, 101, 102, 103] } },
+    };
+    const answer = (symbol: string, request: object | null) => ({
+      run_id: "r001", symbol, source: "the run's data file", equity: request ? null : [100, 104, null, 108],
+      benchmark_metrics: { status: "available", benchmark_id: symbol, benchmark_label: `Benchmark: ${symbol}`, benchmark: { CAGR: request ? 0.07 : 0.08 } },
+    });
+    const overview = () => overviewProps.mock.lastCall![0];
+    const curves = () => Object.keys(overview().run.equity_series.curves);
+    const picker = () => screen.getByRole("combobox", { name: "Benchmark" });
+    const pick = (value: string) => fireEvent.change(picker(), { target: { value } });
+
+    beforeEach(() => {
+      clearBenchmarks();
+      useBenchmarkStore.setState({ symbol: undefined });
+      getRunBenchmarkMock.mockReset();
+      getRunBenchmarkMock.mockImplementation(async (_run: string, symbol: string, request: object | null) => answer(symbol, request));
+    });
+
+    it("gives the tabs the run itself when nothing was chosen", () => {
+      render(<ResultsPanel run={BENCH_RUN} />);
+      expect(overview().run).toBe(BENCH_RUN);
+      expect(overview().benchmarkMetrics).toBeUndefined();
+      fireEvent.click(screen.getByRole("tab", { name: "Monthly" }));
+      expect(monthlyProps.mock.lastCall![0].equitySeries).toBe(BENCH_RUN.equity_series);
+      expect(getRunBenchmarkMock).not.toHaveBeenCalled();
+    });
+
+    it("takes the old benchmark away at once, then shows the picked curve and numbers", async () => {
+      render(<ResultsPanel run={BENCH_RUN} />);
+      pick("SPY");
+      expect(curves()).toEqual(["Combined"]);
+      expect(overview().benchmarkMetrics).toBeNull();
+      expect(overview().run.metrics).toEqual({ Sharpe: 1.42 });
+      await waitFor(() => expect(curves()).toEqual(["Combined", "Benchmark: SPY"]));
+      expect(overview().benchmarkMetrics.benchmark.CAGR).toBe(0.08);
+      pick("none");
+      expect(curves()).toEqual(["Combined"]);
+      expect(overview().benchmarkMetrics).toBeNull();
+    });
+
+    it("a period takes its numbers from its own request and the curve from the whole run", async () => {
+      render(<ResultsPanel run={BENCH_RUN} />);
+      pick("SPY");
+      await waitFor(() => expect(overview().benchmarkMetrics?.benchmark.CAGR).toBe(0.08));
+      fireEvent.click(screen.getByRole("radio", { name: "YTD" }));
+      // The whole run's numbers never stand in for the period's.
+      expect(overview().benchmarkMetrics).toBeNull();
+      await waitFor(() => expect(overview().benchmarkMetrics?.benchmark.CAGR).toBe(0.07));
+      expect(getRunBenchmarkMock).toHaveBeenLastCalledWith("r001", "SPY", { start: "2024-01-01", end: "2024-06-03" });
+      expect(overview().run.equity_series.curves["Benchmark: SPY"]).toEqual([100, 104, null, 108]);
+    });
+
+    it("stays on Overview and Monthly; exports keep the saved run", async () => {
+      const { downloadCsv } = await import("@/utils/csv");
+      useBenchmarkStore.setState({ symbol: "SPY" });
+      render(<ResultsPanel run={BENCH_RUN} />);
+      await waitFor(() => expect(curves()).toContain("Benchmark: SPY"));
+      fireEvent.click(screen.getByTestId("results-export-menu"));
+      fireEvent.click(screen.getByTitle("Export metrics CSV"));
+      expect((vi.mocked(downloadCsv).mock.calls.at(-1)?.[2] as string[][]).map((r) => r[0])).toContain("InformationRatio");
+      fireEvent.click(screen.getByRole("tab", { name: "Rolling" }));
+      expect(screen.queryByTestId("benchmark-picker")).toBeNull();
+      expect(rollingProps.mock.lastCall![0].equitySeries).toBe(BENCH_RUN.equity_series);
+      fireEvent.click(screen.getByRole("tab", { name: "Monthly" }));
+      expect(screen.getByTestId("benchmark-picker")).toBeTruthy();
+      await waitFor(() => expect(Object.keys(monthlyProps.mock.lastCall![0].equitySeries.curves)).toContain("Benchmark: SPY"));
     });
   });
 

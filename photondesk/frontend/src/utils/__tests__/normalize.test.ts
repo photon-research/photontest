@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeToBase, alignAndNormalize, computeDrawdownStats } from "../normalize";
+import { normalizeToBase, alignAndNormalize, computeDrawdownStats, primaryCurve } from "../normalize";
 import type { EquitySeries } from "@/types/run";
 
 describe("normalizeToBase", () => {
@@ -82,6 +82,17 @@ describe("computeDrawdownStats", () => {
     expect(single.maxDrawdownPct).toBe(0);
   });
 
+  it("counts a loss on the first bar from the opening money", () => {
+    const stats = computeDrawdownStats(dates.slice(0, 3), [90, 100, 105], 5, 100);
+    expect(stats.episodes).toHaveLength(1);
+    expect(stats.episodes[0]).toMatchObject({ peakIdx: 0, troughIdx: 0, recoveryIdx: 1 });
+    expect(stats.maxDrawdownPct).toBeCloseTo(-10, 9);
+    // One bar is enough when the opening money is known.
+    expect(computeDrawdownStats(dates.slice(0, 1), [90], 5, 100).episodes).toMatchObject([{ troughIdx: 0, recovered: false }]);
+    // Without an opening value the first bar is the first peak.
+    expect(computeDrawdownStats(dates.slice(0, 3), [90, 100, 105]).episodes).toEqual([]);
+  });
+
   it("computes the worst-drawdown depth as a negative percent", () => {
     const stats = computeDrawdownStats(dates, values);
     // peak 100 → trough 80 = -20%
@@ -155,5 +166,12 @@ describe("computeDrawdownStats", () => {
     expect(stats.timeInDrawdownBars).toBe(0);
     expect(stats.longestDrawdownBars).toBe(0);
     expect(stats.maxTimeToRecoveryBars).toBe(0);
+  });
+});
+
+describe("primaryCurve", () => {
+  it("never takes a benchmark for the run's own curve", () => {
+    expect(primaryCurve({ dates: ["d"], curves: { "Benchmark: SPY": [1], Momentum: [2] } })).toEqual([2]);
+    expect(primaryCurve({ dates: [], curves: {} })).toEqual([]);
   });
 });

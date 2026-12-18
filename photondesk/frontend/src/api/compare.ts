@@ -11,6 +11,7 @@ import type {
   StatsScope,
   StrategyExposure,
 } from "@/types/compare";
+import type { RunBenchmark } from "@/types/run";
 
 export async function getMetricRegistry(): Promise<MetricRegistry> {
   return apiGet<MetricRegistry>("/metrics/registry");
@@ -35,6 +36,15 @@ export async function getRunPeriods(runId: string, freq: PeriodFreq): Promise<Ru
 
 export async function getRunExposure(runId: string): Promise<RunExposure> {
   return apiGet<RunExposure>(`/runs/${runId}/exposure`);
+}
+
+/** Buy and hold of `symbol` over the run; with a window, its numbers for those days only. */
+export async function getRunBenchmark(
+  runId: string,
+  symbol: string,
+  request: { start: string; end: string } | null,
+): Promise<RunBenchmark> {
+  return apiGet<RunBenchmark>(`/runs/${runId}/benchmark?${new URLSearchParams({ symbol, ...request })}`);
 }
 
 export async function getPnlAttribution(runId: string): Promise<RunPnlAttribution> {

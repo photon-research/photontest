@@ -27,7 +27,7 @@ const osDark =
   typeof matchMedia === "function" &&
   matchMedia("(prefers-color-scheme: dark)").matches;
 const theme =
-  storedTheme === "light" || storedTheme === "dark"
+  storedTheme === "light" || storedTheme === "dark" || storedTheme === "paper"
     ? storedTheme
     : osDark
       ? "dark"

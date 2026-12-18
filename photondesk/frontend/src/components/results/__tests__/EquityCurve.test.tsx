@@ -136,6 +136,16 @@ describe("EquityCurve sleeve colours", () => {
     expect(drawdown.filter((t) => t.fill).map((t) => t.name)).toEqual(["Combined"]);
   });
 
+  it("never draws a sleeve in a colour that fades into the paper background", () => {
+    useThemeStore.setState({ theme: "paper" });
+    useCompareStore.setState({ strategyColors: { Alpha: SERIES_PALETTE.indexOf("#e2e8f0"), Beta: 0 } });
+    render(<EquityCurve equitySeries={series} />);
+    const equity = JSON.parse(screen.getAllByTestId("plotly-chart")[0].getAttribute("data-traces") || "[]") as { name: string; line: { color: string } }[];
+    const alpha = equity.find((t) => t.name === "Strategy: Alpha")!.line.color;
+    expect(deltaE(alpha, "#FBF8F2")).toBeGreaterThanOrEqual(NEAR_COLOR_DELTA);
+    useThemeStore.setState({ theme: "light" });
+  });
+
   it("never draws a sleeve in the portfolio line's grey", () => {
     useThemeStore.setState({ theme: "dark" });
     useCompareStore.setState({ strategyColors: { Alpha: SERIES_PALETTE.indexOf("#e2e8f0"), Beta: 0 } });

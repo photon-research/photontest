@@ -93,7 +93,7 @@ export function periodLabel(period: ResultPeriod): string {
 }
 
 /** The account curve the metrics use: "Combined" or "Portfolio", else the first own curve. */
-export function primaryCurveKey(curves: Record<string, number[]>): string | null {
+export function primaryCurveKey(curves: Record<string, unknown>): string | null {
   for (const key of ["Combined", "Portfolio"]) if (key in curves) return key;
   const own = Object.keys(curves).find((k) => !/^(benchmark|strategy:)/i.test(k));
   return own ?? Object.keys(curves)[0] ?? null;
@@ -111,7 +111,8 @@ export function resolveWindow(
   const dates = series?.dates ?? [];
   const key = series ? primaryCurveKey(series.curves) : null;
   if (dates.length === 0 || key === null) return null;
-  const curve = series!.curves[key];
+  // Only benchmark curves can miss values; the account curve never does.
+  const curve = series!.curves[key] as number[];
   const last = day(dates[dates.length - 1]);
   let start: string | null = null;
   let end: string | null = null;
@@ -186,25 +187,31 @@ export function samePeriod(a: ResultPeriod, b: ResultPeriod): boolean {
 /**
  * The curve of a window: the bars inside it, rebased so the opening value is
  * 100 when `rebase` is set. The opening value of other curves is their own
- * previous bar (or their first value at bar 0).
+ * previous bar (or their first value at bar 0). A missing value stays missing.
  */
-export function windowValues(values: number[], win: ResultWindow, opening?: number): number[] {
-  return values.slice(win.i0, win.i1 + 1).map((v) => v * (opening ? 100 / opening : 1));
+export function windowValues(values: readonly (number | null)[], win: ResultWindow, opening?: number | null): (number | null)[] {
+  return values.slice(win.i0, win.i1 + 1).map((v) => (v === null ? null : v * (opening ? 100 / opening : 1)));
 }
 
-/** Drawdown percent per bar inside the window, the peak starting at the opening value. */
-export function windowDrawdown(values: number[], win: ResultWindow, opening: number): number[] {
-  const out: number[] = [];
+/** Drawdown percent per bar inside the window, the peak starting at the opening
+ *  value (at the first value when the opening one is missing). */
+export function windowDrawdown(values: readonly (number | null)[], win: ResultWindow, opening: number | null): (number | null)[] {
+  const out: (number | null)[] = [];
   let peak = opening;
   for (let i = win.i0; i <= win.i1; i += 1) {
-    peak = Math.max(peak, values[i]);
-    out.push(peak > 0 ? ((values[i] - peak) / peak) * 100 : 0);
+    const value = values[i];
+    if (value === null) {
+      out.push(null);
+      continue;
+    }
+    peak = peak === null ? value : Math.max(peak, value);
+    out.push(peak > 0 ? ((value - peak) / peak) * 100 : 0);
   }
   return out;
 }
 
-/** Opening value of any curve for a window (previous bar, else its first value). */
-export function curveOpening(values: number[], win: ResultWindow, primary: boolean): number {
+/** Opening value of any curve for a window (previous bar, else its first value); null when missing. */
+export function curveOpening(values: readonly (number | null)[], win: ResultWindow, primary: boolean): number | null {
   if (primary) return win.opening;
   return win.i0 > 0 ? values[win.i0 - 1] : values[0];
 }

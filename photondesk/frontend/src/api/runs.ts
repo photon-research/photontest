@@ -85,7 +85,9 @@ export async function getRun(
   sessionId: string,
   runId: string,
 ): Promise<RunResult> {
-  return apiGet<RunResult>(`/sessions/${sessionId}/runs/${runId}`);
+  const run = await apiGet<RunResult>(`/sessions/${sessionId}/runs/${runId}`);
+  // An optimizer trial is saved with an empty equity object: it has no curve.
+  return run.equity_series?.dates?.length ? run : { ...run, equity_series: null };
 }
 
 export async function getExecutionPreview(

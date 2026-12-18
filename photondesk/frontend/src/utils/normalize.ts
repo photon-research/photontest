@@ -1,4 +1,5 @@
 import type { EquitySeries } from "@/types/run";
+import { primaryCurveKey } from "@/utils/resultPeriod";
 
 export interface NormalizedCurve {
   label: string;
@@ -122,6 +123,8 @@ const EMPTY_DRAWDOWN_STATS: DrawdownStats = {
  * the series is reported with `recovered: false` / `recoveryIdx: null` and does
  * NOT contribute to `maxTimeToRecoveryBars` (its recovery time is unknown).
  *
+ * `opening` is the money before the first bar: a loss on that bar is a fall too.
+ *
  * Spans are measured in bars (index deltas), peak-inclusive — e.g. a peak at
  * idx 0 that recovers at idx 4 has `lengthBars: 4`.
  */
@@ -129,11 +132,12 @@ export function computeDrawdownStats(
   dates: string[],
   values: number[],
   topN = 5,
+  opening = values[0],
 ): DrawdownStats {
-  if (values.length < 2) return { ...EMPTY_DRAWDOWN_STATS, totalBars: values.length };
+  if (values.length === 0) return EMPTY_DRAWDOWN_STATS;
 
   const episodes: DrawdownEpisode[] = [];
-  let peak = values[0];
+  let peak = opening;
   let peakIdx = 0;
   let troughIdx = 0;
   let inDrawdown = false;
@@ -159,7 +163,7 @@ export function computeDrawdownStats(
     });
   };
 
-  for (let i = 1; i < values.length; i++) {
+  for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (v >= peak) {
       // New high (or back to the prior peak). If we were underwater, this bar
@@ -204,15 +208,10 @@ export function computeDrawdownStats(
   };
 }
 
-/** Pick the primary (Combined/Portfolio, else first) equity curve from a series. */
+/** Pick the primary (Combined/Portfolio, else the first own) equity curve from a series. */
 export function primaryCurve(es: EquitySeries): number[] {
-  return pickPrimary(es);
-}
-
-function pickPrimary(es: EquitySeries): number[] {
-  const entries = Object.entries(es.curves);
-  const combined = entries.find(([k]) => k === "Combined" || k === "Portfolio");
-  return combined?.[1] || entries[0]?.[1] || [];
+  const key = primaryCurveKey(es.curves);
+  return key === null ? [] : (es.curves[key] as number[]);
 }
 
 export interface ExperimentInput {
@@ -222,7 +221,7 @@ export interface ExperimentInput {
 
 export function alignAndNormalize(experiments: ExperimentInput[]): NormalizedCurve[] {
   const result: NormalizedCurve[] = experiments.map((exp) => {
-    const raw = pickPrimary(exp.equitySeries);
+    const raw = primaryCurve(exp.equitySeries);
     return {
       label: exp.label,
       dates: exp.equitySeries.dates,

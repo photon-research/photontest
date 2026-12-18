@@ -787,7 +787,10 @@ class RunManager:
         self, run_id: str, rts: dict, log_entries: list[dict], started_monotonic: float,
     ) -> None:
         """Store an RTS Optimize/Scan/Orders: its tables and files, no equity or trades."""
+        from photondesk.services.run_receipt import _package_version
+
         duration_ms = int((time.monotonic() - started_monotonic) * 1000)
+        rts = {**rts, "photontest_version": _package_version()}
         self._check_result_budget({"rts": rts})
         published = self._store.complete_run(
             run_id=run_id, metrics={}, equity_series=None, trades=[],
@@ -823,7 +826,7 @@ class RunManager:
             if isinstance(raw_benchmark_metrics, dict)
             else None
         )
-        from photondesk.services.run_receipt import build_run_receipt
+        from photondesk.services.run_receipt import _package_version, build_run_receipt
         # Keep the complete worker result, including its executed manifest and
         # run identity. Only replace trades with the normalized representation
         # that is persisted alongside the receipt.
@@ -835,8 +838,9 @@ class RunManager:
         ) if spec is not None else None
         if rts is not None:
             # An RTS Test has no receipt: keep the engine's metric states (PF = +inf
-            # with no losing trade) next to its data_used and funding total.
-            rts = {**rts, "metric_states": getattr(result_model, "metric_states", None) or {}}
+            # with no losing trade) and the version next to its data_used and funding total.
+            rts = {**rts, "metric_states": getattr(result_model, "metric_states", None) or {},
+                   "photontest_version": _package_version()}
         # Per-strategy engine output: the strategy drill-down reads these
         # instead of re-deriving statistics.
         raw_attribution = getattr(result_model, "pnl_attribution", None)

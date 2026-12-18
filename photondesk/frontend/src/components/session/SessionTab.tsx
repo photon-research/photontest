@@ -28,7 +28,7 @@ import { EmptyState } from "@/components/common/Loading";
 import { getSession, updateSession, updateSessionSource, regenerateSessionSource, validateSession, type ValidationResult } from "@/api/sessions";
 import { startRun, listRuns, getRun, cancelRun, probeSession, exportSessionCode, type RunRecordOptions } from "@/api/runs";
 import { downloadTextFile } from "@/utils/download";
-import { getRunCached, invalidateRun, invalidateSessionRunCache } from "@/stores/runCache";
+import { getRunCached, invalidateRun, invalidateSessionRunCache, type RunNotesSaved } from "@/stores/runCache";
 import { useResultsViewStore } from "@/stores/resultsViewStore";
 import { useRunProgress } from "@/hooks/useRunProgress";
 import { comboFromEvent, useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -50,13 +50,14 @@ import { openDefaultDataSetting } from "@/api/settings";
 import type { RtsCheckResult } from "@/types/rts";
 import { UNTITLED_SCRIPT } from "@/constants/words";
 import { runHint } from "@/utils/runKeys";
+import { takeRunOnOpen } from "@/utils/starterScript";
 
 // Results owns the Plotly-heavy analysis surface. Loading it only when a session
 // is rendered keeps the 6 MB Plotly vendor chunk out of the application shell's
 // initial preload graph while preserving the existing session/results contract.
 const ResultsPanel = lazy(() => import("@/components/results/ResultsPanel"));
 const RtsTablesView = lazy(() => import("@/components/results/RtsTablesView"));
-const RtsCoreStatus = lazy(() => import("@/components/results/RtsCoreStatus"));
+const RunIdentity = lazy(() => import("@/components/results/RunIdentity"));
 
 interface Props {
   sessionId: string;
@@ -753,6 +754,11 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     await submitRun(null, kind, kind === "rts_test" && asked ? recordOptions : undefined, rerun);
   }, [runningId, saveSourceNow, submitRun, recordOptions]);
 
+  // First start: the starter script runs once by itself, the same as pressing Run.
+  useEffect(() => {
+    if (!configLoading && takeRunOnOpen(sessionId)) void handleRtsRun("rts_test");
+  }, [configLoading, sessionId, handleRtsRun]);
+
   const rtsFileSave = rtsFile.save;
   const handleSaveScript = useCallback(async (options?: { force?: boolean; convertToUtf8?: boolean }) => {
     if (sourceFormatRef.current !== "rts") return;
@@ -1015,6 +1021,18 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     window.addEventListener("photondesk:select-run", handler as EventListener);
     return () => window.removeEventListener("photondesk:select-run", handler as EventListener);
   }, [sessionId, handleSelectRun]);
+
+  // A run note saved in the run header: the open run and the history strip follow.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { runId, notes } = (e as CustomEvent<RunNotesSaved>).detail;
+      if (lastFinishedRef.current?.id === runId) lastFinishedRef.current = { ...lastFinishedRef.current, notes };
+      setActiveRunResult((prev) => (prev?.id === runId ? { ...prev, notes } : prev));
+      setRuns((prev) => prev.map((r) => (r.id === runId ? { ...r, notes } : r)));
+    };
+    window.addEventListener("photondesk:run-notes", handler);
+    return () => window.removeEventListener("photondesk:run-notes", handler);
+  }, []);
 
   // Reveal the Research/Optimize launcher when the scoped new-optimization event
   // targets this session (sidebar action / command palette). OptimizeCreator's
@@ -1575,7 +1593,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
             <div className={`flex-1 min-h-0 transition-opacity ${showingPrevious ? "opacity-60" : ""}`}>
               {resultsRun.rts && resultsRun.kind !== "rts_test" ? (
                 <>
-                  <RtsCoreStatus run={resultsRun} />
+                  <RunIdentity run={resultsRun} />
                   <RtsTablesView sessionId={sessionId} run={resultsRun} />
                 </>
               ) : (

@@ -4,7 +4,7 @@
 covered bar; ``close_settlements`` replaces named close-phase cells with proven fills
 through the engine's own exit and entry mutation; ``missed_open_rows`` keeps open
 market exits pending where no pre-open order was sent. These cases run the Python loop
-(tests/test_rust_orders_missed_open.py compares missed_open_rows on the Rust core);
+(tests/test_rust_orders_missed_open.py and tests/test_rust_close_inputs.py compare them on the Rust core);
 absent, nothing changes.
 """
 from __future__ import annotations
@@ -429,7 +429,9 @@ def test_inputs_on_the_last_real_row_leave_earlier_rows_on_the_core(name) -> Non
     ("close_settlements", {INDEX[20]: [_leg(20, "tc", "AAA", "entry", 1)]}),
     ("missed_open_rows", [INDEX[20]]),
 ])
-def test_the_rust_core_refuses_the_close_inputs(name, value) -> None:
+def test_an_ordinary_rust_backtest_refuses_the_close_inputs(name, value) -> None:
+    """Outside Orders mode the live step inputs stay off the Rust core (Orders mode runs them:
+    tests/test_rust_close_inputs.py, tests/test_rust_orders_missed_open.py)."""
     from photontest.engine.rust.dispatch import RustUnsupported
     from photontest.engine.rust.spec import _check_options
 

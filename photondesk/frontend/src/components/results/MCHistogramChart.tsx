@@ -43,7 +43,7 @@ export default function MCHistogramChart({
   if (!values.length) return null;
 
   return (
-    <div className="flex flex-col items-center">
+    <div className="flex flex-col items-center" data-enlarge-root>
       <span className="text-tiny font-medium text-slate-300 mb-1">{metricName}</span>
       <ChartPanel
         filename={`mc-${metricName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}

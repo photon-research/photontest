@@ -164,3 +164,29 @@ def test_no_prices_at_all_reads_as_a_connection_problem():
     raw = _yahoo_frame(sessions) * np.nan  # what yfinance returns when it cannot reach Yahoo
     with pytest.raises(QuickstartDataError, match="no internet connection"):
         clean_download(raw, sessions)
+
+
+@pytest.mark.parametrize("platform, env, expected", [
+    ("linux", {}, False),
+    ("linux", {"DISPLAY": ":0"}, True),
+    ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, True),
+    ("win32", {}, True),  # Windows and macOS have a desktop without DISPLAY
+    ("darwin", {}, True),
+    ("darwin", {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}, False),
+    ("win32", {"SSH_TTY": "/dev/pts/0"}, False),
+])
+def test_report_opens_where_there_is_a_screen(monkeypatch, platform, env, expected):
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(demo.sys, "platform", platform)
+    assert demo._has_screen() is expected
+
+
+def test_partial_year_labels_name_the_dates():
+    # Runs on Windows in platforms.yml: a Unix-only date format ("%-d") once stopped the sample there.
+    index = pd.bdate_range("2024-03-01", "2025-06-13")
+    values = pd.Series(np.linspace(100.0, 120.0, len(index)), index=index)
+    labels = [row["label"] for row in demo._years({"book": values})]
+    assert labels == ["2024 (from Mar 4)", "2025 (to Jun 13)"]

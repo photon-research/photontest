@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import OverviewTab from "./OverviewTab";
 import RunHeader from "./RunHeader";
-import RtsCoreStatus from "./RtsCoreStatus";
+import RunIdentity from "./RunIdentity";
 import RunsCompareTab from "./RunsCompareTab";
 import TradesTab from "./TradesTab";
 import StrategiesTab from "./StrategiesTab";
 import MonthlyTab from "./MonthlyTab";
 import PeriodBar from "./PeriodBar";
+import BenchmarkPicker from "./BenchmarkPicker";
 import PeriodsTab from "./PeriodsTab";
 import RollingTab from "./RollingTab";
 import CorrelationTab from "./CorrelationTab";
@@ -31,8 +32,10 @@ import { downloadReport, printReport } from "@/utils/report";
 import { downloadTextFile } from "@/utils/download";
 import { runHint } from "@/utils/runKeys";
 import MenuButton from "@/components/common/MenuButton";
+import ShareDialog from "./ShareDialog";
 import { exportRunCode } from "@/api/runs";
 import { getRunCached } from "@/stores/runCache";
+import { useShownRun } from "@/hooks/useShownRun";
 import { useRunHistoryStore } from "@/stores/runHistoryStore";
 import { baselineRunId, useResultsViewStore } from "@/stores/resultsViewStore";
 import { RESULTS_VIEW_EVENT } from "@/stores/agentFollowStore";
@@ -58,6 +61,9 @@ function visibleTabs(scriptTabs: boolean, hasTarget: boolean): ResultTab[] {
 
 /** Tabs that show the results period (G3); the others show the whole run or are not about one run. */
 const PERIOD_TABS: ReadonlySet<ResultTab> = new Set(["Overview", "Trades", "Symbols", "Strategies", "Breakdown", "Periods", "Monthly", "Rolling", "Correlation", "Exposure"]);
+
+/** Tabs that compare with the benchmark picked after the run. */
+const BENCHMARK_TABS: ReadonlySet<ResultTab> = new Set(["Overview", "Monthly"]);
 
 /** Old links name tabs that were merged (G4): Charts became Monthly and Rolling. */
 const TAB_ALIASES: Record<string, ResultTab> = { charts: "Monthly" };
@@ -100,6 +106,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   const [pinError, setPinError] = useState<string | null>(null);
   // L13: in-flight guard for the "Export Code" action.
   const [exportingCode, setExportingCode] = useState(false);
+  const [sharing, setSharing] = useState(false);
   // G3: one period for every tab; kept when switching runs (a range outside a
   // run's dates shows that whole run).
   const [period, setPeriod] = useState<ResultPeriod>(ALL_PERIOD);
@@ -199,6 +206,14 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   );
   const handleRange = (range: [string, string] | null) =>
     setPeriod(range ? { kind: "custom", start: range[0], end: range[1] } : ALL_PERIOD);
+
+  // Authored RTS runs have no portfolio config: no Probe or Export Code.
+  const isRts = !!run?.kind?.startsWith("rts_");
+  const scriptTabs = isRts && !!sessionId;
+  const tabs = visibleTabs(scriptTabs, !!run?.target);
+  const tab: ResultTab = tabs.includes(activeTab) ? activeTab : "Overview";
+
+  const { shown, benchmarkMetrics, picker } = useShownRun(run, win, BENCHMARK_TABS.has(tab));
 
   // G5: the address bar names the run, tab and baseline of the results on
   // screen. Only a visible panel writes it (portfolio tabs stay mounted).
@@ -318,7 +333,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     }
   };
 
-  if (!run) {
+  if (!run || !shown) {
     return <EmptyState title="No results yet" description={runHint()} />;
   }
 
@@ -329,12 +344,6 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
       </div>
     );
   }
-
-  // Authored RTS runs have no portfolio config: no Probe or Export Code.
-  const isRts = !!run.kind?.startsWith("rts_");
-  const scriptTabs = isRts && !!sessionId;
-  const tabs = visibleTabs(scriptTabs, !!run.target);
-  const tab: ResultTab = tabs.includes(activeTab) ? activeTab : "Overview";
 
   if (run.status === "failed") {
     return (
@@ -371,17 +380,23 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   const hasTargetActivity = targetFillCount > 0 || targetEpisodeCount > 0;
   // A target book has no entry condition, so the 0-trades guidance never fits
   // it. Runs saved before target fills reached the result have no record.
-  const strategies = (run.portfolio_config as { strategies?: { position_mode?: string }[] } | null | undefined)
-    ?.strategies;
+  const config = run.portfolio_config as
+    { strategies?: { position_mode?: string }[]; optimization_result_kind?: string } | null | undefined;
+  const strategies = config?.strategies;
   const isTargetBook = Array.isArray(strategies) && strategies.some((s) => s?.position_mode === "target");
   const targetNotRecorded = run.status === "completed" && isTargetBook && !run.target;
   const noTrades = run.status === "completed"
     && (!run.trades || run.trades.length === 0)
     && !hasTargetActivity
-    && !isTargetBook;
+    && !isTargetBook
+    // An optimizer trial keeps its numbers only, so its missing trades say nothing.
+    && config?.optimization_result_kind !== "config_only";
 
   return (
     <div className="h-full flex flex-col" ref={rootRef}>
+      {sharing && (
+        <ShareDialog sessionId={run.session_id} runId={run.id} canShareScript={isRts} onClose={() => setSharing(false)} />
+      )}
       <RunHeader
         run={run}
         sessionName={sessionName}
@@ -391,7 +406,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         onUnpin={() => handlePin(false)}
         pinError={pinError}
       />
-      <RtsCoreStatus run={run} />
+      <RunIdentity run={run} />
       {/* Tab bar */}
       <div className="flex items-center gap-0 border-b border-slate-800 bg-slate-950 flex-shrink-0">
         <TabBar tabs={tabs} label={tabLabel} value={tab} onChange={setActiveTab} ariaLabel="Run results" idPrefix={`results-${run.id}`} className="flex-1" />
@@ -405,6 +420,17 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
           >
             Script
           </button>
+          {run.status === "completed" && run.equity_series && (
+            <button
+              type="button"
+              onClick={() => setSharing(true)}
+              className="text-mini px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30 cursor-pointer"
+              title="Share this run by link: shows what goes out before anything is uploaded"
+              data-testid="results-share"
+            >
+              Share
+            </button>
+          )}
           <MenuButton
             label="Export"
             title="Export this run"
@@ -428,7 +454,9 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         </div>
       </div>
       {PERIOD_TABS.has(tab) && run.equity_series && (
-        <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} onChange={setPeriod} />
+        <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} onChange={setPeriod}>
+          {picker && <BenchmarkPicker {...picker} />}
+        </PeriodBar>
       )}
       {/* 0-trades guidance: the run completed but the entry condition never
           matched, so the result tables are empty. Surface actionable guidance
@@ -470,9 +498,11 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
       >
         {tab === "Overview" && (
           <OverviewTab
-            run={run}
+            run={shown}
+            benchmarkMetrics={benchmarkMetrics}
             baseline={baseline}
             onOpenTrade={handleOpenTrade}
+            onSelectSymbol={handleSelectSymbol}
             onOpenAnalysis={() => setActiveTab("Analysis")}
             onOpenOptimize={handleOpenOptimize}
             onOpenSweeps={scriptTabs ? () => setActiveTab("Robustness") : undefined}
@@ -509,10 +539,10 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         )}
         {tab === "Breakdown" && <BreakdownTab run={run} window={win} view={breakdownView} onViewChange={setBreakdownView} />}
         {tab === "Periods" && <PeriodsTab run={run} period={win?.period ?? period} onPick={setPeriod} />}
-        {tab === "Monthly" && <MonthlyTab equitySeries={run.equity_series} trades={run.trades} window={win} />}
+        {tab === "Monthly" && <MonthlyTab equitySeries={shown.equity_series} trades={run.trades} window={win} />}
         {tab === "Rolling" && <RollingTab equitySeries={run.equity_series} trades={run.trades} window={win} />}
         {tab === "Correlation" && <CorrelationTab run={run} window={win} />}
-        {tab === "Exposure" && <ExposureTab run={run} window={win} />}
+        {tab === "Exposure" && <ExposureTab key={run.id} run={run} window={win} />}
         {tab === "Analysis" && (
           <AnalysisTab run={run} />
         )}

@@ -142,6 +142,12 @@ export function rollingSharpe(
   });
 }
 
+/** Decimals that keep the edges of bins this wide (in percent) apart. */
+export const binDigits = (width: number) => Math.min(4, Math.max(1, Math.ceil(-Math.log10(width)) + 1));
+
+/** Returns closer together than this (a fraction) are one return with rounding noise. */
+const SAME_RETURN = 1e-9;
+
 /**
  * Bucket returns into equal-width histogram bins over the central 99% of the
  * data (outliers are counted in the end bins). Bins carry numeric centres in
@@ -155,13 +161,15 @@ export function returnBins(returns: number[], numBins: number = 30): HistogramBi
   const quantile = (q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
   let min = quantile(0.005);
   let max = quantile(0.995);
-  if (max <= min) {
+  if (max - min < SAME_RETURN) {
     min = sorted[0];
     max = sorted[sorted.length - 1];
   }
-  if (max <= min) {
-    min -= 0.0005;
-    max += 0.0005;
+  if (max - min < SAME_RETURN) {
+    // Half a bin aside, so the one return lies inside a bar and not on an edge.
+    const half = 0.0005 / numBins;
+    min -= 0.0005 + half;
+    max += 0.0005 - half;
   }
   const width = (max - min) / numBins;
   const counts = new Array(numBins).fill(0);
@@ -169,7 +177,7 @@ export function returnBins(returns: number[], numBins: number = 30): HistogramBi
     const idx = Math.min(numBins - 1, Math.max(0, Math.floor((r - min) / width)));
     counts[idx]++;
   }
-  const digits = Math.min(4, Math.max(1, Math.ceil(-Math.log10(width * 100)) + 1));
+  const digits = binDigits(width * 100);
   return counts.map((count, i) => {
     const lo = (min + i * width) * 100;
     const hi = lo + width * 100;
@@ -186,24 +194,96 @@ export function returnBins(returns: number[], numBins: number = 30): HistogramBi
  * Monthly returns of the bars `[i0, i1]` (G3 window): each month's last value
  * over the previous month's last value, the first month measured from
  * `opening` (the equity before the window). Compounding every month gives the
- * window's return, `values[i1] / opening - 1`.
+ * window's return, `values[i1] / opening - 1`. A month with a missing value, or
+ * without a value before it, is left out.
  */
 export function windowMonthlyReturns(
   dates: string[],
-  values: number[],
+  values: readonly (number | null)[],
   i0: number,
   i1: number,
-  opening: number,
+  opening: number | null,
 ): MonthlyReturn[] {
   const out: MonthlyReturn[] = [];
   let previous = opening;
+  let whole = true;
   for (let i = i0; i <= i1; i += 1) {
+    const value = values[i];
+    if (value === null) whole = false;
     const year = Number(dates[i].slice(0, 4));
     const month = Number(dates[i].slice(5, 7));
     const nextSame = i < i1 && dates[i + 1].slice(0, 7) === dates[i].slice(0, 7);
     if (nextSame) continue;
-    if (previous) out.push({ year, month, ret: values[i] / previous - 1 });
-    previous = values[i];
+    if (previous && whole && value !== null) out.push({ year, month, ret: value / previous - 1 });
+    previous = value;
+    whole = true;
   }
   return out;
+}
+
+/** The years whose bars in `[i0, i1]` run from the first days of January to the last of December. */
+export function fullYears(dates: string[], i0: number, i1: number): Set<number> {
+  const first = new Map<string, string>();
+  const last = new Map<string, string>();
+  for (let i = i0; i <= i1; i += 1) {
+    const year = dates[i].slice(0, 4);
+    const monthDay = dates[i].slice(5, 10);
+    if (!first.has(year)) first.set(year, monthDay);
+    last.set(year, monthDay);
+  }
+  return new Set([...first.keys()].filter((y) => first.get(y)! <= "01-05" && last.get(y)! >= "12-28").map(Number));
+}
+
+/**
+ * The monthly table: one row per year in `shown`, twelve months and the year's
+ * compounded total. The total is null unless every month in `shown` of that
+ * year has a return in `monthly`.
+ */
+export function monthlyGrid(monthly: MonthlyReturn[], shown: MonthlyReturn[] = monthly): (number | null)[][] {
+  const totals = new Map(yearlyReturns(monthly).map((y) => [y.year, y.ret]));
+  return [...new Set(shown.map((m) => m.year))].sort((a, b) => a - b).map((year) => {
+    const cells: (number | null)[] = new Array(12).fill(null);
+    for (const m of monthly) if (m.year === year) cells[m.month - 1] = m.ret;
+    const whole = shown.every((m) => m.year !== year || cells[m.month - 1] !== null);
+    return [...cells, whole ? totals.get(year) ?? null : null];
+  });
+}
+
+/**
+ * The first bar the averages count. A script waits for its first entry, so the
+ * months before it are no real 0%: they count from the first full month after it.
+ * A benchmark bought at that entry has its first full month there too.
+ */
+export function averagesFrom(dates: string[], i0: number, firstEntry: string | null | undefined): number {
+  if (!firstEntry || firstEntry.slice(0, 10) <= dates[0].slice(0, 10)) return i0;
+  const next = dates.findIndex((d) => d.slice(0, 7) > firstEntry.slice(0, 7));
+  return next < 0 ? dates.length : Math.max(next, i0);
+}
+
+/** The average of each month over the years shown; the Year average counts only `full` rows. */
+export function averageRow(grid: (number | null)[][], full: boolean[]): (number | null)[] {
+  return Array.from({ length: grid[0]?.length ?? 13 }, (_, c) => {
+    const cells = grid.filter((_row, r) => c < 12 || full[r]).map((row) => row[c]).filter((v): v is number => v !== null);
+    return cells.length ? cells.reduce((sum, v) => sum + v, 0) / cells.length : null;
+  });
+}
+
+/**
+ * Whether a script Test's equity moved by money that was no profit: a deposit or
+ * a withdrawal. Its accounting keeps each bar's profit without them, so start
+ * equity plus profits falls out of step with the equity curve (beyond rounding).
+ */
+export function hasCashFlows(
+  equity: number[],
+  accounting: { realtest_start_equity?: number; realtest_period_profit?: (number | null)[] } | null | undefined,
+): boolean {
+  const start = accounting?.realtest_start_equity;
+  const profits = accounting?.realtest_period_profit;
+  if (typeof start !== "number" || !profits || profits.length !== equity.length) return false;
+  const tolerance = Math.max(0.01, Math.abs(start) * 1e-7);
+  let expected = start;
+  return equity.some((value, i) => {
+    expected += profits[i] ?? 0;
+    return Math.abs(value - expected) > tolerance;
+  });
 }

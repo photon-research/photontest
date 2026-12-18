@@ -6,10 +6,14 @@ vi.mock("@/api/runs", () => ({
   getRun: (...args: unknown[]) => getRun(...(args as [])),
 }));
 
+const patchRunLabel = vi.fn();
+vi.mock("@/api/compare", () => ({ patchRunLabel: (...args: unknown[]) => patchRunLabel(...args) }));
+
 import {
   getRunCached,
   invalidateRun,
   invalidateSessionRunCache,
+  saveRunNotes,
   _clearRunCache,
 } from "../runCache";
 import type { RunResult } from "@/types/run";
@@ -169,5 +173,19 @@ describe("runCache", () => {
     await getRunCached("s1", "r2"); // refetch
 
     expect(getRun).toHaveBeenCalledTimes(4);
+  });
+
+  it("a saved note shows in the cached run, its label kept; a failed save changes nothing", async () => {
+    getRun.mockResolvedValue({ ...completedRun("r1"), label: "before stops", notes: "old" });
+    await getRunCached("s1", "r1");
+
+    patchRunLabel.mockRejectedValueOnce(new Error("offline"));
+    await expect(saveRunNotes("r1", "new")).rejects.toThrow("offline");
+    expect((await getRunCached("s1", "r1")).notes).toBe("old");
+
+    patchRunLabel.mockResolvedValueOnce({ id: "r1", label: "before stops", notes: "new" });
+    await saveRunNotes("r1", "new");
+    expect(await getRunCached("s1", "r1")).toMatchObject({ notes: "new", label: "before stops" });
+    expect(getRun).toHaveBeenCalledTimes(1);
   });
 });

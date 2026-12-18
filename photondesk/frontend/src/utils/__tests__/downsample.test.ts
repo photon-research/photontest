@@ -130,4 +130,16 @@ describe("downsample - downsampleXY", () => {
     expect(out.x).toBe(x);
     expect(out.y).toBe(y);
   });
+
+  it("keeps gaps as gaps and never reads a missing value as 0", () => {
+    const n = 10000;
+    const x = Array.from({ length: n }, (_, i) => i);
+    const y = x.map((i) => (i < 1000 || (i >= 4000 && i < 4010) || i >= 9900 ? null : 100 + Math.sin(i)));
+    const out = downsampleXY(x, y, 2000);
+    expect(out.x.length).toBeLessThanOrEqual(2000);
+    expect(out.y).toEqual(out.x.map((i) => y[i]));
+    expect(out.x.filter((i) => y[i] === null)).toEqual([0, 4000, 9900]);
+    // The bars next to each gap stay, so the line breaks where the prices do.
+    for (const edge of [1000, 3999, 4010, 9899]) expect(out.x).toContain(edge);
+  });
 });

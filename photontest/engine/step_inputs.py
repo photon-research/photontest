@@ -46,7 +46,8 @@ Rust core run only the bars before the first input. A run without them is unchan
 
 ``fill_corrections``
     An iterable of fills, each with ``order_key`` (see ``order_key``),
-    ``filled_quantity`` (final cumulative, >= 0) and ``average_fill_price``
+    ``filled_quantity`` (final cumulative, >= 0), ``average_fill_price`` and
+    optional ``physical_quantity`` (broker executions only, defaults to zero)
     (``photontest_live.reconcile.OrderFill`` has this shape). A bar named by any
     fill is covered: the live side reports every order it sent for that bar,
     zero fills included. On a covered bar an entry fills at most its order's
@@ -56,7 +57,10 @@ Rust core run only the bars before the first input. A run without them is unchan
     their quantity-weighted price) that exceed the model's exits of it on that
     bar (all kinds) close the difference. A shortfall on an exit changes
     nothing: the model stays flat and the reconciler completes the exit (L0
-    4.8). An entry fill above the model's is not adopted. A fill explicitly
+    4.8). When a limit or stop entry for an ordinary owner misses its price
+    test on a covered bar with data for its symbol, the normal entry path
+    books up to its physical fill at the broker's finite, positive average
+    price, or at the order price when that price is unavailable. A fill explicitly
     deferred while its symbol has no usable bar carries ``deferred_entry_ts``;
     on its next good bar the seed-position path adopts that proven quantity
     using its original entry time and the first good bar's model open.
@@ -68,7 +72,8 @@ Rust core run only the bars before the first input. A run without them is unchan
     ``deferred_at_fill_price`` uses its execution price in those units.
     Its entry bar's close contributes to the trailing close marks unless the
     fill occurred between stored bars (``deferred_in_gap``).
-    Ordinary fill corrections and internally crossed entries keep model pricing.
+    Entries that pass the price test keep model pricing, including internally
+    crossed entries.
     A target deferred entry
     preserves its signed side and existing FIFO lots; an entry opposing a held
     target position requires its close first and is refused otherwise.
@@ -91,7 +96,8 @@ Rust core run only the bars before the first input. A run without them is unchan
     A symbol's lifetime runs through its stale bars, so a held position is kept through
     them with no end-of-data exit, marked at its last finite close (adjusted for splits);
     any other missing tail ends the symbol as in the
-    backtest. A stale symbol must have no bar there.
+    backtest. A stale symbol must have no bar there. A mark before the run's first
+    simulated bar only shapes the own-bar lookbacks (a live session that keeps less history).
 
 ``close_decision_bar``
     One bar ts: the close decision of a provisional live step. On that bar only, a
@@ -238,7 +244,8 @@ class StepInputs:
 
     ``seed`` holds ``(si, j, signed quantity, entry row, entry price)``;
     ``entry_caps`` maps ``(row, si, j, side, order type)`` to the filled quantity
-    (side +1 long, -1 short); ``fill_rows`` are the bars fill feedback covers;
+    (side +1 long, -1 short); ``physical_entries`` uses the same key for the
+    executed quantity and optional execution price; ``fill_rows`` are the bars fill feedback covers;
     ``exit_fills`` maps a row to ``(si, j, side, kind, quantity, price)``: the broker's
     exit fills of one strategy and symbol on that bar, summed over order types, at
     their quantity-weighted price (None when a filled order has none) and the type
@@ -266,6 +273,7 @@ class StepInputs:
     tracker_seed_owners: frozenset[int]
     account_values: dict[int, float]
     entry_caps: dict[tuple[int, int, int, int, str], float]
+    physical_entries: dict[tuple[int, int, int, int, str], tuple[float, float | None]]
     target_caps: dict[tuple[int, int, int, str, int, str], float]
     fill_rows: frozenset[int]
     exit_fills: dict[int, tuple[tuple[int, int, int, str, float, float | None], ...]]
@@ -388,6 +396,8 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
 
     stale: dict[int, tuple[int, ...]] = {}
     for bar, listed in raw_stale.items():
+        if row_by_bar.get(pd.Timestamp(bar), first) < first:
+            continue
         row = row_of(bar, "stale_symbols bar")
         if isinstance(listed, str):
             listed = [listed]
@@ -580,6 +590,7 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
             rows.setdefault(seed_row, []).append(("strategy_history", strategy_history))
 
     entry_caps: dict[tuple[int, int, int, int, str], float] = {}
+    physical_entries: dict[tuple[int, int, int, int, str], tuple[float, float | None]] = {}
     target_caps: dict[tuple[int, int, int, str, int, str], float] = {}
     fill_rows: set[int] = set()
     exits: dict[tuple[int, int, int, int], list] = {}
@@ -644,8 +655,19 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
                      *(("gap",) if in_gap else ()))
                 )
             else:
-                entry_caps[(row, si, j, position_side, order_type)] = quantity
+                entry_key = (row, si, j, position_side, order_type)
+                entry_caps[entry_key] = quantity
                 rows.setdefault(row, []).append(("entry", si, j, order_type, quantity))
+                if deferred_ts is None and not targets[si] and order_type in ("stop", "limit"):
+                    physical = float(_get(fill, "physical_quantity", 0.0))
+                    if math.isfinite(physical) and min(physical, quantity) > 1e-12:
+                        raw_price = _get(fill, "average_fill_price")
+                        price = None if raw_price is None else float(raw_price)
+                        if price is not None and not (math.isfinite(price) and price > 0):
+                            price = None
+                        cap = min(physical, quantity)
+                        physical_entries[entry_key] = (cap, price)
+                        rows[row].append(("physical_entry", si, j, order_type, cap, price))
         else:
             raw_price = _get(fill, "average_fill_price")
             price = None if raw_price is None else _finite(raw_price, f"{what} price", positive=True)
@@ -703,6 +725,7 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
         tracker_seed_owners=frozenset(tracker_seed_owners),
         account_values=account_values,
         entry_caps=entry_caps,
+        physical_entries=physical_entries,
         target_caps=target_caps,
         fill_rows=frozenset(fill_rows),
         exit_fills={row: tuple(items) for row, items in exit_fills.items()},

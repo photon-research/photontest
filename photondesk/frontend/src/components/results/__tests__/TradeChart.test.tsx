@@ -6,14 +6,16 @@ import type { OhlcBar, TradeRecord } from "@/types/run";
 // Hoisted so the (hoisted) vi.mock factory can reference the spies safely.
 // Each addSeries call returns a fresh series stub recording its own setData calls,
 // keyed by the series definition's __brand so tests can find the volume series.
-const { fitContent, remove, addSeries, createSeriesMarkers, seriesByBrand, takeScreenshot } =
+const { fitContent, remove, addSeries, createSeriesMarkers, setMarkers, seriesByBrand, takeScreenshot } =
   vi.hoisted(() => {
+    const setMarkers = vi.fn();
     const seriesByBrand: Record<string, { setData: ReturnType<typeof import("vitest").vi.fn> }> = {};
     return {
       takeScreenshot: vi.fn(() => ({ toBlob: (cb: (blob: Blob | null) => void) => cb(new Blob(["png"])) })),
       fitContent: vi.fn(),
       remove: vi.fn(),
-      createSeriesMarkers: vi.fn(),
+      createSeriesMarkers: vi.fn(() => ({ setMarkers })),
+      setMarkers,
       seriesByBrand,
       addSeries: vi.fn((definition: { __brand?: string }) => {
         const stub = { setData: vi.fn(), applyOptions: vi.fn(), priceScale: vi.fn(() => ({ applyOptions: vi.fn() })) };
@@ -108,6 +110,7 @@ const REAL_BARS: OhlcBar[] = [
 beforeEach(() => {
   addSeries.mockClear();
   createSeriesMarkers.mockClear();
+  setMarkers.mockClear();
   remove.mockClear();
   fitContent.mockClear();
   for (const k of Object.keys(seriesByBrand)) delete seriesByBrand[k];
@@ -147,8 +150,8 @@ describe("TradeChart", () => {
 
   it("sets entry + exit markers built from the trade", () => {
     render(<TradeChart bars={BARS} trade={TRADE} />);
-    expect(createSeriesMarkers).toHaveBeenCalled();
-    const markers = createSeriesMarkers.mock.calls.at(-1)![1];
+    expect(setMarkers).toHaveBeenCalled();
+    const markers = setMarkers.mock.calls.at(-1)![0];
     expect(markers).toHaveLength(2);
     const entry = markers.find((m: { time: string }) => m.time === "2020-01-02");
     const exit = markers.find((m: { time: string }) => m.time === "2020-01-06");
@@ -160,14 +163,21 @@ describe("TradeChart", () => {
     render(
       <TradeChart bars={REAL_BARS} trade={REAL_TRADE} equityDates={EQUITY_DATES} />,
     );
-    expect(createSeriesMarkers).toHaveBeenCalled();
-    const markers = createSeriesMarkers.mock.calls.at(-1)![1];
+    expect(setMarkers).toHaveBeenCalled();
+    const markers = setMarkers.mock.calls.at(-1)![0];
     expect(markers).toHaveLength(2);
     const times = markers.map((m: { time: string }) => m.time);
     // Markers must land on the real dates, NOT the raw integers 20 / 22.
     expect(times).toEqual([EQUITY_DATES[20], EQUITY_DATES[22]]);
     expect(times).not.toContain(20);
     expect(times).not.toContain(22);
+  });
+
+  it("replaces the markers of the trade before", () => {
+    const { rerender } = render(<TradeChart bars={BARS} trade={TRADE} />);
+    rerender(<TradeChart bars={BARS} trade={{ ...TRADE, entry_date: "2020-01-03" }} />);
+    expect(createSeriesMarkers).toHaveBeenCalledTimes(1); // each call would add a set beside the old one
+    expect(setMarkers.mock.calls.at(-1)![0].map((m: { time: string }) => m.time)).toEqual(["2020-01-03", "2020-01-06"]);
   });
 
   it("cleans up the chart on unmount", () => {

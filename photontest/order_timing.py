@@ -26,7 +26,8 @@ import pandas as pd
 from numba import njit
 
 
-EXIT_RULE_TIME_VALUES = ("this_close", "next_open", "next_close")
+RTS_EXIT_RULE_TIME_VALUES = ("this_close", "next_open", "next_close")
+EXIT_RULE_TIME_VALUES = (*RTS_EXIT_RULE_TIME_VALUES, "session_close")
 EXIT_ORDER_TIME_VALUES = ("this_close", "intraday", "next_open", "next_close")
 ENTRY_TIME_VALUES = ("this_close", "intraday", "next_open", "next_close")
 ORDER_TIF_VALUES = ("bar", "day")
@@ -37,6 +38,8 @@ _TIMING_ALIASES = {
     "thisclose": "this_close",
     "this_close": "this_close",
     "this-close": "this_close",
+    "sessionclose": "session_close",
+    "session-close": "session_close",
     "nextopen": "next_open",
     "next_open": "next_open",
     "next-open": "next_open",
@@ -50,6 +53,7 @@ _TIMING_ALIASES = {
 
 _TIMING_RENDER = {
     "this_close": "ThisClose",
+    "session_close": "SessionClose",
     "intraday": "Intraday",
     "next_open": "NextOpen",
     "next_close": "NextClose",
@@ -108,10 +112,12 @@ def resolve_entry_time(
     return default
 
 
-def normalize_exit_rule_time(raw: object | None, *, default: str | None = None) -> str | None:
+def normalize_exit_rule_time(
+    raw: object | None, *, default: str | None = None, rts: bool = False,
+) -> str | None:
     return normalize_timing_value(
         raw,
-        allowed=EXIT_RULE_TIME_VALUES,
+        allowed=RTS_EXIT_RULE_TIME_VALUES if rts else EXIT_RULE_TIME_VALUES,
         default=default,
         field_name="exit_time",
     )

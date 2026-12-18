@@ -3,13 +3,47 @@
 #
 #   curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
 #
-# It gets uv (a Python installer, from astral.sh) if you do not have it, lets uv bring its own
-# Python 3.12, installs PhotonTest with PhotonDesk, the MCP server and the prebuilt Rust core,
-# then checks the install. Upgrade with: uv tool upgrade photontest. Remove with: uv tool uninstall photontest
+# It gets uv (a Python installer, from astral.sh) if you do not have it, lets uv bring its own Python 3.12, installs
+# PhotonTest with PhotonDesk, the MCP server and the prebuilt Rust core, then checks the install.
+# On Linux it then runs the sample backtest on made-up prices (no download). On macOS it runs the sample on free daily
+# ETF prices, adds PhotonDesk to ~/Applications and opens it (PHOTONTEST_NO_DESK=1 skips opening it).
+# Upgrade: uv tool upgrade photontest. Remove: photontest shortcut --remove (macOS), then uv tool uninstall photontest.
 set -eu
 
 say() { printf '%s\n' "$*"; }
 fail() { say "PhotonTest install failed: $*" >&2; exit 1; }
+
+# macOS: the sample on free prices from Yahoo (made-up prices when the download fails), the PhotonDesk app, then
+# PhotonDesk itself, in a Terminal window of its own.
+mac_finish() {
+    # Exit code 1 is a failed price download: run the sample on made-up prices. Any other failure stops here.
+    status=0
+    "$BIN/photontest" quickstart --no-open || status=$?
+    if [ "$status" = 1 ]; then
+        say "The price download did not work; running the sample on made-up prices instead."
+        status=0
+        "$BIN/photontest" quickstart --offline --no-open || status=$?
+    fi
+    [ "$status" = 0 ] || fail "the sample backtest did not run (see the message above)"
+    APP="$HOME/Applications/PhotonDesk.app"
+    "$BIN/photontest" shortcut || APP=""
+    say ""
+    say "PhotonTest is installed."
+    if [ -n "$APP" ] && [ "${PHOTONTEST_NO_DESK:-}" != 1 ]; then
+        open "$APP"
+        say "PhotonDesk is opening in your browser with the sample book. It runs in a Terminal window: close that"
+        say "window to stop it. Next time, open PhotonDesk from Applications (or search PhotonDesk in Spotlight)."
+    elif [ -n "$APP" ]; then
+        say "Open PhotonDesk from Applications (or search PhotonDesk in Spotlight)."
+    else
+        say "Could not add the PhotonDesk app; start PhotonDesk in Terminal with: $BIN/photondesk"
+    fi
+    case ":$PATH:" in
+        *":$BIN:"*) ;;
+        *) "$UV" tool update-shell >/dev/null 2>&1 || say "Add $BIN to your PATH to use the photontest command." ;;
+    esac
+    say "In a new Terminal window: photontest quickstart (the sample again), photontest --help (everything else)."
+}
 
 main() {
     # 1. uv
@@ -37,8 +71,12 @@ main() {
 install Rust from https://rustup.rs and run this installer again."
     BIN=$("$UV" tool dir --bin)
 
-    # 3. Check it, then run the sample book once on made-up prices (no download)
+    # 3. Check it, then run the sample book
     "$BIN/photontest" doctor || fail "photontest doctor found a problem (see the FAIL line above)"
+    if [ "$(uname -s)" = Darwin ]; then
+        mac_finish
+        return
+    fi
     "$BIN/photontest" quickstart --offline --no-open || fail "the offline sample backtest did not run"
 
     say ""

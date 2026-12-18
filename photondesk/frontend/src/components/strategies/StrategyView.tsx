@@ -267,11 +267,11 @@ export default function StrategyView({
   useEffect(() => { store().assignStrategyColors(strategyNames); }, [strategyNames.join("\u0000")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Strategies shown together get distinct colours, apart from the dashed
-  // portfolio line (the Overview equity chart uses the same rule).
-  const portfolioColor = tokensFor(useThemeStore((s) => s.theme)).text;
+  // portfolio line and from the chart background (the Overview equity chart uses the same rule).
+  const { text: portfolioColor, chartBg } = tokensFor(useThemeStore((s) => s.theme));
   const sleeveColors = useMemo(
-    () => distinctRunColors(strategyColors, strategyNames, palette, [portfolioColor]),
-    [strategyColors, strategyNames, palette, portfolioColor],
+    () => distinctRunColors(strategyColors, strategyNames, palette, [portfolioColor, chartBg]),
+    [strategyColors, strategyNames, palette, portfolioColor, chartBg],
   );
   const colorFor = useCallback(
     (strategy: string, run: StrategyRunRef | undefined) =>

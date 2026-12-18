@@ -184,13 +184,13 @@ load of about 11 on 16 cores; script and results in the private research workspa
 | 25 ordinary strategies, 640 symbols | 9.3 s |
 | the same plus one weight sleeve on 200 symbols | 20.2 s |
 
-In PhotonLive Pro the step timeout is 90 s (`ENGINE_STEP_TIMEOUT_SECONDS`); the
+In PhotonLive Pro the step timeout is 300 s (`ENGINE_STEP_TIMEOUT_SECONDS`); the
 budget is 30 s. A live crypto book with a target sleeve is not measured.
 
 One-way accounts net several target contributions in one physical position. A reversal of the
-physical position is a close, a read of the flat position and then the opening order; for a target
-owner the opening is not sent today (first defect above). After a partial or missed fill the next
-event cancels the remainder and plans from the real position.
+physical position is a close, a read of the flat position and then the opening order, all in the same
+event; for a target owner the opening is sent too, and only its lots stay approximate (D2 above).
+After a partial or missed fill the next event cancels the remainder and plans from the real position.
 
 ## Benchmark beta constraints
 

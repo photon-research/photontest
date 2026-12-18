@@ -253,6 +253,34 @@ describe("TradesTab", () => {
     expect((screen.getByPlaceholderText("Filter symbol...") as HTMLInputElement).value).toBe("QQQ");
   });
 
+  it("shows one symbol only when the filter is exactly a symbol of the run", () => {
+    const trades = ["A", "AAPL", "MAR"].map((symbol) => ({ ...TRADES[0], symbol }));
+    const { rerender } = render(<TradesTab trades={trades} sessionId="s1" runId="r1" symbolFilter="A" />);
+    expect(screen.getByText("A")).toBeTruthy();
+    expect(screen.queryByText("AAPL")).toBeNull();
+    const input = screen.getByPlaceholderText("Filter symbol...");
+    // Any other text still searches inside the names.
+    fireEvent.change(input, { target: { value: "aa" } });
+    expect(screen.getByText("AAPL")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "a" } });
+    expect(screen.queryByText("AAPL")).toBeNull();
+    rerender(<TradesTab trades={trades.slice(1)} sessionId="s1" runId="r1" symbolFilter="A" />);
+    expect(screen.getByText("AAPL")).toBeTruthy();
+    expect(screen.getByText("MAR")).toBeTruthy();
+  });
+
+  it("lists the trades a clicked symbol counted, without its tracker trades, until the text is edited", async () => {
+    const trades = [
+      { ...TRADES[0], symbol: "BTC", is_tracker: true, entry_price: 111 },
+      { ...TRADES[0], symbol: "BTC", entry_price: 222 },
+    ];
+    const { container } = render(<TradesTab trades={trades} sessionId="s1" runId="r1" symbolFilter="BTC" />);
+    expect(dataRowCount(container)).toBe(1);
+    expect(container.querySelector("tbody")!.textContent).toContain("222");
+    fireEvent.change(screen.getByPlaceholderText("Filter symbol..."), { target: { value: "btc" } });
+    expect(dataRowCount(container)).toBe(2);
+  });
+
   it("renders empty state for null trades", () => {
     render(<TradesTab trades={null} sessionId="s1" runId="r1" />);
     expect(screen.getByText(/No trades/)).toBeTruthy();
@@ -366,6 +394,35 @@ describe("TradesTab trade chart drill-down", () => {
     await waitFor(() =>
       expect(getRunBars).toHaveBeenLastCalledWith("s1", "r1", "IWM", expect.anything(), expect.anything()),
     );
+  });
+
+  it("keeps the chart on the trade its bars belong to while the next trade loads", async () => {
+    render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" />);
+    const grid = screen.getByRole("grid");
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    await waitFor(() => expect(screen.getByTestId("trade-chart-stub").textContent).toBe("SPY"));
+    let arrive: (value: unknown) => void = () => {};
+    getRunBars.mockImplementationOnce((() => new Promise((resolve) => { arrive = resolve; })) as never);
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    await screen.findByText("Loading bars…");
+    expect(screen.getByTestId("trade-chart-stub").textContent).toBe("SPY");
+    arrive({ symbol: "IWM", bars: [{ time: "2020-01-03", open: 1, high: 1, low: 1, close: 1, volume: 1 }] });
+    await waitFor(() => expect(screen.getByTestId("trade-chart-stub").textContent).toBe("IWM"));
+  });
+
+  it("keeps the chart on the dates of its own run while another run's bars load", async () => {
+    const tab = (runId: string, dates: string[]) => <TradesTab trades={[...REAL_TRADES]} sessionId="s1" runId={runId} equityDates={dates} />;
+    const { rerender } = render(tab("r1", EQUITY_DATES));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowDown" });
+    const dates = () => screen.getByTestId("trade-chart-stub").getAttribute("data-equity-len");
+    await waitFor(() => expect(dates()).toBe("30"));
+    let arrive: (value: unknown) => void = () => {};
+    getRunBars.mockImplementationOnce((() => new Promise((resolve) => { arrive = resolve; })) as never);
+    rerender(tab("r2", [...EQUITY_DATES, "2020-02-01"]));
+    await screen.findByText("Loading bars…");
+    expect(dates()).toBe("30");
+    arrive({ symbol: "QQQ", bars: [{ time: "2020-01-21", open: 1, high: 1, low: 1, close: 1, volume: 1 }] });
+    await waitFor(() => expect(dates()).toBe("31"));
   });
 
   it("Why? explains the selected trade's entry decision", async () => {
@@ -710,12 +767,12 @@ describe("TradesTab virtualization (large datasets)", () => {
     render(<TradesTab trades={trades} sessionId="s1" runId="r1" />);
 
     fireEvent.change(screen.getByPlaceholderText("Filter symbol..."), {
-      target: { value: "SYM42" },
+      target: { value: "YM42" }, // part of a name: a whole symbol would show that one only
     });
     fireEvent.click(screen.getByTitle("Export to CSV"));
 
     const [, , rows] = vi.mocked(downloadCsv).mock.calls.at(-1)!;
-    const expected = trades.filter((trade) => trade.symbol.includes("SYM42"));
+    const expected = trades.filter((trade) => trade.symbol.includes("YM42"));
     expect(rows).toHaveLength(expected.length);
     expect(new Set(rows.map((row) => row[0]))).toEqual(
       new Set(expected.map((trade) => trade.symbol)),

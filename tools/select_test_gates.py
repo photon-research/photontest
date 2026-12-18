@@ -117,6 +117,7 @@ PYTEST_BY_SHARD: dict[str, tuple[str, ...]] = {
     "agent-mcp-desk": ("photondesk/backend/tests/test_script_sweeps.py",),
     "photondesk-backend": ("photondesk/backend/tests",),
     "docs-authority": (
+        "tests/test_flexdata_beta_install_contract.py",  # reads docs/data/DATA_SOURCES.md and FLEXDATA_PLAYBOOK.md
         "tests/test_public_claims_honesty.py",
         "tests/test_public_product_claims.py",
         "tests/test_source_archive_guidance.py",
@@ -128,6 +129,7 @@ PYTEST_BY_SHARD: dict[str, tuple[str, ...]] = {
         "tests/test_pyproject_metadata.py",
         "tests/test_extras_collapse.py",
         "tests/test_runtime_compatibility_contract.py",
+        "tests/test_flexdata_beta_install_contract.py",
     ),
     "ci-routing": (
         "tests/test_changed_python_gate.py",
@@ -785,6 +787,11 @@ DEPENDENTS_BY_PATH["photontest/support_bundle.py"] = (
 )
 DEPENDENTS_BY_PATH["photontest/doctor.py"] = ((), ("tests/test_doctor_cli.py",))
 DEPENDENTS_BY_PATH["photontest/cli_results.py"] = ((), ("tests/test_cli_results.py", "tests/test_rts_workflows_cli.py"))
+# The share Worker (Cloudflare) has Node tests; test_share_service.py runs them and checks the client's page data.
+for _share_file in ("share_service/worker.js", "share_service/schema.sql", "share_service/README.md",
+                    "share_service/wrangler.toml.example", "share_service/test/worker.test.mjs",
+                    "share_service/test/sample.mjs", "share_service/.gitignore"):
+    DEPENDENTS_BY_PATH[_share_file] = ((), ("tests/test_share_service.py",))
 # The `quick` lane's sample of the shards too slow to run after every edit; `changed` runs them whole before landing.
 QUICK_BY_SHARD: dict[str, tuple[str, ...]] = {
     "live": (
@@ -939,6 +946,9 @@ _SHARDS_BY_MODULE: dict[str, tuple[str, ...]] = {
     "photontest/reduce.py": ("financial", "rust-core"),
     "photontest/release_attestation.py": (),
     "photontest/selectors/": ("financial", "intraday", "live"),
+    "photontest/share.py": (),
+    "photontest/share_cli.py": (),
+    "photontest/share_rerun.py": (),
     "photontest/universe.py": ("intraday",),
     "photontest/utils/": ("dsl-compat", "intraday"),
 }
@@ -1074,7 +1084,7 @@ def _classify(path: str) -> set[str]:
         "LICENSE",
         "photontest_live/pyproject.toml",
         "server.json",
-    }:
+    } or normalized.startswith(("requirements/", "constraints/")):  # install pins; 12-18: they asked for `full`
         return {"packaging"}
     if normalized in {
         "photontest/account_models.py",

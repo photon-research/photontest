@@ -8,9 +8,8 @@ Use this guide if you already have the beta release folder. This beta is for **b
 
 **Supported install: 64-bit (x86-64) Linux with Python 3.12.** You do not need Rust or a compiler.
 
-Windows is **experimental and not supported**. Its wheel is included, but it has only been checked
-under Wine (a Windows emulator on Linux), not on real Windows. See
-[Windows (experimental)](#windows-experimental).
+On Windows 10/11 and macOS, the one-line installer in the [README](../../README.md#quick-start) is
+simpler; see [Windows](#windows) for this folder's Windows wheel.
 
 The release folder holds:
 
@@ -18,7 +17,7 @@ The release folder holds:
 |---|---|
 | `photontest-<version>-py3-none-any.whl` | PhotonTest |
 | `photon_rust_core-*-manylinux*.whl` | The fast backtest core for Linux (supported) |
-| `photon_rust_core-*-win_amd64.whl` | The fast backtest core for Windows (experimental) |
+| `photon_rust_core-*-win_amd64.whl` | The fast backtest core for Windows |
 | `AGENTS.md` | Rules for AI agents. Give this to your agent first |
 | `RELEASE.txt`, `SHA256SUMS` | The source commit and file checksums |
 
@@ -108,11 +107,11 @@ Then run the commands under [Check it](#check-it).
   loop and its compiled loop. Missing supplied daily bars can fail on the Python engine.
 - PhotonTest uses a 365-day annualization basis for crypto Sharpe.
 
-## Windows (experimental)
+## Windows
 
-This route is not supported. It has only been checked under Wine with NumPy 2.0.2, and it has never
-run on real Windows. Do not rely on its results until `photontest doctor` and
-`photontest reference check` pass on your machine. In PowerShell, inside the release folder:
+The one-line installer in the [README](../../README.md#quick-start) is the simplest route on Windows
+10/11 and macOS; CI checks both on real machines. To install from this release folder on Windows
+instead, in PowerShell, inside the folder:
 
 ```powershell
 py -3.12 -m venv .venv

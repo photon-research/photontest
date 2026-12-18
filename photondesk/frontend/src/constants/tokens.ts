@@ -18,7 +18,7 @@ import { SERIES_PALETTE, colorForIndex } from "./seriesPalette";
 
 export { SERIES_PALETTE, colorForIndex };
 
-export type Theme = "dark" | "light";
+export type Theme = "dark" | "light" | "paper";
 
 export interface ThemeTokens {
   /** Primary surface / panel background. */
@@ -101,9 +101,31 @@ const LIGHT: ThemeTokens = {
   exit: "#d97706",
 };
 
+// The photonresearch.dev look: cream paper, ink text, the site's red as accent.
+const PAPER: ThemeTokens = {
+  surface: "#FBF8F2",
+  surfaceAlt: "#EFE9DC",
+  border: "rgba(120,108,85,0.35)",
+  text: "#1C1B19",
+  textMuted: "#5F5A50",
+  accent: "#B3361F",
+  positive: "#2E7D4F",
+  negative: "#B3361F",
+  grid: "rgba(150,135,105,0.28)",
+  axis: "#7A7366",
+  chartBg: "#FBF8F2",
+  legendBg: "rgba(251,248,242,0.9)",
+  legendBorder: "rgba(120,108,85,0.35)",
+  benchmark: "#9C927D",
+  candleUp: "#2E7D4F",
+  candleDown: "#B3361F",
+  entry: "#1C1B19",
+  exit: "#B3361F",
+};
+
 /** Semantic color tokens for the given theme. */
 export function tokensFor(theme: Theme): ThemeTokens {
-  return theme === "light" ? LIGHT : DARK;
+  return theme === "light" ? LIGHT : theme === "paper" ? PAPER : DARK;
 }
 
 /**

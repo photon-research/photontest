@@ -21,6 +21,7 @@ changed. A live cycle is one ``advance`` of an Orders run
 """
 from __future__ import annotations
 
+import sys
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -46,6 +47,8 @@ def release_live_temporaries() -> None:
     import ctypes
 
     gc.collect()
+    if not sys.platform.startswith("linux"):
+        return  # malloc_trim is glibc's; on Windows even ctypes.CDLL(None) raises
     try:
         trim = ctypes.CDLL(None).malloc_trim
     except (AttributeError, OSError):

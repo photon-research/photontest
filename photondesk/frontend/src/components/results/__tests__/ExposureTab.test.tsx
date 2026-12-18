@@ -1,10 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 
 const { getRunExposure } = vi.hoisted(() => ({ getRunExposure: vi.fn() }));
 vi.mock("@/api/compare", () => ({ getRunExposure, getRunPeriods: vi.fn(), getStrategyExposure: vi.fn() }));
 
-import ExposureTab, { exposureLines } from "../ExposureTab";
+import ExposureTab from "../ExposureTab";
+import ExposureChart, { exposureLines } from "../ExposureChart";
 import { resolveWindow } from "@/utils/resultPeriod";
 import type { RunResult } from "@/types/run";
 
@@ -41,5 +42,33 @@ describe("ExposureTab", () => {
     await waitFor(() => expect(screen.getByTestId("exposure-summary")).toBeTruthy());
     expect(screen.getByText("25.00%")).toBeTruthy();
     expect(screen.getByText(/did not keep long and short apart/)).toBeTruthy();
+  });
+
+  it("does not keep another run's exposure on screen", async () => {
+    const old = (id: string) => ({ ...RUN, id, equity_series: { dates, curves: { Combined: [1, 1, 1, 1] } } }) as unknown as RunResult;
+    let fail: (e: Error) => void = () => {};
+    getRunExposure.mockImplementation((id: string) =>
+      id === "a" ? Promise.resolve({ run_id: "a", dates, exposure: [10, 20, 30, 40] }) : new Promise((_, reject) => { fail = reject; }));
+    const { rerender } = render(<ExposureTab run={old("a")} />);
+    await waitFor(() => expect(screen.getByText("25.00%")).toBeTruthy());
+    rerender(<ExposureTab run={old("b")} />);
+    expect(screen.queryByTestId("exposure-chart")).toBeNull();
+    expect(screen.getByText("Loading exposure…")).toBeTruthy();
+    await act(async () => fail(new Error("gone")));
+    expect(screen.getByText("Could not load exposure: gone")).toBeTruthy();
+  });
+
+  it("draws the chart alone unless the summary is asked for", () => {
+    render(<ExposureChart run={RUN} />);
+    expect(screen.getByTestId("exposure-chart")).toBeTruthy();
+    expect(screen.queryByTestId("exposure-summary")).toBeNull();
+  });
+
+  it("finds the largest value of a year of minute bars", () => {
+    const n = 300_000;
+    const days = Array.from({ length: n }, (_, i) => new Date(Date.UTC(2024, 0, 1, 0, i)).toISOString());
+    const gross = Array.from({ length: n }, (_, i) => (i === 7 ? 1.5 : 0.5));
+    render(<ExposureChart summary run={{ ...RUN, equity_series: { dates: days, curves: { Combined: gross }, exposure: { Combined: gross } } } as unknown as RunResult} />);
+    expect(within(screen.getByTestId("exposure-summary")).getByText("150.00%")).toBeTruthy();
   });
 });

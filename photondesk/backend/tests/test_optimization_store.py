@@ -64,9 +64,9 @@ def test_concurrent_writes_no_commit_race(store):
     errors: list[Exception] = []
 
     def writer() -> None:
-        # Hundreds of cross-thread commits are enough to expose the implicit-transaction race;
-        # thousands make this focused regression exceed the product runner's attached timeout.
-        for _ in range(300):
+        # 4 threads x 25 rounds caught the race 10 of 10 times with the store lock removed (2026-12-18),
+        # in about 8 s; 300 rounds took 60-97 s in the full lane and set the PhotonDesk stage's wall time.
+        for _ in range(25):
             try:
                 store.update_status(opt.id, "running")
                 store.increment_completed(opt.id)

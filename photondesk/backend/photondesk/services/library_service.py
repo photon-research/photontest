@@ -140,8 +140,8 @@ class LibraryService:
         root = self.default_root(create=True)["root"]
         folder = Path(root["path"])
         if (folder / demo.DATA_FILE).is_file():
-            demo.install_user_copy(folder)  # never replaces a copy the user (or `photontest quickstart`) already has
-            return self.load(root["id"], demo.SCRIPT_NAME)
+            copy = demo.install_user_copy(folder)  # never replaces a copy the user (or the quickstart) already has
+            return self._starter(root["id"], copy, demo.SCRIPT.read_text(encoding="utf-8"))
         data = folder / STARTER_DATA
         if not data.exists():
             from photontest.data_sources.public_demo import daily_demo
@@ -156,7 +156,14 @@ class LibraryService:
         if not script.exists():
             with script.open("x", encoding="utf-8", newline="") as handle:
                 handle.write(STARTER_TEXT)
-        return self.load(root["id"], STARTER_SCRIPT)
+        return self._starter(root["id"], script, STARTER_TEXT)
+
+    def _starter(self, root_id: str, script: Path, shipped_text: str) -> dict:
+        """The starter loaded; `run_on_open` when it is still the shipped example, so Desk runs it once on its first
+        start. A copy the user edited is never run without them."""
+        loaded = self.load(root_id, script.name)
+        same = script.read_bytes().replace(b"\r\n", b"\n") == shipped_text.encode("utf-8").replace(b"\r\n", b"\n")
+        return {**loaded, "run_on_open": same}
 
     def remove_root(self, root_id: str) -> None:
         if root_id in (self._builtin_id, self._builtin_rts_id):

@@ -93,6 +93,8 @@ export interface TradeRecord {
   strategy_name?: string;
   /** Diagnostic tracker trade; excluded from account-level statistics. */
   is_tracker?: boolean;
+  /** The same mark as some runs save it. */
+  tracker?: boolean;
   /** Whether this trade participates in the real portfolio account. */
   account_participating?: boolean;
   side: string;
@@ -317,34 +319,40 @@ export interface RtsDataUsed {
   mtime?: string;
 }
 
+/** Statistics a benchmark curve can have, in the units of `run.metrics`. */
+export type BenchmarkMetricKey =
+  | "NetProfit" | "TotalReturnPct" | "CAGR" | "MaxDD" | "Volatility" | "Sharpe" | "Sortino" | "MAR";
+
+/** A benchmark picked after the run (GET /api/runs/{id}/benchmark). */
+export interface RunBenchmark {
+  run_id: string;
+  symbol: string;
+  /** Where the prices came from, in plain words. */
+  source: string | null;
+  /** One value per bar of the run, null where there is no price; null for a window's answer. */
+  equity: (number | null)[] | null;
+  benchmark_metrics: BenchmarkMetrics;
+}
+
 export interface BenchmarkMetrics {
   status: "available" | "unavailable";
   diagnostic?: string | null;
   benchmark_id: string;
   benchmark_label: string;
-  periods_per_year: number;
-  return_basis: string;
-  alignment_basis: string;
+  /** These three describe a benchmark saved with the run. */
+  periods_per_year?: number;
+  return_basis?: string;
+  alignment_basis?: string;
   interval?: { start: string; end: string; observations: number };
-  strategy?: Partial<{
-    TotalReturnPct: number;
-    CAGR: number;
-    MaxDD: number;
-    Volatility: number;
-    Sharpe: number;
-  }>;
-  benchmark?: Partial<{
-    TotalReturnPct: number;
-    CAGR: number;
-    MaxDD: number;
-    Volatility: number;
-    Sharpe: number;
-  }>;
+  strategy?: Partial<Record<BenchmarkMetricKey, number | null>>;
+  benchmark?: Partial<Record<BenchmarkMetricKey, number | null>>;
   relative?: Partial<{
     InformationRatio: number;
     Alpha: number;
     Beta: number;
     TreynorRatio: number;
+    /** Of a picked benchmark; null when it cannot be worked out. */
+    Correlation: number | null;
   }>;
   relative_status?: "available" | "unavailable";
   relative_diagnostic?: string | null;

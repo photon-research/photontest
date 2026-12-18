@@ -191,6 +191,27 @@ describe("FullStatsTable", () => {
       );
     });
 
+    it("says better or worse by the saved run's own aligned value", () => {
+      const { container } = render(<FullStatsTable metrics={RICH_METRICS} benchmarkMetrics={backendBenchmark} />);
+      const word = (key: string) => container.querySelector(`[data-metric='${key}'] [data-testid='bench-word']`)?.textContent;
+      expect(word("CAGR")).toBe("worse");
+      // 5.50 (aligned) against 7.25; the run's own 10.70 would be worse.
+      expect(word("MaxDD")).toBe("better");
+      expect(word("Expectancy")).toBe("");
+    });
+
+    it("a missing or non-finite benchmark value is a dash without a word", () => {
+      const picked: BenchmarkMetrics = {
+        status: "available", benchmark_id: "SPY", benchmark_label: "Benchmark: SPY",
+        benchmark: { NetProfit: 20000, Sortino: 1.5, MAR: null, CAGR: NaN },
+      };
+      const { container } = render(<FullStatsTable metrics={RICH_METRICS} benchmarkMetrics={picked} />);
+      const row = (key: string) => [...container.querySelectorAll(`[data-metric='${key}'] td`)].slice(2).map((td) => td.textContent);
+      expect(row("NetProfit")).toEqual(["20,000", "better"]);
+      expect(row("Sortino")).toEqual(["1.50", "worse"]);
+      for (const key of ["MAR", "CAGR", "Sharpe"]) expect(row(key)).toEqual(["—", ""]);
+    });
+
     it("does not render a benchmark column when no payload is passed", () => {
       const { container } = render(<FullStatsTable metrics={RICH_METRICS} />);
       expect(container.querySelector("[data-testid='bench-cell']")).toBeNull();

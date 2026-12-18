@@ -1,12 +1,14 @@
-// G4 Symbols: the period's closed trades grouped by symbol (sortable). A row
-// click opens the Trades tab filtered to that symbol.
+// G4 Symbols: the account's closed trades of the period by symbol, as bars and
+// as a sortable table. A click on either opens the Trades tab on that symbol.
 
 import { useMemo } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
 import { computeStrategyStats, type StrategyStatsRow } from "@/utils/strategyStats";
 import { STRATEGY_STATS_COLUMNS } from "@/constants/statsColumns";
-import { tradeInWindow, type ResultWindow } from "@/utils/resultPeriod";
+import type { ResultWindow } from "@/utils/resultPeriod";
+import { accountTrades } from "@/utils/tradeCharts";
 import { fundingMoney } from "./StatCards";
+import { SymbolRowBars } from "./SymbolBars";
 import { tradeFunding } from "@/utils/tradeFields";
 import type { TradeRecord } from "@/types/run";
 
@@ -34,7 +36,7 @@ interface Props {
 }
 
 export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Props) {
-  const inPeriod = useMemo(() => (trades ?? []).filter((t) => tradeInWindow(t, win ?? null)), [trades, win]);
+  const inPeriod = useMemo(() => accountTrades(trades, win ?? null), [trades, win]);
   const hasFunding = inPeriod.some((t) => funding(t) !== null);
   const rows = useMemo(
     () => withFunding(computeStrategyStats(inPeriod, "symbol"), inPeriod, (t) => t.symbol || "—"),
@@ -80,20 +82,23 @@ export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Prop
   }
 
   return (
-    <div className="h-full overflow-auto p-3" data-testid="symbols-tab">
-      <div className="text-mini text-slate-500 mb-2">
-        Trades that closed in the period, by symbol. Click a symbol to see its trades.
+    <div className="h-full overflow-auto" data-testid="symbols-tab">
+      <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} />
+      <div className="p-3 border-t border-slate-800">
+        <div className="text-mini text-slate-500 mb-2">
+          Trades that closed in the period, by symbol. Click a symbol to see its trades.
+        </div>
+        <DataTable
+          columns={columns}
+          rows={rows}
+          footerRows={total}
+          rowKey={(r) => r.name}
+          ariaLabel="Statistics by symbol"
+          initialSort={[{ key: "totalPnl", desc: true }]}
+          onRowClick={onSelectSymbol ? (r) => { if (r.name !== TOTAL) onSelectSymbol(r.name); } : undefined}
+          rowClassName={() => (onSelectSymbol ? "cursor-pointer" : "")}
+        />
       </div>
-      <DataTable
-        columns={columns}
-        rows={rows}
-        footerRows={total}
-        rowKey={(r) => r.name}
-        ariaLabel="Statistics by symbol"
-        initialSort={[{ key: "totalPnl", desc: true }]}
-        onRowClick={onSelectSymbol ? (r) => { if (r.name !== TOTAL) onSelectSymbol(r.name); } : undefined}
-        rowClassName={() => (onSelectSymbol ? "cursor-pointer" : "")}
-      />
     </div>
   );
 }

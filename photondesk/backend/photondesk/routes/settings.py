@@ -50,7 +50,7 @@ def put_default_data(body: DefaultDataUpdate) -> dict:
         resolve_default_data(value)  # the same shape check every run makes
     target = settings_path()
     try:
-        settings = json.loads(target.read_text()) if target.is_file() else {}
+        settings = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=500, detail=f"Cannot read {target}: {exc}") from exc
     if not isinstance(settings, dict):
@@ -59,6 +59,6 @@ def put_default_data(body: DefaultDataUpdate) -> dict:
     settings["default_data"] = value
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(target.name + ".tmp")
-    temp.write_text(json.dumps(settings, indent=2))
+    temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     os.replace(temp, target)
     return _default_data_state()

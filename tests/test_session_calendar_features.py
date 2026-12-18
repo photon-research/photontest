@@ -138,3 +138,72 @@ def test_invalid_session_boundary_time_raises():
         )
 
 
+
+
+# Two 1m sessions, two symbols: (H, L, C, V) per bar, None = no bar (a quiet minute). Typical price (H+L+C)/3.
+_VWAP_BARS = {
+    "2024-01-02 09:31": {"A": (11., 9., 10., 100.), "B": (21., 19., 20., 0.)},
+    "2024-01-02 09:32": {"A": (13., 11., 12., 300.), "B": (22., 20., 21., 50.)},
+    "2024-01-02 09:33": {"A": None, "B": (25., 23., 24., 150.)},
+    "2024-01-02 09:34": {"A": (15., 13., 14., 0.), "B": (26., 24., 25., 100.)},
+    "2024-01-03 09:31": {"A": (21., 19., 20., 100.), "B": (31., 29., 30., 0.)},
+    "2024-01-03 09:32": {"A": (22., 20., 21., 100.), "B": (32., 30., 31., 10.)},
+}
+# By hand: sum(TP x V) / sum(V) since the session start, zero-volume and missing bars skipped, NaN until the first
+# volume, reset at the next session.
+_VWAP_WANT = {
+    "A": [10., 11.5, 11.5, 11.5, 20., 20.5],
+    "B": [np.nan, 21., 23.25, (1050. + 3600. + 2500.) / 300., np.nan, 31.],
+}
+
+
+def vwap_frame() -> pd.DataFrame:
+    rows = [(pd.Timestamp(stamp), symbol, c, h, l, c, v)
+            for stamp, bars in _VWAP_BARS.items() for symbol, bar in bars.items() if bar is not None
+            for h, l, c, v in [bar]]
+    return (pd.DataFrame(rows, columns=["date", "symbol", "O", "H", "L", "C", "V"])
+            .set_index(["date", "symbol"]).sort_index())
+
+
+def test_session_vwap_matrix_hand_values():
+    from photontest.bar_context import build_session_vwap_matrix
+
+    frame = vwap_frame()
+    mats = {name: frame[name].unstack("symbol").to_numpy() for name in ("H", "L", "C", "V")}
+    session_id = np.array([int(pd.Timestamp(stamp).strftime("%Y%m%d")) for stamp in _VWAP_BARS])
+    got = build_session_vwap_matrix(mats["H"], mats["L"], mats["C"], mats["V"], session_id, dtype=np.float64)
+    want = np.column_stack([_VWAP_WANT["A"], _VWAP_WANT["B"]])
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-12)
+
+
+def test_session_vwap_reads_in_a_strategy():
+    strat = _simple_strat(entry_setup="SessionVWAP > 11.4 & SessionVWAP < 11.6", exit_rule="bars_held >= 1")
+    res = run_backtest_advanced_fast(strat, vwap_frame(), initial_capital=10000.0,
+                                     options={"timeframe": "1m", "bars_per_session": 4, "time_index_guard": "off"})
+    # only A's VWAP is ever near 11.5 (09:32 to 09:34 of the first session)
+    assert res["trades"] and {t["symbol"] for t in res["trades"]} == {"A"}
+
+
+@pytest.mark.parametrize("core", ["python", "rust"])
+def test_this_close_exit_on_an_intraday_clock_warns_once(core):
+    # W1-1 1.7: no live order fills at an intraday bar's close; the backtest says so once per run.
+    import warnings
+
+    from photontest.engine.run import run_backtest
+
+    if core == "rust":
+        pytest.importorskip("photon_rust_core")
+    strategies = [_simple_strat(exit_rule="bars_held >= 1"), _simple_strat(exit_rule="bars_held >= 2")]
+    strategies[1].name = "t"
+    for strategy in strategies:
+        strategy.exit_time = "this_close"
+    daily = _make_df_from_timestamps(list(pd.bdate_range("2024-01-02", periods=6)))
+    for frame, timeframe, want in ((vwap_frame(), "1m", 1), (daily, "1d", 0)):
+        options = {"timeframe": timeframe, "time_index_guard": "off", "core": core}
+        if timeframe == "1m":
+            options["bars_per_session"] = 4
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_backtest(strategies, frame, 10000.0, options)
+        hits = [w for w in caught if "this_close" in str(w.message) and "intraday clock" in str(w.message)]
+        assert len(hits) == want, [str(w.message) for w in caught]

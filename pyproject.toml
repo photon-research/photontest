@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photontest"
-version = "0.10.3"
-description = "High-performance general backtesting framework with declarative strategy definition and RealTest compatibility"
+version = "0.10.4"
+description = "Open-source Python backtester with a Rust core: RealTest-style .rts scripts or Python, portfolios of strategies, order sheets and an MCP server for AI agents"
+keywords = ["backtesting", "backtester", "algorithmic-trading", "systematic-trading", "quant", "trading-strategies", "portfolio", "realtest", "rts", "rust", "mcp", "mcp-server", "ai-agents", "alpaca"]
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Photon Research", email = "photonresearchhq@gmail.com"}]
@@ -24,7 +25,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX :: Linux",
 ]
 dependencies = [
     "numpy>=2.0.0,<2.3",
@@ -32,13 +33,17 @@ dependencies = [
     "pandas-market-calendars>=4.0.0",
     "lark>=1.2.2",
     "numba>=0.60.0",
+    # numba 0.62 is the last release with Intel Mac wheels; newer ones would try (and fail) to build llvmlite there.
+    "numba>=0.60.0,<0.63; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    # Free memory sets how many backtests run at once; Linux reads it from /proc, Windows and macOS need psutil.
+    "psutil>=5.9; sys_platform != 'linux'",
     "bottleneck>=1.4.0",
     "pandas-ta-classic>=0.6.20,<0.7",
     "platformdirs>=3.0.0",
 ]
 
 [project.urls]
-Homepage = "https://github.com/photon-research/photontest"
+Homepage = "https://photonresearch.dev/photontest"
 Documentation = "https://github.com/photon-research/photontest/tree/main/docs"
 Repository = "https://github.com/photon-research/photontest"
 Changelog = "https://github.com/photon-research/photontest/blob/main/CHANGELOG.md"
@@ -150,6 +155,9 @@ live = [
 live_notifications = [
     "photontest[telegram,email]",
 ]
+share = [
+    "pillow>=10.1",  # the link picture `photontest share` draws for chat apps and X
+]
 mcp = [
     "mcp>=1.0.0,<2; python_version>='3.10'",
 ]
@@ -217,6 +225,7 @@ markers = [
     "network: marks tests which require internet/network access (disabled by default; set PHOTONTEST_RUN_NETWORK_TESTS=1)",
     "legacy_portfolio: marks tests that intentionally validate retired portfolio-engine compatibility surfaces",
     "legacy_wrapper: marks tests that intentionally validate retired wrapper/registry compatibility surfaces",
+    "bookkeeping: checks a generated file, copy, count or hand list, not behaviour; fix with python tools/refresh_generated.py or the named list, then rerun pytest -m bookkeeping",
 ]
 
 [tool.black]

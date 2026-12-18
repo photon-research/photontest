@@ -45,6 +45,7 @@ from photondesk.routes.settings import router as settings_router
 from photondesk.routes.realtest import router as realtest_router
 from photondesk.routes.python_strategies import router as python_strategies_router
 from photondesk.routes.support import router as support_router
+from photondesk.routes.share import router as share_router
 from photondesk.routes.compare import router as compare_router
 from photondesk.routes.run_history import router as run_history_router
 from photondesk.routes.script_history import router as script_history_router
@@ -84,7 +85,7 @@ def _product_version() -> str:
     try:
         return version("photontest")
     except PackageNotFoundError:
-        return "0.10.3"
+        return "0.10.4"
 
 
 PRODUCT_VERSION = _product_version()
@@ -343,6 +344,7 @@ app.include_router(agent_gui_router)
 app.include_router(realtest_router)
 app.include_router(python_strategies_router)
 app.include_router(support_router)
+app.include_router(share_router)
 app.include_router(compare_router)
 app.include_router(run_history_router)
 app.include_router(script_history_router)

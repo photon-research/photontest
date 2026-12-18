@@ -8,7 +8,9 @@ from typing import Any
 from photontest.engine import orders_mode, session
 from photontest.engine.step_inputs import STEP_INPUT_OPTIONS
 
-ORDERS_STEP_INPUTS = ("account_value", "fill_corrections", "missed_open_rows", "seed", "stale_symbols")
+ORDERS_STEP_INPUTS = ("account_value", "close_decision_bar", "close_settlements", "fill_corrections",
+                      "missed_open_rows", "seed", "stale_symbols")
+_CLOSE_INPUTS = ("close_decision_bar", "close_settlements")
 
 
 class RustUnsupported(Exception):
@@ -84,7 +86,8 @@ def _refusal(strategies: Any, options: Mapping[str, Any]) -> str | None:
         return "StepSession runs on the Python engine"
     orders = orders_mode._ACTIVE.get() is not None
     for key in STEP_INPUT_OPTIONS:
-        if orders and _core(options) == "rust_only" and key in ORDERS_STEP_INPUTS:
+        if orders and _core(options) == "rust_only" and key in ORDERS_STEP_INPUTS and (
+                key not in _CLOSE_INPUTS or _close_inputs_supported()):
             continue
         if options.get(key) is not None:
             return f"live step input {key} runs on the Python engine"
@@ -98,6 +101,15 @@ def _refusal(strategies: Any, options: Mapping[str, Any]) -> str | None:
     except ImportError:
         return "the Rust core is not installed (photon_rust_core)"
     return None
+
+
+def _close_inputs_supported() -> bool:
+    """The installed core runs the close step inputs (an older build leaves them to Python)."""
+    try:
+        import photon_rust_core
+    except ImportError:
+        return False
+    return bool(getattr(photon_rust_core, "supports_orders_close_inputs", False))
 
 
 _warned_reasons: set[str] = set()

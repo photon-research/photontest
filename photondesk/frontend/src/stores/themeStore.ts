@@ -1,6 +1,9 @@
 import { create } from "zustand";
 
-export type Theme = "dark" | "light";
+export type Theme = "dark" | "light" | "paper";
+
+/** The order the theme button steps through. */
+export const THEMES: Theme[] = ["dark", "light", "paper"];
 
 const STORAGE_KEY = "photondesk-theme";
 
@@ -25,7 +28,7 @@ function osPrefersTheme(): Theme {
 export function resolveInitialTheme(): Theme {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === "light" || stored === "dark") return stored;
+    if (THEMES.includes(stored as Theme)) return stored as Theme;
   } catch {
     // ignore
   }
@@ -67,7 +70,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     set({ theme });
   },
   toggle: () => {
-    const next = get().theme === "dark" ? "light" : "dark";
+    const next = THEMES[(THEMES.indexOf(get().theme) + 1) % THEMES.length];
     applyTheme(next);
     set({ theme: next });
   },

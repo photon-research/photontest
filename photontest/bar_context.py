@@ -610,6 +610,40 @@ def build_session_ohl_matrices(
     return session_open, session_high, session_low
 
 
+def build_session_vwap_matrix(
+    high_mat: np.ndarray,
+    low_mat: np.ndarray,
+    close_mat: np.ndarray,
+    volume_mat: np.ndarray,
+    session_id: np.ndarray,
+    *,
+    dtype: np.dtype,
+) -> np.ndarray:
+    """SessionVWAP: sum(TP x V) / sum(V) since the session start, TP = (H + L + C) / 3.
+
+    Typical price always (a vendor bar ``vwap`` is raw while adjusted OHLC is not). Bars with a
+    missing price or volume, or zero volume, are skipped; NaN until the session's first volume.
+    """
+    h, l, c, v = (np.asarray(m, dtype=np.float64) for m in (high_mat, low_mat, close_mat, volume_mat))
+    d_len, n_syms = h.shape
+    out = np.empty((d_len, n_syms), dtype=dtype)
+    typical = (h + l + c) / 3.0
+    used = np.isfinite(typical) & np.isfinite(v) & (v > 0)
+    pv = np.where(used, typical * v, 0.0)
+    vol = np.where(used, v, 0.0)
+    sum_pv = np.zeros(n_syms)
+    sum_v = np.zeros(n_syms)
+    for r in range(d_len):
+        if r and session_id[r] != session_id[r - 1]:
+            sum_pv[:] = 0.0
+            sum_v[:] = 0.0
+        sum_pv += pv[r]
+        sum_v += vol[r]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[r] = np.where(sum_v > 0, sum_pv / sum_v, np.nan)
+    return out
+
+
 def expand_named_session_windows(
     windows: Any,
     start_date: Any,

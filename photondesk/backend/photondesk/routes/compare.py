@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from photondesk.models import RunLabelUpdate, StatsRequest
 from photondesk.services.metric_registry import metric_registry
+from photondesk.services.run_benchmark import SYMBOL_PATTERN, run_benchmark
 from photondesk.services.run_stats import (
     StatsInputError,
     compute_window_metrics,
@@ -21,6 +22,8 @@ from photondesk.services.strategy_stats import (
 )
 
 router = APIRouter(prefix="/api", tags=["compare"])
+
+_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 
 def _get_run_store():
@@ -149,6 +152,24 @@ def get_run_periods(run_id: str, freq: str = Query("Y", pattern="^(M|Q|Y)$")):
     except StatsInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"run_id": run_id, **payload}
+
+
+@router.get("/runs/{run_id}/benchmark")
+def get_run_benchmark(
+    run_id: str,
+    symbol: str = Query(pattern=SYMBOL_PATTERN),
+    start: str | None = Query(None, pattern=_DATE_PATTERN),
+    end: str | None = Query(None, pattern=_DATE_PATTERN),
+):
+    """One symbol bought and held next to a run, from local prices only.
+
+    ``equity`` comes with the whole run (no dates). A symbol or period without prices answers
+    ``unavailable`` with the reason in ``diagnostic``."""
+    run = _completed_run(_get_run_store(), run_id)
+    try:
+        return run_benchmark(run, symbol, start, end)
+    except StatsInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/runs/{run_id}/exposure")

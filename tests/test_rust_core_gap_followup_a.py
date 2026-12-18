@@ -395,7 +395,8 @@ def test_provider_reading_the_cache_stays_on_python(builder, reason):
     _python_with_reason([strategy], _small_frame(), {"feature_providers": [f"{_HERE}:{builder}"]}, reason)
 
 
-@pytest.mark.parametrize("name", ["atr_3", "BarDate", "ma_5", "Lim", "C", "ma_dollar_5_avail", "SessionOpen"])
+@pytest.mark.parametrize("name", ["atr_3", "BarDate", "ma_5", "Lim", "C", "ma_dollar_5_avail", "SessionOpen",
+                                  "SessionVWAP"])  # 601 b1 fix round 2, item 5
 def test_provider_output_colliding_with_a_run_matrix_is_refused(name):
     # Review 4: [PY] raises "collides with an existing matrix"; the Rust path refuses before lowering.
     from photontest.engine.rust.dispatch import RustUnsupported

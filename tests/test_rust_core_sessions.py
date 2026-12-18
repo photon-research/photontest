@@ -305,3 +305,13 @@ def test_a_symbol_session_this_close_rule_does_not_fill_on_a_day_missing_its_tai
     _compare(strategy, frame, {'timeframe': '30m', 'sessions': {'mixed': '08:00 - 11:00, B 09:00 - 11:00'},
                                'liquidate_on_end': True, 'allocator_mode': 'realtest', 'selector_mode': 'realtest'},
              rust_only=rust_only)
+
+
+@pytest.mark.parametrize("boundary", [None, "18:00"])
+def test_session_vwap_trades_match(boundary):
+    # SessionVWAP reaches the Rust core as a prepared column: the same trades as [PY]
+    from tests.test_session_calendar_features import _simple_strat, vwap_frame
+    candidate = _compare(_simple_strat(entry_setup="C > SessionVWAP", exit_rule="bars_held >= 1"), vwap_frame(),
+                         {"timeframe": "1m", "bars_per_session": 4, "time_index_guard": "off",
+                          "session_boundary_time": boundary})
+    assert _items(candidate)[0]["trades"]

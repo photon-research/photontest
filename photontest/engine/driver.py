@@ -325,6 +325,7 @@ class ResolvedEntryCandidate:
     creation_priority: int
     score: float
     trace_detail: dict[str, Any] | None = None
+    physical_cap: float | None = None
 
 
 @dataclass(slots=True)
@@ -1293,6 +1294,7 @@ def run_simulation(
     # inside their bar on this loop; the compiled core runs only the bars before them.
     _step_inputs = resolve_step_inputs(opts, portfolio)
     _step_entry_caps = _step_inputs.entry_caps if _step_inputs is not None else {}
+    _step_physical_entries = _step_inputs.physical_entries if _step_inputs is not None else {}
     _step_fill_rows = _step_inputs.fill_rows if _step_inputs is not None else frozenset()
     # Stage 5 close inputs (engine.step_inputs): the provisional close decision bar, the
     # proven close settlements and the bars without pre-open orders; all act on the loop.
@@ -2320,6 +2322,57 @@ def run_simulation(
         normalize_exit_rule_time(getattr(st, "exit_time", None), default=global_exit_time) or "next_open"
         for st in portfolio.strategies
     ]
+    # The session_close routes and engine.session_risk read one bar label (the option, else the data's), as Rust does.
+    _clock_opts = {**opts, "bar_label": opts.get("bar_label") or getattr(portfolio, "bar_label", None)}
+    session_close_rows = None
+    session_close_decision = None
+    session_close_bar = None
+    session_close_origin = None
+    session_close_route = None
+    session_close_print = None
+    if "session_close" in exit_rule_times:
+        if any(mode == "session_close" and target_strategy_mask[si] for si, mode in enumerate(exit_rule_times)):
+            raise ValueError("exit_time 'session_close' is not supported in target mode")
+        if not _tf_cfg.is_intraday:
+            exit_rule_times = ["this_close" if mode == "session_close" else mode for mode in exit_rule_times]
+        else:
+            from photontest.bar_context import engine_session_ids
+            from photontest.engine.orders_mode import session_close_ranges
+            from pandas import DatetimeIndex
+
+            last_real = d - int(_orders_bar_sink is not None)
+            dates = DatetimeIndex(portfolio.bar_dates[:last_real])
+            sessions = getattr(portfolio, "session_ids", None)
+            if sessions is None:
+                sessions = engine_session_ids(dates, opts.get("session_boundary_time"), calendar=opts.get("calendar"),
+                                              timeframe=opts["timeframe"], bar_label=_clock_opts["bar_label"])
+            ranges, session_close_bar, routes = session_close_ranges(
+                dates, sessions[:last_real], _clock_opts, orders=_orders_bar_sink is not None,
+            )
+            session_close_route = np.zeros(d, dtype=np.int8)
+            session_close_route[:last_real] = routes
+            # The official close print (load_flexdata close_auction=True) on the session's final bar, if loaded.
+            session_close_print = portfolio.matrices.get("close_auction")
+            session_close_rows = np.zeros((d, n), dtype=np.bool_)
+            session_close_decision = np.zeros(d, dtype=np.bool_)
+            session_close_origin = np.full((s, n), -1, dtype=np.int32)
+            for first, stop in ranges:
+                session_close_decision[first:stop] = True
+                if session_close_bar is not None and stop == last_real:
+                    continue
+                closes = valid_close_mask[first:stop][::-1]
+                columns = np.flatnonzero(closes.any(axis=0))
+                rows = stop - 1 - closes[:, columns].argmax(axis=0)
+                session_close_rows[rows, columns] = True
+    # engine.session_risk: flatten_bars_before_close rows and the daily_loss_limit sessions (rust spec.py the same)
+    from photontest.engine.session_risk import check_session_risk, flatten_rows, loss_limit_sessions
+
+    check_session_risk(opts, intraday=_tf_cfg.is_intraday, target=bool(np.any(target_strategy_mask)),
+                       session_close=any(mode == "session_close" and not getattr(st, "is_tracker", False)
+                                         for mode, st in zip(exit_rule_times, portfolio.strategies)))
+    session_flatten_rows = flatten_rows(portfolio.bar_dates, _clock_opts)
+    session_loss_ids = loss_limit_sessions(portfolio.bar_dates, _clock_opts)
+    session_loss_limit = float(opts.get("daily_loss_limit") or 0.0)
     exit_limit_times = [
         normalize_exit_order_time(
             getattr(st, "exit_limit_time", None),
@@ -3348,6 +3401,15 @@ def run_simulation(
         state.maintenance_exit_pending = np.zeros((s, n), dtype=np.bool_)
         state.maintenance_exit_attempts = np.zeros((s, n), dtype=np.int32)
 
+    # engine.session_risk daily_loss_limit: [reference equity, latched for the rest of the session]
+    _session_loss = [float(portfolio.initial_capital), False]
+
+    def _session_entry_gate() -> str | None:
+        """engine.session_risk: why no entry fills on this bar (trackers exempt), else None."""
+        if session_flatten_rows is not None and session_flatten_rows[int(t)]:
+            return "flatten_before_close"
+        return "daily_loss_limit" if _session_loss[1] else None
+
     def _maintenance_blocks_new_exposure() -> bool:
         return bool(
             _maint_action_mode == "schedule_conservative"
@@ -3358,7 +3420,7 @@ def run_simulation(
                     and np.any(state.maintenance_exit_pending)
                 )
             )
-        )
+        ) or _session_entry_gate() is not None
     _liq_warned = [False]  # one-shot latch (don't spam every bar)
     # WS3.4.a: PointValue (contract multiplier, dollars-per-point). Default 1.0 => byte-identical for
     # equities/crypto. Threads through the ENTIRE money path: value-based sizing, the cash/leverage/
@@ -6105,7 +6167,7 @@ def run_simulation(
         raw_stop_px_: float | None = None,
         raw_limit_px_: float | None = None,
         si_: int | None = None,
-    ) -> tuple[float | None, str | None, str | None]:
+    ) -> tuple[float | None, str | None, str | None, float | None]:
         raw_stop = float(stop_px if raw_stop_px_ is None else raw_stop_px_)
         raw_limit = float(limit_px if raw_limit_px_ is None else raw_limit_px_)
         if np.isfinite(stop_px):
@@ -6120,8 +6182,8 @@ def run_simulation(
                     float(stop_px) if np.isfinite(stop_px) else np.nan,
                     float(limit_px) if np.isfinite(limit_px) else np.nan,
                 )
-            return None, None, None
-        return resolve_stop_limit_entry(
+            return None, None, None, None
+        price, kind, fill_class = resolve_stop_limit_entry(
             side=side_,
             stop_price=stop_px,
             limit_price=limit_px,
@@ -6154,6 +6216,16 @@ def run_simulation(
                 close_price=float(c[t, j_]),
             ),
         )
+        if (price is None and _step_physical_entries and si_ is not None
+                and np.isfinite(c[t, j_]) and np.isfinite(stop_px) != np.isfinite(limit_px)):
+            kind_ = "stop" if np.isfinite(stop_px) else "limit"
+            physical = _step_physical_entries.get((int(t), si_, j_, side_, kind_))
+            if physical is not None:
+                # The broker proves a fill on the bar but not its order within the bar.
+                cap, broker_price = physical
+                level = stop_px if kind_ == "stop" else limit_px
+                return broker_price if broker_price is not None else level, kind_, "intraday", cap
+        return price, kind, fill_class, None
 
     def _round_order_price(px_: float, side_: int, order_type_: str) -> float:
         """Round stop/limit prices to tick size. Conservative: stop rounds against you."""
@@ -8077,13 +8149,15 @@ def run_simulation(
                                qty_price_reference_: float | None = None,
                                settled_: bool = False,
                                qty_round_row_: int | None = None,
-                               min_order_ref_: tuple[int | None, float] | None = None) -> tuple[bool, float, float, str]:
+                               min_order_ref_: tuple[int | None, float] | None = None,
+                               physical_cap_: float | None = None) -> tuple[bool, float, float, str]:
         """Cap-check + state-mutation for entry fills. Returns (filled, long_val_new, short_val_new, reason).
 
         E.4 tracker invariant: tracker strategies skip all cash/exposure mutations and cap checks.
         They still record position state and trade records for analytics.
         ``settled_``: a proven close settlement fill (engine.step_inputs close_settlements),
         committed as given; pass ``enforce_constraints_=False`` with it.
+        ``physical_cap_``: broker-only quantity for a priced order that missed its price test.
         ``min_order_ref_``: MinOrder: specs, the order's decision row, price level and fallback price
         (_below_exchange_minimum).
         """
@@ -8094,7 +8168,7 @@ def run_simulation(
                 and not (_close_decision_window and this_close_strategy_mask[si_])):
             # Fill feedback (engine.step_inputs) covers this bar: an entry fills at most what
             # the broker filled for its order, and an order that was never sent fills nothing.
-            _corrected_qty = _step_entry_caps.get(
+            _corrected_qty = physical_cap_ if physical_cap_ is not None else _step_entry_caps.get(
                 (int(t), int(si_), int(j_), int(side_), str(entry_kind_)), 0.0
             )
             # a float leftover of the live side's netting (one ulp of the order) is no fill
@@ -8104,6 +8178,8 @@ def run_simulation(
             sh_ = min(float(sh_), float(_corrected_qty))
         if not _is_tracker and new_exposure_blocked and not settled_:
             return False, long_val_open, short_val_open, "capital_sizing_equity_nonpositive"
+        if not _is_tracker and not settled_ and (_gate_reason := _session_entry_gate()) is not None:
+            return False, long_val_open, short_val_open, _gate_reason
         if not _is_tracker and not settled_ and _maintenance_blocks_new_exposure():
             return False, long_val_open, short_val_open, "maintenance_exposure_gate"
         _entry_spill_enabled = bool(volume_spill_enabled)
@@ -9445,7 +9521,7 @@ def run_simulation(
                 entry_stop_px = _round_order_level(entry_stop_px, side_, "stop", j_, si_)
             if np.isfinite(entry_limit_px):
                 entry_limit_px = _round_order_level(entry_limit_px, side_, "limit", j_, si_)
-            entry_px_, entry_kind_, fill_class_ = _resolve_stop_limit(
+            entry_px_, entry_kind_, fill_class_, physical_cap_ = _resolve_stop_limit(
                 side_,
                 entry_stop_px,
                 entry_limit_px,
@@ -9468,6 +9544,7 @@ def run_simulation(
             entry_px_ = float(resolved_candidate_.raw_price)
             entry_kind_ = str(resolved_candidate_.entry_kind)
             fill_class_ = str(resolved_candidate_.fill_class)
+            physical_cap_ = resolved_candidate_.physical_cap
         candidate_trace_detail_ = dict(resolved_candidate_.trace_detail or {}) if resolved_candidate_ is not None else {}
         block_reason_ = _event_realism_fill_block_reason(
             bar_index_=int(t),
@@ -9582,9 +9659,9 @@ def run_simulation(
             if not np.isfinite(exec_raw_px_) or exec_raw_px_ <= 0.0:
                 return False
         # Only the execution reference changes; raw_px_ keeps the causal sizing anchor.
-        exec_px_ = _compute_fill_price(exec_raw_px_, side_, True, si_, j_,
-                                       fill_price_context_=exec_raw_px_, fill_type_=entry_kind_,
-                                       fill_route_=_entry_slip_route(si_, j_, raw_px_, entry_kind_, fill_class_))
+        exec_px_ = exec_raw_px_ if physical_cap_ is not None else _compute_fill_price(
+            exec_raw_px_, side_, True, si_, j_, fill_price_context_=exec_raw_px_, fill_type_=entry_kind_,
+            fill_route_=_entry_slip_route(si_, j_, raw_px_, entry_kind_, fill_class_))
         if _refuse_nonpositive_fill(si_, j_, exec_raw_px_, exec_px_):  # a route formula's price before sizing
             _append_fill_trace_event(bar_index=int(t), phase=phase_, si=si_, j=j_, outcome="nonpositive_fill_price")
             return False
@@ -9701,7 +9778,7 @@ def run_simulation(
                 pend_cnt_=_qf_pdc,
                 cash_clamp_price_=exec_px_,
             )
-        if (size_priced_entries or strat_.route_slip_asts) and sh_ > 0.0:
+        if physical_cap_ is None and (size_priced_entries or strat_.route_slip_asts) and sh_ > 0.0:
             exec_px_event_ = _compute_fill_price(
                 exec_raw_px_,
                 side_,
@@ -9870,6 +9947,7 @@ def run_simulation(
             qty_price_reference_=order_px_anchor_,
             min_order_ref_=(None if min_order_mats is None else (
                 _scheduled_order_bar(si_, j_, entry_time_mode_), float(order_px_anchor_), float(order_px_anchor_))),
+            physical_cap_=physical_cap_,
         )
         # SPILL-8: a remainder keeps the plan's prices even when no slice filled (volume
         # exhausted), so it stays a stop/limit order, not a market one
@@ -10208,9 +10286,9 @@ def run_simulation(
                 },
             )
             return False
-        exec_px_ = _compute_fill_price(raw_px_, side_, True, si_, j_,
-                                       fill_price_context_=raw_px_, fill_type_=entry_kind_,
-                                       fill_route_=_entry_slip_route(si_, j_, raw_px_, entry_kind_, fill_class_, True))
+        exec_px_ = raw_px_ if candidate_.physical_cap is not None else _compute_fill_price(
+            raw_px_, side_, True, si_, j_, fill_price_context_=raw_px_, fill_type_=entry_kind_,
+            fill_route_=_entry_slip_route(si_, j_, raw_px_, entry_kind_, fill_class_, True))
         if _refuse_nonpositive_fill(si_, j_, raw_px_, exec_px_):  # a route formula's price before sizing
             _append_fill_trace_event(bar_index=int(t), phase=phase_, si=si_, j=j_, outcome="nonpositive_fill_price")
             return False
@@ -10254,7 +10332,7 @@ def run_simulation(
                 cash_clamp_price_=exec_px_,
                 qty_round_bar_override_=qty_round_bar_,
             )
-        if (size_priced_entries or strat_.route_slip_asts) and sh_ > 0.0:
+        if candidate_.physical_cap is None and (size_priced_entries or strat_.route_slip_asts) and sh_ > 0.0:
             exec_px_event_ = _compute_fill_price(
                 raw_px_,
                 side_,
@@ -10326,6 +10404,7 @@ def run_simulation(
             ),
             qty_round_row_=grid_row_,
             min_order_ref_=None if min_order_mats is None else _pending_min_order_ref(si_, j_, raw_px_),
+            physical_cap_=candidate_.physical_cap,
         )
         if not filled_ and fill_reason_ == "below_exchange_minimum":
             # MinOrder: specs: the working order is cancelled at once; its slot and reservation are free (E3: this
@@ -10481,7 +10560,7 @@ def run_simulation(
             if np.isfinite(entry_limit_px_):
                 entry_limit_px_ = _round_order_level(entry_limit_px_, int(sides[si_]), "limit", j_, si_)
             limit_extra_px_ = _limit_extra_price(si_, j_)
-            entry_px_, entry_kind_, fill_class_ = _resolve_stop_limit(
+            entry_px_, entry_kind_, fill_class_, physical_cap_ = _resolve_stop_limit(
                 side_,
                 entry_stop_px_,
                 entry_limit_px_,
@@ -10557,6 +10636,7 @@ def run_simulation(
                     creation_priority=int(creation_priority_),
                     score=float(setup_scores_packed.at(si_, t, j_)),
                     trace_detail=scheduled_trace_detail_,
+                    physical_cap=physical_cap_,
                 )
             elif (
                 (not bool(getattr(strat_, "has_entry_price_order", False)) or _entry_zero_market(si_, j_))
@@ -10711,7 +10791,7 @@ def run_simulation(
             entry_stop_px_ = float(state.pend_entry_stop_px[si_, j_])
             entry_limit_px_ = float(state.pend_entry_limit_px[si_, j_])
             limit_extra_px_ = float(state.pend_entry_limit_extra[si_, j_])
-            entry_px_, entry_kind_, fill_class_ = _resolve_stop_limit(
+            entry_px_, entry_kind_, fill_class_, physical_cap_ = _resolve_stop_limit(
                 side_,
                 entry_stop_px_,
                 entry_limit_px_,
@@ -10743,6 +10823,7 @@ def run_simulation(
                     fill_class=str(fill_class_),
                     creation_priority=int(pend_entry_priority[si_, j_]),
                     score=float(setup_scores_packed.at(si_, t, j_)),
+                    physical_cap=physical_cap_,
                 )
             )
 
@@ -11010,6 +11091,8 @@ def run_simulation(
         """Flatten one slot's position state (a full close, and a seed's removal)."""
         _is_tracker = bool(getattr(portfolio.strategies[si_], "is_tracker", False))
         state.active[si_, j_] = False
+        if session_close_origin is not None:
+            session_close_origin[si_, j_] = -1
         _reset_previous_exit_levels(si_, j_)
         scheduled_exit_stop_owner_key[si_, j_] = -1
         scheduled_exit_limit_owner_key[si_, j_] = -1
@@ -13676,7 +13759,9 @@ def run_simulation(
             # touches"); exit_order_expr_timing applies to INTRADAY working orders only.
             has_next_open_limit = exit_limit_times[si] == "next_open"
             has_next_open_stop = exit_stop_times[si] == "next_open"
-            if not has_next_open_rule and not has_next_open_limit and not has_next_open_stop:
+            # a session_close exit queued for an open (owner 608) fills here too
+            session_queued = exit_rule_times[si] == "session_close" and bool(np.any(pend_exit_mkt[si]))
+            if not has_next_open_rule and not has_next_open_limit and not has_next_open_stop and not session_queued:
                 continue
             active_symbols = np.flatnonzero(state.active[si])
             if active_symbols.size == 0:
@@ -13734,6 +13819,8 @@ def run_simulation(
                         pend_exit_qty_pct[si, j] = 1.0
                         if not bool(state.active[si, j]):
                             pos_cnt_si -= 1
+                    continue
+                if not has_next_open_rule and not has_next_open_limit and not has_next_open_stop:
                     continue
                 bars_held_open = int(bars_held_prev_close[si, j])
                 # The hourly predicate sees elapsed holding time at this open;
@@ -13954,8 +14041,8 @@ def run_simulation(
             limit_mode = exit_limit_times[si]
             stop_mode = exit_stop_times[si]
             common_rule_formula_bar = (
-                _formula_bar_for_mode(rule_mode)
-                if rule_mode == "this_close"
+                _formula_bar_for_mode("this_close")
+                if rule_mode == "this_close" or (rule_mode == "session_close" and session_close_decision[t])
                 else None
             )
             if (
@@ -14052,6 +14139,8 @@ def run_simulation(
                 _tbh_j = float(last_trade_bars_held[si, j])
                 bars_held_close = bars_held_asof(t, si, j)
                 _cash = float(state.cash[0]) if shared_cash else float(state.cash_strat[si])  # type: ignore[index]
+                if not close_fill_available and rule_mode == "session_close":
+                    continue
                 if not close_fill_available and np.isfinite(period_close):
                     # The symbol lacks the period's last bar; the rule exit (not the
                     # levels, which need this bar's close) fills now at its last close there
@@ -14140,7 +14229,9 @@ def run_simulation(
                             pend_exit_qty_pct[si, j] = 1.0
                     continue
                 market_candidate = None
-                if rule_formula_bar is not None and _eval_exit_rule_signal(
+                session_pending = rule_mode == "session_close" and (
+                    session_close_origin[si, j] >= 0 or bool(pend_exit_mkt[si, j]))
+                if rule_formula_bar is not None and not session_pending and _eval_exit_rule_signal(
                     strat,
                     si_=si,
                     j_=j,
@@ -14217,6 +14308,26 @@ def run_simulation(
                         _orders_bar_close_exit(si, j, side, "stop", float(stop_px), stop_mode, stop_formula_bar)
                     elif stop_px is not None and _price_qualifies_stop(-side, close_event_price, float(stop_px)):
                         stop_candidate = (close_event_price, int(stop_formula_bar))
+                if rule_mode == "session_close":
+                    # Owner 608: filled the way live sends it, by when the decision bar ends (orders_mode
+                    # session_close_ranges): at the close, at the next bar's open, or at the next session's open.
+                    if market_candidate is not None and session_close_route[t] == 1:
+                        pend_exit_mkt[si, j] = True
+                        pend_exit_qty_pct[si, j] = 1.0
+                    elif market_candidate is not None:
+                        session_close_origin[si, j] = t
+                    market_candidate = None
+                    origin_ = int(session_close_origin[si, j])
+                    if session_close_rows[t, j] and origin_ >= 0:
+                        session_close_origin[si, j] = -1
+                        if session_close_route[origin_] == 2:
+                            pend_exit_mkt[si, j] = True
+                            pend_exit_qty_pct[si, j] = 1.0
+                        else:
+                            print_ = (float(session_close_print[t, j]) if session_close_print is not None
+                                      else np.nan)
+                            market_candidate = (print_ if np.isfinite(print_) and print_ > 0.0
+                                                else close_event_price, int(t))
                 exit_px_close, exit_kind_close_target, exit_formula_bar = _pick_same_event_exit_candidate(
                     market_candidate,
                     limit_candidate,
@@ -14224,7 +14335,7 @@ def run_simulation(
                 )
                 if exit_px_close is None or exit_kind_close_target is None:
                     continue
-                exit_qty_pct_close = _eval_exit_qty_pct(
+                exit_qty_pct_close = 1.0 if rule_mode == "session_close" and exit_kind_close_target == "market" else _eval_exit_qty_pct(
                     strat,
                     exit_kind_close_target,
                     si_=si,
@@ -16827,6 +16938,7 @@ def run_simulation(
             "_liq_warned": _liq_warned,
             "_materialized_setup_current": _materialized_setup_current,
             "_runtime_path_counters": _runtime_path_counters,
+            "_session_loss": _session_loss,
             "_snapshot_memo": _snapshot_memo,
             "_strat_scores": _strat_scores,
             "book_close_release": book_close_release,
@@ -16901,6 +17013,7 @@ def run_simulation(
             "scheduled_exit_stop_owner_key": scheduled_exit_stop_owner_key,
             "scheduled_exit_stop_px": scheduled_exit_stop_px,
             "scheduled_exit_stop_qty_pct": scheduled_exit_stop_qty_pct,
+            "session_close_origin": session_close_origin,
             "stats_group_cap_category_values": stats_group_cap_category_values,
             "stats_group_cap_free_cash": stats_group_cap_free_cash,
             "stats_group_cap_handled": stats_group_cap_handled,
@@ -16962,7 +17075,7 @@ def run_simulation(
         "valuation_open_prices",
     )
 
-    def _history_values() -> dict[str, Any]:
+    def _history_values(before_row_: int) -> dict[str, Any]:
         # Setup values derived from the whole history that the compiled program
         # does not carry; a resume is refused when one changed too early.
         return {
@@ -16973,6 +17086,10 @@ def run_simulation(
             # bar that turns the ending into a gap rejects a resume past it
             "carry_from_rows": np.where(carry_from_rows < d, carry_from_rows, -1),
             "has_roll_cost": bool(has_roll_cost),
+            # A newly completed session can move a symbol's close to or from a bar already stepped.
+            "session_close_rows": (
+                None if session_close_rows is None else np.flatnonzero(session_close_rows[:before_row_]).tobytes()
+            ),
         }
 
     def _loop_bound_values(frame: Any) -> dict[str, Any]:
@@ -16994,7 +17111,7 @@ def run_simulation(
     if resume is not None:
         if not start <= int(resume.row) < d or int(resume.n_bars) > d:
             raise ValueError("loop snapshot does not fit this program")
-        check_resume_history(resume, _history_values())
+        check_resume_history(resume, _history_values(int(resume.row)))
     _restore_from = resume
     for _restore_pass in range(2):
         if _restore_from is not None:
@@ -17129,13 +17246,13 @@ def run_simulation(
                 # same sequence as an uninterrupted run.
                 for _payload in state.runtime_warnings:
                     runtime_warning_sink(_payload)
-        if (_restore_pass or bar_core_mode != "auto" or _bar_digest_sink is not None
-                or _setup_locals_sink is not None):
+        if (_restore_pass or bar_core_mode != "auto" or _bar_digest_sink is not None or session_close_rows is not None
+                or _setup_locals_sink is not None or session_flatten_rows is not None or session_loss_ids is not None):
             break
         if snapshot_sink is not None and snapshot_row is not None and int(snapshot_row) == _loop_begin:
             # the state before the first bar is at hand: take the snapshot here, not on the loop
             snapshot_sink(capture_loop_snapshot(
-                _loop_begin, d, state, _loop_carry(), _loop_bound_values(sys._getframe()), _history_values()))
+                _loop_begin, d, state, _loop_carry(), _loop_bound_values(sys._getframe()), _history_values(_loop_begin)))
             snapshot_row = None
         _core_stop = d
         if rts_output_capture.get('positions_requested'):
@@ -17330,6 +17447,11 @@ def run_simulation(
                                     if not tracker_mask[si_]]
             _orders_bar_sink({"action": "seed", "seed": seed_, "completed_cash": float(state.cash[0])})
             for _si, _j in zip(*np.nonzero(state.active)):
+                if session_close_bar is not None and session_close_origin[_si, _j] >= 0:
+                    _orders_bar_emit("exit", int(_si), int(_j), int(sides[_si]), "market",
+                                     float(state.shares[_si, _j]), boundary="session_close",
+                                     decision_bar=portfolio.bar_dates[session_close_origin[_si, _j]],
+                                     last_bar=session_close_bar)
                 _orders_bar_emit(
                     "book", int(_si), int(_j), _effective_side(int(_si), int(_j)), "", float(state.shares[_si, _j]),
                     entry_ts=portfolio.bar_dates[int(state.entry_bar_idx[_si, _j])],
@@ -17349,7 +17471,7 @@ def run_simulation(
                     state,
                     _loop_carry(),
                     _loop_bound_values(sys._getframe()),
-                    _history_values(),
+                    _history_values(int(t)),
                 )
             )
         # Allocation (sizing) retains the historical gross-minus-commission basis. Capture it
@@ -17407,6 +17529,12 @@ def run_simulation(
             day_expired = state.pend_entry & (pending_owner_expiry_row < 0) & entry_day_rest[:, None]
             if bool(np.any(day_expired)):
                 _expire_owner_period_orders(int(t), day_expired)
+        if session_loss_ids is not None and (t == start or session_loss_ids[t] != session_loss_ids[t - 1]):
+            # daily_loss_limit: a new session's reference is the prior close (the starting capital before any fee)
+            _session_loss[:] = [float(init_capital) if t == start else float(prev_close_equity_portfolio), False]
+        if _session_entry_gate() is not None:
+            # engine.session_risk: no entry fills on this bar; the working entry orders are cancelled
+            _expire_owner_period_orders(int(t), state.pend_entry & ~tracker_mask[:, None])
         if rt_investment.size:
             rt_investment[2] = 0.0
         current_period_entries[:] = 0
@@ -17994,6 +18122,7 @@ def run_simulation(
                     cash_delta=-_external_fee,
                     pnl_delta=-_external_fee,
                 )
+            _session_loss[0] += _external_flow  # a deposit or withdrawal moves the daily_loss_limit reference
             if cf != 0.0:
                 state.cash[0] = float(state.cash[0] + cf)
                 cum_exogenous_carry += cf  # P1.2(b): audit side (2)
@@ -18022,6 +18151,7 @@ def run_simulation(
                     continue
                 # The owner's equity carries both; a CashList amount is an external flow, not P&L.
                 owner_fee_carry[si] += amount
+                _session_loss[0] += flow
                 state.cash[0] += amount
                 cum_exogenous_carry += amount
                 if not shared_cash:
@@ -18040,6 +18170,15 @@ def run_simulation(
             )
         )
         _snapshot_memo.clear()  # L1: invalidate snapshot memo for this bar (prelude: splits/hooks/dividends/cashflows, + cross-bar)
+        if session_flatten_rows is not None and session_flatten_rows[t] == 2 and int(t) not in _missed_open_rows:
+            # flatten_bars_before_close: a window bar's open sells every held position whole, a normal market exit
+            # (no ExitQty, no order hook); a position without an executable open waits for the next window bar
+            for _fl_si, _fl_j in zip(*np.nonzero(state.active & ~tracker_mask[:, None])):
+                if bool(open_eligible_bar[_fl_j]) and np.isfinite(phase_open_prices[_fl_j]) \
+                        and float(phase_open_prices[_fl_j]) > 0.0:
+                    _close_position(int(_fl_si), int(_fl_j), int(sides[_fl_si]), float(phase_open_prices[_fl_j]),
+                                    "market", mark_exited=False, exit_qty_pct_=1.0, timestamp_phase_="open",
+                                    fill_route_=-1)
         _eval_open_target_exits(
             eq_open_pre,
             net_exp_open_pre,
@@ -20334,6 +20473,7 @@ def run_simulation(
                     # draining) or after an exit fired on it this bar (a partial exit)
                     if (
                         bool(pend_exit_mkt[si, j])
+                        or (session_close_origin is not None and session_close_origin[si, j] >= 0)
                         or (has_exit_vol_cap and bool(state.pend_exit_drain[si, j]))
                         or int(state.exit_num[si, j]) != int(pyramid_exit_num_open[si, j])
                     ):
@@ -20802,6 +20942,15 @@ def run_simulation(
             # Working entry orders this bar checked (and never filled) are its resting orders.
             for (_si, _j), (_side, _stop, _limit) in orders_bar_checked.items():
                 if bool(state.pend_entry[_si, _j]):
+                    _expiry_row = int(pending_owner_expiry_row[_si, _j])
+                    _lifetime = min(value for value in (entry_order_days, cal_bars, np.inf)
+                                    if value is not None and value > 0)
+                    _expiry_offset = None
+                    if _expiry_row >= 0:
+                        _expiry_offset = max(0, _expiry_row - int(t) - 1)
+                    elif not entry_day_rest[_si] and np.isfinite(_lifetime):
+                        _expiry_offset = max(0, int(_lifetime) - int(state.pend_entry_age[_si, _j])
+                                             - int(pend_was[_si, _j]))
                     _orders_bar_emit(
                         "entry", _si, _j, _side,
                         "stop_limit" if np.isfinite(_stop) and np.isfinite(_limit)
@@ -20810,6 +20959,8 @@ def run_simulation(
                         stop_price=float(_stop) if np.isfinite(_stop) else None,
                         limit_price=float(_limit) if np.isfinite(_limit) else None,
                         boundary="intraday",
+                        origin_bar=portfolio.bar_dates[_pending_order_creation_bar(_si, _j)],
+                        expiry_offset=_expiry_offset,
                     )
                     if orders_entry_children:
                         _orders_bar_entry_children(_si, _j, _side, _stop, _limit,
@@ -21891,6 +22042,8 @@ def run_simulation(
                 }
             )
         prev_close_equity_portfolio = float(eq_close)
+        if session_loss_ids is not None and eq_close <= _session_loss[0] * (1.0 - session_loss_limit):
+            _session_loss[1] = True  # daily_loss_limit: no entry fills for the rest of this session
         if futures_margin_units.size:
             # Only working orders keep their frozen decision collateral into the next row.
             working_ = state.pend_entry | state.latent_entry | (state.pend_entry_unfilled_qty != 0.)

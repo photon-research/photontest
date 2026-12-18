@@ -89,6 +89,18 @@ after filling. See [mixed-clock backtest behavior](REALTEST_COMPATIBILITY.md#eng
 - **`bars_per_session`**: integer override (auto-detected from `timeframe` if not set).
 - **`sessions`**: optional named local-clock session definitions, including definitions carried by portfolio imports. Use this for per-session windows; see [data and clock compatibility](REALTEST_COMPATIBILITY.md#import-and-shared-account-research-workflow).
 - **`trading_days_per_year`**: integer (default `252`). Override for crypto (`365`).
+- **`flatten_bars_before_close`**: integer `k >= 1` (default off). Flat by the close, on both cores. The last `k`
+  bar slots of each session are the window, placed by timestamp on the declared `calendar` (crypto without a
+  calendar: by `session_boundary_time`, in UTC). From the slot before the window no entry fills and working entry orders
+  are cancelled. At each window bar's open every held position sells in full as a normal market exit (no `ExitQty`,
+  no order hook). Refused on a daily clock, with `session_close` exits and in target mode. Trackers are exempt.
+- **`daily_loss_limit`**: fraction `0 < X < 1` (default off). Backtest only, on both cores; live strips it. A seeded Orders run refuses it. The
+  reference is the account equity at the prior session's last close (on the first session: the starting capital,
+  before its fees), moved by deposits and withdrawals; fees count as losses. From a close with the account equity
+  at or below reference x (1 - X), no entry fills for the rest of that session and working entry orders are
+  cancelled; a rebound does not reopen it. Refused in target mode. Trackers are exempt.
+  A session is the calendar's; on crypto without a calendar the UTC day from `session_boundary_time` (default 00:00).
+  On a daily clock each bar is its own session, so the limit does nothing (warned once).
 
 ## Portfolio / allocator
 
@@ -233,7 +245,11 @@ These apply when using the Photon engine (default):
 - **`allow_opposite_same_sym`**: `bool` (default `False`).
 - **`liquidate_on_end`**: `bool` (default `False`). Closes open positions on final bar.
 - **`rt_source_lifecycle`**: `bool` (default `False`; enabled automatically by RTS import). Values held positions across wholly missing OHLC rows using the last observed close, without creating executable quotes. Daily strategies settle at their symbol’s final complete Daily boundary; Hourly strategies settle at test end when `liquidate_on_end` is enabled. Existing invalid-price validation remains active.
-- **`exit_time`**: `"next_open"` (default) or `"this_close"`. When exit rules fire. The
+- **`exit_time`**: `"next_open"` (default), `"this_close"` or `"session_close"`. When exit rules fire.
+  `"session_close"` (intraday clocks): an exit decided on a bar fills at the close of the symbol's last regular
+  bar of that session (calendar sessions and half days); an earlier stop or limit exit fills first; on a daily
+  clock it is `"this_close"`. Live it is one MOC order (live README, "Intraday equity books"); not in target mode
+  or RTS `ExitTime`. The
   default changed on 2026-07-30 for RealTest parity; set `exit_time="this_close"` to
   restore the old behavior.
 - **`exit_order_expr_timing`**: `"prior_bar"` (default) or `"current_bar"`. Selects the
@@ -442,6 +458,12 @@ signed target-position mode. Engine options:
   > `sequential`/`turns`/`global` selectors. Under `selector_mode="realtest"` (allocator sizes against
   > cash), `shared_cash=False`, and for pending/dynamic/pyramid sizing, leverage is **not** applied yet
   > (warns where relevant) — those are documented follow-ons (Phases 3–4). Shorts are unaffected.
+  > Intraday equities (4x day buying power): use `enable_leverage: true`, `max_leverage: 4` (longs) plus
+  > `exposure_mode: "weight"`, `max_gross_exposure: 4` (longs and shorts together). There is no automatic
+  > 4x-day, 2x-overnight model. For overnight, flatten by the close, or cap the whole day with
+  > `max_gross_exposure: 2` (the conservative form; `max_leverage: 2` does not cap shorts). Live, the broker
+  > and PhotonOMS refuse an order past buying power (no pre-check); a PhotonOMS book needs its own book
+  > `max_leverage: 4` to trade 4x. See photontest_live/README.md, "Intraday equity books".
 
 **Dividend cash (G.2, B15)** — a cash flow on held positions on each ex-date:
 - **`corporate_action_policy`**: `None` (default) / `"none"` / `"separate_actions"` /

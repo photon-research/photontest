@@ -192,6 +192,59 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS) + [
         },
     },
     {
+        "name": "share_preview",
+        "description": (
+            "Prepare a share link for a backtest and show what it would publish, without uploading anything. Give one "
+            "of run_id (a run of this server or of PhotonDesk), results_dir (a folder from photontest -test --output, "
+            "or run_quickstart's report folder) or script_path (an .rts script, run fresh on the Rust core). Returns "
+            "the plain list of what goes out, a digest, data_json: a file with the exact data, and card_png: the "
+            "picture chat apps will show for the link. "
+            "Show the user that list word for word (and the picture if you can) and ask whether to upload it; call "
+            "share_upload only after a clear yes."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "A run of this server or of PhotonDesk"},
+                "results_dir": {"type": "string", "description": "A results folder inside the data roots"},
+                "script_path": {"type": "string", "description": "An .rts script inside the data roots"},
+                "with_script": {"type": "boolean", "default": False,
+                                "description": "Also share the script so others can rerun it (script_path or the "
+                                               "quickstart folder only)"},
+                "hide_symbols": {"type": "boolean", "default": False,
+                                 "description": "Leave every symbol name out of the page"},
+                "public": {"type": "boolean", "default": False,
+                           "description": "Let search engines list the page (default: link-only)"},
+                "title": {"type": "string", "description": "The page title (default: the book or script name)"},
+                "theme": {"type": "string", "enum": ["paper", "dark"], "default": "paper",
+                          "description": "The page look: paper, as photonresearch.dev (default), or dark"},
+            },
+        },
+    },
+    {
+        "name": "share_upload",
+        "description": (
+            "Publish the page that share_preview prepared, at photonresearch.dev/r/<id>. Call it only after the user "
+            "has seen share_preview's list in this conversation and said yes. Pass the digest share_preview returned; "
+            "anything else is refused. Returns the link, a Markdown badge line for READMEs and posts, and how to delete "
+            "it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"digest": {"type": "string", "description": "The digest share_preview returned"}},
+            "required": ["digest"],
+        },
+    },
+    {
+        "name": "share_delete",
+        "description": "Delete a page this computer shared (its private token is saved here). Ask the user first.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "The page id, the last part of its link"}},
+            "required": ["id"],
+        },
+    },
+    {
         "name": "run_rts_script",
         "description": (
             "Run a RealTest .rts script in test, scan or optimize mode. When Desk is up, "
@@ -1141,6 +1194,7 @@ RTS_PROFILE_TOOLS = frozenset({
     "run_quickstart", "list_scripts", "read_script", "write_script", "check_script", "language_guide", "default_data",
     "list_datasets", "describe_dataset", "run_rts_script", "get_rts_run", "compare_runs",
     "get_metric_definitions", "list_numbers", "sweep_script", "alone_runs",
+    "share_preview", "share_upload", "share_delete",
 })
 PROFILES: Dict[str, Optional[frozenset]] = {"full": None, "rts": RTS_PROFILE_TOOLS}
 
@@ -1164,6 +1218,7 @@ Script loop:
 5. run_rts_script(path, mode="test") runs it and returns run_id, key metrics, the RealTest results row (testlist), data_used and core_path. Pass data=<csv or parquet path> when the script names no data.
 6. get_rts_run(run_id, part="metrics"|"trades"|"equity") reads results; trades are paged (offset, limit), equity is downsampled (max_points).
 7. Change the script, run again, and compare_runs(run_id_a, run_id_b).
+To share a result by link: share_preview(run_id | results_dir | script_path) returns what the page would show; show the user that list and ask; after a clear yes, share_upload(digest) publishes it and returns the link (link-only unless public). share_delete(id) removes it.
 To vary numbers: list_numbers(path) gives each number's name (item@line:col, e.g. data.slowavg@10:20); sweep_script(path, numbers=[...], mode="list", values={name: [...]}) returns one row per variant with its own run_id and names the best variant (highest Sharpe unless best_by says otherwise).
 
 Rules:
@@ -1572,6 +1627,8 @@ class PhotonTestMCPServer:
             return variant_tool(tool_name, args, self.session._data_catalog.list_directories(), self.session)
         elif tool_name == "run_rts_script":
             return self._run_rts_script(args)
+        elif tool_name in {"share_preview", "share_upload", "share_delete"}:
+            return self._share(tool_name, args)
         elif tool_name == "run_quickstart":
             return self._run_quickstart(args)
         elif tool_name == "get_engine_options_schema":
@@ -2273,6 +2330,80 @@ class PhotonTestMCPServer:
             answer["equity"] = self._thin_series(series.get("dates") or [], series.get("curves") or {}, max_points)
         return answer
 
+    def _share(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Share a result by link: share_preview keeps the exact page data under its digest; share_upload sends only
+        a page that was previewed, so what the user saw is what goes out."""
+        from photontest import share
+        from photontest_mcp.desk_bridge import DeskBridge
+
+        if tool_name == "share_delete":
+            share.delete(str(args["id"]))
+            return {"deleted": str(args["id"])}
+        previews = self.__dict__.setdefault("_share_previews", {})
+        if tool_name == "share_upload":
+            found = previews.get(str(args.get("digest") or ""))
+            if found is None:
+                raise ValueError("no preview with that digest: call share_preview, show the user its list, and pass "
+                                 "the digest it returns after the user says yes")
+            payload, card = found
+            made = share.upload(payload, card)
+            previews.pop(str(args["digest"]), None)
+            return {"url": made["url"], "id": made["id"], "public": payload["public"],
+                    "markdown": share.badge_markdown(made["url"]),
+                    "delete": f"photontest share delete {made['id']} (or share_delete)"}
+        roots = self.session._data_catalog.list_directories()
+        given = [name for name in ("run_id", "results_dir", "script_path") if args.get(name)]
+        if len(given) != 1:
+            raise ValueError("give exactly one of run_id, results_dir or script_path")
+        with_script = self._as_bool(args.get("with_script"), default=False)
+        if args.get("run_id"):
+            if with_script:
+                raise ValueError("a run keeps no copy of its script: share the script with script_path instead")
+            run_id = str(args["run_id"])
+            if run_id in self.__dict__.get("_made_up_runs", set()):
+                raise ValueError("this run used made-up prices (run_quickstart offline); its numbers say nothing "
+                                 "about markets, so it cannot be shared")
+            if self.session._result_store.get_run(run_id) is not None:
+                result = self.session.get_run_result(run_id)
+                if result is None:
+                    raise ValueError(f"Run {run_id} has no stored result")
+                record = self.session._result_store.get_run(run_id)
+                run = {"metrics": result.portfolio_metrics, "trades": result.trades,
+                       "strategy_metrics": result.strategy_metrics,
+                       "equity_series": {"dates": [str(d) for d in result.equity_dates or []],
+                                         "curves": result.equity_curves or {}}}
+                title = getattr(getattr(record, "spec", None), "portfolio_name", None) or "Backtest"
+            else:
+                from urllib.parse import quote
+
+                bridge = DeskBridge.discover()
+                if bridge is None:
+                    raise ValueError(f"Run {run_id} is not stored by this server and PhotonDesk is not running")
+                run = bridge.request("GET", "/api/rts/runs/" + quote(run_id, safe=""))
+                if run.get("status") != "completed":
+                    raise ValueError(f"Run {run_id} has not finished")
+                if run.get("data_source") in {"demo_etf", "demo_intraday"}:
+                    raise ValueError("this Desk run used made-up demo prices, so it cannot be shared")
+                title = str((run.get("portfolio_config") or {}).get("name") or run.get("label") or "PhotonDesk run")
+            source = share.from_run(run, title=title)
+        else:
+            path = resolve_within_roots(str(args.get("results_dir") or args.get("script_path")), roots)
+            source = share.load(path)
+        payload = share.build_payload(source, with_script=with_script,
+                                      hide_symbols=self._as_bool(args.get("hide_symbols"), default=False),
+                                      public=self._as_bool(args.get("public"), default=False),
+                                      title=args.get("title") or None, theme=str(args.get("theme") or "paper"))
+        digest = share.digest(payload)
+        card = share.make_card(payload)
+        previews[digest] = (payload, card)
+        data = share.save_data(payload)
+        return {"preview": f"{share.preview_text(payload)}\nExact data that goes out: {data}", "digest": digest,
+                "data_json": str(data),
+                "card_png": str(share.save_card(payload, card)) if card else None,
+                "kilobytes": round(len(json.dumps(payload)) / 1000, 1),
+                "next": "Show the user the preview above, word for word, and ask whether to upload it. Only after a "
+                        "clear yes, call share_upload with this digest."}
+
     def _run_quickstart(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """``photontest quickstart`` inside the first data root, plus a saved run of the same book for the RTS tools."""
         from photontest import quickstart
@@ -2298,6 +2429,8 @@ class PhotonTestMCPServer:
                                     "engine_options": {"core": "rust_only"}})
         keys = ("book_name", "made_up", "period", "core_path", "book", "spy", "equal_weight", "year_summary",
                 "windows", "sensitivity", "leverage", "caveats", "how_picked")
+        if offline and run.get("run_id"):  # made-up prices: never shared by run_id
+            self.__dict__.setdefault("_made_up_runs", set()).add(str(run["run_id"]))
         return {"success": True, **{key: summary[key] for key in keys},
                 "data": {key: summary["data"][key] for key in ("source", "path", "first", "last", "sha256")},
                 "report": summary["files"]["report"], "script": summary["script_copy"], "run_id": run.get("run_id"),

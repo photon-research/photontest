@@ -77,12 +77,18 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Iterator
 
 import numpy as np
 import pandas as pd
 
-from photontest.bar_context import compute_session_ids
+from photontest.bar_context import (
+    _calendar_timezone,
+    compute_session_ids,
+    engine_session_ids,
+    resolve_calendar_trading_windows,
+)
 from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
 from photontest.engine.source_clock import _source_timeframe
 from photontest.engine.step_inputs import order_key
@@ -104,7 +110,7 @@ _PERIOD_ITEMS = re.compile(r"\b(EndOf(?:Day|Week|Month|Quarter|Year)|BarsLeft|Da
 _COLUMNS = [
     "timestamp", "strategy", "symbol", "action", "side", "order_type", "boundary",
     "quantity", "reference_price", "stop_price", "limit_price", "attached", "determined",
-    "order_key",
+    "order_key", "origin_key", "last_bar",
 ]
 _POSITION_COLUMNS = ["owner", "symbol", "quantity", "entry_ts", "entry_price"]
 _TARGET_COLUMNS = ["symbol", "owner", "held", "target", "net_target"]
@@ -125,6 +131,9 @@ class NextBarOrders:
     before the next bar (signed quantities, entry bar and execution price);
     ``targets`` adds each owner's quantity after the next bar's open market
     orders and the symbol's net target.
+
+    An order's key names the next bar. Its origin key names its first live bar
+    and its last bar is the expiry label, when the clock supplies one.
 
     Target strategies share these fields: signed owner positions come from
     their actual per-symbol side, and each target fill's FIFO close/open legs
@@ -219,6 +228,7 @@ def next_bar_timestamp(
     return back(first_bar), "next_business_day_session", False
 
 
+@lru_cache(maxsize=32)
 def _calendar_sessions(calendar: str, start: pd.Timestamp, *, days: int) -> pd.DataFrame:
     import pandas_market_calendars as mcal
 
@@ -242,7 +252,7 @@ def _next_calendar_intraday_bar(
     if dates.tz is None:
         raise ValueError("Orders mode with a calendar needs timezone-aware intraday timestamps")
     last = dates[-1]
-    schedule = _calendar_sessions(calendar, last.tz_convert("UTC").tz_localize(None), days=20)
+    schedule = _calendar_sessions(calendar, last.tz_convert("UTC").tz_localize(None).normalize(), days=20)
     opens = pd.DatetimeIndex(schedule["market_open"]).tz_convert(dates.tz)
     closes = pd.DatetimeIndex(schedule["market_close"]).tz_convert(dates.tz)
     current = int(np.searchsorted(opens, last, side="right")) - 1
@@ -253,6 +263,79 @@ def _next_calendar_intraday_bar(
     if last + step <= closes[current] and last + step - offset < closes[current]:
         return last + step
     return opens[current + 1] + offset
+
+
+# A session_close exit's live route, timed from the session's close (photontest_live/domain/venue.py
+# close_decision_times: the MOC send deadline M and the market-order budget X).
+SESSION_CLOSE_MOC_LEAD = pd.Timedelta(minutes=11, seconds=30)
+SESSION_CLOSE_MARKET_LEAD = pd.Timedelta(minutes=3)
+
+
+def session_close_ranges(
+    dates: pd.DatetimeIndex, sessions: np.ndarray, options: dict[str, Any], *, orders: bool,
+) -> tuple[list[tuple[int, int]], pd.Timestamp | None, np.ndarray]:
+    """Regular-session row ranges, the scheduled close of an unfinished Orders tail, and each row's
+    session_close route (owner 608): how an exit decided on that row fills, the same way live sends it, by the
+    time its bar ends. 0: at the session close (live: a MOC before close - 11:30); 1: at the next bar's open (live:
+    a market order until close - 3:00); 2: at the next session's open (live: held to the next open)."""
+    routes = np.zeros(len(dates), dtype=np.int8)
+    if not len(dates):
+        return [], None, routes
+    starts = np.r_[0, np.flatnonzero(sessions[1:] != sessions[:-1]) + 1]
+    stops = np.r_[starts[1:], len(dates)]
+    ranges = [(int(first), int(stop)) for first, stop in zip(starts, stops)]
+    timeframe = options.get("timeframe", "1d")
+    calendar = options.get("calendar")
+    step = pd.Timedelta(minutes=_INTRADAY_TIMEFRAME_MINUTES[timeframe])
+    end_label = options.get("bar_label") in {"end", "close"}
+    pending = None
+    closes = []
+    if calendar:
+        civil = pd.to_datetime(sessions[starts].astype(str), format="%Y%m%d")
+        windows = resolve_calendar_trading_windows(calendar, civil.min(), civil.max())
+        bounds = windows.groupby("session_id").agg({"start": "min", "end": "max"})
+        original_tz = dates.tz
+        if dates.tz is None:
+            dates = dates.tz_localize(_calendar_timezone(calendar))
+        ranges = []
+        for first, stop in zip(starts, stops):
+            session = sessions[first]
+            if session not in bounds.index:
+                continue
+            start, end = bounds.loc[session]
+            left = max(first, dates.searchsorted(start, side="right" if end_label else "left"))
+            right = min(stop, dates.searchsorted(end, side="right" if end_label else "left"))
+            if left < right:
+                ranges.append((int(left), int(right)))
+                closes.append(end)
+                if orders and stop == len(dates):
+                    anchor = dates[left]
+                    last_bar = end if end_label else anchor + ((end - anchor - pd.Timedelta(1, "ns")) // step) * step
+                    if dates[-1] < last_bar:
+                        pending = last_bar.tz_convert(dates.tz)
+                        if original_tz is None:
+                            pending = pending.tz_localize(None)
+    else:
+        # No calendar: a session closes when its last bar ends (an unfinished Orders tail: its scheduled last bar).
+        closes = [dates[stop - 1] for _, stop in ranges]
+        if orders:
+            from photontest.timeframe import make_timeframe_config
+
+            first, stop = ranges[-1]
+            bars = options.get("bars_per_session") or max(
+                (end - start for start, end in ranges[:-1]),
+                default=make_timeframe_config(timeframe=timeframe, market=options.get("market") or "equity").bars_per_session,
+            )
+            last_bar = dates[first] + (int(bars) - 1) * step
+            if dates[-1] < last_bar:
+                pending = last_bar
+                closes[-1] = last_bar
+        closes = [close if end_label else close + step for close in closes]
+    for (first, stop), close in zip(ranges, closes):
+        ends = dates[first:stop] if end_label else dates[first:stop] + step
+        routes[first:stop] = np.where(ends < close - SESSION_CLOSE_MOC_LEAD, 0,
+                                      np.where(ends < close - SESSION_CLOSE_MARKET_LEAD, 1, 2))
+    return ranges, pending, routes
 
 
 def append_synthetic_bar(frame: pd.DataFrame, timestamp: pd.Timestamp,
@@ -444,19 +527,21 @@ class OrdersCapture:
                 opts.pop(key)
         source_tf, _ = _source_timeframe(data, opts, required=False)
         timeframe = source_tf or _normalize_timeframe_code(opts.get("timeframe", "1d"), field_name="timeframe")
+        self.dates = dates
+        self.bar_label = opts.get("bar_label") or data.attrs.get("bar_label")
+        self.clock = {
+            "timeframe": timeframe,
+            "bars_per_session": opts.get("bars_per_session"),
+            "calendar": opts.get("calendar") or data.attrs.get("calendar"),
+            "session_boundary_time": opts.get("session_boundary_time"),
+            "timezone": opts.get("timezone") or data.attrs.get("timezone"),
+        }
         if self.next_timestamp is not None:
             timestamp, rule, certain = pd.Timestamp(self.next_timestamp), "supplied", True
             if timestamp <= last:
                 raise ValueError(f"next_timestamp {timestamp} is not after the last bar {last}")
         else:
-            timestamp, rule, certain = next_bar_timestamp(
-                dates,
-                timeframe=timeframe,
-                bars_per_session=opts.get("bars_per_session"),
-                calendar=opts.get("calendar") or data.attrs.get("calendar"),
-                session_boundary_time=opts.get("session_boundary_time"),
-                timezone=opts.get("timezone") or data.attrs.get("timezone"),
-            )
+            timestamp, rule, certain = next_bar_timestamp(dates, **self.clock)
         if not certain:
             for strategy in coerce_strategies(strategies)[0]:
                 reason = _session_dependent(strategy, timeframe, opts.get("library"))
@@ -482,7 +567,8 @@ class OrdersCapture:
             # Terminal only when the next bar falls after the delist day: an intraday bar later the same day trades.
             if delist_day == last.date() and pd.Timestamp(timestamp).date() > delist_day:
                 terminal_symbols.add(str(symbol))
-        return append_synthetic_bar(data, timestamp, terminal_symbols=terminal_symbols), opts
+        data_bar = timestamp if dates.tz is None else timestamp.tz_convert(dates.tz)
+        return append_synthetic_bar(data, data_bar, terminal_symbols=terminal_symbols), opts
 
     def orders(self, result: Any = None) -> NextBarOrders:
         if self.timestamp is None:
@@ -491,6 +577,10 @@ class OrdersCapture:
         without_bar: list[dict[str, Any]] = []
         positions: list[dict[str, Any]] = []
         seen: set[tuple[str, str, str, str]] = set()
+        data_bar = self.timestamp if self.dates.tz is None else self.timestamp.tz_convert(self.dates.tz)
+        future_bars: list[pd.Timestamp | None] = [data_bar]
+        origins: dict[pd.Timestamp, pd.Timestamp] = {}
+        day_expiry = None
         undetermined = dict(self.undetermined)
         for event in self.events:
             if event["action"] == "note":
@@ -527,13 +617,58 @@ class OrdersCapture:
             if event["action"] == "exit" and event["order_type"] in {"stop", "limit"}:
                 stop = event["price"] if event["order_type"] == "stop" else None
                 limit = event["price"] if event["order_type"] == "limit" else None
-            buying = (event["side"] == "long") == (event["action"] == "entry")
+            side = "buy" if (event["side"] == "long") == (event["action"] == "entry") else "sell"
+            session_close = event["boundary"] == "session_close"
+            origin = event.get("origin_bar", self.timestamp)
+            if session_close:
+                decision = pd.Timestamp(event["decision_bar"])
+                if decision not in origins:
+                    origins[decision] = self.timestamp if decision == self.last_timestamp else next_bar_timestamp(
+                        self.dates[:self.dates.searchsorted(decision, side="right")], **self.clock,
+                    )[0]
+                origin = origins[decision]
+                last_bar = event["last_bar"]
+            else:
+                offset = event.get("expiry_offset", 0)
+                if offset is None:
+                    calendar = self.clock["calendar"]
+                    if day_expiry is None and calendar and self.timeframe in _INTRADAY_TIMEFRAME_MINUTES:
+                        dates = self.dates.append(pd.DatetimeIndex([data_bar]))
+                        ids = engine_session_ids(dates, self.clock["session_boundary_time"], calendar=calendar,
+                                                 timeframe=self.timeframe, bar_label=self.bar_label)
+                        ranges, unfinished, _ = session_close_ranges(
+                            dates, ids, {**self.clock, "bar_label": self.bar_label}, orders=True)
+                        if ranges and ranges[-1][1] == len(dates):
+                            day_expiry = unfinished if unfinished is not None else self.timestamp
+                    last_bar = day_expiry
+                else:
+                    # The next-bar key may come from an explicit timestamp. Walk the same clock from there.
+                    while len(future_bars) <= offset and future_bars[-1] is not None:
+                        if self.timeframe != "1d" and self.timeframe not in _INTRADAY_TIMEFRAME_MINUTES:
+                            break
+                        dates = self.dates.append(pd.DatetimeIndex(future_bars))
+                        try:
+                            bar, rule, certain = next_bar_timestamp(dates, **self.clock)
+                        except ValueError:  # this clock cannot place it (naive stamps with a calendar)
+                            future_bars.append(None)
+                            break
+                        if self.dates.tz is not None:
+                            bar = bar.tz_convert(self.dates.tz)
+                        future_bars.append(bar if certain or rule == "same_session" else None)
+                    last_bar = future_bars[offset] if offset < len(future_bars) else None
+            origin = pd.Timestamp(origin)
+            if origin.tz is not None and self.timestamp.tz is not None:
+                origin = origin.tz_convert(self.timestamp.tz)
+            if last_bar is not None and last_bar.tz is not None and self.timestamp.tz is not None:
+                last_bar = last_bar.tz_convert(self.timestamp.tz)
+            key_parts = (event["action"], side, event["order_type"])
             rows.append({
                 "order_key": order_key(
-                    event["strategy"], event["symbol"], self.timestamp, event["action"],
-                    "buy" if buying else "sell", event["order_type"],
+                    event["strategy"], event["symbol"], self.timestamp, *key_parts,
                 ),
+                "origin_key": order_key(event["strategy"], event["symbol"], origin, *key_parts),
                 "timestamp": self.timestamp,
+                "last_bar": last_bar,
                 "strategy": event["strategy"],
                 "symbol": event["symbol"],
                 "action": event["action"],
@@ -545,7 +680,7 @@ class OrdersCapture:
                 "stop_price": stop,
                 "limit_price": limit,
                 "attached": bool(event.get("attached", False)),
-                "determined": not event["synthetic"] and event["strategy"] not in undetermined,
+                "determined": session_close or (not event["synthetic"] and event["strategy"] not in undetermined),
             })
         basis = {
             "seed": self.seed,
@@ -571,6 +706,7 @@ class OrdersCapture:
             columns=_CLOSE_DECISION_COLUMNS,
         )
         orders = pd.DataFrame(rows, columns=_COLUMNS)
+        orders["last_bar"] = pd.Series((row["last_bar"] for row in rows), dtype=object)
         book = pd.DataFrame(positions, columns=_POSITION_COLUMNS)
         return NextBarOrders(
             timestamp=self.timestamp,

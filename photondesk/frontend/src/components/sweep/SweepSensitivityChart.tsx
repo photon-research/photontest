@@ -40,7 +40,7 @@ export default function SweepSensitivityChart({ runs, paramPaths, metric }: Prop
   }
 
   return (
-    <div ref={chartContainerRef} className="px-3 py-2 border-b border-slate-800">
+    <div ref={chartContainerRef} className="px-3 py-2 border-b border-slate-800" data-enlarge-root>
       <div className="text-tiny text-slate-400 font-medium mb-1">
         {label} sensitivity
       </div>

@@ -11,6 +11,7 @@ from photondesk.db import get_connection, init_db
 from photondesk.main import app
 from photondesk.models import SessionCreate
 from photondesk.services.run_manager import RunManager
+from photondesk.services.run_receipt import _package_version
 from photondesk.services.run_store import RunStore
 from photondesk.services.session_store import SessionStore
 
@@ -86,3 +87,6 @@ async def test_rts_test_keeps_data_used_funding_and_metric_states(stores, tmp_pa
     assert [t["pnl"] > 0 for t in run["trades"]] == [True]
     assert run["rts"]["metric_states"]["ProfitFactor"]["status"] == "positive_infinity"
     assert run["metrics"].get("ProfitFactor") is None
+    # A script run has no receipt: the version that made it is kept here, as a receipt would.
+    assert run["receipt"] is None
+    assert run["rts"]["photontest_version"] == _package_version()

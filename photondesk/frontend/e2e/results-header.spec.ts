@@ -158,7 +158,7 @@ test.describe("Run header, baseline and links", () => {
     expect(second.rts.funding).toBeGreaterThan(first.rts.funding);
     await expect(cards.locator("[data-kpi='Funding'] [data-kpi-delta]")).toHaveClass(/text-positive/);
     const chart = page.getByRole("img", { name: /Equity curve over time/ });
-    await expect(chart.locator(".legendtext", { hasText: `Baseline #${first.run_number}` })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("group", { name: "Curves shown" }).getByText(`Baseline #${first.run_number}`)).toBeVisible({ timeout: 30_000 });
     const dashed = await chart.locator("path.js-line").evaluateAll((paths) =>
       paths.filter((p) => (p as SVGPathElement).style.strokeDasharray !== "").length,
     );

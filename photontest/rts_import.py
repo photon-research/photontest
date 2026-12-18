@@ -5552,7 +5552,7 @@ def _convert_strategy(
 
     timing_field_map = {
         "EntryTime": ("entry_time", normalize_entry_time),
-        "ExitTime": ("exit_time", normalize_exit_rule_time),
+        "ExitTime": ("exit_time", lambda v, *, default=None: normalize_exit_rule_time(v, default=default, rts=True)),
         "ExitLimitTime": ("exit_limit_time", lambda v, *, default=None: normalize_exit_order_time(v, default=default, field_name="exit_limit_time")),
         "ExitStopTime": ("exit_stop_time", lambda v, *, default=None: normalize_exit_order_time(v, default=default, field_name="exit_stop_time")),
     }

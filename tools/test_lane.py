@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,7 @@ from select_test_gates import SEPARATE_SHARDS, UnknownCriticalPathError, select_
 
 FAST_MARKERS = "not network and not perf and not slow and not external_broker and not external_host"
 LANE_WORKERS = {"quick": 4, "changed": 4, "full": 6, "deep": 6}
+BESIDE_WORKERS = "2"
 
 
 def _git(*args: str) -> list[str]:
@@ -156,16 +158,41 @@ def main() -> int:
         os.sched_setaffinity(0, cpus)
     started = time.monotonic()
     pinned = f", pinned to {len(cpus)} CPUs" if cpus else (", one numba target" if target else "")
-    print(f"Test lane: {args.lane} (-n {workers}{pinned})", flush=True)
+    alongside = (f", PhotonDesk backend beside on {BESIDE_WORKERS} more"
+                 if args.lane in ("full", "deep") and int(workers) > int(BESIDE_WORKERS) else "")
+    print(f"Test lane: {args.lane} (-n {workers}{alongside}{pinned})", flush=True)
     try:
         seeded = compile_cache(python, env, "seed")  # the key and time the lane started from, when it may publish
         warmup = "import sys; from photontest.cli import main; sys.exit(main(['warmup']))"
         subprocess.run([python, "-c", warmup], cwd=ROOT, env=env, check=True)
         if len(seeded) == 2:  # before any test: a test can compile under a patched constant the key cannot see
             compile_cache(python, env, "publish", "--expect-key", seeded[0], "--since-ns", seeded[1])
+        # full and deep: the whole tests/ run keeps the lane's workers and the PhotonDesk backend runs beside it on
+        # BESIDE_WORKERS, printing after it, so its minutes no longer add to the wall time (2026-12-18). The short
+        # quick and changed runs stay one after the other: there the backend would be the long run.
+        together = runs[1:] if args.lane in ("full", "deep") and int(workers) > int(BESIDE_WORKERS) else []
+        beside = []
+        for name, command, run_env in together:
+            log = tempfile.TemporaryFile(mode="w+")
+            command = [*command[:command.index("-n") + 1], BESIDE_WORKERS, *command[command.index("-n") + 2:]]
+            beside.append((name, subprocess.Popen(command, cwd=ROOT, env=run_env, stdout=log, stderr=subprocess.STDOUT,
+                                                  text=True), log))
         code = 0
-        for _, command, run_env in runs:
-            code = subprocess.run(command, cwd=ROOT, env=run_env).returncode or code
+        try:
+            for _, command, run_env in runs[:len(runs) - len(together)]:
+                code = subprocess.run(command, cwd=ROOT, env=run_env).returncode or code
+            for name, process, log in beside:
+                code = process.wait() or code
+                log.seek(0)
+                print(f"\n--- {name} (ran beside tests/ on {BESIDE_WORKERS} workers) ---", flush=True)
+                sys.stdout.write(log.read())
+                sys.stdout.flush()
+        finally:  # interrupted: never leave a run beside behind
+            for _, process, log in beside:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait()
+                log.close()
         return code
     finally:
         print(f"Lane {args.lane} duration: {time.monotonic() - started:.2f}s", flush=True)

@@ -1,11 +1,13 @@
 from pathlib import Path
 
 from tools.check_engine_broad_catches import check
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.bookkeeping  # a derived file or hand list is behind: python tools/refresh_generated.py
 def test_engine_broad_catches_match_function_body_hash_classification() -> None:
     errors = check(
         ROOT / "photontest" / "engine",

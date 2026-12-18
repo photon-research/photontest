@@ -85,6 +85,7 @@ export default function CorrelationTab({ run, window: windowProp }: Props) {
 
   const label = (p: { a: string; b: string }) => `${p.a} · ${p.b}`;
   const pick = (a: string, b: string) => setPair([a, b]);
+  const pairsHeight = Math.max(90, 30 + ranked.length * 22);
 
   return (
     <div className="h-full overflow-y-auto" data-testid="correlation-tab">
@@ -98,7 +99,7 @@ export default function CorrelationTab({ run, window: windowProp }: Props) {
       <section className="px-3 py-2 border-b border-slate-800" data-testid="correlation-ranked">
         <div className="text-tiny text-slate-400 font-medium mb-1">Pairs, most to least correlated</div>
         <ChartPanel filename="correlation-pairs" className="" data={() => ({ headers: ["pair", "correlation"], rows: ranked.map((p) => [label(p), p.r]) })}>
-          <div style={{ height: Math.max(90, 30 + ranked.length * 22) }}>
+          <div data-chart-box style={{ height: pairsHeight, minHeight: pairsHeight }}>
             <Plot
               data={[{
                 type: "bar" as const,

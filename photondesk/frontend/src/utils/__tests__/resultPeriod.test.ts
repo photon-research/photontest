@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  curveOpening,
   periodFromUrl,
   periodToUrl,
   presetAvailable,
@@ -9,6 +10,7 @@ import {
   tradeInWindow,
   windowDrawdown,
   windowIndices,
+  windowValues,
 } from "../resultPeriod";
 import type { EquitySeries, TradeRecord } from "@/types/run";
 
@@ -47,6 +49,16 @@ describe("resultPeriod", () => {
     expect(resolveWindow({ kind: "custom", start: "2030-01-01", end: "2030-02-01" }, series)!.period).toEqual({ kind: "all" });
     // The drawdown peak starts at the opening value.
     expect(windowDrawdown(series.curves.Combined, part, part.opening)).toEqual([((99 - 101) / 101) * 100, 0]);
+  });
+
+  it("keeps a missing value missing, never 0", () => {
+    const series: EquitySeries = { dates: days("2024-01-01", 5), curves: { Combined: [1, 1, 1, 1, 1] } };
+    const win = resolveWindow({ kind: "custom", start: "2024-01-02", end: "2024-01-05" }, series)!;
+    const bench = [null, null, 50, null, 40];
+    expect(curveOpening(bench, win, false)).toBeNull();
+    expect(windowValues(bench, win, 25)).toEqual([null, 200, null, 160]);
+    expect(windowDrawdown(bench, win, null)).toEqual([null, 0, null, -20]);
+    expect(windowDrawdown(bench, win, 100)).toEqual([null, -50, null, -60]);
   });
 
   it("keeps a trade in the window when it exits inside it", () => {

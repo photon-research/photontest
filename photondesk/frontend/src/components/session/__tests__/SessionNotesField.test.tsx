@@ -34,6 +34,8 @@ describe("SessionNotesField (header popover)", () => {
     fireEvent.click(screen.getByText("Notes"));
     fireEvent.change(screen.getByPlaceholderText("Add portfolio notes..."), { target: { value: "a" } });
     fireEvent.keyDown(screen.getByPlaceholderText("Add portfolio notes..."), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button"));
+    expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith("a");
     expect(screen.queryByPlaceholderText("Add portfolio notes...")).toBeNull();
 

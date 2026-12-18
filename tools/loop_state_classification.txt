@@ -31,6 +31,7 @@ _materialized_setup_current | carried | allocator diagnostic holder
 _own_account_flags | cache | f7a: per-formula flags whether a formula reads OwnEquity / AccountEquity (keyed by the compiled formula)
 _rt_exit_release | loop_carried | bound in the bar loop, read by closures
 _runtime_path_counters | carried | runtime path counters (options object today)
+_session_loss | carried | daily_loss_limit reference equity and latch (engine.session_risk)
 _si | scratch | comprehension variable
 _sizing_position_reads | cache | per-formula flag whether a sizing formula reads the position or strategy snapshot (keyed by the compiled formula)
 _snapshot_memo | carried | keyed by formula bar; next-open exits at bar t reuse entries memoized late in bar t-1, before the prelude clears it
@@ -151,6 +152,7 @@ scheduled_exit_stop_owner_key | carried | scheduled exit orders
 scheduled_exit_stop_px | carried | scheduled exit orders
 scheduled_exit_stop_qty_pct | carried | scheduled exit orders
 scoped_expr_simple_cache | cache | scoped expression simplification cache
+session_close_origin | carried | decision bar of each pending session_close exit, cleared when it fills
 setup_scores_bar_scratch | scratch | per-bar score buffer
 setupskip_account_exp_for_eval | loop_carried | bound in the bar loop, read by closures
 setupskip_eq_base_combined | loop_carried | bound in the bar loop, read by closures

@@ -93,7 +93,7 @@ def test_expression_clock_preparation_keeps_dvf_source_markers(tmp_path):
     assert sessions.context is not None
 
 
-@pytest.mark.parametrize("name", ["SessionOpen", "SessionHigh", "SessionLow"])
+@pytest.mark.parametrize("name", ["SessionOpen", "SessionHigh", "SessionLow", "SessionVWAP"])
 def test_session_ohl_on_expression_clock_preserves_python_refusal(name):
     options = dict(timeframe="1h", bar_label="start", bar_core="off", time_index_guard="off")
     for core in ("python", "rust"):

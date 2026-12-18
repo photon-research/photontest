@@ -1128,6 +1128,29 @@ describe("SessionTab with an authored RTS script", () => {
     expect(screen.getByText("Optimization results")).toBeTruthy();
   });
 
+  it("a saved run note reaches the open run and the history strip without a reload", async () => {
+    mockListRuns.mockResolvedValue([
+      { id: "earlier", session_id: "s002", run_number: 1, status: "completed", created_at: "t", notes: "" },
+      { id: "noted", session_id: "s002", run_number: 2, status: "completed", created_at: "t", notes: "", label: "before stops" },
+    ]);
+    mockGetRun.mockResolvedValue({
+      id: "noted", session_id: "s002", run_number: 2, status: "completed", kind: "rts_test", notes: "", label: "before stops",
+      metrics: {}, equity_series: null, trades: [], duration_ms: 5, created_at: "t", error_message: null, logs: [], rts: null,
+    });
+    render(<SessionTab sessionId="s002" name="hold" />);
+    const openRun = async () => JSON.parse((await screen.findByTestId("results-panel")).getAttribute("data-run")!);
+    expect(await openRun()).toMatchObject({ id: "noted", notes: "" });
+    const fetched = mockListRuns.mock.calls.length + mockGetRun.mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new CustomEvent("photondesk:run-notes", { detail: { runId: "noted", notes: "wider stops" } }));
+    });
+    expect(await openRun()).toMatchObject({ notes: "wider stops", label: "before stops" });
+    const strip = JSON.parse(screen.getByTestId("run-history-strip").getAttribute("data-runs")!);
+    expect(strip.map((r: { notes: string }) => r.notes)).toEqual(["", "wider stops"]);
+    expect(strip[1].label).toBe("before stops");
+    expect(mockListRuns.mock.calls.length + mockGetRun.mock.calls.length).toBe(fetched);
+  });
+
   it("says when the shown run used another version of the script and shows that version read-only", async () => {
     mockListRuns.mockResolvedValue([{ id: "r9", session_id: "s002", run_number: 3, status: "completed", created_at: "t" }]);
     mockGetRun.mockResolvedValue({

@@ -35,7 +35,7 @@ def _init_event_log(artifact_path: str) -> None:
     global _event_log_file
     log_path = Path(artifact_path) / "worker_events.jsonl"
     try:
-        _event_log_file = open(log_path, "w")
+        _event_log_file = open(log_path, "w", encoding="utf-8")
         # Write metadata header
         _event_log_file.write(json.dumps({
             "type": "meta", "ts": datetime.now().isoformat(), "artifact_path": artifact_path
@@ -47,7 +47,7 @@ def _init_event_log(artifact_path: str) -> None:
     try:
         import os
         pid_path = Path(artifact_path) / "worker.pid"
-        pid_path.write_text(str(os.getpid()))
+        pid_path.write_text(str(os.getpid()), encoding="utf-8")
     except Exception as e:
         try:
             logger.debug("PID file write failed: %s", e)
@@ -70,7 +70,7 @@ def _close_event_log() -> None:
 def _atomic_write_text(path: Path, text: str) -> None:
     """Atomic-ish write: write temp then replace."""
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
 
 def _dummy_step_sleep_seconds() -> float:
@@ -125,7 +125,7 @@ def run_backtest_workload(spec_path: str, artifact_path: str):
     emit(LogEvent(message=f"Worker started (backtest mode)"))
     # Load spec
     emit(ProgressEvent(phase="load_spec", percent=0, message="Loading spec..."))
-    spec_json = Path(spec_path).read_text()
+    spec_json = Path(spec_path).read_text(encoding="utf-8")
     spec = RunSpec.from_json(spec_json)
     run_id = Path(artifact_path).name
     emit(LogEvent(message=f"Run ID: {run_id}, Portfolio: {spec.portfolio_name}"))

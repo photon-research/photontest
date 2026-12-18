@@ -131,6 +131,44 @@ describe("RtsTablesView", () => {
     expect(rows[1].slice(4)).toEqual(["", "", "", ""]);
   });
 
+  const NUMBERS = [123456.789123, 1000, 12.3456789, -0.00012345678, 0.5, 20250109];
+
+  it("rounds long decimals on screen and keeps the full value on hover", () => {
+    render(
+      <RtsTablesView
+        sessionId="s1"
+        run={run({
+          kind: "rts_scan",
+          tables: { scan: { columns: ["Value", "Text"], rows: [...NUMBERS.map((n) => [n, "x"]), [null, "0001.23456789"], [null, "2025-01-09"]] } },
+          files: [],
+          warnings: [],
+        })}
+      />,
+    );
+    const cells = within(screen.getByRole("grid", { name: "Scan results" })).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells.filter((_, i) => i % 2 === 0)).toEqual(["123456.79", "1000", "12.3457", "-0.000123", "0.5", "20250109", "", ""]);
+    expect(cells.slice(-3)).toEqual(["0001.23456789", "", "2025-01-09"]);
+    expect(screen.getByText("12.3457").getAttribute("title")).toBe("12.3456789");
+    expect(screen.getByText("-0.000123").getAttribute("title")).toBe("-0.00012345678");
+    expect(screen.getByText("0.5").getAttribute("title")).toBeNull();
+  });
+
+  it("an Orders run keeps every digit", () => {
+    render(
+      <RtsTablesView
+        sessionId="s1"
+        run={run({
+          kind: "rts_orders",
+          tables: { orders: { columns: ["Price"], rows: NUMBERS.map((n) => [n]) } },
+          files: [],
+          warnings: [],
+        })}
+      />,
+    );
+    const cells = within(screen.getByRole("grid", { name: "Tomorrow's orders" })).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells).toEqual(NUMBERS.map(String));
+  });
+
   it("renders nothing for a run without RTS output", () => {
     const { container } = render(<RtsTablesView sessionId="s1" run={run(null)} />);
     expect(container.innerHTML).toBe("");

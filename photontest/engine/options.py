@@ -109,6 +109,8 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "financing_periods_per_year",
     "maintenance_action_mode",
     "maintenance_max_attempts",
+    "flatten_bars_before_close",  # engine.session_risk
+    "daily_loss_limit",
     "account_interest_model",
     "risk_free_rate_series",
     "_risk_free_rate_symbol",  # imported RTS data binding; Python uses the dated series
@@ -713,6 +715,19 @@ def validate_photon_options(
                 "options['max_symbol_exposure'] must be finite and non-negative"
             )
         opts_in["max_symbol_exposure"] = symbol_cap
+    if opts_in.get("flatten_bars_before_close") is not None:
+        k = opts_in["flatten_bars_before_close"]
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or k < 1:
+            raise ValueError("options['flatten_bars_before_close'] must be an integer of at least 1")
+        opts_in["flatten_bars_before_close"] = int(k)
+    if opts_in.get("daily_loss_limit") is not None:
+        try:
+            loss = float(opts_in["daily_loss_limit"])
+        except (TypeError, ValueError, OverflowError):
+            loss = float("nan")
+        if not 0.0 < loss < 1.0:
+            raise ValueError("options['daily_loss_limit'] must be a fraction between 0 and 1")
+        opts_in["daily_loss_limit"] = loss
     rt_aliases = {
         "AccountType",
         "MarginIntPct",

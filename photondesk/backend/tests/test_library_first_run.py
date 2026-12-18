@@ -67,9 +67,11 @@ def test_starter_script_runs_on_its_own_bundled_data(client, scripts_dir):
     from photontest.rts_check import check_rts
 
     assert [d for d in check_rts(script) if d.severity == "error"] == []
-    # An edited starter is never overwritten.
+    assert loaded["run_on_open"]  # the shipped example: Desk runs it once on its first start
+    # An edited starter is never overwritten, and never run without the user.
     script.write_text(loaded["source_text"] + "// mine\n")
-    assert http.post("/api/library/starter").json()["source_text"].endswith("// mine\n")
+    edited = http.post("/api/library/starter").json()
+    assert edited["source_text"].endswith("// mine\n") and not edited["run_on_open"]
 
 
 def test_starter_opens_the_quickstart_book_when_its_prices_exist(client, scripts_dir):
@@ -88,9 +90,11 @@ def test_starter_opens_the_quickstart_book_when_its_prices_exist(client, scripts
     from photontest.rts_check import check_rts
 
     assert [d for d in check_rts(script) if d.severity == "error"] == []
-    # The user's edited copy is never overwritten.
+    assert loaded["run_on_open"]
+    # The user's edited copy is never overwritten, and never run without the user.
     script.write_text(loaded["source_text"] + "// mine\n")
-    assert http.post("/api/library/starter").json()["source_text"].endswith("// mine\n")
+    edited = http.post("/api/library/starter").json()
+    assert edited["source_text"].endswith("// mine\n") and not edited["run_on_open"]
 
 
 def test_rts_example_opens_as_the_users_own_copy(client, scripts_dir):

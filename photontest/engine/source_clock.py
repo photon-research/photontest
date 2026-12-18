@@ -306,6 +306,8 @@ def resolve_source_clock_metadata(
         (origin, values.get("adjustment_policy", values.get("adjustment")))
         for origin, values in mappings
     ])
+    # load_flexdata's price basis (attrs / cache.build_metadata "adjusted")
+    source_adjusted = next((values["adjusted"] for _, values in mappings if values.get("adjusted") is not None), None)
     for timeframe, supplied in dict(opts.get("tf_data") or {}).items():
         attrs = getattr(supplied, "attrs", {})
         adjustment = attrs.get("adjustment_policy", attrs.get("adjustment"))
@@ -315,6 +317,10 @@ def resolve_source_clock_metadata(
                 f"tf_data[{timeframe!r}] adjustment basis {adjustment!r} conflicts "
                 f"with execution source {source_adjustment!r}"
             )
+        if (source_adjusted is not None and attrs.get("adjusted") is not None
+                and bool(attrs["adjusted"]) != bool(source_adjusted)):
+            raise ValueError(f"tf_data[{timeframe!r}] adjusted={bool(attrs['adjusted'])} conflicts with the "
+                             f"execution source's adjusted={bool(source_adjusted)}")
     policy_value, policy_origin = _first_declared(
         [
             (f"{origin}.session_policy", values.get("session_policy"))
@@ -1611,7 +1617,8 @@ def drop_whole_day_sessions(strategies: list[Any], options: dict[str, Any], data
               if isinstance(item, Mapping)]
     names = {word.lower() for text in texts for word in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", text)}
     if names & {"endofday", "endofweek", "endofmonth", "endofquarter", "endofyear", "barsleft", "datebars",
-                "sessionbarnum", "sessionopen", "sessionhigh", "sessionlow", "tradingdaysleftinmonth"}:
+                "sessionbarnum", "sessionopen", "sessionhigh", "sessionlow", "sessionvwap",
+                "tradingdaysleftinmonth"}:
         return strategies
     coarser = any(getattr(st, "decision_timeframe", None)
                   or str(getattr(st, "bar_size", "") or "").lower() in {"weekly", "1w", "monthly", "1mo"}

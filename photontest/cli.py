@@ -13,6 +13,9 @@ from typing import Any, Sequence
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from photontest.utils.stdio import utf8_pipes
+
+    utf8_pipes()
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "-check":
         return _rts_check_main(args[1:])
@@ -48,6 +51,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from photontest.quickstart import main as quickstart_main
 
         return quickstart_main(args[1:])
+    if args and args[0] == "shortcut":
+        from photontest.shortcut import main as shortcut_main
+
+        return shortcut_main(args[1:])
     if args and args[0] == "reference":
         from photontest.reference import main as reference_main
 
@@ -57,6 +64,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         mcp_main(args[1:])
         return 0
+    if args and args[0] == "share":
+        from photontest.share_cli import main as share_main
+
+        return share_main(args[1:])
 
     parser = argparse.ArgumentParser(
         prog="photontest",
@@ -71,6 +82,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     subparsers.add_parser(
         "quickstart",
         help="first run: download free daily ETF prices (no key), run the Classic ETF Portfolio book, write a report",
+    )
+    subparsers.add_parser(
+        "share",
+        help="share a backtest by link: shows what goes out, asks, uploads; also update, delete, list, rerun",
     )
     subparsers.add_parser(
         "expand",
@@ -110,6 +125,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     subparsers.add_parser(
         "doctor",
         help="check this install first: Python, the Rust core (with a tiny run), cores, memory, data folders",
+    )
+    subparsers.add_parser(
+        "shortcut",
+        help="add a PhotonDesk icon (Start menu and Desktop on Windows, Applications on macOS, the app menu on "
+             "Linux); --remove takes it away",
     )
     subparsers.add_parser(
         "reference",

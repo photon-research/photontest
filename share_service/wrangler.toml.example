@@ -1,0 +1,14 @@
+# Copy to wrangler.toml and fill in your own database id. Routes are optional: without them the Worker answers on
+# its workers.dev address.
+name = "photontest-share"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+# routes = [
+#   { pattern = "example.com/r/*", zone_name = "example.com" },
+#   { pattern = "example.com/api/share*", zone_name = "example.com" },
+# ]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "photontest-share"
+database_id = "<your D1 database id>"

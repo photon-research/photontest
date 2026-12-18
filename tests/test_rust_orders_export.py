@@ -408,6 +408,19 @@ def test_covered_entry_is_capped_and_unsent_candidate_is_suppressed(reported, ex
     assert tracker_curve == result_items(python.result)[1]["equity_curve_alloc"]
 
 
+def test_an_unsent_stop_limit_entry_the_bar_crosses_books_no_shares_on_a_covered_bar():
+    """Live never sends a stop-limit entry, so the bar's fill feedback has no entry for it."""
+    frame, dates = _frame(symbols=("A", "B"))
+    frame["enter_held"] = 0.
+    frame.loc[(dates[-2], "A"), "enter_held"] = 1.
+    strategy = _strategy(entry_time="intraday", entry_stop="C", entry_limit="C + .4")
+    for fills, held in ((None, ["A"]), ([_fill("hold", "B", dates[-1], "entry", "buy", "limit", 0.)], [])):
+        python, rust = [_orders([strategy], frame, core=core, **({"fill_corrections": fills} if fills else {}))
+                        for core in ("python", "rust_only")]
+        _compare_export(python, rust)
+        assert list(rust.positions.symbol) == held
+
+
 def test_missed_live_entry_cannot_turn_an_unsent_candidate_into_a_position():
     frame, dates = _frame(symbols=("A", "B", "C"))
     frame.loc[(dates[0], ["A", "B"]), "enter_held"] = 0.
@@ -462,14 +475,13 @@ def test_equity_adjustment_follows_corrected_exit_and_its_costs(side, transactio
         assert result["pnl_attribution"]["external_flows"][-2] == pytest.approx(110_000. - expected_before_flow)
 
 
-@pytest.mark.parametrize("form", ["deferred exit", "stop-limit", "target exit", "needs its fill price"])
+@pytest.mark.parametrize("form", ["stop-limit", "target exit", "needs its fill price"])
 def test_fill_corrections_refuse_unsupported_event(form):
-    """A target owner steps on Rust since owner 563; its exit beyond the model needs its fill price, as on Python."""
+    """A target owner steps on Rust since owner 563; its exit beyond the model needs its fill price, as on Python.
+    A deferred exit fill (W5 #2) runs on Rust since 563 (tests/test_rust_close_inputs.py)."""
     frame, dates = _frame(symbols=("A",))
     strategy = _strategy()
-    if form == "deferred exit":
-        fill = _fill("hold", "A", dates[-1], "exit", "sell", "market", 1., deferred_exit_ts=dates[-2])
-    elif form == "stop-limit":
+    if form == "stop-limit":
         fill = _fill("hold", "A", dates[-1], "entry", "buy", "stop_limit", 0.)
     else:
         if form == "target exit":
@@ -490,18 +502,21 @@ def test_live_inputs_remain_refused_in_ordinary_rust_backtests(option):
 
 
 @pytest.mark.parametrize("option", ["close_decision_bar", "close_settlements"])
-def test_live_inputs_refuse_by_name(option):
+def test_live_close_inputs_run_on_rust_as_on_python(option):
+    """Owner 563: the close step inputs run in Rust Orders mode (tests/test_rust_close_inputs.py has the cases)."""
     frame, dates = _frame()
     last = dates[-1]
     live_inputs = {
-        "seed": {"bar": last, "positions": []},
         "close_decision_bar": last,
         "close_settlements": {last: [{"owner": "hold", "symbol": "A", "action": "exit", "side": "long",
                                       "settled": 0., "intended": 2., "close_event": "fixture",
                                       "order_key": order_key("hold", "A", last, "exit", "sell", "market")}]},
     }
-    with pytest.raises(RustFallbackRefused, match=rf"\b{option}\b"):
-        _orders([_strategy()], frame, core="rust_only", **{option: live_inputs[option]})
+    python, rust = [_orders([_strategy()], frame, core=core, **{option: live_inputs[option]})
+                    for core in ("python", "rust_only")]
+    _compare_export(python, rust)
+    pd.testing.assert_frame_equal(rust.close_decisions, python.close_decisions)
+    assert rust.basis.get("close_settlements") == python.basis.get("close_settlements")
 
 
 def test_step_session_refuses_by_name():

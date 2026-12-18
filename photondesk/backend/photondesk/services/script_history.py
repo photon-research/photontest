@@ -14,11 +14,14 @@ for a version live in a git note on its commit (``refs/notes/desk``).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -51,7 +54,27 @@ def _env(repo: Path, index: str | None = None) -> dict[str, str]:
     return env
 
 
+@functools.lru_cache(maxsize=1)
+def _git_unusable() -> str | None:
+    """Why git cannot run here, or None. On macOS /usr/bin/git is a stub until the Command Line Tools are installed,
+    and running it opens an install dialog: ask xcode-select instead, which never shows one."""
+    git = shutil.which("git")
+    if git is None:
+        return "git is not installed"
+    if sys.platform == "darwin" and os.path.realpath(git) == "/usr/bin/git":
+        try:
+            tools = subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            tools = False
+        if not tools:
+            return "git needs the Xcode Command Line Tools (run: xcode-select --install)"
+    return None
+
+
 def _run(repo: Path, args, data: bytes | None = None, index: str | None = None):
+    unusable = _git_unusable()
+    if unusable:
+        raise HistoryError(unusable)
     try:
         return subprocess.run(["git", *args], cwd=repo, env=_env(repo, index), input=data,
                               capture_output=True, timeout=30)

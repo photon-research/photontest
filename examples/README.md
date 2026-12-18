@@ -13,6 +13,7 @@ charts and numbers, are in [`rts/books`](rts/books/README.md).
 |---|---|
 | First-run book, `photontest quickstart` | Downloads daily Yahoo Finance prices for nine ETFs (no key). `--offline` uses made-up prices. Also works from an installed wheel. |
 | [Classic ETF Portfolio in Python](quickstart/README.md) | The prices `photontest quickstart` saved. |
+| [Quick start in your browser](notebooks/photontest_quickstart.ipynb) (Google Colab) | Downloads daily Yahoo Finance prices for nine ETFs (no key). Installs PhotonTest from PyPI. |
 | Offline tour, `photontest-example research-journey` | Generates daily and intraday prices. Also works from an installed wheel. |
 | [Intraday clocks and sessions](intraday_mtf/README.md) | Generate their own bars, including the examples that write temporary CSV files. |
 | [Python strategy callbacks](python_strategies/README.md) | The first example generates prices. Supply your own bars for the other strategy modules. |

@@ -7,6 +7,7 @@ from photontest.data_sources import datasets
 from tools import generate_datasets_doc as gen
 
 
+@pytest.mark.bookkeeping  # a derived file or hand list is behind: python tools/refresh_generated.py
 def test_committed_datasets_doc_is_current() -> None:
     pytest.importorskip("photondata", reason="the table is generated from the FlexData catalog")
     assert gen.main(["--check"]) == 0

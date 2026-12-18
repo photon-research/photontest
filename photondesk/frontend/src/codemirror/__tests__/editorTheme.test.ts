@@ -21,3 +21,11 @@ describe("editorTheme", () => {
     expect(editorTheme("light")).not.toBe(editorTheme("dark"));
   });
 });
+
+describe("paper editor", () => {
+  it("is its own stable light editor", () => {
+    expect(editorTheme("paper")).toBe(editorTheme("paper"));
+    expect(editorTheme("paper")).not.toBe(editorTheme("light"));
+    expect(editorTheme("paper")).not.toBe(editorTheme("dark"));
+  });
+});

@@ -68,11 +68,13 @@ def assert_identical(old, new, a, b):
         assert actual[valid].tobytes() == expected[valid].tobytes()
 
 
+DTYPES = [np.bool_, np.float32, np.float64]
+
+
+# Every dtype pair runs inside one test per operator and case (405 separate tests until 2026-12-18, same checks).
 @pytest.mark.parametrize("name,old,new", OPS, ids=[op[0] for op in OPS])
-@pytest.mark.parametrize("left_dtype", [np.bool_, np.float32, np.float64])
-@pytest.mark.parametrize("right_dtype", [np.bool_, np.float32, np.float64])
 @pytest.mark.parametrize("case", ["finite", "special", "ties", "suppressed", "infinite"])
-def test_random_matrices(name, old, new, left_dtype, right_dtype, case):
+def test_random_matrices(name, old, new, case):
     rng = np.random.default_rng(381)
     a, b = rng.normal(size=(2, 19, 23))
     if case == "special":
@@ -89,12 +91,23 @@ def test_random_matrices(name, old, new, left_dtype, right_dtype, case):
     elif case == "infinite":
         a.flat[:3] = [np.inf, -np.inf, np.inf]
         b.flat[:3] = [-np.inf, np.inf, 1.]
-    assert_identical(old, new, a.astype(left_dtype), b.astype(right_dtype))
+    for left_dtype in DTYPES:
+        for right_dtype in DTYPES:
+            assert_identical(old, new, a.astype(left_dtype), b.astype(right_dtype))
 
 
+LAYOUTS = ["fortran", "mixed", "strided", "reversed", "readonly", "constant_left", "constant_right", "constant_c_left",
+           "constant_c_right", "constant_both", "empty_rows", "empty_columns"]
+
+
+# Every layout runs inside one test per operator (108 separate tests until 2026-12-18, same checks).
 @pytest.mark.parametrize("name,old,new", OPS, ids=[op[0] for op in OPS])
-@pytest.mark.parametrize("layout", ["fortran", "mixed", "strided", "reversed", "readonly", "constant_left", "constant_right", "constant_c_left", "constant_c_right", "constant_both", "empty_rows", "empty_columns"])
-def test_matrix_layouts(name, old, new, layout):
+def test_matrix_layouts(name, old, new):
+    for layout in LAYOUTS:
+        assert_identical(old, new, *layout_pair(layout))
+
+
+def layout_pair(layout):
     a = np.arange(120., dtype=np.float64).reshape(10, 12) - 40.
     b = a.copy()
     b.flat[::7] = np.nan
@@ -122,7 +135,7 @@ def test_matrix_layouts(name, old, new, layout):
         a, b = a[:0], b[:0]
     elif layout == "empty_columns":
         a, b = a[:, :0], b[:, :0]
-    assert_identical(old, new, a, b)
+    return a, b
 
 
 @pytest.mark.parametrize("name,old,new", OPS, ids=[op[0] for op in OPS])

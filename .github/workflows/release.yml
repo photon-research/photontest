@@ -1,7 +1,8 @@
 name: Release
 
-# Publishes a release when a version tag (v0.10.3) is pushed to the public repository:
-#   1. photontest (sdist + wheel) and photon-rust-core (Linux x86-64 and ARM64 wheels + sdist) to PyPI by trusted
+# Publishes a release when a version tag (v0.10.4) is pushed to the public repository:
+#   1. photontest (sdist + wheel) and photon-rust-core (wheels for Linux x86-64 and ARM64, macOS Apple Silicon and Intel,
+#      Windows x64, + sdist) to PyPI by trusted
 #      publishing: pypi.org trusts this file and the environment named below, so no API token is stored anywhere.
 #      Each project has its own environment (pypi, pypi-rust-core): PyPI allows one pending publisher per
 #      repository, workflow and environment.
@@ -59,32 +60,40 @@ jobs:
           if-no-files-found: error
 
   rust-wheels:
-    name: Build photon-rust-core (${{ matrix.target }})
+    name: Build photon-rust-core (${{ matrix.name }})
     if: github.repository == 'photon-research/photontest'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        target: [x86_64, aarch64]
+        # abi3: one wheel per platform serves Python 3.12 and newer. Each wheel except Linux ARM64 is imported on the
+        # machine that built it. The Intel macOS wheel builds on an Intel runner while GitHub has them (until 2027);
+        # after that, build it on macos-latest with target x86_64-apple-darwin.
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: "2014", smoke: true }
+          - { name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: "2014", smoke: false }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, manylinux: "", smoke: true }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin, manylinux: "", smoke: true }
+          - { name: windows-x64, os: windows-latest, target: x64, manylinux: "", smoke: true }
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: rust_core
           target: ${{ matrix.target }}
-          manylinux: "2014"
+          manylinux: ${{ matrix.manylinux }}
           args: --release --strip --out dist
-      - uses: actions/setup-python@v7
-        if: matrix.target == 'x86_64'
-        with:
-          python-version: "3.12"
-      - name: Import the x86-64 wheel
-        if: matrix.target == 'x86_64'
+      - name: Import the wheel
+        if: matrix.smoke
+        shell: bash
         run: |
           python -m pip install rust_core/dist/*.whl
           python -c "import photon_rust_core as core; print('SOURCE_DIGEST', core.SOURCE_DIGEST)"
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-rust-core-${{ matrix.target }}
+          name: dist-rust-core-${{ matrix.name }}
           path: rust_core/dist/
           if-no-files-found: error
 
@@ -214,3 +223,35 @@ jobs:
         run: ./mcp-publisher login github-oidc
       - name: Publish server.json
         run: ./mcp-publisher publish
+
+  github-release:
+    # A GitHub Release per version, with this version's CHANGELOG.md section as its notes, so the repo page shows
+    # releases (and the Zenodo GitHub integration, when on, archives each one). Rerunning edits the notes.
+    name: GitHub release with the changelog notes
+    needs: publish-photontest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          match = re.search(rf"^## {re.escape(version)}[ \t]*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+          body = match.group(1).strip() if match else ""
+          body = body or f"PhotonTest {version}."
+          body += "\n\nInstall and docs: https://photonresearch.dev/photontest#start"
+          open("release_notes.md", "w", encoding="utf-8").write(body[:120000])
+          PY
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file release_notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "PhotonTest ${GITHUB_REF_NAME#v}" --notes-file release_notes.md
+          fi

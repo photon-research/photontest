@@ -1562,30 +1562,36 @@ result = run_backtest_advanced_fast(strategy, df_5m, initial_capital=100_000, op
 | `SessionOpen` | Open price of the first bar in the session |
 | `SessionHigh` | Running high since session start |
 | `SessionLow` | Running low since session start |
+| `SessionVWAP` | Volume-weighted typical price since session start: sum((H+L+C)/3 x V) / sum(V). Bars without volume are skipped; NaN until the session's first volume. Always the typical price, never a vendor `vwap` column (raw while OHLC may be adjusted) |
 | `EndOfDay` | 1 on the scheduled final bar of each session, 0 otherwise |
 | `BarTime` | Numeric time (HHMM), e.g. `930`, `1355` |
 
 ### Common intraday patterns
 
+The default `exit_time` is `next_open`, so an exit rule fills at the open of the next bar. An exit rule that fires on
+`EndOfDay == 1` therefore fills at the next session's open. To flatten inside the session, fire one bar earlier with
+`BarsLeft <= 1` (a plain market exit at the open of the last bar), or keep `EndOfDay == 1` and set
+`exit_time="session_close"` (fills at the official close; live it is a MOC order, PhotonOMS books only).
+
 ```python
 # Opening range breakout (first-hour entries, flatten EOD)
 AdvancedStrategy(
     entry_setup="H > SessionHigh[1] & SessionBarNum > 1 & SessionBarNum <= 12",
-    exit_rule="EndOfDay == 1",
+    exit_rule="BarsLeft <= 1",
     exit_stop="fill_price * 0.995",
 )
 
 # Intraday RSI mean reversion (skip first 30 min for warmup)
 AdvancedStrategy(
     entry_setup="RSI(14) < 25 & SessionBarNum > 6",
-    exit_rule="RSI(14) > 50 | EndOfDay == 1",
+    exit_rule="RSI(14) > 50 | BarsLeft <= 1",
     setup_score="-RSI(14)",
 )
 
 # Time-of-day filter (entries only 10:00–14:00)
 AdvancedStrategy(
     entry_setup="C > MA(C, 20) & BarTime >= 1000 & BarTime <= 1400",
-    exit_rule="EndOfDay == 1",
+    exit_rule="BarsLeft <= 1",
 )
 ```
 
@@ -1608,6 +1614,7 @@ AdvancedStrategy(
 - **Indicator warmup**: RSI(14) on 5-min bars needs 14 *bars* (70 min) of warmup, not 14 days. Use `SessionBarNum > N` to skip early bars.
 - **EndOfDay flatten**: Always include `EndOfDay == 1` in `exit_rule` for day-trading strategies to avoid overnight positions.
 - **SessionHigh includes current bar**: `C > SessionHigh` is never true. Use `H > SessionHigh[1]` to detect new session highs.
+- **SessionVWAP includes current bar**: like SessionHigh it is read on the base clock only; a coarser strategy clock refuses it.
 
 ---
 

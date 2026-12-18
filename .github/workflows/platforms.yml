@@ -1,0 +1,110 @@
+name: Platforms
+
+# Installs PhotonTest the way users do, on Windows, macOS and Linux, and checks that it works: the installer
+# (install.ps1 as `irm | iex` runs it, install.sh as `curl | sh` runs it) on wheels built here, then doctor, the sample
+# book, the reference pack, a PhotonDesk backtest, an MCP session and the PhotonDesk icon. Scripts and PhotonDesk data
+# live in a folder with non-ASCII letters, as on many European Windows accounts.
+# Free in the public repository. In the private development repository it runs only when asked (a manual run, or a
+# push to the ci/platforms branch): private runner minutes cost money, macOS ones most.
+
+on:
+  push:
+    branches: [main, ci/platforms]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: ${{ matrix.name }}
+    if: >-
+      github.repository == 'photon-research/photontest' || github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/ci/platforms'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest }
+          - { name: macOS Apple Silicon, os: macos-latest }
+          - { name: macOS Intel, os: macos-15-intel }
+          - { name: Linux x64, os: ubuntu-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      PHOTONTEST_NO_DESK: "1"
+      UV_FIND_LINKS: ${{ github.workspace }}/dist
+      UV_PYTHON_PREFERENCE: only-managed  # Python the way a user without one gets it
+      PHOTONDESK_SCRIPTS_DIR: ${{ github.workspace }}/Jiří Škoda/scripts
+      PHOTONDESK_DATA_DIR: ${{ github.workspace }}/Jiří Škoda/desk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5  # for building only
+        with:
+          python-version: "3.12"
+      - name: Build the photontest and Rust core wheels
+        run: |
+          # Stamp +ci so these wheels win over the same version on PyPI.
+          python - <<'EOF'
+          import pathlib, re
+          for name in ("pyproject.toml", "rust_core/pyproject.toml"):
+              path = pathlib.Path(name)
+              path.write_text(re.sub(r'(?m)^version = "([^"]+)"', r'version = "\1+ci"', path.read_text(), count=1))
+          EOF
+          python -m pip install -q build "maturin>=1.7,<2"
+          python -m build --wheel --outdir dist .
+          maturin build --release --strip --manifest-path rust_core/Cargo.toml --out dist
+          ls -l dist
+      - name: Install with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Get-Content -Raw .\install.ps1 | Invoke-Expression
+      - name: Install with install.sh
+        if: runner.os != 'Windows'
+        run: sh < install.sh
+      - name: Find the installed commands
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin=$(cygpath -u "$USERPROFILE/.local/bin")
+            uv=$(command -v uv || echo "$bin/uv")
+            python="$(cygpath -u "$("$uv" tool dir)")/photontest/Scripts/python.exe"
+          else
+            bin="$HOME/.local/bin"
+            uv=$(command -v uv || echo "$bin/uv")
+            python="$("$uv" tool dir)/photontest/bin/python"
+          fi
+          ls -l "$bin" "$python"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "TOOL_PYTHON=$python" >> "$GITHUB_ENV"
+      - name: Doctor, the sample book, the reference pack
+        run: |
+          photontest doctor
+          photontest quickstart --offline --no-open
+          photontest reference check
+      - name: PhotonDesk runs a backtest
+        run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py desk'
+      - name: The MCP server answers
+        run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py mcp'
+      - name: The PhotonDesk icon
+        run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py icon'
+      - name: Unit tests for the operating-system-specific code
+        run: |
+          uv pip install -q --python "$TOOL_PYTHON" pytest pytest-asyncio
+          "$TOOL_PYTHON" -m pytest -q -p no:cacheprovider -o addopts="" \
+            tests/test_utils_lockfile.py \
+            tests/test_platform_memory_calls.py \
+            "tests/test_quickstart.py::test_report_opens_where_there_is_a_screen" \
+            "tests/test_quickstart.py::test_partial_year_labels_name_the_dates" \
+            tests/test_photondesk_runtime_discovery.py \
+            "tests/test_mcp_scripts.py::test_desk_discovery_on_windows_never_signals_the_desk"

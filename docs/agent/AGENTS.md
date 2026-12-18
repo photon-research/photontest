@@ -39,7 +39,7 @@ Your agent starts the server and talks to it over standard input and output.
 | Flag | What it does |
 | --- | --- |
 | `--data-root PATH` | A folder the agent may use. Repeat it for more folders. Without it the roots are `./data` and `~/data`. |
-| `--profile rts` | Shows only the 15 tools for script work. Use this for `.rts` work. |
+| `--profile rts` | Shows only the 19 tools for script work. Use this for `.rts` work. |
 | `--profile full` | The default. Adds tools for PortfolioConfig runs, data and optimization. |
 | `--permissions` | Use `read_only` to inspect scripts and results or `write_safe` (default) to write scripts. |
 

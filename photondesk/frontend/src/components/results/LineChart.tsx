@@ -47,14 +47,14 @@ export default function LineChart({ title, note, filename, series, ySuffix, zero
     };
   });
   return (
-    <section className="px-3 py-2 border-b border-slate-800" data-testid={testId}>
+    <section className="px-3 py-2 border-b border-slate-800" data-testid={testId} data-enlarge-root>
       <div className="text-tiny text-slate-400 font-medium">{title}</div>
       {note && <div className="text-mini text-slate-500 mb-1">{note}</div>}
       {drawn.length === 0 ? (
         <div className="py-4 text-mini text-slate-500">Not enough history in this period</div>
       ) : (
         <ChartPanel filename={filename} className="" data={() => wideTable("date", series.map((s) => ({ name: s.name, x: s.x, y: s.y })))}>
-          <div style={{ height }}>
+          <div data-chart-box style={{ height }}>
             <Plot
               data={traces}
               layout={buildChartLayout(theme, {

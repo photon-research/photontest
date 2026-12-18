@@ -538,6 +538,7 @@ class CompiledPortfolio:
     test_clock_plan: Any | None = None
     coarse_execution_bindings: CoarseExecutionBindings | None = None
     rt_source_settlement_rows: np.ndarray | None = None  # (S,N) int32; -1 means global end
+    bar_label: str | None = None  # the bars' edge: the bar_label option, else the data's attrs
 
 
 @dataclass(slots=True)

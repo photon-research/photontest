@@ -6,6 +6,7 @@ import {
   createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
@@ -26,7 +27,7 @@ interface Props {
    */
   equityDates?: string[];
   /** Optional theme override; defaults to the global theme store. */
-  theme?: "dark" | "light";
+  theme?: Theme;
 }
 
 interface ThemeTokens {
@@ -199,6 +200,8 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  // One set of markers per chart: each createSeriesMarkers call adds another set.
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
 
   // Create / destroy the chart once per mount.
   useEffect(() => {
@@ -241,11 +244,13 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
     chartRef.current = chart;
     seriesRef.current = series;
     volumeRef.current = volume;
+    markersRef.current = createSeriesMarkers(series, []);
     return () => {
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
       volumeRef.current = null;
+      markersRef.current = null;
     };
     // Recreate the chart on theme change so layout colors update cleanly.
   }, [activeTheme]);
@@ -276,11 +281,7 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
         })),
       );
     }
-    if (trade) {
-      createSeriesMarkers(series, buildTradeMarkers(trade, tokens, equityDates, bars));
-    } else {
-      createSeriesMarkers(series, []);
-    }
+    markersRef.current?.setMarkers(trade ? buildTradeMarkers(trade, tokens, equityDates, bars) : []);
     chart.timeScale().fitContent();
   }, [bars, trade, equityDates, activeTheme]);
 
@@ -294,7 +295,7 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
 
   return (
     <ChartPanel filename={trade ? `trade-${trade.symbol}` : "trade-chart"} className="w-full h-full min-h-[240px]" exportPng={exportPng} data={tableData}>
-      <div ref={containerRef} data-testid="trade-chart" className="w-full h-full" />
+      <div ref={containerRef} data-testid="trade-chart" data-chart-box className="w-full h-full" />
       {/* L3: per-trade depth badge overlaid on the chart (DOM, not canvas) so
           quantity / adverse+favorable excursion / reward-to-risk read alongside
           the price action. Rendered only when the trade carries depth fields. */}

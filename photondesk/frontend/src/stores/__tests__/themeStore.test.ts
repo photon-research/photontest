@@ -20,10 +20,18 @@ describe("themeStore", () => {
     expect(useThemeStore.getState().theme).toBe("light");
   });
 
-  it("toggles back to dark", () => {
+  it("steps dark, light, paper and back to dark", () => {
     useThemeStore.getState().toggle();
+    useThemeStore.getState().toggle();
+    expect(useThemeStore.getState().theme).toBe("paper");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("paper");
     useThemeStore.getState().toggle();
     expect(useThemeStore.getState().theme).toBe("dark");
+  });
+
+  it("keeps a stored paper choice", () => {
+    localStorage.setItem("photondesk-theme", "paper");
+    expect(resolveInitialTheme()).toBe("paper");
   });
 
   it("setTheme changes theme directly", () => {

@@ -20,7 +20,8 @@ SERVER_JSON = PYPROJECT.parent / "server.json"
 _OWNER_AUTHOR_NAME = "Photon Research"
 _OWNER_AUTHOR_EMAIL = "photonresearchhq@gmail.com"
 _OWNER_REPO_URL = "https://github.com/photon-research/photontest"
-_OWNER_VERSION = "0.10.3"
+_OWNER_HOMEPAGE_URL = "https://photonresearch.dev/photontest"
+_OWNER_VERSION = "0.10.4"
 # ---------------------------------------------------------------------
 
 
@@ -31,7 +32,7 @@ def _project() -> dict:
 
 def test_owner_values_are_resolved():
     # Guard against shipping the plan's placeholders.
-    for v in (_OWNER_AUTHOR_NAME, _OWNER_AUTHOR_EMAIL, _OWNER_REPO_URL, _OWNER_VERSION):
+    for v in (_OWNER_AUTHOR_NAME, _OWNER_AUTHOR_EMAIL, _OWNER_REPO_URL, _OWNER_HOMEPAGE_URL, _OWNER_VERSION):
         assert "<OWNER:" not in v, "fill _OWNER_* with owner-approved values before running"
 
 
@@ -66,7 +67,7 @@ def test_urls_are_exact_owner_repo():
     for key in ("Homepage", "Documentation", "Repository"):
         assert key in urls
     assert urls["Repository"] == _OWNER_REPO_URL
-    assert urls["Homepage"] == _OWNER_REPO_URL
+    assert urls["Homepage"] == _OWNER_HOMEPAGE_URL  # the product page; the repo stays Repository
 
 
 def test_version_is_exact_owner_value_and_pep440():

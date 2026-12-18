@@ -1,5 +1,8 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+
+const patchRunLabel = vi.fn();
+vi.mock("@/api/compare", () => ({ patchRunLabel: (...args: unknown[]) => patchRunLabel(...args) }));
 import RunHeader from "../RunHeader";
 import type { RunResult } from "@/types/run";
 
@@ -34,6 +37,8 @@ const RUN: RunResult = {
 };
 
 const BASE: RunResult = { ...RUN, id: "r1", run_number: 1, label: null, created_at: new Date(Date.now() - 12 * 3600_000).toISOString() };
+
+beforeEach(() => patchRunLabel.mockReset());
 
 const props = { sessionName: "trend.rts", isBaseline: false, onPin: vi.fn(), onUnpin: vi.fn() };
 
@@ -103,5 +108,44 @@ describe("RunHeader", () => {
     fireEvent.click(screen.getByRole("button", { name: /trend\.rts/ }));
     window.removeEventListener("photondesk:open-session", seen);
     expect((seen.mock.calls[0][0] as CustomEvent).detail).toEqual({ sessionId: "s1", name: "trend.rts", runId: "r2" });
+  });
+
+  const typeNote = (text: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /Run note/ }));
+    const field = screen.getByPlaceholderText("Add a note to this run...");
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.keyDown(field, { key: "Escape" });
+  };
+
+  it("saves the run's note and announces it, sending no label", async () => {
+    patchRunLabel.mockResolvedValue({ id: "r2", label: "before stops", notes: "new note" });
+    const seen = vi.fn();
+    window.addEventListener("photondesk:run-notes", seen);
+    render(<RunHeader run={{ ...RUN, label: "before stops", notes: "old note" }} baseline={null} {...props} />);
+    expect(screen.getByText("· old note")).toBeTruthy();
+    typeNote("new note");
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    window.removeEventListener("photondesk:run-notes", seen);
+    expect(patchRunLabel.mock.calls).toEqual([["r2", { notes: "new note" }]]);
+    expect((seen.mock.calls[0][0] as CustomEvent).detail).toEqual({ runId: "r2", notes: "new note" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a failed save says so, keeps the text with its own run and can be tried again", async () => {
+    patchRunLabel.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ id: "r2", label: null, notes: "my note" });
+    const { rerender } = render(<RunHeader run={RUN} baseline={null} {...props} />);
+    typeNote("my note");
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not save the run note");
+    expect(screen.getByText("· my note")).toBeTruthy();
+
+    rerender(<RunHeader run={BASE} baseline={null} {...props} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Run note/ }));
+    expect((screen.getByPlaceholderText("Add a note to this run...") as HTMLTextAreaElement).value).toBe("");
+
+    rerender(<RunHeader run={RUN} baseline={null} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(patchRunLabel).toHaveBeenLastCalledWith("r2", { notes: "my note" });
   });
 });

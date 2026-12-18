@@ -22,6 +22,7 @@ from photontest.engine.strategy_numbers import (BOOK_OFFSET_MAX_BARS, LAGGED_STA
                                                  OWNER_CASHLIST_EQUITY_SERIES, STATISTIC_SERIES)
 from photontest.engine.rust.dispatch import ORDERS_STEP_INPUTS, RustUnsupported
 from photontest.expr_ast import Expr
+from photontest.order_timing import normalize_exit_rule_time
 
 _CORE_CALLED = False
 
@@ -203,6 +204,9 @@ _ALLOWED_OPTIONS: dict[str, Any] = {
     "enable_leverage": None, "max_leverage": None,
     "shrink_to_fit": None,
     "data_definitions": None, "rt_fillprice_pre_fee": None, "market": None,
+    # event_realism's fill blocks; its costs and target mode are refused by name (_event_realism_nodes)
+    "event_realism": None, "event_realism_ambiguity_mode": None, "event_realism_spread_slippage_factor": None,
+    "event_realism_participation_bps": None,
     # Crypto perpetuals retain the crypto-book path; equity and spot capabilities use the shared validator (spot: long-only and
     # no leverage, refused there exactly as [PY] driver.py refuses them; a long-only book then trades as a cash account).
     "account_model": {"usdt_crypto_linear_perp", "usdt_crypto_spot", "usd_cash_equities", "usd_margin_equities",
@@ -212,6 +216,8 @@ _ALLOWED_OPTIONS: dict[str, Any] = {
     "alloc_uses_prev_close_equity": None,
     "futures_margin": None, "FuturesMargin": None, "maintenance_margin_frac": None,
     "maintenance_action_mode": None, "maintenance_max_attempts": None,
+    # engine.session_risk: _session_risk_spec (both refused in target mode, as [PY])
+    "flatten_bars_before_close": None, "daily_loss_limit": None,
     "roll_cost_policy": {"apply", "none"}, "roll_cost_bps": None, "RollCostBps": None,
     "attribute_roll_per_trade": None, "continuous_futures_policy": None,
     "account_type": {"cash", "margin"}, "AccountType": None,
@@ -684,6 +690,45 @@ _BOOK_FUNCTIONS = {"fn:combined", "fn:ordersum", "fn:positionsum", "fn:setupsum"
 # need the order book's period values and refuse by name.
 _TARGET_STATISTIC_READS = frozenset({f"portfolio:{name}" for name in LAGGED_STATISTICS}
                                     | {"portfolio:rtprevnetpct", "portfolio:rtprevtweq", "portfolio:rtnetpctstddev"})
+_TARGET_POSITION_ITEM_OPS = {
+    "const", "field", "input", "synth:true", "synth:false", "synth:nan",
+    "position:shares", "position:position_shares", "position:positionshares",
+    "position:fill_price", "position:fillprice",
+    "fn:if", "fn:iif", "fn:min", "fn:max", "fn:rt_min", "fn:rt_max", "fn:abs", "fn:pow",
+    "fn:isnan", "fn:nonan", "fn:nz", "round32",
+}
+
+
+def _lower_target_position_reads(strategy: Any, program: Any, root: int, names: set[str]) -> int:
+    """Lower the scoped sum only in the target quantity's graph, even if another field shares the original nodes."""
+    from dataclasses import replace
+
+    from photontest.engine.rust.lower import Node
+
+    @functools.cache
+    def visit(ident: int) -> int:
+        node = program.nodes[ident]
+        if "portfolio" not in program.flags[ident] or node.op == "offset":
+            return ident
+        if node.op == "fn:extern@":
+            if len(node.args) != 1 or (item := program.nodes[node.args[0]]).op != "fn:positionsum":
+                return ident
+            scope = str(node.attr).lstrip("@").lower()
+            label = f"{strategy.name}: quantity_expr Extern({node.attr}, PositionSum(...))"
+            if scope == "combined" or scope not in names:
+                raise RustUnsupported(f"{label} requires a named strategy")
+            if len(item.args) != 1:
+                raise RustUnsupported(f"{label} requires one item expression")
+            for value in _descendants(program, item.args[0]):
+                if value.clock or (value.op not in _TARGET_POSITION_ITEM_OPS
+                                   and not value.op.startswith(("bin", "cmp", "un"))):
+                    raise RustUnsupported(f"{label} reading {value.op} is not supported yet")
+            total = program.add(Node("agg:positionsum", item.args, (False, False), item.clock), {"portfolio"})
+            return program.add(replace(node, args=(total,)), program.flags[ident])
+        args = tuple(visit(arg) for arg in node.args)
+        return program.add(replace(node, args=args), program.flags[ident]) if args != node.args else ident
+
+    return visit(root)
 
 
 # The window helpers rt.rs evaluates at the event when a control reads the position or portfolio (window.rs
@@ -717,10 +762,12 @@ def _target_scope_reads(program: Any, root: int) -> set[str]:
         seen.add(i)
         node = program.nodes[i]
         if node.op == "fn:extern@":
+            if len(node.args) == 1 and program.nodes[node.args[0]].op == "agg:positionsum":
+                continue
             inner = {op for op in _node_ops(program, node.args[0]) if op.startswith(("position:", "portfolio:", "agg:"))
                      or op in _BOOK_FUNCTIONS}
             if inner - _TARGET_STATISTIC_READS:
-                out.add("fn:extern@")
+                out.add("fn:positionsum" if "fn:positionsum" in inner else "fn:extern@")
             continue
         if node.op.startswith(("position:", "portfolio:", "agg:")) or node.op in _BOOK_FUNCTIONS:
             out.add(node.op)
@@ -802,8 +849,10 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
     names = [str(st.name) for st in strategies]
     if len(set(names)) != len(names):
         refuse("duplicate strategy names")
-    # every Extern(@name) the program holds, from strategy fields and from the Library
-    extern_names = {str(node.attr).lstrip("@").lower() for node in program.nodes if node.op == "fn:extern@"}
+    # Other Extern reads of target strategies still need their own position and statistics handling.
+    extern_names = {str(node.attr).lstrip("@").lower() for table in program.strategies for root in table.values()
+                    for node in _descendants(program, root) if node.op == "fn:extern@" and
+                    (len(node.args) != 1 or program.nodes[node.args[0]].op != "agg:positionsum")}
     if extern_names & {names[si].lower() for si in targets}:
         refuse("an Extern on a target strategy")
     if _has_universe(source):
@@ -1628,13 +1677,21 @@ def _group_caps_enabled(groups: list[dict[str, Any]]) -> bool:
 _PLAIN_NUMBER = re.compile(r"\s*(\d+(\.\d*)?|\.\d+)\s*")
 
 
+def _close_timed_levels(strategy: Any, options: Mapping[str, Any]) -> bool:
+    """[PY] driver.py exit_stop_times / exit_limit_times: an ExitStop or ExitLimit time declared at a close (the
+    strategy's, else the run's), with or without its formula."""
+    return any((getattr(strategy, name, None) or options.get(name)) in ("this_close", "next_close")
+               for name in ("exit_stop_time", "exit_limit_time"))
+
+
 def _close_release_flags(strategies: list[Any], resolved: Mapping[str, Any], selector: str,
                          groups: list[dict[str, Any]], scheduled: list[bool]) -> list[bool]:
     """Per strategy: whether a held position whose static ThisClose ExitRule fires at this bar's close gives up its
     slot to the bar's ThisClose entries ([PY] driver.py _rt_next_open_exit_release_mask, kernel _release_mask). Only
     with the RealTest selector under Turns or StatsGroup caps, when every real strategy enters at ThisClose; not on a
-    scheduled clock ([PY] execution_source_rows), not with ExitStop/ExitLimit at a close, and only for a full exit (no
-    ExitQty or a plain number of at least 1). The core applies the bar's matrix and close-bar tests (engine.rs)."""
+    scheduled clock ([PY] execution_source_rows), not with an ExitStop/ExitLimit time declared at a close (with or
+    without its formula), and only for a full exit (no ExitQty or a plain number of at least 1). The core applies the
+    bar's matrix and close-bar tests (engine.rs)."""
     if selector != "realtest" or not (resolved.get("rt_selection_mode") == "turns" or _group_caps_enabled(groups)):
         return [False] * len(strategies)
     real = [st for st in strategies if not getattr(st, "is_tracker", False)]
@@ -1645,7 +1702,8 @@ def _close_release_flags(strategies: list[Any], resolved: Mapping[str, Any], sel
     for st, on_clock in zip(strategies, scheduled):
         rule = getattr(st, "exit_rule", None)
         if (on_clock or rule is None or str(rule).strip() == ""
-                or str(getattr(st, "exit_time", None) or resolved.get("exit_time") or "next_open") != "this_close"):
+                or str(getattr(st, "exit_time", None) or resolved.get("exit_time") or "next_open") != "this_close"
+                or _close_timed_levels(st, resolved)):
             flags.append(False)
             continue
         try:
@@ -1767,6 +1825,8 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
     from photontest.engine.driver_runtime import compute_strategy_initial_capitals
     from photontest.engine.options import validate_photon_options
     from photontest.engine.rust.lower import Node, canonical_clock, is_max_new_field, strategy_clock
+    from photontest.engine.session_risk import exits_at_an_open
+    from photontest.timeframe import make_timeframe_config
 
     checked_options = dict(options)
     if all(getattr(st, "session", None) and getattr(st, "decision_timeframe", None) for st in strategies):
@@ -1784,6 +1844,9 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
     }
     _check_strategy_fields(strategies)
     resolved = validate_photon_options(dict(options))
+    intraday_clock = make_timeframe_config(
+        timeframe=resolved["timeframe"], market=resolved["market"], bars_per_session=resolved.get("bars_per_session"),
+    ).is_intraday
     calendar_days = resolved.get("entry_order_calendar_days")
     if calendar_days is not None and int(calendar_days) >= 1:
         # C12 (batch B): [PY] driver.py cal_bars: an unscheduled working order also expires after the calendar days
@@ -1887,6 +1950,9 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                 raise RustUnsupported("Offset over a position or portfolio value other than a book total "
                                       "(PositionSum/OrderSum) is not supported")
     strategy_names = {str(st.name).lower() for st in strategies}
+    for strategy, table in zip(strategies, program.strategies):
+        if _is_target(strategy) and "quantity_expr" in table:
+            table["quantity_expr"] = _lower_target_position_reads(strategy, program, table["quantity_expr"], strategy_names)
     group_names = {str(group["name"]).lower() for group in groups}
     group_sizes = {str(group["name"]).lower(): len(group["members"]) for group in groups}
     tracker_groups = {str(group["name"]).lower() for group in groups if len(group["members"]) > 1
@@ -2035,10 +2101,12 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         close_only = (  # [PY] compiler.py P7-L M1: every fill of the strategy is at a bar's close
             getattr(strategy, "entry_time", None) in close_times
             and not (getattr(strategy, "entry_limit", None) or getattr(strategy, "entry_stop", None))
-            and (getattr(strategy, "exit_time", None) or options.get("exit_time") or "next_open") in close_times
+            and (exit_mode := normalize_exit_rule_time(getattr(strategy, "exit_time", None) or options.get("exit_time"),
+                                                       default="next_open")) in {*close_times, "session_close"}
             and all(getattr(strategy, level, None) in (None, "") or (getattr(strategy, f"{level}_time", None)
                     or options.get(f"{level}_time") or "intraday") in close_times for level in ("exit_stop", "exit_limit"))
-            and str(options.get("maintenance_action_mode") or "warn_only").strip().lower() == "warn_only")
+            and str(options.get("maintenance_action_mode") or "warn_only").strip().lower() == "warn_only"
+            and not exits_at_an_open(strategy, exit_mode, options))
         if "slippage" in table and not close_only and reads_unopened_bar(getattr(strategy, "slippage", None),
                                                                            checked_options):
             # [PY] M1a refuses this unless every fill of the strategy is at a close (C7, batch B: the close-only form
@@ -2251,6 +2319,8 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                                       "pyramiding is not supported yet")
             reads = _portfolio_reads(program, root) - _PORTFOLIO_READS.get(
                 "max_new_positions" if is_max_new_field(name) else name, set())
+            if name == "quantity_expr" and _is_target(strategy):
+                reads.discard("agg:positionsum")  # _target_spec checks the named scope
             level_time = getattr(strategy, f"{name}_time", None) if name in ("exit_stop", "exit_limit") else "x"
             if reads & _OPEN_BOOK and level_time in (None, "intraday"):
                 # C26 (W4.5): an intraday ExitStop/ExitLimit reads NetExp and its parts on the book at the end of the
@@ -2280,9 +2350,14 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         stop_at = level_at.get(getattr(strategy, "exit_stop_time", None), 0) if "exit_stop" in table else 0
         limit_at = level_at.get(getattr(strategy, "exit_limit_time", None), 0) if "exit_limit" in table else 0
         close_limit = getattr(strategy, "exit_limit_time", None) == "this_close" and "exit_limit" in table
-        exit_time = str(getattr(strategy, "exit_time", None) or options.get("exit_time") or "next_open")
-        if exit_time not in {"next_open", "this_close", "next_close"}:
-            raise RustUnsupported(f"{strategy.name}: exit_time {exit_time} is not supported yet")
+        exit_time = normalize_exit_rule_time(getattr(strategy, "exit_time", None), default=resolved["exit_time"])
+        if exit_time == "session_close":
+            if intraday_clock and str(getattr(strategy, "exit_qty", None) or "").strip():
+                raise ValueError(f"{strategy.name}: exit_time 'session_close' closes the whole position at the session close; a partial exit quantity (exit_qty) is not supported with it")
+            if _is_target(strategy):
+                raise RustUnsupported(f"{strategy.name}: exit_time 'session_close' is not supported in target mode")
+            if not intraday_clock:
+                exit_time = "this_close"
         raw_entry_time = getattr(strategy, "entry_time", None) or options.get("entry_time")
         has_price_order = "entry_limit" in table or "entry_stop" in table
         if _is_target(strategy) and has_price_order:
@@ -2546,6 +2621,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             "exit_time": exit_time,
             "exit_limit_this_close": close_limit,
             "exit_stop_at": stop_at, "exit_limit_at": limit_at,
+            "close_timed_levels": _close_timed_levels(strategy, options),
             "price_round_prior": si in price_round_prior,
             "entry_time": entry_time,
             "price_at_open": raw_entry_time == "next_open" and has_price_order,
@@ -3003,6 +3079,69 @@ def _intraday_sessions(options: Mapping[str, Any], dates: pd.DatetimeIndex, fram
                       dtype=np.int64)
 
 
+def _session_vwap_input(source: Any, strategies: Sequence[Any], library: Mapping[str, Any],
+                        options: Mapping[str, Any], *, has_other_clock: bool) -> dict[str, Any] | None:
+    """SessionVWAP as a prepared input column: [PY] run.py's matrix (bar_context.build_session_vwap_matrix), from
+    the same cache and session ids."""
+    from photontest.bar_context import build_session_vwap_matrix, engine_session_ids
+    from photontest.engine.options import validate_photon_options
+    from photontest.engine.run import STRATEGY_EXPRESSION_FIELDS, coerce_to_cache
+
+    texts = [getattr(st, field, None) for st in strategies for field in STRATEGY_EXPRESSION_FIELDS]
+    if not any("sessionvwap" in str(text or "").lower() for text in (*texts, *library.values())):
+        return None
+    supplied = (*getattr(source, "columns", ()), *(getattr(source, "extra_matrices", None) or {}))
+    if "sessionvwap" in {str(name).lower() for name in supplied}:
+        return None  # [PY] run.py: a data column of that name stays (L2); the strategy reads the column
+    if has_other_clock:
+        # [PY] prepares it on the base clock only (expression_preparation refuses it on a strategy clock)
+        raise RustUnsupported("SessionVWAP with a session or strategy clock")
+    cache = coerce_to_cache(source, dict(options), strategies=strategies)
+    opts = validate_photon_options(dict(options))
+    dates = pd.DatetimeIndex(cache.all_dates)
+    label = opts.get("bar_label") or (getattr(source, "attrs", None) or {}).get("bar_label")
+    session_id = engine_session_ids(dates, opts.get("session_boundary_time"), calendar=opts.get("calendar") or None,
+                                    timeframe=opts.get("timeframe"), bar_label=label)
+    vwap = build_session_vwap_matrix(cache.H, cache.L, cache.C, cache.V, session_id, dtype=np.asarray(cache.O).dtype)
+    return {"outputs": {"SessionVWAP": vwap}, "dates": dates, "symbols": list(cache.symbols)}
+
+
+def _check_session_risk(strategies: Sequence[Any], options: Mapping[str, Any]) -> None:
+    """[PY] driver.py: engine.session_risk refuses the same forms with the same messages."""
+    from photontest.engine.session_risk import check_session_risk
+    from photontest.order_timing import normalize_exit_rule_time
+    from photontest.timeframe import make_timeframe_config
+
+    if not (options.get("flatten_bars_before_close") or options.get("daily_loss_limit")):
+        return
+    bps = options.get("bars_per_session")
+    intraday = make_timeframe_config(timeframe=str(options.get("timeframe", "1d") or "1d"),
+                                     market=str(options.get("market", "equity") or "equity"),
+                                     bars_per_session=None if bps is None else int(bps)).is_intraday
+    default = normalize_exit_rule_time(options.get("exit_time"), default="next_open") or "next_open"
+    check_session_risk(options, intraday=intraday, target=any(_is_target(st) for st in strategies),
+                       session_close=any(normalize_exit_rule_time(getattr(st, "exit_time", None), default=default)
+                                         == "session_close" and not getattr(st, "is_tracker", False)
+                                         for st in strategies))
+
+
+def _session_risk_spec(spec_obj: dict[str, Any], options: Mapping[str, Any], dates: Any, frame: Any,
+                       photon_rust_core: Any) -> None:
+    """engine.session_risk on the core: each row's flatten state (0 open, 1 from the cutoff, 2 in the window) and the
+    daily_loss_limit sessions, from the same helpers as [PY] driver.py."""
+    from photontest.engine.session_risk import flatten_rows, loss_limit_sessions
+
+    if not (options.get("flatten_bars_before_close") or options.get("daily_loss_limit")):
+        return
+    if not getattr(photon_rust_core, "supports_session_risk", False):
+        raise RustUnsupported("flatten_bars_before_close / daily_loss_limit require a rebuilt Rust core")
+    clock = {**options, "bar_label": options.get("bar_label") or (getattr(frame, "attrs", None) or {}).get("bar_label")}
+    rows, sessions = flatten_rows(dates, clock), loss_limit_sessions(dates, clock)
+    spec_obj["flatten_rows"] = [] if rows is None else rows.tolist()
+    spec_obj["loss_sessions"] = [] if sessions is None else sessions.tolist()
+    spec_obj["daily_loss_limit"] = float(options.get("daily_loss_limit") or 0.0)
+
+
 def _day_order_sessions(spec_obj: Mapping[str, Any], options: Mapping[str, Any], dates: pd.DatetimeIndex,
                         frame: Any) -> list[int]:
     """F2 ([PY] driver.py entry_day_rest, run.py session_ids): each row's calendar SessionId on an intraday test
@@ -3011,6 +3150,72 @@ def _day_order_sessions(spec_obj: Mapping[str, Any], options: Mapping[str, Any],
         return []
     sessions = _intraday_sessions(options, dates, frame)
     return [] if sessions is None else sessions.tolist()
+
+
+def _event_realism_nodes(strategies: Sequence[Any], options: Mapping[str, Any], frame: Any, program: Any,
+                         photon_rust_core: Any, computed: Sequence[str]) -> list[int | None]:
+    """event_realism's fill blocks (owner 601, row 50a): the input nodes of HaltState, LuldState, CanShort and
+    SsrActive ([PY] driver_event_realism.event_realism_fill_block_reason; none: off). Its costs are not in the core:
+    a nonzero or missing cost part refuses the run by name, as do target-mode strategies (target.rs fills bypass the
+    blocks) and an input that is a computed matrix (``computed``: [PY] reads that one, not the frame's column)."""
+    from photontest.engine.options import validate_photon_options
+    from photontest.engine.rust.lower import Node
+
+    resolved = validate_photon_options(dict(options))
+    if not resolved.get("event_realism"):
+        return []
+    if any(getattr(st, "qty_price", None) == "fill_price" for st in strategies):
+        # [PY] driver.py raises it
+        raise ValueError("event_realism, slippage_model='sqrt_impact' and impact_model do not support "
+                         "QtyPrice: FillPrice (qty_price='fill_price')")
+    if any(_is_target(st) for st in strategies):
+        raise RustUnsupported("event_realism with target-mode strategies is not supported yet")
+    if not getattr(photon_rust_core, "supports_session_risk", False):  # the wheel that brought the blocks
+        raise RustUnsupported("event_realism requires a rebuilt Rust core")
+    shorts = any(not str(getattr(st, "side", "long")).lower().startswith("l") for st in strategies)
+    names = ("SpreadBps", "HaltState", "LuldState", *(("CanShort", "BorrowFee", "SsrActive") if shorts else ()))
+    produced = sorted({str(name).lower() for name in computed} & {name.lower() for name in names})
+    if produced:
+        raise RustUnsupported(f"event_realism with a computed {', '.join(n for n in names if n.lower() in produced)} "
+                              "matrix is not supported yet")
+    columns = getattr(frame, "columns", ())
+    missing = [f"{name} missing" for name in names if name not in columns]
+    if missing:
+        raise ValueError("event_realism requires aligned realism matrices: " + ", ".join(missing))
+    participation = float(resolved.get("event_realism_participation_bps", 25.0))
+    if participation > 0.0:
+        raise RustUnsupported(f"event_realism_participation_bps={participation:g} (an event_realism cost) is not "
+                              "supported yet: set it to 0")
+    factor = float(resolved.get("event_realism_spread_slippage_factor", 0.5))
+    if factor > 0.0 and bool((frame["SpreadBps"] > 0.0).any()):
+        raise RustUnsupported("event_realism SpreadBps x event_realism_spread_slippage_factor (an event_realism "
+                              "cost) is not supported yet: zero spreads or set the factor to 0")
+    if shorts and bool((frame["BorrowFee"] > 0.0).any()):
+        raise RustUnsupported("event_realism BorrowFee (an event_realism cost) is not supported yet")
+    priced = frame[["O", "H", "L", "C"]].notna().any(axis=1)  # a cache's frame also has the cells without a bar
+    for name in ("SpreadBps", *(("BorrowFee",) if shorts else ())):
+        if not np.isfinite(frame.loc[priced, name].to_numpy(dtype=np.float64)).all():
+            # [PY] event_realism_matrix_value needs the value at each fill
+            raise RustUnsupported(f"event_realism with a missing {name} value is not supported yet")
+    return [program.add(Node("input", (), name), set()) if name in names else None
+            for name in ("HaltState", "LuldState", "CanShort", "SsrActive")]
+
+
+def _session_close_prints(frame: Any, data: Mapping[str, Any], kind: str | None) -> list[tuple[int, int, float]]:
+    """(row, symbol, price) of each official close print (load_flexdata close_auction=True), in the float type [PY]'s
+    cache keeps it (``kind``: a prebuilt cache's own, see _cache_kinds; a frame's is float32): a timely session_close
+    exit fills there (driver.py session_close_print)."""
+    if "close_auction" not in getattr(frame, "columns", ()):
+        return []
+    values = frame["close_auction"].to_numpy(dtype=np.float64 if kind == "f64" else np.float32).astype(np.float64)
+    keep = np.flatnonzero(np.isfinite(values) & (values > 0.0))
+    if not len(keep):
+        return []
+    dates = pd.DatetimeIndex(frame.index.get_level_values(0)[keep]).as_unit("ns").asi8
+    rows = np.searchsorted(np.asarray(data["grid"]), dates)
+    column = {name: j for j, name in enumerate(data["symbols"])}
+    symbols = frame.index.get_level_values(1)[keep]
+    return [(int(row), column[str(symbol)], float(value)) for row, symbol, value in zip(rows, symbols, values[keep])]
 
 
 def _stale_closes(data: Mapping[str, Any], options: Mapping[str, Any], frame: Any) -> list[tuple[int, int]]:
@@ -3171,6 +3376,7 @@ def _python_trade(record: Mapping[str, Any], strategies: list[Any], data: Mappin
     """One Rust trade as the Python driver records it (state.trades): its strategy and the record."""
     trade = dict(record)
     si = trade.pop("strategy")
+    boundary = trade.pop("exit_boundary", None)
     target = trade.pop("target_shares", None)
     if target is not None:  # [PY] driver.py a reduced entry's pieces (Orders mode only)
         trade.update(reduced=True, target_shares=float(target), actual_shares=float(trade["shares"]))
@@ -3187,7 +3393,12 @@ def _python_trade(record: Mapping[str, Any], strategies: list[Any], data: Mappin
         trade["pnl_incl_funding"] = float(trade["pnl"] + funding_accrual)
     if getattr(strategies[si], "is_tracker", False):
         trade["tracker"] = True
-    exit_timing = getattr(strategies[si], "exit_time", None) or options.get("exit_time") or "next_open"
+    exit_timing = normalize_exit_rule_time(getattr(strategies[si], "exit_time", None),
+                                           default=options.get("exit_time") or "next_open")
+    if data.get("flatten_rows") and data["flatten_rows"][trade["exit_date"]] == 2 and "tracker" not in trade:
+        exit_timing = "next_open"  # engine.session_risk: a market exit on a window row fills at its open
+    if exit_timing == "session_close" and boundary == "open":
+        exit_timing = "next_open"  # [PY] a session_close exit routed to an open (owner 608) fills at that bar's open
     if clock_managed and clock_managed[si]:
         # [PY] D:9977: clock-managed trades carry execution-bar timestamps (an open-phase exit: the bar's start)
         delta = pd.Timedelta(milliseconds=bar_ms)
@@ -3203,7 +3414,7 @@ def _python_trade(record: Mapping[str, Any], strategies: list[Any], data: Mappin
         exit_end = (data["execution_ends"][trade["exit_date"]] if "execution_ends" in data else exit_start + delta)
         # [PY] driver.py:10973 a maintenance liquidation fills at the execution bar's open
         trade["exit_timestamp"] = (exit_start if (trade.get("exit_kind") == "market"
-                                                  and exit_timing not in {"this_close", "next_close"})
+                                                  and exit_timing not in {"this_close", "next_close", "session_close"})
                                    or trade.get("exit_kind") == "maintenance_liquidation"
                                    else exit_end)
     coarse = data.get("coarse")
@@ -3215,7 +3426,8 @@ def _python_trade(record: Mapping[str, Any], strategies: list[Any], data: Mappin
             trade["entry_timing_basis"] = "known_daily_open"
         elif coarse.close_eligible[entry, j]:
             trade["entry_timing_basis"] = "known_daily_close"
-        exit_open = ((trade.get("exit_kind") == "market" and exit_timing not in {"this_close", "next_close"})
+        exit_open = ((trade.get("exit_kind") == "market"
+                      and exit_timing not in {"this_close", "next_close", "session_close"})
                      or trade.get("exit_kind") == "maintenance_liquidation")
         if (trade.get("exit_kind") in {"stop", "limit"} and coarse.range_eligible[exit, j]
                 and not (coarse.open_eligible[exit, j] and trade["raw_exit_price"] == coarse.open_prices[exit, j])):
@@ -3901,7 +4113,7 @@ def _provider_collisions(names: tuple[str, ...], norm: Any) -> list[str]:
 
     calendar = {"barnum", "bardate", "dayofweek", "datemonth", "dateyear", "rtweek", "day", "bartime",
                 "tradingdayofmonth", "tradingdaysleftinmonth", "periodselected", "datebars", "barsleft", "sessionbarnum", "endofday",
-                "endofmonth", "endofquarter", "endofweek", "endofyear", "sessionopen", "sessionhigh", "sessionlow",
+                "endofmonth", "endofquarter", "endofweek", "endofyear", "sessionopen", "sessionhigh", "sessionlow", "sessionvwap",
                 "is_in_universe", "bar_num"}
     taken = ({key.lower() for key in PRICE_FIELDS} | {"o", "h", "l", "c", "v"} | SYNTHESIZED | calendar
              | {str(key).lower() for key in norm.library}
@@ -4203,10 +4415,16 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
     from photontest.engine.step_inputs import _get, resolve_step_inputs
 
     fills = tuple(inputs.get("fill_corrections") or ())
+    # a given option is given, an empty close_settlements too (the live close step with nothing settled)
+    close_inputs = inputs.get("close_decision_bar") is not None or inputs.get("close_settlements") is not None
     if (not fills and not inputs.get("account_value") and inputs.get("seed") is None
             and not inputs.get("stale_symbols") and not inputs.get("missed_open_rows")
-            and not inputs.get("missed_entry_rows")):
+            and not inputs.get("missed_entry_rows") and not close_inputs):
         return None, None
+    deferred_exits = any(_get(fill, "deferred_exit_ts") is not None for fill in fills)
+    if (close_inputs or deferred_exits) and not getattr(core, "supports_orders_close_inputs", False):
+        raise RustUnsupported("close_decision_bar, close_settlements and deferred exit fills (W5 #2) require a newer "
+                              "Rust core build")
     if inputs.get("missed_open_rows") and not getattr(core, "supports_orders_missed_open_rows", False):
         raise RustUnsupported("missed_open_rows requires a newer Rust core build")
     if inputs.get("missed_entry_rows"):
@@ -4225,10 +4443,6 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
         if _get(fill, "deferred_entry_ts") is not None and not getattr(core, "supports_orders_deferred_entries", False):
             raise RustUnsupported(f"fill_corrections: deferred_entry_ts on order {_get(fill, 'order_key')!r} requires "
                                   "a newer Rust core build")
-        if _get(fill, "deferred_exit_ts") is not None:
-            # [PY] driver.py _apply_deferred_exits books a proven MOC partial on a no-close bar at the next good bar's
-            # start, before native exits (W5 #2); the Rust step would book it with the end-of-bar excess rule
-            raise RustUnsupported("deferred exit fill (W5 #2) needs the Python step")
     if not getattr(core, "supports_orders_step_inputs", False):
         raise RustUnsupported("account_value and fill_corrections in Orders mode require a newer Rust core build")
     if inputs.get("seed") is not None and not getattr(core, "supports_orders_seed_import", False):
@@ -4240,6 +4454,8 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
         parsed = resolve_step_inputs({**options, **inputs, "fill_corrections": fills}, portfolio)
     except ValueError as exc:
         raise RustUnsupported(str(exc)) from None
+    if parsed is None:  # only an empty close_settlements: nothing to apply, sized as the live close step
+        return {"account_values": {}, "fill_corrections": {}, "close_inputs": True, "_close_report": {}}, None
 
     feedback = {row: {"entries": [], "exits": parsed.exit_fills.get(row, ()), "target": []} for row in parsed.fill_rows}
     # The parser already checked direction against the ordinary owner's side. A target owner's fills cap its legs
@@ -4248,6 +4464,8 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
     for (row, si, j, _side, kind), shares in sorted(parsed.entry_caps.items()):
         if not targets[si]:
             feedback[row]["entries"].append((si, j, kind, shares))
+    for (row, si, j, _side, kind), (shares, price) in sorted(parsed.physical_entries.items()):
+        feedback[row].setdefault("physical_entries", []).append((si, j, kind, shares, price))
     for (row, si, j, action, side, kind), shares in sorted(parsed.target_caps.items()):
         feedback[row]["target"].append((si, j, action, side, kind, shares))
     for exits in parsed.exit_fills.values():
@@ -4261,6 +4479,15 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
     stale |= {(last, j) for row, j in stale if row == last - 1}
     step = {"account_values": parsed.account_values, "fill_corrections": feedback, "stale": sorted(stale),
             "missed_open": sorted(parsed.missed_open_rows)}
+    if close_inputs:
+        _orders_close_inputs(parsed, step, options, strategies, spec, data)
+    if parsed.deferred_exits:
+        # [PY] driver.py _apply_deferred_exits: booked at the row's start (they also stay in the row's exit fills)
+        step["deferred_exits"] = {row: [{"owner": si, "symbol": j, "side": float(side), "kind": kind,
+                                         "quantity": float(quantity), "price": float(price),
+                                         "execution_row": int(executed)}
+                                        for si, j, side, kind, quantity, price, executed in items]
+                                  for row, items in parsed.deferred_exits.items()}
     if parsed.deferred_entries:
         step["deferred_entries"] = _orders_deferred_entries(parsed.deferred_entries, strategies, spec, data)
     if parsed.seed_row is None:
@@ -4268,6 +4495,50 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
     step["seed"] = _orders_seed_input(parsed, strategies, spec, data, core)
     # what the glue restores around the run: trades, last trades, peaks and period counts ([PY] driver.py 16190)
     return step, {"row": parsed.seed_row, "history": parsed.strategy_history}
+
+
+def _check_close_input_selector(strategies: Sequence[Any], options: Mapping[str, Any],
+                                inputs: Mapping[str, Any]) -> None:
+    """[PY] driver.py: close_decision_bar and close_settlements with close entries need the RealTest selector (the
+    same ValueError, before any Rust refusal)."""
+    from photontest.engine.options import validate_photon_options
+    from photontest.order_timing import normalize_entry_time
+
+    if inputs.get("close_decision_bar") is None and not any((inputs.get("close_settlements") or {}).values()):
+        return
+    selector = str(validate_photon_options(dict(options)).get("selector_mode") or "sequential")
+    if selector != "realtest" and any(normalize_entry_time(getattr(st, "entry_time", None), default=None)
+                                      in ("this_close", "next_close") for st in strategies):
+        raise ValueError("close_decision_bar and close_settlements need selector_mode='realtest' when the "
+                         "program has ThisClose or NextClose entries (they are then filled in the close phase)")
+
+
+def _orders_close_inputs(parsed: Any, step: dict, options: Mapping[str, Any], strategies: Sequence[Any],
+                         spec: Mapping[str, Any], data: Mapping[str, Any]) -> None:
+    """[PY] step_inputs.py close_decision_bar and close_settlements for the Rust close phase. The glue keeps each
+    leg's close event, owner and symbol for the report (spec.py _record_orders_export reads the outcomes by ordinal)."""
+    account = _check_account_model(list(strategies), options, list(data["symbols"]))
+
+    def refused(leg: Any) -> bool:
+        # [PY] _require_account_position_change from flat, the leg's only state-free check
+        if account is None or leg.failure is not None or leg.action != "entry" or leg.settled <= 0.0:
+            return False
+        from photontest.account_models import AccountModelError
+        try:
+            account.require_position_change(symbol=leg.symbol, current_quantity=0.0,
+                                            proposed_quantity=float(leg.side) * float(leg.settled))
+        except AccountModelError:
+            return True
+        return False
+
+    step["close_decision_row"] = parsed.close_decision_row
+    step["close_inputs"] = True
+    step["_close_report"] = {row: [(leg.close_event, leg.owner, leg.symbol, leg.action, leg.settled) for leg in legs]
+                             for row, legs in (parsed.close_settlements or {}).items()}
+    step["close_settlements"] = {row: [{"action": leg.action, "settled": leg.settled, "intended": leg.intended,
+                                        "si": leg.si, "j": leg.j, "failure": leg.failure,
+                                        "account_refused": refused(leg)} for leg in legs]
+                                 for row, legs in (parsed.close_settlements or {}).items()}
 
 
 def _orders_deferred_entries(entries: Mapping[int, Sequence[tuple]], strategies: Sequence[Any],
@@ -4531,10 +4802,28 @@ def _orders_seed(exported: Mapping[str, Any], raw: Mapping[str, Any], strategies
 
 def _record_orders_export(capture: orders_mode.OrdersCapture, exported: Mapping[str, Any],
                           strategies: Sequence[Any], rows: Sequence[Mapping[str, Any]],
-                          data: Mapping[str, Any], program: Any) -> None:
+                          data: Mapping[str, Any], program: Any, pending_bar: pd.Timestamp | None,
+                          close_report: Mapping[int, list] | None = None) -> None:
+    from photontest.engine.step_inputs import order_key
+
     names = [str(st.name) for st in strategies]
     symbols, dates = data["symbols"], data["dates"]
     capture.completed_cash = exported["completed_cash"]
+    # [PY] driver.py _close_phase_end: the close decision row's decisions and each settlement leg, by input ordinal
+    for row, si, j, action, side, quantity, price, held, entry_row, entry_price in exported.get("close_decisions", ()):
+        bar = pd.Timestamp(dates[row])
+        buying = (side > 0) == (action == "entry")
+        capture.close_events.append({
+            "kind": "decision", "bar": bar, "owner": names[si], "symbol": symbols[j], "action": action,
+            "side": "long" if side > 0 else "short", "quantity": float(quantity), "price": float(price),
+            "held": float(held), "entry_ts": pd.Timestamp(dates[entry_row]), "entry_price": float(entry_price),
+            "order_key": order_key(names[si], symbols[j], bar, action, "buy" if buying else "sell", "market")})
+    for row, ordinal, reason in exported.get("settlements", ()):
+        close_event, owner, symbol, action, settled = (close_report or {})[row][ordinal]
+        capture.close_events.append({
+            "kind": "settlement", "close_event": close_event, "owner": owner, "symbol": symbol,
+            "bar": pd.Timestamp(dates[row]), "action": action, "settled": settled,
+            "status": "applied" if reason is None else "failed", "reason": reason})
     for si, j, signed_shares, entry_row, entry_price, without_bar in exported["positions"]:
         common = {"strategy": names[si], "symbol": symbols[j], "tracker": False,
                   "side": "long" if signed_shares > 0 else "short", "quantity": abs(signed_shares)}
@@ -4542,7 +4831,8 @@ def _record_orders_export(capture: orders_mode.OrdersCapture, exported: Mapping[
         if without_bar:
             capture.events.append({"action": "no_bar", **common, "order_type": "position"})
     for si, j, action, side, shares, price, boundary, synthetic, *levels in exported["events"]:
-        stop, limit, attached = levels or (None, None, False)  # older market-only binaries omit these
+        stop, limit, attached = levels[:3] or (None, None, False)  # older market-only binaries omit these
+        lifetime = levels[3] if len(levels) == 4 else None
         if action == "no_bar":
             kind = "working_entry"
         elif stop is not None and limit is not None:
@@ -4555,10 +4845,17 @@ def _record_orders_export(capture: orders_mode.OrdersCapture, exported: Mapping[
             kind = "market"
         if action == "exit" and kind in ("stop", "limit"):
             price = stop if stop is not None else limit
+        timing = {}
+        if lifetime is not None:
+            origin, offset = lifetime
+            if boundary == "session_close":
+                timing = {"decision_bar": dates[origin], "last_bar": pending_bar}
+            else:
+                timing = {"origin_bar": dates[origin], "expiry_offset": offset}
         capture.events.append({"strategy": names[si], "symbol": symbols[j], "action": action,
                                "side": "long" if side > 0 else "short", "tracker": False, "order_type": kind,
                                "quantity": shares, "price": price, "boundary": boundary, "synthetic": synthetic,
-                               "stop_price": stop, "limit_price": limit, "attached": attached})
+                               "stop_price": stop, "limit_price": limit, "attached": attached, **timing})
     for si, row in enumerate(rows):
         qty = row["fields"].get("quantity_expr")
         runtime_size = qty is not None and bool(program.flags[qty] & {"position", "portfolio"})
@@ -4595,6 +4892,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     orders_capture = orders_mode._ACTIVE.get()
     step_options = {}
     seed_continuation = None
+    close_report: dict = {}
     if orders_capture is not None:
         # Python callbacks belong to the loop. Rust returns data for the same capture after the run.
         options.pop("_orders_bar_sink", None)
@@ -4653,7 +4951,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         raise RustUnsupported("RTS report capture of open positions, dividends, futures margin, free cash or interest "
                               "is not supported yet")
     norm = normalize(strategies, options, frame=df_or_cache)
+    _check_session_risk(norm.strategies, {**norm.options, **step_options})
     if orders_capture is not None:
+        _check_close_input_selector(norm.strategies, norm.options, step_options)
         _check_orders_strategies(norm.strategies, norm.options, orders_capture, photon_rust_core)
         if not getattr(photon_rust_core, "supports_orders_export", False):
             raise RustUnsupported("Orders mode requires a Rust core build with Orders export")
@@ -4738,7 +5038,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         # run.py: prepare_expressions(source_timezone=...) from the one resolver, on the caller's source and options
         timezone=resolve_source_timezone(source, options)[0],
     )
-    prepared = tuple(item for item in (provider, selector_columns, daily_columns) if item is not None)
+    vwap_columns = _session_vwap_input(source, norm.strategies, norm.library, norm.options,
+                                       has_other_clock=sessions.context is not None)
+    prepared = tuple(item for item in (provider, selector_columns, daily_columns, vwap_columns) if item is not None)
     prepared_kinds = {name: _dtype_kind(np.asarray(values).dtype)
                       for item in prepared for name, values in item["outputs"].items()}
     prepared_kinds.update(dict.fromkeys(learn_names, "f64"))  # the forecasts' values arrive at the input fill below
@@ -4826,6 +5128,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         for key, name in (("dividend_node", dividend), ("split_node", "split_ratio" if "split_ratio" in columns else None)):
             if name is not None:
                 action_nodes[key] = program.add(Node("input", (), name), set())
+    action_nodes["event_realism"] = _event_realism_nodes(
+        norm.strategies, norm.options, df_or_cache, program, photon_rust_core,
+        (*norm.library, *(norm.options.get("data_definitions") or {}), *provider_names, *learn_names))
     spec = portfolio_spec(
         norm.strategies, program, norm.options, initial_capital, sessions.strategy_ids,
         source_timeframe=None if sessions.context is None else sessions.context.metadata.source_timeframe,
@@ -5003,6 +5308,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         if real_rows.size:
             spec_obj["real_eod_row"] = int(real_rows[-1])
     spec_obj.update(action_nodes)
+    if action_nodes["event_realism"]:
+        # [PY] driver.py runtime_ambiguity_mode: event_realism's own ambiguity mode
+        spec_obj["ambiguity_mode"] = str(norm.options.get("event_realism_ambiguity_mode") or "stop").strip().lower()
     spec_obj.update(roll_spec)
     spec_obj.update(roll_nodes)
     spec_obj.update(economics.instrument_spec(norm.options, data["symbols"]))
@@ -5073,6 +5381,29 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         pd.DatetimeIndex(data["grid"]), analysis_start=norm.options.get("analysis_start"),
         max_lookback=execution_warmup)))
     dates, lifecycle = data["dates"], bool(resolved.get("rt_source_lifecycle", False))
+    pending_bar = None
+    if any(row["exit_time"] == "session_close" for row in spec_obj["strategies"]):
+        if not getattr(photon_rust_core, "supports_session_risk", False):  # the wheel that brought routes and prints
+            raise RustUnsupported("exit_time='session_close' requires a rebuilt Rust core")
+        from photontest.engine.orders_mode import session_close_ranges
+
+        real_dates = dates[:-1] if orders_capture is not None else dates
+        session_ids = _intraday_sessions(norm.options, real_dates, frame_before_sessions)
+        clock_options = {
+            **norm.options, "bar_label": norm.options.get("bar_label")
+            or (getattr(frame_before_sessions, "attrs", None) or {}).get("bar_label"),
+        }
+        ranges, pending_bar, routes = session_close_ranges(
+            real_dates, session_ids, clock_options, orders=orders_capture is not None,
+        )
+        spec_obj["session_close_ranges"] = [
+            (first, stop, pending_bar is None or stop != len(real_dates)) for first, stop in ranges
+        ]
+        spec_obj["session_close_pending"] = pending_bar is not None
+        spec_obj["session_close_routes"] = routes.tolist()
+        spec_obj["session_close_prints"] = _session_close_prints(df_or_cache, data, source_kinds.get("close_auction"))
+    _session_risk_spec(spec_obj, norm.options, dates, frame_before_sessions, photon_rust_core)
+    data["flatten_rows"] = spec_obj.get("flatten_rows") or ()
     carry_from = np.full(len(data["symbols"]), 0 if lifecycle else len(dates), dtype=np.int64)
     gaps = [] if lifecycle else _data_gaps(data)
     if not lifecycle:
@@ -5106,6 +5437,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             step_spec, seed_continuation = _orders_step_spec(step_options, norm.options, norm.strategies, spec_obj,
                                                              data, photon_rust_core)
             if step_spec is not None:
+                close_report = step_spec.pop("_close_report", {})
                 spec_obj["orders_step_inputs"] = step_spec
     _target_spec(norm.strategies, program, norm.options, resolved, spec_obj, data, frame_before_sessions, photon_rust_core)
     if any(price == 0 for *_, price in delistings) and any(row.get("target") is not None
@@ -5143,6 +5475,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     prepared = ()
     daily_columns = None
     selector_columns = None
+    vwap_columns = None
     spec = None
     grid_starts = np.zeros(len(data["grid"]), dtype=np.int64)  # each grid row's bar start (the core's `t`)
     grid_starts[np.asarray(data["rows"])] = np.asarray(data["t"], dtype=np.int64)
@@ -5231,7 +5564,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                             lambda record: _python_trade(
                                 record, norm.strategies, data, norm.options, managed, BAR_MS[timeframe], starts,
                                 roll_attribution), seed_continuation)
-        _record_orders_export(orders_capture, raw["orders_export"], norm.strategies, spec_obj["strategies"], data, program)
+        _record_orders_export(orders_capture, raw["orders_export"], norm.strategies, spec_obj["strategies"],
+                              data, program, pending_bar, close_report)
         orders_capture.seed = seed
         if provider:
             orders_mode.record_feature_values(provider["dates"], provider["symbols"], provider["outputs"])

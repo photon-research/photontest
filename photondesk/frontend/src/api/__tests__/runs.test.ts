@@ -75,6 +75,17 @@ describe("getRun", () => {
     );
     expect(run.metrics?.Sharpe).toBe(1.42);
   });
+
+  it.each([[{}], [{ dates: [], curves: {} }], [null]])("a run saved without equity (%j) has none", async (equity_series) => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: "r1", metrics: { CAGR: 1 }, equity_series }) });
+    expect(await getRun("s1", "r1")).toEqual({ id: "r1", metrics: { CAGR: 1 }, equity_series: null });
+  });
+
+  it("keeps a run's equity as it is", async () => {
+    const run = { id: "r1", equity_series: { dates: ["2024-01-02"], curves: { Combined: [1] } } };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(run) });
+    expect(await getRun("s1", "r1")).toBe(run);
+  });
 });
 
 describe("listRecentRuns", () => {

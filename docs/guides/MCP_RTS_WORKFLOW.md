@@ -10,7 +10,7 @@ Start the server with only the script tools:
 photontest-mcp --profile rts --data-root /path/to/project
 ```
 
-`--profile rts` shows the 16 tools below. `--profile full` (the default) shows every
+`--profile rts` shows the 19 tools below. `--profile full` (the default) shows every
 tool, including PortfolioConfig/DSL runs, data sync, optimisation and live monitoring.
 On connect the server sends MCP `instructions` that describe the loop: write, check,
 run, read results, change, compare.
@@ -33,6 +33,9 @@ run, read results, change, compare.
 | `list_numbers` | `path` | every number in the script with a stable name such as `fast@9:11` |
 | `sweep_script` | `path`, `numbers`, `mode` (`list`, `pct`, `random`), `values`, `offset`, `limit` | one row per variant (`variant_id, numbers, status, metrics, run_id`), plus curves and grid by variant id |
 | `alone_runs` | `path` | each strategy and StatsGroup run alone; one strategy succeeds with a note |
+| `share_preview` | one of `run_id`, `results_dir`, `script_path`; optional `with_script`, `hide_symbols`, `public`, `title`, `theme` (`paper` default, or `dark`) | the plain list of what a share link would publish, its `digest`, `data_json` (a file with the exact data) and `card_png` (the link preview picture); uploads nothing. Show the list to the user and ask |
+| `share_upload` | `digest` from `share_preview` | publishes exactly that page after the user's yes; `url`, `id`, a Markdown badge line and the delete command |
+| `share_delete` | `id` | deletes a page this computer shared |
 
 Script tools reuse the `AgentSessionConfig.data_roots` / data catalogue roots.
 Only `.rts` paths are accepted; traversal and symlinks outside those roots are

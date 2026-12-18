@@ -98,16 +98,28 @@ export function downsampleSeries(
  * Downsample a paired (x, y) trace to at most `threshold` points using LTTB on
  * the y-values, keeping the matching x-values. `x` may be dates (strings) or
  * numbers. Both arrays must be the same length. Passes through unchanged when
- * already within the cap. Preserves first + last points.
+ * already within the cap. Preserves first + last points. Missing values (null)
+ * are never read as 0: each stretch between them is sampled on its own, and one
+ * null is kept per gap so the line breaks there.
  */
-export function downsampleXY<X>(
+export function downsampleXY<X, Y extends number | null>(
   x: X[],
-  y: number[],
+  y: Y[],
   threshold: number = DEFAULT_DOWNSAMPLE_CAP,
-): { x: X[]; y: number[] } {
+): { x: X[]; y: Y[] } {
   const n = Math.min(x.length, y.length);
   if (n <= threshold) return { x, y };
-  const idx = lttbIndices(y.slice(0, n), threshold);
+  const idx: number[] = [];
+  for (let start = 0, end = 0; start < n; start = end) {
+    const gap = y[start] === null;
+    while (end < n && (y[end] === null) === gap) end += 1;
+    if (gap) {
+      idx.push(start);
+      continue;
+    }
+    const share = Math.max(3, Math.floor((threshold * (end - start)) / n));
+    for (const i of lttbIndices(y.slice(start, end) as number[], share)) idx.push(start + i);
+  }
   return {
     x: idx.map((i) => x[i]),
     y: idx.map((i) => y[i]),

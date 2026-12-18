@@ -494,6 +494,7 @@ fn run_backtest<'py>(
         row.set_item("qty_out", tr.shares)?;
         row.set_item("entry_kind", tr.entry_kind)?;
         row.set_item("exit_kind", tr.exit_kind)?;
+        row.set_item("exit_boundary", tr.exit_boundary)?;
         row.set_item("commission", tr.exit_commission)?;
         row.set_item("entry_commission", tr.entry_commission)?;
         row.set_item("exit_commission", tr.exit_commission)?;
@@ -538,7 +539,7 @@ fn run_backtest<'py>(
         export.set_item("positions", orders.positions)?;
         let events: Vec<_> = orders.events.into_iter().map(|event| (
             event.owner, event.symbol, event.action, event.side, event.shares, event.price,
-            event.boundary, event.synthetic, event.stop, event.limit, event.attached,
+            event.boundary, event.synthetic, event.stop, event.limit, event.attached, event.lifetime,
         )).collect();
         export.set_item("events", events)?;
         export.set_item("seed_positions", orders.seed)?;
@@ -549,6 +550,8 @@ fn run_backtest<'py>(
         export.set_item("target_lots", orders.target_lots)?;
         export.set_item("prior_targets", orders.prior_targets)?;
         export.set_item("working_orders", orders.working_orders)?;
+        export.set_item("close_decisions", orders.close_decisions)?;
+        export.set_item("settlements", orders.settlements)?;
         d.set_item("orders_export", export)?;
     }
     d.set_item("runtime_warnings", out.warnings)?;
@@ -685,6 +688,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_deferred_entries", true)?;
     // An older core ignores the missed_open field and would fill exits whose orders were never sent.
     m.add("supports_orders_missed_open_rows", true)?;
+    // 563: close_decision_bar, close_settlements and deferred_exit_ts fills in Orders mode ([PY] driver.py close phase)
+    m.add("supports_orders_close_inputs", true)?;
     // A wholly stale strategy-clock period is a bar with an unknown close (data, panel) and stops carried reads (own).
     m.add("supports_orders_stale_clocks", true)?;
     m.add("seed_values", engine::SEED_VALUES.to_vec())?;
@@ -700,6 +705,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_runtime_scores", true)?;  // 543 P1-b6: runtime StrategyScore, EntryScore and SetupScore
     m.add("supports_statistic_series", true)?;
     m.add("supports_exit_limit_this_close", true)?;
+    m.add("supports_session_close_exits", true)?;
+    m.add("supports_session_risk", true)?;
     m.add("supports_invalid_ohlc", true)?;
     // MinOrder: specs (spec.min_order_nodes): an older core would ignore the rule.
     m.add("supports_min_order", true)?;

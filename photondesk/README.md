@@ -78,6 +78,43 @@ Edit strategy  -->  Run backtest  -->  Inspect results  -->  Iterate
 - **RealTest audit** — Pre-execution support-class findings for pasted RealTest source.
 - **Command palette** — Ctrl+K for quick navigation and actions.
 
+### Reading a run
+
+- **Overview** is the one page with everything: key numbers, equity with its falls, exposure, monthly returns, closed-trade
+  P&L by symbol and closed-trade returns, then the full tables. The other tabs go deeper. The phone shows the same page.
+- **Enlarge**: the button beside a chart's export button fills the window with that chart. Escape or the button goes back.
+- **Benchmark** (Overview and Monthly): pick SPY, QQQ, DIA, IWM or type a symbol after the run; it does not run again.
+  The symbol is bought once, at its first close on or after the run's first trade day (the first day for runs that are
+  not scripts), and held. The line starts at that purchase.
+  - Prices come only from the run's own parquet data file or from PhotonData's files on this machine, whichever covers
+    more of the run. Nothing is downloaded, and a CSV data file is not read for this. The run's file is passed over when it
+    lists dividends or splits for the symbol separately, because its prices alone are no fair buy and hold.
+  - Daily closes are matched to the run by day, so inside a day the line can be ahead of the clock. It is a drawn
+    comparison, not a trading signal.
+  - There are no numbers when the prices do not cover the period (they start later, end earlier or have a hole of more
+    than 7 days), or when the script uses its own `Allocation` rule. The screen says why.
+  - An intraday script Test shows no benchmark Max DD and MAR: its own drawdown counts peaks inside the day, which daily
+    closes do not have.
+  - A script run with deposits or withdrawals shows no benchmark net profit and total return: the benchmark gets no deposit.
+  - Exports and shared links keep the benchmark saved with the run, not the one picked here.
+- **Falls**: the equity chart shades the three deepest falls from peak to recovery. Click one, or a row of the falls
+  table, to show only that period. The **Falls** button turns the shading off.
+  On a touch screen a swipe on a chart scrolls the page, so dates are picked with the period buttons or a tap on a fall.
+- **Monthly**: the average row takes each month over the months shown, and the year over full years only. For a script
+  the averages start with the first full month after its first trade, so the wait before it is no 0% month. With a
+  benchmark, Difference is the run minus the benchmark, in points. It needs both, so a month without benchmark prices has
+  none, and a script run with deposits or withdrawals shows none at all.
+- **Closed-trade P&L by symbol**: winner and loser bars, the same sums as the Symbols tab. They are before funding and leave
+  out open positions, so they need not add up to the net profit. Click a bar for that symbol's trades (not on the
+  phone).
+- **Closed-trade returns**: how many trades made or lost how much, in percent of the entry value. A partial exit counts as a
+  trade. A script Test closes open positions on its last day unless the script turns that off.
+- **Explanations**: click, tap or press Enter on the label of a card or stats row.
+- **Script tables**: long decimals are rounded on screen; hover for the full value. Orders tables keep every digit.
+- **Run details**: the line under the run header shows the run id, and where they were saved the PhotonTest version, core
+  and script hash. **Copy** takes them in full. **Run note** in the header saves a note with the run (not on the
+  phone).
+
 ## Architecture Overview
 
 ```

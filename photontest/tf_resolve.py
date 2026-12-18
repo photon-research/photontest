@@ -1516,8 +1516,12 @@ def resolve_tf_data(
     base_df: pd.DataFrame | None,
     session_ids: np.ndarray,
     base_tf_minutes: int,
+    adjusted: bool | None = None,
 ) -> tuple[pd.DataFrame, dict[int, int] | None]:
     """Resolve higher-TF data: user DataFrame > flexdata > aggregate.
+
+    ``adjusted``: the base data's price basis (``SharedDataCache.build_metadata["adjusted"]``); a flexdata load
+    reads the same basis (None: flexdata's default).
 
     ``base_end`` is a bar-open timestamp and remains an exclusive timestamp
     cutoff when passed to FlexData, including when it falls at midnight.
@@ -1545,6 +1549,7 @@ def resolve_tf_data(
             end=base_end,
             timeframe=tf,
             realtime=False,
+            **({} if adjusted is None else {"adjusted": bool(adjusted)}),
         )
         htf_date_to_row = _build_htf_date_to_row(htf_df) if tf_min >= 1440 else None
         return htf_df, htf_date_to_row

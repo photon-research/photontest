@@ -5,17 +5,22 @@
 // Other script formats are read-only here. Touch targets are at least 40 px;
 // nothing needs hover.
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChartLine, FileCode, FolderOpen, History } from "lucide-react";
 import { getSession, updateSessionSource } from "@/api/sessions";
 import { listRecentRuns, listRuns, startRun } from "@/api/runs";
 import { useRunProgress } from "@/hooks/useRunProgress";
+import { useShownRun } from "@/hooks/useShownRun";
 import { getRunCached } from "@/stores/runCache";
 import { useAgentFollowStore } from "@/stores/agentFollowStore";
+import { useResultsViewStore } from "@/stores/resultsViewStore";
 import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
+import { ALL_PERIOD, periodFromUrl, periodToUrl, resolveWindow, type ResultPeriod } from "@/utils/resultPeriod";
 import { readUrlView, writeUrlView } from "@/utils/urlView";
+import BenchmarkPicker from "@/components/results/BenchmarkPicker";
 import OverviewTab from "@/components/results/OverviewTab";
 import MonthlyTab from "@/components/results/MonthlyTab";
+import PeriodBar from "@/components/results/PeriodBar";
 import PhoneScriptEditor from "./PhoneScriptEditor";
 import { FollowSwitch } from "@/components/agent/AgentConnectDialog";
 import type { SessionSummary, Session } from "@/types/session";
@@ -103,9 +108,12 @@ function Script({ sessionId, onTest, testing }: {
   );
 }
 
-function Results({ sessionId, runId, onRun }: { sessionId: string | null; runId: string | null; onRun: (id: string) => void }) {
+function Results({ sessionId, runId, onRun, period, onPeriod }: {
+  sessionId: string | null; runId: string | null; onRun: (id: string) => void;
+  period: ResultPeriod; onPeriod: (period: ResultPeriod) => void;
+}) {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
-  const [run, setRun] = useState<RunResult | null>(null);
+  const [loaded, setLoaded] = useState<RunResult | null>(null);
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -125,15 +133,29 @@ function Results({ sessionId, runId, onRun }: { sessionId: string | null; runId:
   }, [sessionId, refresh]);
 
   const completed = (runs ?? []).filter((r) => r.status === "completed").sort((a, b) => b.run_number - a.run_number);
-  const shown = completed.find((r) => r.id === runId)?.id ?? completed[0]?.id ?? null;
+  const pickedId = completed.find((r) => r.id === runId)?.id ?? completed[0]?.id ?? null;
 
   useEffect(() => {
-    if (!sessionId || !shown) { setRun(null); return; }
+    if (!sessionId || !pickedId) { setLoaded(null); return; }
     let live = true;
-    getRunCached(sessionId, shown).then((r) => { if (live) setRun(r); }).catch(() => {});
-    writeUrlView({ session: sessionId, run: shown, tab: "overview", baseline: null, period: null });
+    getRunCached(sessionId, pickedId).then((r) => { if (live) setLoaded(r); }).catch(() => {});
     return () => { live = false; };
-  }, [sessionId, shown]);
+  }, [sessionId, pickedId]);
+
+  // Null while the picked run loads: the old one is not drawn, measured or linked.
+  const run = loaded && loaded.id === pickedId ? loaded : null;
+  // A period outside this run shows the whole run, measured from its starting money.
+  const win = useMemo(() => resolveWindow(period, run?.equity_series, run?.metrics?.["Initial Capital"]), [period, run]);
+  const { shown, benchmarkMetrics, picker } = useShownRun(run, win, true);
+
+  const shownId = run?.id ?? null;
+  useEffect(() => {
+    if (!sessionId || !shownId) return;
+    const linked = win && periodToUrl(win.period);
+    writeUrlView({ session: sessionId, run: shownId, tab: "overview", baseline: null, period: linked });
+    // The wide page (a wider window, a turned tablet) opens on what the phone page showed.
+    useResultsViewStore.setState({ pending: { sessionId, runId: shownId, tab: "overview", period: linked } });
+  }, [sessionId, shownId, win]);
 
   if (!sessionId) return <Empty>Pick a script in Scripts or a run in Runs.</Empty>;
   if (runs === null) return <Empty>Loading runs…</Empty>;
@@ -143,7 +165,7 @@ function Results({ sessionId, runId, onRun }: { sessionId: string | null; runId:
       <label className="flex items-center gap-2 px-4 py-2 text-tiny text-slate-400">
         Run
         <select
-          value={shown ?? ""}
+          value={pickedId ?? ""}
           onChange={(e) => onRun(e.target.value)}
           aria-label="Run"
           className="min-h-[40px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 text-slate-200"
@@ -153,15 +175,21 @@ function Results({ sessionId, runId, onRun }: { sessionId: string | null; runId:
           ))}
         </select>
       </label>
-      {run && run.id === shown ? (
+      {run && shown ? (
         <>
-          <OverviewTab run={run} />
-          <section className="mt-2 border-t border-slate-800">
-            <h3 className="px-4 pt-3 text-tiny font-semibold text-slate-300">Monthly</h3>
-            <div className="h-[420px]">
-              <MonthlyTab equitySeries={run.equity_series} trades={run.trades} />
-            </div>
-          </section>
+          {win && run.equity_series && (
+            <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} onChange={onPeriod}>
+              {picker && <BenchmarkPicker {...picker} />}
+            </PeriodBar>
+          )}
+          <OverviewTab
+            run={shown}
+            benchmarkMetrics={benchmarkMetrics}
+            window={win}
+            onRangeChange={(range) => onPeriod(range ? { kind: "custom", start: range[0], end: range[1] } : ALL_PERIOD)}
+          />
+          {/* The monthly table is on the page above; the rest of the Monthly tab follows it. */}
+          {win && <MonthlyTab heatmap={false} equitySeries={shown.equity_series} trades={run.trades} window={win} />}
         </>
       ) : (
         <Empty>Loading the run…</Empty>
@@ -240,6 +268,8 @@ export default function PhoneShell({
   const [view, setView] = useState<PhoneView>(initial.session || activeSessionId ? "results" : "files");
   const [sessionId, setSessionId] = useState<string | null>(initial.session ?? activeSessionId);
   const [runId, setRunId] = useState<string | null>(initial.run);
+  // Kept here, so it stays when the section or the run changes.
+  const [period, setPeriod] = useState<ResultPeriod>(() => periodFromUrl(initial.period));
 
   const pick = useCallback((id: string, run: string | null, next: PhoneView) => {
     setSessionId(id);
@@ -302,7 +332,7 @@ export default function PhoneShell({
         )}
         {view === "files" && <Files sessions={sessions} loading={loading} activeSessionId={sessionId} onPick={(id) => pick(id, null, "results")} />}
         {view === "script" && <Script sessionId={sessionId} onTest={(session, text) => { void runTest(session, text); }} testing={!!test} />}
-        {view === "results" && <Results sessionId={sessionId} runId={runId} onRun={setRunId} />}
+        {view === "results" && <Results key={sessionId} sessionId={sessionId} runId={runId} onRun={setRunId} period={period} onPeriod={setPeriod} />}
         {view === "runs" && <Runs onPick={(r) => pick(r.session_id, r.id, "results")} />}
       </main>
       <nav aria-label="Phone sections" className="grid grid-cols-4 border-t border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)]">

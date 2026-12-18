@@ -100,7 +100,7 @@ export default function SensitivityHeatmap({ trials, objectiveLabel = "Objective
   const bestY = best && sens.kind === "heatmap" ? best.config[sens.yPath] : undefined;
 
   return (
-    <div ref={chartContainerRef} className="px-1 py-1" data-testid="sensitivity-heatmap">
+    <div ref={chartContainerRef} className="px-1 py-1" data-testid="sensitivity-heatmap" data-enlarge-root>
       <div className="flex items-center justify-between mb-1 px-2">
         <span className="text-tiny text-slate-400 font-medium">{objectiveLabel} sensitivity</span>
         {badge && (

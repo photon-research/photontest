@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import StatCards from "../StatCards";
+import type { BenchmarkMetrics } from "@/types/run";
 
 // Units mirror what the engine actually stores (verified against real runs):
 //   CAGR     — decimal fraction (×100 on display)
@@ -282,6 +283,44 @@ describe("StatCards", () => {
       const card = container.querySelector("[data-kpi='ProfitFactor']");
       expect(card?.textContent).toContain("2.35");
       expect(card?.querySelector("[data-kpi-delta]")?.textContent).toBe("+0.50");
+    });
+  });
+
+  describe("benchmark picked after the run", () => {
+    const picked = (benchmark: BenchmarkMetrics["benchmark"], Correlation: number | null = 0.456): BenchmarkMetrics => ({
+      status: "available", benchmark_id: "SPY", benchmark_label: "Benchmark: SPY", benchmark, relative: { Correlation },
+    });
+    const line = (c: HTMLElement, key: string) => c.querySelector(`[data-kpi='${key}'] [data-kpi-benchmark]`);
+
+    it("shows its value and how far ahead or behind, next to the baseline change", () => {
+      const { container } = render(
+        <StatCards
+          metrics={{ ...METRICS, MAR: 1.5 }}
+          baseline={base({ ...METRICS, CAGR: 0.1 })}
+          benchmarkMetrics={picked({ CAGR: 0.102, MaxDD: 5, Sharpe: 1.42, MAR: 1.6 })}
+        />,
+      );
+      expect(line(container, "CAGR")?.textContent).toBe("SPY 10.20%+2.14%");
+      expect(line(container, "CAGR")?.querySelector(".text-positive")?.textContent).toBe("+2.14%");
+      expect(line(container, "MaxDD")?.querySelector(".text-negative")?.textContent).toMatch(/^\d+\.\dx larger$/);
+      expect(line(container, "Sharpe")?.textContent).toBe("SPY 1.42same");
+      expect(line(container, "MAR")?.querySelector(".text-negative")?.textContent).toBe("-0.10");
+      expect(container.querySelector("[data-kpi='CAGR'] [data-kpi-delta]")?.textContent).toBe("+2.34%");
+      // No counterpart: nothing about the benchmark.
+      expect(line(container, "ProfitFactor")).toBeNull();
+      expect(container.querySelector("[data-kpi='Correlation']")?.textContent).toContain("0.46");
+    });
+
+    it("a missing value is a dash without a word, and no correlation is no card", () => {
+      const { container } = render(<StatCards metrics={METRICS} benchmarkMetrics={picked({ CAGR: null }, null)} />);
+      expect(line(container, "CAGR")?.textContent).toBe("SPY —");
+      expect(line(container, "Sharpe")?.textContent).toBe("SPY —");
+      expect(container.querySelector("[data-kpi='Correlation']")).toBeNull();
+    });
+
+    it("shows nothing when there are no numbers", () => {
+      const { container } = render(<StatCards metrics={METRICS} benchmarkMetrics={{ ...picked({ CAGR: 0.1 }), status: "unavailable" }} />);
+      expect(container.querySelector("[data-kpi-benchmark], [data-kpi='Correlation']")).toBeNull();
     });
   });
 

@@ -11,6 +11,7 @@ import TradeChart, { resolveTradeTime } from "./TradeChart";
 import { exitReason, tradeFunding } from "@/utils/tradeFields";
 import { fundingMoney } from "./StatCards";
 import { tradeInWindow, type ResultWindow } from "@/utils/resultPeriod";
+import { isAccountTrade } from "@/utils/tradeCharts";
 import { barTimeText, sessionDateLookup, type SessionDateOf } from "@/utils/sessionDate";
 
 type SortKey = "symbol" | "strategy_name" | "side" | "entry_date" | "exit_date" | "entry_price" | "exit_price" | "pnl_pct" | "pnl" | "bars_held" | "quantity" | "mae_pnl" | "mfe_pnl" | "r_multiple" | "funding_accrual" | "exit_kind";
@@ -258,7 +259,9 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
   // X14: an ORIGINAL trade index requested from the equity curve, pending until
   // the filtered list reflects the cleared filters and we can resolve its row.
   const [pendingOpenIndex, setPendingOpenIndex] = useState<number | null>(null);
-  const [bars, setBars] = useState<OhlcBar[]>([]);
+  // The bars with their trade and its run's dates: until the next trade's bars
+  // are in, the chart and its export stay on the trade they belong to.
+  const [loaded, setLoaded] = useState<{ trade: TradeRecord; bars: OhlcBar[]; dates?: string[] } | null>(null);
   const [barsLoading, setBarsLoading] = useState(false);
   const [barsError, setBarsError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -319,8 +322,15 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
   const filtered = useMemo(() => {
     let result = indexedTrades;
     if (symbolFilter) {
+      // A whole symbol of the run means that symbol: "A" is not "AAPL".
       const q = symbolFilter.toUpperCase();
-      result = result.filter(({ trade }) => trade.symbol.toUpperCase().includes(q));
+      const exact = !!trades?.some((t) => t.symbol.toUpperCase() === q);
+      // Opened from the Symbols tab: the trades that were counted there.
+      const counted = symbolFilter === symbolFilterProp;
+      result = result.filter(({ trade }) => {
+        const symbol = trade.symbol.toUpperCase();
+        return (exact ? symbol === q : symbol.includes(q)) && (!counted || isAccountTrade(trade));
+      });
     }
     if (strategyFilter) {
       result = result.filter(({ trade }) => (trade.strategy_name || "Portfolio") === strategyFilter);
@@ -351,7 +361,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
         : bStr.localeCompare(aStr);
     });
     return sorted;
-  }, [indexedTrades, symbolFilter, strategyFilter, winFilter, annotatedFilter, annotations, sortKey, sortDir]);
+  }, [trades, indexedTrades, symbolFilter, symbolFilterProp, strategyFilter, winFilter, annotatedFilter, annotations, sortKey, sortDir]);
 
   // X14: once the filtered list reflects the cleared filters, resolve the pending
   // ORIGINAL trade index to its position in the current filtered order and select
@@ -383,7 +393,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
   // Fetch bars whenever the selected trade changes (padding the trade window).
   useEffect(() => {
     if (!selected || !sessionId || !runId) {
-      setBars([]);
+      setLoaded(null);
       return;
     }
     let cancelled = false;
@@ -401,11 +411,11 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
     getRunBars(sessionId, runId, selected.symbol, start, end)
       .then((res) => {
         if (cancelled) return;
-        setBars(res.bars);
+        setLoaded({ trade: selected, bars: res.bars, dates: equityDates });
       })
       .catch((err) => {
         if (cancelled) return;
-        setBars([]);
+        setLoaded(null);
         setBarsError(err instanceof Error ? err.message : "Failed to load bars");
       })
       .finally(() => {
@@ -770,6 +780,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
       {selected && (
         <div
           data-testid="trade-chart-panel"
+          data-enlarge-root
           className="w-[46%] min-w-[320px] border-l border-slate-800 flex flex-col"
         >
           <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800 flex-shrink-0">
@@ -812,7 +823,8 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
           )}
           <div className="flex-1 min-h-0 relative">
             {barsLoading && (
-              <div className="absolute inset-0 flex items-center justify-center text-tiny text-slate-500">
+              // Over the previous trade's chart and its buttons, not behind them.
+              <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 text-tiny text-slate-500">
                 Loading bars…
               </div>
             )}
@@ -821,12 +833,12 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
                 {barsError}
               </div>
             )}
-            {!barsLoading && !barsError && bars.length === 0 && (
+            {!barsLoading && !barsError && !loaded?.bars.length && (
               <div className="absolute inset-0 flex items-center justify-center text-tiny text-slate-500">
                 No bars for this symbol/range
               </div>
             )}
-            {bars.length > 0 && <TradeChart bars={bars} trade={selected} equityDates={equityDates} />}
+            {!!loaded?.bars.length && <TradeChart bars={loaded.bars} trade={loaded.trade} equityDates={loaded.dates} />}
           </div>
         </div>
       )}

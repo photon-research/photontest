@@ -353,6 +353,8 @@ class LibraryLoadResult(BaseModel):
     origin_path: str | None = None
     # The .rts file as read (encoding, newline, mtime_ns, size, sha256).
     origin_file: dict | None = None
+    # First-run starter only: still the shipped example, so Desk runs it once when it opens.
+    run_on_open: bool = False
 
 
 class DataFileOut(BaseModel):

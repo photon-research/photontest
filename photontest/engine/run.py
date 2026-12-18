@@ -624,6 +624,7 @@ def _resolve_flexdata_timeframe_sources(
             None,
             np.array([], dtype=np.int32),
             1,
+            adjusted=(getattr(cache, "build_metadata", None) or {}).get("adjusted"),
         )
         resolved[timeframe] = frame
     updated = dict(options)
@@ -2340,6 +2341,8 @@ def run_backtest(
         # MinOrder: specs, for both cores: its value, the bound specs columns, and one missing-minimum warning.
         from photontest.data_sources.datasets import check_min_order
         check_min_order(strategies, df_or_cache, options)
+    _warn_intraday_this_close_exits(strategies, df_or_cache, options)
+    _refuse_close_print_reads(strategies, df_or_cache, options)
     df_or_cache, options = orders_mode.prepare_run(strategies, df_or_cache, options)
     options = rust_dispatch.with_engine_default(options)
     if rust_dispatch.requested(options):
@@ -2347,6 +2350,57 @@ def run_backtest(
     if (options or {}).get("shrink_to_fit") is not None:
         raise ValueError("Settings ShrinkToFit runs on the Rust core only (core='rust')")
     return _run_backtest_scheduled(strategies, df_or_cache, initial_capital, options)
+
+
+def _warn_intraday_this_close_exits(strategies: Any, df_or_cache: Any, options: Mapping[str, Any] | None) -> None:
+    """One warning per run, on both cores: an exit_time 'this_close' on an intraday clock fills at the bar's close,
+    which no live order reaches (live refuses it at activation). The run's own timeframe (option, else the data's
+    attrs) and strategy coercion (a dict strategy) decide."""
+    from photontest.engine.strategy_clock import _INTRADAY_TIMEFRAME_MINUTES
+    from photontest.order_timing import normalize_exit_rule_time
+
+    opts = resolve_timeframe_options(options, df_or_cache)
+    if str(opts.get("timeframe") or "1d").strip().lower() not in _INTRADAY_TIMEFRAME_MINUTES:
+        return
+    names = []
+    try:
+        coerced, _ = coerce_strategies(strategies)
+    except (TypeError, ValueError):  # the run refuses the strategy itself
+        return
+    for st in coerced:
+        try:
+            timing = normalize_exit_rule_time(getattr(st, "exit_time", None) or opts.get("exit_time"))
+        except ValueError:  # the run refuses the value itself
+            continue
+        if timing == "this_close":
+            names.append(str(getattr(st, "name", "")))
+    if names:
+        warnings.warn(f"exit_time 'this_close' on an intraday clock ({', '.join(names)}) fills at the bar's close, "
+                      "which no live order reaches. Live forms: 'next_open' (a market order sent right after the bar "
+                      "closes) and 'session_close' (the official close)", UserWarning, stacklevel=3)
+
+
+def _refuse_close_print_reads(strategies: Any, df_or_cache: Any, options: Mapping[str, Any] | None) -> None:
+    """The official close print of an intraday load (load_flexdata close_auction=True) is a fill price, known only
+    after the close: no formula may read it, on both cores. A daily column of that name stays an ordinary input."""
+    from photontest.engine.input_columns import _text_tokens
+    from photontest.engine.strategy_clock import _INTRADAY_TIMEFRAME_MINUTES
+
+    columns = (df_or_cache.columns if isinstance(df_or_cache, pd.DataFrame)
+               else getattr(df_or_cache, "extra_matrices", None) or ())
+    if "close_auction" not in columns:
+        return
+    opts = resolve_timeframe_options(options, df_or_cache)
+    if str(opts.get("timeframe") or "1d").strip().lower() not in _INTRADAY_TIMEFRAME_MINUTES:
+        return
+    named: set[str] = set()
+    _text_tokens([strategies if isinstance(strategies, (list, tuple)) else [strategies],
+                  *(opts.get(key) for key in ("library", "data_definitions", "learn", "exposure_groups", "stats_groups",
+                                              "rt_group_caps", "max_new_entries", "max_new_entries_per_strategy"))],
+                 named, set())
+    if "close_auction" in named:
+        raise ValueError("a formula reads close_auction: the official close print is known only after the close, so it "
+                         "is a fill price (exit_time: session_close fills there) and not a signal")
 
 
 def _mark_stale_closes(cache: Any, opts: Mapping[str, Any]) -> Any:
@@ -3029,6 +3083,7 @@ def _run_backtest(
         from photontest.bar_context import (
             build_bar_context_vectors,
             build_session_ohl_matrices,
+            build_session_vwap_matrix,
         )
 
         _bar_ctx = build_bar_context_vectors(
@@ -3089,6 +3144,10 @@ def _run_backtest(
                     _cal_name, np.broadcast_to(_v[:, np.newaxis], (d0, n0))
                 )
         _session_ohl_names = ("sessionopen", "sessionhigh", "sessionlow")
+        # a rolling helper's operands (Correl(C, SessionVWAP, 20)) left the rewritten fields: its request names them
+        _helper_texts = [str(request).lower() for kind in ("percentrankn_requests", "rankn_requests", "beta_requests",
+                                                           "correl_requests", "spearman_requests", "stderr_requests")
+                         for request in getattr(analysis, kind, None) or ()]
         _uses_session_ohl = any(
             any(
                 name in str(getattr(strategy, field_name, "") or "").lower()
@@ -3099,6 +3158,8 @@ def _run_backtest(
         ) or any(
             any(name in str(expr).lower() for name in _session_ohl_names)
             for expr in rewritten_lib_effective.values()
+        ) or any(  # a helper reading a supplied data column of that name keeps reading it (L2)
+            name in text for text in _helper_texts for name in _session_ohl_names if name not in data_columns
         )
         if _uses_session_ohl:
             _session_open, _session_high, _session_low = build_session_ohl_matrices(
@@ -3111,6 +3172,20 @@ def _run_backtest(
             mats0["SessionOpen"] = _session_open
             mats0["SessionHigh"] = _session_high
             mats0["SessionLow"] = _session_low
+        _uses_session_vwap = any(
+            "sessionvwap" in str(getattr(strategy, field_name, "") or "").lower()
+            for strategy in rewritten_strats
+            for field_name in STRATEGY_EXPRESSION_FIELDS
+        ) or any("sessionvwap" in str(expr).lower() for expr in (*rewritten_lib_effective.values(), *_helper_texts))
+        if _uses_session_vwap and "sessionvwap" not in data_columns:  # a data column of that name stays (L2)
+            mats0["SessionVWAP"] = build_session_vwap_matrix(
+                np.asarray(mats0["H"]),
+                np.asarray(mats0["L"]),
+                np.asarray(mats0["C"]),
+                np.asarray(mats0["V"]),
+                np.asarray(_bar_ctx["SessionId"]),
+                dtype=np.asarray(mats0["O"]).dtype,
+            )
     if d0 > 0 and n0 > 0:
         lib0 = rewritten_lib_effective
         if isinstance(lib0, dict):
@@ -3579,6 +3654,8 @@ def _run_backtest(
     portfolio.session_ids = (
         np.asarray(_bar_ctx["SessionId"], dtype=np.int64) if _bar_ctx is not None else None
     )
+    portfolio.bar_label = opts.get("bar_label") or (
+        getattr(df_or_cache, "attrs", None) or getattr(df_or_cache, "build_metadata", None) or {}).get("bar_label")
     if clock_context is not None:
         portfolio.test_clock_plan = clock_context.test_plan
         portfolio.execution_source_timeframe = clock_context.metadata.source_timeframe

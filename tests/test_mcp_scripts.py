@@ -88,6 +88,20 @@ def test_desk_discovery_rejects_dead_pid_and_unhealthy_service(tmp_path, monkeyp
     assert desk_bridge.DeskBridge.discover() is None
 
 
+def test_desk_discovery_on_windows_never_signals_the_desk(tmp_path, monkeypatch):
+    """On Windows os.kill(pid, 0) sends Ctrl+C rather than checking the process: discovery uses the health request."""
+    import json
+    import os
+    from photontest_mcp import desk_bridge
+    runtime = tmp_path / 'runtime.json'
+    runtime.write_text(json.dumps({'url': 'http://127.0.0.1:3200', 'pid': 4321, 'capability': 'x'}))
+    monkeypatch.setattr(desk_bridge, 'runtime_path', lambda: runtime)
+    monkeypatch.setattr(desk_bridge.os, 'name', 'nt')
+    monkeypatch.setattr(desk_bridge.os, 'kill', lambda *args: pytest.fail('os.kill on Windows'))
+    monkeypatch.setattr(desk_bridge.DeskBridge, 'request', lambda *args: {'status': 'ok'})
+    assert desk_bridge.DeskBridge.discover() is not None
+
+
 def test_existing_scripts_preserve_encoding_on_write(server, tmp_path):
     path = tmp_path / 'ansi.rts'
     path.write_bytes('// café\n'.encode('cp1252'))
