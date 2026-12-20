@@ -152,11 +152,17 @@ def test_a_capital_sized_leveraged_fill_leaves_room_for_its_commission(core):
     assert (trade["entry_date"], trade["shares"]) == (1, 29.)
 
 
-def test_a_leveraged_or_capital_sized_pyramid_add_stays_refused():
-    """The add's fee-aware leveraged clip ([PY] pyramid adds under leverage or capital sizing) is not on Rust."""
-    strategy, frame = _one_order([100.] * 6, quantity=10., allow_pyramid=True, max_pyramid=1)
-    _refused(strategy, frame, 1_000., "pyramiding with leverage", enable_leverage=True, max_leverage=2.,
-             fee_model="commission", commission_fixed=50.)
+def test_a_leveraged_pyramid_add_runs_on_rust_and_capital_sizing_stays_refused():
+    """Row 47: the add's leveraged clip runs on Rust as in Python. 1,000 at 2x: after the 10-share entry and its 50
+    commission the buying power left (2 x 950 less the 1,000 long book) buys 9; the fee clip keeps 8. The add under
+    capital sizing stays refused."""
+    strategy, frame = _one_order([100.] * 6, quantity=10., allow_pyramid=True, max_pyramid=1, entry_setup="BarNum <= 2")
+    options = dict(enable_leverage=True, max_leverage=2., fee_model="commission", commission_fixed=50.)
+    trades = [[(t["entry_date"], t["shares"], t["entry_price"], t["pnl"]) for t in _run(core, strategy, frame, 1_000.,
+                                                                                       **options)["trades"]]
+              for core in CORES]
+    assert trades[0] == trades[1]
+    assert trades[0][0][1] == 18.
     _refused(strategy, frame, 1_000., "pyramiding with capital sizing", capital_factor=1.5,
              fee_model="commission", commission_fixed=50.)
 
@@ -346,13 +352,14 @@ def test_a_stop_fill_s_slip_reads_the_price_it_executes_at(core, rest, limit, ba
                                                                                 pytest.approx(expected[limit]))]
 
 
-def test_an_order_priced_pyramid_add_keeps_its_order_price_and_stays_refused_on_rust():
+@pytest.mark.parametrize("core", ["loop", "rust_only"])
+def test_an_order_priced_pyramid_add_keeps_its_order_price(core):
     """QtyPrice: OrderPrice: the add's CloseSlip -0.5 * FillPrice reads its order price, the prior 100 close, and
-    refuses the -10 add (the Numba core does not run this setup; the loop does). Rust refuses it by name."""
+    refuses the -10 add (the Numba core does not run this setup; the loop does). Rust reads the same order price
+    (row 47, R4.5; it refused the shape by name before)."""
     strategy, frame = _one_order([100., 100., 100., 40., 100.], quantity=1., entry_setup="BarNum == 1 or BarNum == 3",
                                  allow_pyramid=True, max_pyramid=1, close_slip="-0.5 * FillPrice",
                                  qty_price="order_price")
-    result = _run_all("loop", strategy, frame, 10_000.)
+    result = _run_all(core, strategy, frame, 10_000.)
     assert [(t["entry_date"], t["shares"]) for t in result["trades"]] == [(1, 1.)]
     assert any(w["handler"] == "nonpositive_fill_price" for w in result["warning_events"])
-    _refused(strategy, frame, 10_000., "pyramid add with QtyPrice: OrderPrice is not supported yet")

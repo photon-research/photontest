@@ -14,9 +14,10 @@ describe("RebalanceTab", () => {
       <RebalanceTab
         target={{
           schema_version: "photontest.target-result.v1",
-          decisions: [],
+          decisions: [{ decision_id: "bar:3:next_open", event: "open", decision_bar: "2024-01-02T00:00:00" }],
           adjustments: [{
             adjustment_id: "a1",
+            decision_id: "bar:3:next_open",
             strategy_name: "allocator",
             symbol: "SPY",
             target_quantity: 10,
@@ -39,6 +40,8 @@ describe("RebalanceTab", () => {
     expect(screen.getByRole("grid", { name: "Target adjustments" }).querySelector('tr[data-row-key="a1"]')).toBeTruthy();
     expect(screen.getByText("SPY")).toBeTruthy();
     expect(screen.getByText("1 order / 1 fill")).toBeTruthy();
+    expect(screen.getByText("open")).toBeTruthy();
+    expect(screen.getByText("2024-01-02T00:00:00")).toBeTruthy();
   });
 
   it("says when no target changes were required", () => {

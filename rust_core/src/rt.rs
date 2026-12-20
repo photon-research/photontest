@@ -57,6 +57,8 @@ pub struct PosCtx {
     pub own_equity: f64,
     /// W4.5: the account's equity at the formula bar's close (AccountEquity).
     pub account_equity: f64,
+    /// The strategy's mark-to-market at the formula bar's close (S.M2M).
+    pub strategy_m2m: f64,
     /// E3b: the strategy's long, short and total notionals at the last completed bar.
     pub invested: [f64; 3],
     /// W18 AtEntry: the position's entry decision bar (local base index); None without a position.
@@ -404,6 +406,7 @@ pub fn eval_with(
             PosVar::Unrealized(k) => ctx.unrealized[*k],
             PosVar::OwnEquity => ctx.own_equity,
             PosVar::AccountEquity => ctx.account_equity,
+            PosVar::StrategyM2M => ctx.strategy_m2m,
             PosVar::Invested(k) => ctx.invested[*k],
             PosVar::SinceFill(k) => match (ctx.last_fill[*k].into_iter().flatten().find(|&f| bar.is_some_and(|b| f <= b)), bar) {
                 // the symbol's own bars from the latest fill on or before the formula bar (0 on the fill bar); a fill

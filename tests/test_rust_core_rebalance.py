@@ -192,42 +192,86 @@ def test_rebalance_on_p7h_books(seed):
             assert right.get(key, []) == left.get(key, []), key
 
 
-REFUSED = {
-    "target_sleeve": ([dict(name="t", side="long", position_mode="target", entry_setup="", exit_rule="",
-                            quantity_expr="0.2", qty_type="weight", entry_time="this_close", exit_time="this_close")],
-                      {}, "rebalance_mode next to target sleeves"),
-    "split": ([_hold("a", quantity=400.)], dict(corporate_action_policy="raw_with_separate_actions",
-                                                adjustment_policy="raw"), "rebalance_mode with splits"),
-    "trade_value": ([_hold("a", quantity=400., exit_trade_value="C")], {},
-                    "rebalance_mode with EntryTradeValue or ExitTradeValue"),
-    "invalid_mode": ([_hold("a", quantity=400.)], dict(rebalance_mode="calender"), "rebalance_mode='calender'"),
-    "invalid_frequency": ([_hold("a", quantity=400.)], dict(rebalance_mode="calendar", rebalance_frequency="daily"),
-                          "rebalance_frequency='daily'"),
-    "invalid_weights": ([_hold("a", quantity=400.)], dict(rebalance_target_weights=[.1]),
-                        "rebalance_target_weights must be a dict"),
-    "invalid_threshold": ([_hold("a", quantity=400.)], dict(rebalance_threshold_pct=-1.),
-                          "rebalance_threshold_pct=-1.0"),
+# Row 48: shapes that refused before now run on Rust with Python's warnings, fallback values and trims.
+INVALID = {  # driver.py P5 Slice B: warn and use the fallback value (the first three disable the rebalance)
+    "invalid_mode": dict(rebalance_mode="calender"),
+    "invalid_weights": dict(rebalance_target_weights=[.1]),
+    "invalid_weights_string": dict(rebalance_target_weights="a"),
+    "invalid_frequency": dict(rebalance_mode="calendar", rebalance_frequency="daily"),  # monthly
+    "invalid_threshold": dict(rebalance_threshold_pct=-1.),  # 5%
+    "nan_threshold": dict(rebalance_threshold_pct="abc"),
 }
 
 
-@pytest.mark.parametrize("shape", sorted(REFUSED))
-def test_rebalance_out_of_port_refuses(shape):
-    specs, extra, reason = REFUSED[shape]
+@pytest.mark.parametrize("shape", sorted(INVALID))
+def test_rebalance_invalid_values_warn_on_rust(shape):
+    options = {**OPTIONS, "rebalance_mode": "threshold", "rebalance_threshold_pct": 1.,
+               "rebalance_target_weights": {"a": .03}, **INVALID[shape]}
+    reference, _ = _strict([_hold("a", quantity=400.)], _drift(), options)
+    handlers = [w["handler"] for w in _rows(reference)[0]["warning_events"]]
+    assert any(h.startswith("rebalance_") for h in handlers), handlers
+    assert bool(_trims(reference)) == (shape in ("invalid_frequency", "invalid_threshold", "nan_threshold"))
+
+
+def _split_frame(row=30, ratio=2.):
     frame = _drift()
-    if shape == "split":
-        frame["split_ratio"] = np.where(np.arange(len(frame)) == 30, 2., 1.)
-    options = {**OPTIONS, "rebalance_mode": "threshold", "rebalance_threshold_pct": 1., **extra}
-    build = lambda: [AdvancedStrategy(**spec) for spec in (specs if shape != "target_sleeve"  # noqa: E731
-                                                           else [_hold("a", quantity=400.), *specs])]
-    reference = run_backtest(build(), frame, 1e5, dict(options))
-    candidate = run_backtest(build(), frame, 1e5, {**options, "core": "rust"})
-    fallback = _rows(candidate)[0]["core_fallback"]
-    assert _rows(candidate)[0]["core_path"] == "python"
-    assert reason in fallback["reason"], fallback["reason"]
-    # The whole run is the Python engine's (compare_results' attribution check does not hold for target books).
-    for left, right in zip(_rows(reference), _rows(candidate)):
-        assert list(right["equity_curve"]) == list(left["equity_curve"])
-        assert right["trades"] == left["trades"]
+    frame["split_ratio"] = np.where(np.arange(len(frame)) // 3 == row, ratio, 1.)
+    return frame
+
+
+@pytest.mark.parametrize("mode", ["threshold", "calendar"])
+def test_rebalance_with_splits_on_rust(mode):
+    # a split mid-run: the trims before and after it use the split-adjusted shares and the raw close
+    options = {**OPTIONS, "rebalance_mode": mode, "rebalance_threshold_pct": 1., "rebalance_frequency": "weekly",
+               "rebalance_target_weights": {"a": .1}, "corporate_action_policy": "raw_with_separate_actions",
+               "adjustment_policy": "raw"}
+    reference, _ = _strict([_hold("a", quantity=400.)], _split_frame(), options)
+    assert _trims(reference)
+    assert any(t.get("split_adjusted") or t["entry_date"] < 30 < t["exit_date"] for row in _rows(reference)
+               for t in row["trades"])  # a position held through the split
+
+
+@pytest.mark.parametrize("fields", [dict(exit_trade_value="C * 1.01"), dict(entry_trade_value="O * .99"),
+                                    dict(entry_trade_value="O", exit_trade_value="(H + L) / 2")])
+def test_rebalance_with_trade_values_on_rust(fields):
+    options = {**OPTIONS, "rebalance_mode": "threshold", "rebalance_threshold_pct": 1.,
+               "rebalance_target_weights": {"a": .1}}
+    reference, _ = _strict([_hold("a", quantity=400., **fields)], _drift(), options)
+    assert _trims(reference)
+
+
+@pytest.mark.parametrize("seed,family", [(0, "open"), (1, "mixed")])
+def test_rebalance_with_coarse_symbols_refuses(seed, family):
+    # [PY] trims a Daily-only symbol on any fine row at its carried published mark (seed 0: at 08:30 at the day's
+    # open, where the core would trim at the Daily close): a narrow, named refusal
+    from photontest.engine.core import corpus
+    from tests.test_rust_core_target import _assert_refused
+
+    strategies, frame, options, capital = corpus.coarse_case(seed, family)
+    options = {**options, "rebalance_mode": "threshold", "rebalance_threshold_pct": .5,
+               "rebalance_target_weights": {st.name: .02 for st in strategies}}
+    _assert_refused(corpus.coarse_case(seed, family)[0], frame, capital, options,
+                    "rebalance_mode with Daily-only coarse symbols")
+
+
+def _short_target(expr="-150"):
+    return dict(name="t", side="long", position_mode="target", entry_setup="", exit_rule="", quantity_expr=expr,
+                qty_type="shares", entry_time="next_open", exit_time="next_open", symbols=["S2"])
+
+
+@pytest.mark.parametrize("options", [
+    dict(rebalance_mode="threshold", rebalance_threshold_pct=.5, rebalance_target_weights={"a": .1}),
+    # equal default weights: the target sleeve counts (a gets 1/2) but is never trimmed
+    dict(rebalance_mode="calendar", rebalance_frequency="weekly"),
+], ids=["weights", "equal_weights"])
+def test_rebalance_beside_target_sleeves_on_rust(options):
+    # R4.1: the rebalance equity marks the short target holding by its own side, not the strategy's declared long
+    # the sleeves trade apart (an opposite holding on one symbol is refused by default)
+    specs = [_hold("a", quantity=400. if "rebalance_target_weights" in options else 1600., symbols=["S0", "S1"]),
+             _short_target()]
+    reference, _ = _strict(specs, _drift(), {**OPTIONS, **options})
+    assert _trims(_rows(reference)[0]) and not _trims(_rows(reference)[1])  # the target sleeve is never trimmed
+    assert any(f["signed_quantity"] < 0 for f in _rows(reference)[1]["target"]["fills"])  # the short target holding
 
 
 def test_rebalance_needs_a_core_that_has_it(monkeypatch):

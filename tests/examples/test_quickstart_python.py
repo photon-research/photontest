@@ -52,7 +52,7 @@ def test_first_signal_requires_exactly_252_prior_sessions(prices):
     assert target_weights(prices.loc[dates[start + 1]:month_end]).isna().all().all()
 
 
-def test_all_six_parts_trade_on_rust(prices):
+def test_all_five_parts_trade_on_rust(prices):
     result = run(prices)
     assert result["core_path"] == "rust"
     dates = pd.DatetimeIndex(result["bar_dates"])
@@ -65,16 +65,12 @@ def test_all_six_parts_trade_on_rust(prices):
 
     trades = result["trades"]
     assert {trade["strategy"] for trade in trades} == {
-        "Rotation", "SpyOrTlt", "BondGoldTrend", "QqqDip", "WeakClose", "TltMonthEnd",
+        "Rotation", "SpyOrTlt", "BondGoldTrend", "TltMonthEnd", "IefMonthEnd",
     }
     first_monthly = min(int(trade["entry_date"]) for trade in trades if trade["strategy"] in {"Rotation", "SpyOrTlt"})
     assert dates[first_monthly] == pd.Timestamp("2007-03-01")
     rotation_weights = target_weights(prices)
     switch_momentum = closes[["SPY", "TLT"]].pct_change(63)
-    qqq = prices.xs("QQQ", level="symbol").reindex(dates)
-    dip_level = qqq["H"].rolling(10).max() - 3 * (qqq["H"] - qqq["L"]).rolling(25).mean()
-    rebound = qqq["C"] > qqq["H"].shift(1)
-    ibs = (prices["C"] - prices["L"]) / (prices["H"] - prices["L"]).clip(lower=0.0001)
     trend = closes.rolling(200).mean()
     for trade in trades:
         entry = int(trade["entry_date"])
@@ -82,7 +78,8 @@ def test_all_six_parts_trade_on_rust(prices):
         symbol = trade["symbol"]
         strategy = trade["strategy"]
         assert entry >= 252
-        assert trade["entry_commission"] == trade["exit_commission"] == 0
+        assert trade["entry_commission"] == pytest.approx(0.0035 * trade["shares"])
+        assert trade["exit_commission"] == pytest.approx(0.0035 * trade["shares"])
         assert trade["entry_price"] == pytest.approx(trade["raw_entry_price"] * 1.0001)
         assert trade["exit_price"] == pytest.approx(trade["raw_exit_price"] * 0.9999)
         if strategy in {"Rotation", "SpyOrTlt"}:
@@ -103,20 +100,9 @@ def test_all_six_parts_trade_on_rust(prices):
 
         assert trade["raw_entry_price"] == pytest.approx(closes[symbol].iloc[entry])
         assert trade["raw_exit_price"] == pytest.approx(closes[symbol].iloc[exit_])
-        if strategy == "QqqDip":
-            assert symbol == "QQQ"
-            assert closes[symbol].iloc[entry] < dip_level.iloc[entry]
-            last_day = min(entry + 10, len(dates) - 1)
-            expected_exit = next((day for day in range(entry + 1, last_day) if rebound.iloc[day]), last_day)
-            assert exit_ == expected_exit
-        elif strategy == "WeakClose":
-            assert symbol in {"SPY", "QQQ"}
-            assert ibs.loc[(dates[entry], symbol)] < 0.2
-            assert exit_ == min(entry + 1, len(dates) - 1)
-        else:
-            assert symbol == "TLT"
-            assert dates[entry] in five_left.values
-            assert dates[exit_] == min(month_ends.loc[dates[entry].to_period("M")], dates[-1])
+        assert symbol == {"TltMonthEnd": "TLT", "IefMonthEnd": "IEF"}[strategy]
+        assert dates[entry] in five_left.values
+        assert dates[exit_] == min(month_ends.loc[dates[entry].to_period("M")], dates[-1])
 
     assert max(result["gross_exposure_frac"]) > 1
     assert result["account_interest_curve"][-1] < 0

@@ -1436,8 +1436,8 @@ existing runtime/`equity_curve_alloc` bases retain their sizing semantics. Posit
 funding, dividends, roll and financing carry are attributed to net strategy reporting.
 The equity statistics read inside formulas (`S.TWEQ`, `S.NetPct`, drawdowns, own and
 StatsGroup) advance on that net reporting curve too, carry included, on every core
-(543 X1, native `combined_dividends_statistics`); sizing (`S.Equity`, own-basis `S.Alloc`)
-keeps the runtime basis without carry. An owner CashList amount is left out of their profit.
+(543 X1, native `combined_dividends_statistics`), and so does own-basis sizing (`S.Equity`
+in a formula, own-basis `S.Alloc`; 543 D1). An owner CashList amount is left out of their profit.
 External cash flows retain their capital-flow classification. Older results use the
 existing field fallback. Combined excludes analytic Benchmark duplication.
 

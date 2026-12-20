@@ -15,15 +15,16 @@ import re
 from typing import Any
 
 from photontest import expr_ast as A
-from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
 from photontest.engine.rust.producer_plan import DECISION_PREFIX
 from photontest.expr_eval import window_count_is_runtime
 from photontest.engine.strategy_clock import _BAR_SIZE_ALIASES, _DECISION_TIMEFRAME_ALIASES, _LEGACY_BAR_SIZE_CODES
 
 IR_VERSION = 2
-# group_<cap>: a formula StatsGroup cap placed on its first member (spec._group_cap_formulas)
+# group_<cap>: a formula StatsGroup cap (or a book-reading MaxEntries rule) placed on its first member
+# (spec._group_cap_formulas)
 GROUP_CAP_FIELDS: tuple[str, ...] = ("group_max_positions", "group_max_gross_exposure", "group_max_net_exposure",
-                                     "group_min_net_exposure")
+                                     "group_min_net_exposure", "group_max_entries")
 LOWERED_FIELDS: tuple[str, ...] = (*STRATEGY_EXPRESSION_FIELDS, "daily_setup", "max_new_positions", *GROUP_CAP_FIELDS)
 
 
@@ -76,6 +77,9 @@ _SYMBOL_INFO_PREFIXES = ("_rt_", "info")
 _SYMBOL_INFO_NAMES = {"pointvalue", "ticksize", "pricemult", "margin"}
 # compiler.py reads ROC30 as roc_30, the precomputed ROC(30) indicator (or a same-named input or Library item).
 _SHORTHAND_INDICATOR = re.compile(r"(ma|ema|rsi|roc|cci|atr|adx)(?:(\d+)|_([1-9]\d*))")
+# The available-bar aliases (normalize.py: a window with a min(BarNum, n) count), expanded by _Lowerer.helper.
+_AVAILABLE_MA = re.compile(r"ma_(?:(volume|dollar)_)?([1-9]\d*)_avail")
+_AVAILABLE_EXTREME = re.compile(r"(highest|lowest)_([ohlcv])_([1-9]\d*)_avail")
 _FLOAT32_KEEPING = frozenset({"exp", "rt_sin", "rt_cos", "rt_tan"})
 # Prepared indicator families the Rust core computes as Python's base-clock matrix (funcs.rs prepared()): the
 # implicit price fields each reads (in order) and its number of literal lengths.
@@ -146,7 +150,8 @@ _RUNTIME_DEFAULT_SOURCE = {"highest": "H", "lowest": "L", "ma": "C", "stddev": "
 # W18 per strategy-symbol fill memory: own bars since the last entry / exit fill (rt.rs PosVar::SinceFill)
 # Calendar names a data column of the same name keeps, as [PY] run.py does (a computed matrix never replaces a data
 # column); the older calendar names stay as they were.
-_COLUMN_FIRST = {"tradingdayofmonth", "tradingdaysleftinmonth"}
+# (a supplied is_in_universe column is the membership a formula reads, as [PY]'s mask; else a close is present)
+_COLUMN_FIRST = {"tradingdayofmonth", "tradingdaysleftinmonth", "is_in_universe"}
 _FILL_MEMORY = {"barssinceentry": "BarsSinceEntry", "bars_since_entry": "BarsSinceEntry",
                 "barssinceexit": "BarsSinceExit", "bars_since_exit": "BarsSinceExit"}
 _SCRIPT_MEMORY = frozenset({"valuewhen", "atentry", "highestsince", "lowestsince"})
@@ -328,7 +333,7 @@ class _Lowerer:
         # The width [PY] computes this field's arithmetic in (begin_width): "static" compile_static's NumPy dtypes,
         # "bar" its per-bar loop, "flat" FlatExpr's rounding inside a comparison, "" float64
         self.width_mode = ""
-        self.width_gaps: list[str] = []  # arithmetic whose width is not proven
+        self.width_gaps: list[tuple[str, str]] = []  # arithmetic whose width is not proven: (op, operands)
         self._compare_depth = 0
         self._runtime_seen = False
         # [PY]'s dtype kind ("f32", "f64", "b", or a dtype name) of the prices and input columns when it is not the
@@ -608,15 +613,14 @@ class _Lowerer:
                         self._prelisting = saved_prelisting
                         self.width_mode, self._compare_depth = saved_width, saved_depth
                         self.in_extern = saved
-                    if self.producer and self.clock and self._finite_without_bar(args[0]):
-                        # both cores give nan on a row where the symbol has no bar (RealTest guide 13158, 9531-9532;
-                        # expr_eval._extern_no_bar, panel.rs); another producer clock can lack a period the source rows
-                        # have
-                        self.program.refusals["producer:a symbol Extern whose formula has a value where the "
-                                              "symbol has no bar, on another clock"] += 1
-                    elif self.producer and self.clock and self._finite_without_bar(args[0], gaps=True):
-                        # ... or a lag or window on a row the symbol misses after its first bar (spec.run refuses it
-                        # where the symbol's data has such a row)
+                    # On every clock both cores give nan on a period where the symbol has no bar, whatever the formula
+                    # (a calendar value, a constant, NoNaN): RealTest guide 13158, 9531-9532; [PY] expr_eval
+                    # _extern_no_bar masks by the symbol's close on the producer's own period arrays, panel.rs by the
+                    # symbol's close on that clock (a Daily period without one of its bars, before it lists, after it
+                    # ends). A lag or window that can carry a value onto a period the symbol misses after its first
+                    # bar stays refused where the symbol's data has such a row (spec.run).
+                    if (self.producer and self.clock and self._finite_without_bar(args[0], gaps=True)
+                            and self._reads_history(args[0])):
                         self.program.extern_history.add(symbol)
                     return add(Node("fn:extern", args, symbol), self._flags(args))
                 from photontest.engine.strategy_numbers import netpct_stddev_bars
@@ -653,9 +657,10 @@ class _Lowerer:
                     # cache's dtype; the Rust core computes in float64.
                     self.program.refusals[f"function:{lname} of a float32 price or indicator"] += 1
                 if lname == "pow" and len(fargs) == 2 and self.width_mode in {"static", "bar"} and not (
-                        self.clock or self.in_data or self.producer) and "f64" not in (
-                        self._width(fargs[0]), self._width(fargs[1])):
-                    self._width_gap("fn:pow")  # NumPy's own float32 power is not correctly rounded
+                        self.clock or self.in_data or self.producer):
+                    kinds = (self._width(fargs[0]), self._width(fargs[1]))
+                    if "f64" not in kinds:
+                        self._width_gap("fn:pow", node, kinds)  # NumPy's own float32 power is not correctly rounded
                 if lname == "tanh":
                     # expr_eval's vector tanh is numpy's own routine (not the C library's): not reproduced.
                     self.program.refusals["function:tanh (numpy's own tanh)"] += 1
@@ -1715,7 +1720,8 @@ class _Lowerer:
         """Refuse by name what begin_width's mode cannot prove."""
         mode, self.static_sum, self.width_mode = self.width_mode, False, ""
         if mode and self.width_gaps:
-            self.program.refusals[f"dtype:{self.width_gaps[0]} of unproven width in {name}"] += 1
+            what, detail = self.width_gaps[0]
+            self.program.refusals[f"dtype:{what} of unproven width in {name} ({detail})"] += 1
 
     def _body_width(self, text: Any, library_key: str | None = None) -> str:
         """[PY]'s path for a Library item (resolve_library) or a symbol Extern's formula (_evaluate_extern_requests):
@@ -1754,12 +1760,15 @@ class _Lowerer:
 
         return "static" if Lib._ast_is_vectorizable(rewritten(ast)) else "bar"
 
-    def _width_gap(self, what: str) -> None:
-        """A Library or Extern body is lowered once and read by any field, so its gap refuses the run itself."""
+    def _width_gap(self, what: str, node: A.Expr, kinds: tuple[str, ...]) -> None:
+        """A Library or Extern body is lowered once and read by any field, so its gap refuses the run itself. The
+        refusal names the operands' kinds and the formula, so a census can tell which operand is not proven."""
+        text = A.ast_to_string(node)
+        detail = f"{'/'.join(kinds)}: {text if len(text) <= 120 else text[:117] + '...'}"
         if self.in_library or self.in_extern:
-            self.program.refusals[f"dtype:{what} of unproven width in a Library or Extern formula"] += 1
+            self.program.refusals[f"dtype:{what} of unproven width in a Library or Extern formula ({detail})"] += 1
         else:
-            self.width_gaps.append(what)
+            self.width_gaps.append((what, detail))
 
     def _width_op(self, op: str, left: A.Expr, right: A.Expr, ident: int, flags: set[str]) -> int:
         """Round float32 +, -, *, / as [PY] does in this field, Library item or Extern formula."""
@@ -1774,18 +1783,18 @@ class _Lowerer:
             return ident  # FlatExpr computes these in float64
         if op not in {"+", "-", "*", "/", "%", "MOD"}:
             if op not in {"&", "|"} and not set(kinds) <= {"b", "B"}:
-                self._width_gap(f"bin{op}")  # NumPy's float32 floor division
+                self._width_gap(f"bin{op}", A.BinOp(op, left, right), kinds)  # NumPy's float32 floor division
             return ident
         if set(kinds) <= {"f32", "B"} and "f32" in kinds:
             # fmod of two float32 values is exact in either width, and float64 (at least 2p + 2 bits) rounds the
             # sum in np.mod's sign step, like +, -, * and /, to the float32 result
             return self.program.add(Node("round32", (ident,)), set(flags))  # a bool operand widens to float32
         if "?" in kinds and not set(kinds) <= {"b", "B"}:
-            self._width_gap(f"bin{op}")
+            self._width_gap(f"bin{op}", A.BinOp(op, left, right), kinds)
         elif mode != "flat" and "b" in kinds and "f32" in kinds and op != "*":
             # a comparison is bool, or float64 where a side is missing: the data decides this result's width;
             # a product by 0 or 1 is the operand at either width
-            self._width_gap(f"bin{op} of a comparison and float32")
+            self._width_gap(f"bin{op} of a comparison and float32", A.BinOp(op, left, right), kinds)
         return ident
 
     def _width(self, node: A.Expr) -> str:
@@ -1794,7 +1803,9 @@ class _Lowerer:
         from photontest.engine.compiler import lower_indicator_calls
         from photontest.engine.indicator_registry import ast_to_indicator_name
 
-        close = "f32" if self.source_kinds.get("C", "f32") == "f32" else "f64"
+        # A base-clock prepared indicator is float32 on every cache: run.py's compute_indicators stores float32
+        # (indicators_v2 reads float32 prices), as the core's precomputed values (funcs.rs precision).
+        indicator = "f32"
 
         def promote(*kinds: str) -> str:
             if "f64" in kinds or "?" in kinds or "f32" in kinds:
@@ -1823,11 +1834,13 @@ class _Lowerer:
                 if key in self.input_fields:
                     kind = self.source_kinds.get(str(self.input_fields[key]))
                     return kind if kind in ("f32", "f64") else self._dtype(node)
-                # The unresolved MA shorthand reads the same prepared matrix as a direct MA call.
-                if key.startswith("ma_") and _SHORTHAND_INDICATOR.fullmatch(key):
-                    return close
+                # The unresolved MA shorthand reads the same prepared matrix as a direct MA call; an available-bar
+                # alias is run.py's available_bar_matrices indicator (compute_indicators' float32 storage).
+                if (key.startswith("ma_") and _SHORTHAND_INDICATOR.fullmatch(key)) or (
+                        _AVAILABLE_MA.fullmatch(key) or _AVAILABLE_EXTREME.fullmatch(key)):
+                    return indicator
                 kind = self._dtype(node)
-                return close if kind == "?" and lower_indicator_calls(node) is not node else kind
+                return indicator if kind == "?" and lower_indicator_calls(node) is not node else kind
             case A.Offset(inner, count):
                 if self.width_mode == "flat":
                     return "f64"
@@ -1863,7 +1876,7 @@ class _Lowerer:
                 if low in {"inset", "isnan"}:
                     return "B"
                 if prepared(low, args):
-                    return close
+                    return indicator
                 if low == "sum" and (self.in_extern or (self.static_sum and not self.in_library)):
                     return "f32"
                 if low in _SERIES_WINDOWS or low in _RT_WINDOWS or low in _RT_HELPERS:
@@ -1917,7 +1930,7 @@ class _Lowerer:
     @_outside_field_width
     def helper(self, key: str) -> int:
         """Expand the available-bar aliases (*_avail) on the union calendar."""
-        match = re.fullmatch(r"ma_(?:(volume|dollar)_)?([1-9]\d*)_avail", key)
+        match = _AVAILABLE_MA.fullmatch(key)
         if match:
             kind, period = match.groups()
             source: A.Expr = A.Variable("V" if kind == "volume" else "C")
@@ -1925,7 +1938,7 @@ class _Lowerer:
                 source = A.BinOp("*", A.Variable("V"), A.Variable("C"))
             name = "ma"
         else:
-            match = re.fullmatch(r"(highest|lowest)_([ohlcv])_([1-9]\d*)_avail", key)
+            match = _AVAILABLE_EXTREME.fullmatch(key)
             if not match:
                 return self._add(Node(f"helper:{key}", ()), set())
             name, field, period = match.groups()
@@ -1946,6 +1959,14 @@ class _Lowerer:
         # available_count on the MA alias: its window counts the symbol's own bars (own.rs, indicators_v2 own_bar_ma)
         return self._add(Node(f"fn:{name}", args, (available, True, name == "ma", False)), flags)
 
+    _HISTORY_OPS = frozenset({f"fn:{name}" for name in (*_SERIES_WINDOWS, *_RT_WINDOWS, *_PREPARED_FAMILIES,
+                                                        *_BOTH_HELPERS, *_SCALAR_HELPERS, *_RT_HELPERS)}
+                             | {"offset", "selfref"})
+
+    def _reads_history(self, root: int) -> bool:
+        """Whether a formula reads earlier bars (an offset, a window, a recursive item)."""
+        return any(self.program.nodes[i].op in self._HISTORY_OPS for i in self._subtree(root))
+
     def _finite_without_bar(self, root: int, gaps: bool = False) -> bool:
         """Whether a producer value can be finite on a row where the symbol has no bar ([PY]'s producer keeps every
         row of the grid, also before the symbol lists). Missing values propagate through arithmetic (except a
@@ -1953,8 +1974,7 @@ class _Lowerer:
         constants, calendar values, NoNaN/IsNaN, Extern, cross-sectional values, inputs and Data value files do not.
         ``gaps``: any row without a bar, also inside the symbol's data, where offsets and windows read earlier bars."""
         memo: dict[int, bool] = {}
-        history = {f"fn:{name}" for name in (*_SERIES_WINDOWS, *_RT_WINDOWS, *_PREPARED_FAMILIES, *_BOTH_HELPERS,
-                                             *_SCALAR_HELPERS, *_RT_HELPERS)} | {"offset", "selfref"}
+        history = self._HISTORY_OPS
 
         def visit(ident: int) -> bool:
             if ident in memo:
@@ -2407,17 +2427,23 @@ _RUNTIME_CONTRACT = {**{name: name for name in (
     "max_new_positions": "max_setups", **{name: "max_setups" for name in GROUP_CAP_FIELDS}}
 
 
-def runtime_contract_error(strategies: list[Any], library: Mapping[str, Any],
-                           parameters: Mapping[str, Any] | None = None) -> str | None:
-    """The Python compiler's runtime-identifier error for a field of these strategies (after the runtime Library
-    aliases are inlined, as the lowering does), if it rejects one, or an exit quantity read outside its contract."""
+def inline_runtime_aliases(strategies: list[Any], library: Mapping[str, Any],
+                           parameters: Mapping[str, Any] | None = None) -> list[Any]:
+    """The strategies with their runtime Library aliases inlined, as [PY] run.py does before compiling them."""
     from photontest.engine.library import preprocess_library
     from photontest.engine.run import _inline_runtime_library_aliases_in_strategies, _runtime_library_keys
 
     _, parsed, _ = preprocess_library(dict(library), dict(parameters or {}))
     runtime_keys = _runtime_library_keys(library, parsed)
-    for strategy in _inline_runtime_library_aliases_in_strategies(
-            strategies, {key: ast for key, ast in parsed.items() if key in runtime_keys}):
+    return _inline_runtime_library_aliases_in_strategies(
+        strategies, {key: ast for key, ast in parsed.items() if key in runtime_keys})
+
+
+def runtime_contract_error(strategies: list[Any], library: Mapping[str, Any],
+                           parameters: Mapping[str, Any] | None = None) -> str | None:
+    """The Python compiler's runtime-identifier error for a field of these strategies (after the runtime Library
+    aliases are inlined, as the lowering does), if it rejects one, or an exit quantity read outside its contract."""
+    for strategy in inline_runtime_aliases(strategies, library, parameters):
         for name in lowered_fields(strategy):
             value = getattr(strategy, name, None)
             error = isinstance(value, str) and value.strip() and _runtime_contract_error(strategy, name, value)
@@ -2653,8 +2679,8 @@ def _script_memory_guards(lowerer: "_Lowerer", strategies: list[Any], parsed_lib
     for strategy in strategies:
         pyramid = bool(getattr(strategy, "allow_pyramid", False))
         on_clock = bool(lowerer._clock(strategy_clock(strategy)))
-        for field_name in STRATEGY_EXPRESSION_FIELDS:
-            value = getattr(strategy, field_name, None)
+        for field_name, value in [*((name, getattr(strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                                  *target_event_formulas(strategy)]:
             if isinstance(value, str) and not value.strip() or isinstance(value, (bool, int, float)) or value is None:
                 continue
             try:
@@ -2729,14 +2755,15 @@ def lower(strategies: list[Any], library: Mapping[str, Any],
         lowerer.on_plan = lowerer.plan is not None and on_base[index]
         effective = {}
         table: dict[str, int] = {}
-        for name in lowered_fields(strategy):
-            value = getattr(strategy, name, None)
+        # an event owner's formulas lower exactly as a target quantity_expr, kept under their own field names
+        for key, name, value in [*((name, name, getattr(strategy, name, None)) for name in lowered_fields(strategy)),
+                                 *((key, "quantity_expr", text) for key, text in target_event_formulas(strategy))]:
             if name == "reduce" and (not isinstance(value, (str, A.Expr))
                                      or getattr(strategy, "position_mode", "orders") == "target"):
                 continue  # Scalar floors travel on the strategy spec; target rebalances do not use Reduce.
-            if rewritten and name in rewritten:
-                value = A.ast_to_string(rewritten[name])
-            effective[name] = value
+            if rewritten and key in rewritten:
+                value = A.ast_to_string(rewritten[key])
+            effective[key] = value
             if value is None or (isinstance(value, str) and not value.strip()):
                 continue
             lowerer.flat_field = name in _FLAT_FIELDS
@@ -2800,6 +2827,8 @@ def lower(strategies: list[Any], library: Mapping[str, Any],
                     elif not flat:
                         table[name] = lowerer.numpy_dtypes(table[name], name, value)
                 lowerer.end_width(name, value)
+                if key != name and name in table:
+                    table[key] = table.pop(name)
             except Exception as exc:  # a parse error: the Python engine reports it
                 lowerer.program.refusals[f"parse:{type(exc).__name__}: {exc}"] += 1
         lowerer.on_plan = lowerer.static_sum = False

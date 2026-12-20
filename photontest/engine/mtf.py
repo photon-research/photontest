@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from photontest.bar_context import engine_session_ids
+from photontest.dsl_field_contract import rewrite_target_events, target_event_formulas
 from photontest.expr_ast import Variable, ast_to_string, walk
 from photontest.expr_parser import parse_expression
 from photontest.timeframe import make_timeframe_config
@@ -123,6 +124,11 @@ def resolve_mtf(
             setattr(p, "entry_setup", v)
             proxies.append(p)
     for strategy in strategies_list:
+        for _, value in target_event_formulas(strategy):  # event-timed target formulas, as the fields below
+            if _TF_CALL_RE.search(value):
+                p = SimpleNamespace(**{f: "" for f in _EXPR_FIELDS})
+                setattr(p, "entry_setup", value)
+                proxies.append(p)
         contract = _selector_contract_for_rewrite(strategy)
         if not contract:
             continue
@@ -271,6 +277,10 @@ def resolve_mtf(
             ast = parse_expression(txt)
             ast2 = rewrite_expr_ast(ast, var_map)
             updates[fld] = ast_to_string(ast2)
+        events = rewrite_target_events(s, lambda text: ast_to_string(rewrite_expr_ast(parse_expression(text), var_map))
+                                       if _TF_CALL_RE.search(text) else text)
+        if events is not None and events != s.target_events:
+            updates["target_events"] = events
         rewritten_contract = _selector_contract_for_rewrite(s)
         if rewritten_contract is not None:
             contract_updates = False

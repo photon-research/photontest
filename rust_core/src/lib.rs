@@ -389,8 +389,8 @@ fn run_backtest<'py>(
                 let comp: Vec<u8> = plan.complete.iter().map(|&b| b as u8).collect();
                 named_bytes.extend_from_slice(&fast_digest(&dec).to_le_bytes());
                 named_bytes.extend_from_slice(&fast_digest(&comp).to_le_bytes());
-                if let Some(sup) = &plan.supplied {
-                    named_bytes.push(1);
+                if let Some(sup) = plan.given_rows() {
+                    named_bytes.push(1 + plan.producer.is_some() as u8);
                     let sup_bits: Vec<u64> = sup.iter().flat_map(|row| row.iter().map(|v| v.map_or(u64::MAX, f64::to_bits))).collect();
                     named_bytes.extend_from_slice(&fast_digest(bytes_of(&sup_bits)).to_le_bytes());
                 } else {
@@ -447,7 +447,7 @@ fn run_backtest<'py>(
         for sym in &symbols {
             let generated = daily.then_some(&sym.daily).into_iter()
                 .chain(weekly.then_some(&sym.weekly))
-                .chain(sym.named.iter().filter(|clock| clock.plan.supplied.is_none()).map(|clock| &clock.bars));
+                .chain(sym.named.iter().filter(|clock| clock.plan.given_rows().is_none()).map(|clock| &clock.bars));
             for bars in generated {
                 if (0..bars.len()).any(|i| !bars.missing_ohlc(i)
                     && (!bars.valid_ohlc(i) || !bars.v(i).is_finite() || bars.v(i) < 0.0)) {
@@ -533,6 +533,9 @@ fn run_backtest<'py>(
     d.set_item("final_cash", out.final_cash)?;
     d.set_item("entry_signals", out.entry_signals)?;
     d.set_item("open_positions", out.open_positions)?;
+    d.set_item("open_position_values", out.open_position_values)?;
+    d.set_item("final_allocation", out.final_allocation)?;
+    d.set_item("dividend_events", out.dividend_events)?;
     if let Some(orders) = out.orders {
         let export = PyDict::new(py);
         export.set_item("completed_cash", orders.completed_cash)?;
@@ -569,11 +572,12 @@ fn run_backtest<'py>(
     d.set_item("nonfinite_quantity", out.nonfinite)?;
     if let Some(records) = out.target {
         let target = PyDict::new(py);
-        target.set_item("td", records.td)?;
-        target.set_item("ts", records.ts)?;
-        target.set_item("ta", records.ta)?;
-        target.set_item("tf", records.tf)?;
-        target.set_item("te", records.te)?;
+        for (key, table, width) in [("td", records.td, engine::target::NTD), ("ta", records.ta, engine::target::NTA),
+                                    ("tf", records.tf, engine::target::NTF), ("te", records.te, engine::target::NEP)] {
+            let rows = table.len() / width;
+            target.set_item(key, PyArray1::from_vec(py, table).reshape([rows, width])?)?;
+        }
+        target.set_item("ts", PyArray1::from_vec(py, records.ts))?;
         target.set_item("prior", records.prior)?;
         target.set_item("open", records.open)?;
         target.set_item("marks", records.marks)?;
@@ -669,13 +673,24 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SOURCE_DIGEST", env!("PHOTON_RUST_SOURCE_DIGEST"))?;
     // T3: the glue sends rebalance_mode only to a core that runs it (an older build would ignore the spec).
     m.add("supports_rebalance", true)?;
+    // Row 48 (R4.1): the rebalance equity marks a target holding by its own side, so rebalance runs beside targets.
+    m.add("supports_rebalance_targets", true)?;
+    // Row 41: the sequential selector reports the cells its MaxPerTurn trim drops.
+    m.add("supports_max_per_turn_reports", true)?;
     m.add("supports_next_open_price", true)?;
     m.add("supports_stop_limit", true)?;
+    // Row 35: an older core would fill a ThisClose/NextClose limit or stop entry at the close unconditionally.
+    m.add("supports_close_price_entries", true)?;
     m.add("supports_volume_caps", true)?;
     // StatsGroup MaxFillExp / FillShrink (commit_entry): an older core would ignore the keys
     m.add("supports_fill_caps", true)?;
     m.add("supports_volume_spill", true)?;
     m.add("supports_sqrt_impact", true)?;
+    // 543 rows 15 / 50b / 10: fee_bps in the fill price, impact_model, price_on_market='close'
+    m.add("supports_fee_bps", true)?;
+    m.add("supports_impact_model", true)?;
+    m.add("supports_market_close", true)?;
+    m.add("supports_volume_shapes", true)?;
     m.add("supports_orders_export", true)?;
     m.add("supports_resting_orders_export", true)?;
     m.add("supports_orders_seed_export", true)?;
@@ -692,16 +707,27 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_close_inputs", true)?;
     // A wholly stale strategy-clock period is a bar with an unknown close (data, panel) and stops carried reads (own).
     m.add("supports_orders_stale_clocks", true)?;
+    // Stage 1c: target owners at a live close (close_decision_bar, close_settlements); an older core would ignore the
+    // inputs and trade the close natively.
+    m.add("supports_orders_close_targets", true)?;
+    // A removed (live run-off) target owner only reduces (`target.run_off`); an older core ignores the field.
+    m.add("supports_target_run_off", true)?;
     m.add("seed_values", engine::SEED_VALUES.to_vec())?;
     // An older core would accept the group row and omit its target fill-time cap.
     m.add("supports_target_strategy_gross_cap", true)?;
     m.add("supports_target_group_caps", true)?;
+    // 46.4: an older core would ignore a group MaxSymbolExposure, MinFreeCash or value formula cap on a target leg.
+    m.add("supports_target_group_value_caps", true)?;
     m.add("supports_target_account_caps", true)?;
     m.add("supports_target_volume_caps", true)?;
     // C14 rest: an older core would fill a NextClose target at the open and cannot evaluate a runtime target.
     m.add("supports_target_next_close", true)?;
     m.add("supports_target_runtime", true)?;
     m.add("supports_target_statistics", true)?;
+    // Stage 1a: an older core would ignore `target.events` and plan the owner once per bar.
+    m.add("supports_target_events", true)?;
+    // target trackers in their own batches and the target universe membership column (stage 1b)
+    m.add("supports_target_trackers_and_membership", true)?;
     m.add("supports_runtime_scores", true)?;  // 543 P1-b6: runtime StrategyScore, EntryScore and SetupScore
     m.add("supports_statistic_series", true)?;
     m.add("supports_exit_limit_this_close", true)?;
@@ -711,11 +737,20 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // MinOrder: specs (spec.min_order_nodes): an older core would ignore the rule.
     m.add("supports_min_order", true)?;
     m.add("supports_delist_price", true)?;
+    // Row 4: open_position_values, final_allocation and dividend_events (RTS positions and dividends capture).
+    m.add("supports_rts_capture", true)?;
     // E3a: inline EMA/ATR/RSI windows sum like NumPy's np.convolve (funcs.rs blas_dot); the glue admits them in a
     // static price field only on such a build.
     m.add("supports_numpy_dot", true)?;
     m.add("supports_float32_inputs", true)?;
     m.add("supports_grid_columns", true)?;
     m.add("supports_shared_named_clocks", true)?;
+    // Row 26: an older core ignores PortfolioSpec.min_free_cash on a pyramid add, pools the account cash for a
+    // separate-cash StatsGroup MinFreeCash and drops a tracker member's working orders from the group's free cash.
+    m.add("supports_min_free_cash_forms", true)?;
+    // Row 72: an older core ignores a StatsGroup max_new_invested (MaxNewInv) row.
+    m.add("supports_max_new_invested", true)?;
+    // An older core reads S.M2M (StrategyM2M) in a Quantity formula as 0.
+    m.add("supports_quantity_m2m", true)?;
     Ok(())
 }

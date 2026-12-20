@@ -202,3 +202,49 @@ def test_load_yfinance_multiple_total_failure_lists_failed_symbols(monkeypatch) 
 
     with pytest.raises(ValueError, match=r"failed symbols: \['SPY', 'QQQ'\]"):
         load_yfinance_multiple(["SPY", "QQQ"], period="1mo")
+
+
+class _BadBarTicker:
+    """Yahoo history with one bar whose close is above its high and one whose open is below its low."""
+
+    def history(self, *args, **kwargs):
+        dates = pd.date_range("2024-01-02", periods=4, freq="B")
+        return pd.DataFrame(
+            {
+                "Open": [100.0, 101.0, 99.0, 102.0],
+                "High": [101.0, 101.5, 100.0, 103.0],
+                "Low": [99.5, 100.5, 99.2, 101.5],
+                "Close": [100.5, 101.6, 99.8, 102.5],
+                "Volume": [10, 20, 30, 40],
+            },
+            index=pd.DatetimeIndex(dates, name="Date"),
+        )
+
+
+def test_load_yfinance_widens_a_few_bad_bars_with_a_warning(monkeypatch) -> None:
+    """A few Yahoo bars outside their own high-low range must not reject the whole download (owner 2026-12-18)."""
+    monkeypatch.setattr("photontest.data.yf.Ticker", lambda symbol: _BadBarTicker())
+
+    with pytest.warns(UserWarning, match=r"load_yfinance\(SPY\): 2 Yahoo bar\(s\).*2024-01-03.*2024-01-04"):
+        df = load_yfinance("SPY", start="2024-01-01", end="2024-01-10")
+
+    assert len(df) == 4
+    assert (df["H"] >= df[["O", "C"]].max(axis=1)).all() and (df["L"] <= df[["O", "C"]].min(axis=1)).all()
+    assert df.loc["2024-01-03", "H"] == 101.6 and df.loc["2024-01-03", "L"] == 100.5
+    assert df.loc["2024-01-04", "L"] == 99.0 and df.loc["2024-01-04", "H"] == 100.0
+    # Open and close are never changed; clean bars are untouched.
+    assert df["O"].tolist() == [100.0, 101.0, 99.0, 102.0]
+    assert df["C"].tolist() == [100.5, 101.6, 99.8, 102.5]
+    assert df.loc["2024-01-02", "H"] == 101.0 and df.loc["2024-01-05", "L"] == 101.5
+
+
+def test_load_yfinance_still_rejects_non_positive_prices(monkeypatch) -> None:
+    class _ZeroTicker(_BadBarTicker):
+        def history(self, *args, **kwargs):
+            frame = super().history()
+            frame.loc[frame.index[1], "Open"] = 0.0
+            return frame
+
+    monkeypatch.setattr("photontest.data.yf.Ticker", lambda symbol: _ZeroTicker())
+    with pytest.raises(ValueError, match="positive prices"):
+        load_yfinance("SPY", start="2024-01-01", end="2024-01-10")

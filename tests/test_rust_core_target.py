@@ -21,6 +21,11 @@ FAMILIES = ("subset_a", "mode", "selector", "capital", "cash")
 SEEDS = range(8)
 # The refusals a reshaped corpus case may still meet: the slice's named shapes and general Rust limits.
 SLICE_REFUSALS = ("target mode:", "is not supported yet", "lowering:", "not supported", "outside the exact")
+# KNOWN_BUGS Target-Close-Order-1 (Rust first): [PY] runs the NextClose and ThisClose target batches before the bar's
+# stop and limit exits. These cases meet it (an ordinary sleeve's same-bar intrabar exits beside close-time targets):
+# Rust refuses the shape by name and the run is Python's. (Python with the close batches after the exits equalled
+# Rust exactly, seed 2 mode mixed: 36/36 events, 2026-12-16; when [PY] is fixed, drop the refusal and the set.)
+PYTHON_CLOSE_ORDER = {(2, "mode", False)}
 _DROP = ("slippage_model", "slippage_model_bps", "slippage_model_coef", "impact_model", "impact_model_coef",
          "max_volume_participation", "qty_round_mode", "allocator_mode", "alloc_base_mode",
          "max_new_entries_per_strategy", "account_model", "data_validation_mode", "max_net_exposure",
@@ -144,7 +149,10 @@ def test_target_corpus_on_rust(family, seed, target_only):
         warnings.simplefilter("ignore")
         candidate = _rust(strategies, frame, capital, options)
         fallback = next((row["core_fallback"] for row in _rows(candidate) if row.get("core_fallback")), None)
-        if fallback is not None:
+        if (seed, family, target_only) in PYTHON_CLOSE_ORDER:
+            assert fallback is not None and "Target-Close-Order-1" in fallback["reason"], fallback
+            assert all(row.get("core_path") == "python" for row in _rows(candidate))
+        elif fallback is not None:
             assert any(text in fallback["reason"] for text in SLICE_REFUSALS), fallback
             return
         # NextClose plans from the previous close on both cores (KNOWN_BUGS Target-Next-Close-1, fixed 2026-12-11)
@@ -177,18 +185,34 @@ def test_weights_backtest_on_rust():
     _assert_strict([strategy], cache, 100_000.0, options)
 
 
+def _no_long_entry_beside_a_short_target_slot(result, ordinary):
+    """An independent check of the opposite-side rule (allow_opposite_same_sym off): no ordinary long entry fills on a
+    symbol whose target slot is short after that open's target fills (the slot's own side, though the target owner is
+    declared long), while ordinary entries still happen elsewhere."""
+    rows = _rows(result)
+    fills = next(row for row in rows if row.get("target"))["target"]["external_fills"]
+    entries = [(int(trade["entry_date"]), trade["symbol"]) for row in rows  # entry_date: the entry's bar index
+               if row.get("strategy_name") in ordinary for trade in row["trades"] if trade["side"] == "long"]
+    assert entries
+    for bar, symbol in entries:
+        held = sum(f["signed_quantity"] for f in fills if f["symbol"] == symbol and f["bar_index"] <= bar)
+        assert held >= 0.0, (bar, symbol, held)
+
+
 def test_mixed_book_target_sleeve_on_rust():
     frame = _panel()
     strategies = [_orders("o0"), _target("t0"), _orders("o1", entry_setup="C < C[2]", quantity_expr="5")]
-    reference, _ = _assert_prior_close(strategies, frame, 100_000.0, BASE)
+    reference, candidate = _assert_prior_close(strategies, frame, 100_000.0, BASE)
     assert any(row.get("target") for row in _rows(reference))
+    _no_long_entry_beside_a_short_target_slot(candidate, ("o0", "o1"))
 
 
 def test_ordinary_strategy_reads_the_mixed_books_exposure():
     frame = _panel()
     reader = _orders("o0", entry_skip="NetExp > 0.01", quantity_expr="5 + 10 * (NetExp < 0)")
     options = {**BASE, "selector_mode": "realtest", "allocator_mode": "realtest"}
-    _assert_prior_close([reader, _target("t0", "If(C > C[2], 60, -60)")], frame, 100_000.0, options)
+    _, candidate = _assert_prior_close([reader, _target("t0", "If(C > C[2], 60, -60)")], frame, 100_000.0, options)
+    _no_long_entry_beside_a_short_target_slot(candidate, ("o0",))
 
 
 @pytest.mark.parametrize("expr", ("-25", "If(BarNum > 0, -25, 0)"), ids=("short", "short_formula"))
@@ -458,17 +482,29 @@ def test_imported_target_gross_cap_with_extern_and_staggered_history():
                    {**options, "start_idx": 1})
 
 
+@pytest.mark.parametrize("timing", ("next_open", "this_close"))
+def test_target_tracker_beside_a_real_owner(timing):
+    """A tracker plans alone after the account's owners, on its own equity and book, as [PY] does."""
+    strategies = [_target("t0", "If(C > C[2], 0.2, 0.1)", "weight", timing),
+                  _target("Benchmark", "If(C > C[1], -0.3, 0.15)", "weight", timing, is_tracker=True)]
+    _assert_strict(strategies, _panel(), 100_000.0, BASE)
+
+
 def test_target_symbol_scope():
     _assert_strict([_target("t0", symbols=["AAA", "CCC"])], _panel(), 100_000.0, BASE)
 
 
+def test_target_book_with_a_rebalance_runs_on_rust():
+    # row 48: a target sleeve is never trimmed (test_rust_core_rebalance has the trims beside one)
+    _assert_strict([_target("t0")], _panel(), 100_000.0,
+                   {**BASE, "rebalance_mode": "calendar", "rebalance_frequency": "monthly"})
+
+
 REFUSED = {
     "runtime_target": ([_target("t0", "If(Shares == 0, 10, Shares)")], {}, "quantity_expr reading position:shares"),
-    "target_tracker": ([_target("t0"), _target("Benchmark", is_tracker=True)], {}, "a tracker using target mode"),
     "stats_group_max_same_symbol": (
         [_target("t0")], {"stats_groups": [{"name": "g", "strategies": ["t0"], "max_same_symbol": 1}]},
         "MaxSameSymbol with a target member"),
-    "rebalance": ([_target("t0")], {"rebalance_mode": "calendar", "rebalance_frequency": "monthly"}, "rebalance_mode"),
     "round_formula": ([_target("t0", "Round(C / C[3] * 10)")], {}, "fn:round"),
 }
 
@@ -529,14 +565,21 @@ def test_target_skip_fields_raise_as_python(field):
             run([strategy], _panel(), 100_000.0, BASE)
 
 
-def test_universe_column_on_a_target_run_refuses():
+def test_universe_column_on_a_target_run():
+    """A target run reads the membership column on the decision row, which also needs a close there: BBB's add decided
+    on its row without prices waits one bar, though it is a member. Sound rule, Rust only: [PY] reads the mask alone
+    there and adds a bar earlier (KNOWN_BUGS Target-Universe-No-Close-1)."""
     frame = _panel()
     dates = frame.index.get_level_values("date").unique()
     frame.loc[(dates[25], "BBB"), ["O", "H", "L", "C"]] = np.nan
     frame["tq"] = 12.0
     frame.loc[frame.index.get_level_values("date") >= dates[25], "tq"] = 25.0
     frame["is_in_universe"] = True
-    _assert_refused([_target("t0", "tq")], frame, 100_000.0, {**BASE, "rt_source_lifecycle": True}, "universe")
+    rows = _rows(_rust([_target("t0", "tq")], frame, 100_000.0, {**BASE, "rt_source_lifecycle": True}))
+    target = next(row for row in rows if row.get("target"))["target"]
+    assert [(a["bar_index"], a["symbol"], a["approved_delta"], a["reason"]) for a in target["adjustments"]
+            if a["bar_index"] in (26, 27)] == [(26, "AAA", 13.0, "planned"), (26, "BBB", 0.0, "ineligible_increase"),
+                                               (26, "CCC", 13.0, "planned"), (27, "BBB", 13.0, "planned")]
 
 
 @pytest.mark.parametrize("extra", ({"point_value": 5.0}, {"point_value": 5.0, "exposure_mode": "weight",
@@ -554,10 +597,11 @@ def test_symbol_point_values_reach_the_payload():
     _assert_strict([_target("t0", "If(C > C[2], 5, -2)")], _panel(), 100_000.0, options)
 
 
-def test_library_extern_on_a_target_strategy_refuses():
+def test_library_extern_on_a_target_strategy():
+    # 543 row 46: a target scope's Shares and statistics run (tests/test_rust_target_rows543_a.py)
     options = {**BASE, "selector_mode": "realtest", "allocator_mode": "realtest", "library": {"Foo": "Extern(@t0, C)"}}
     strategies = [_orders("o0", quantity_expr="10 + If(Foo > 0, 5, 0)"), _target("t0", "If(C > C[2], 60, -60)")]
-    _assert_refused(strategies, _panel(), 100_000.0, options, "Extern on a target strategy")
+    _assert_strict(strategies, _panel(), 100_000.0, options)
 
 
 @pytest.mark.parametrize("interest", [

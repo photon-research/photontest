@@ -409,7 +409,7 @@ def primary_problems(name: str, strategy: Any, options: Mapping[str, Any]) -> li
     so every first pass, the audit's cuts too, would read the full run's end."""
     import re
 
-    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
     from photontest.engine.options import realtest_bundle_active
     from photontest.engine.strategy_clock import normalize_decision_timeframe
     from photontest.learn.spec import learn_aliases
@@ -500,8 +500,8 @@ def primary_problems(name: str, strategy: Any, options: Mapping[str, Any]) -> li
                 queue.extend((child, word) for child in words(items[by_low[word]]))
         return None
 
-    for field in STRATEGY_EXPRESSION_FIELDS:
-        text = getattr(strategy, field, None)
+    for field, text in [*((name, getattr(strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                        *target_event_formulas(strategy)]:
         if not isinstance(text, str) or not text.strip():
             continue
         found = first_read(text, learn)

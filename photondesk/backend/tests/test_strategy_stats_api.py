@@ -134,6 +134,16 @@ async def test_pnl_attribution_endpoint_serves_the_saved_breakdown(client, store
 
 
 @pytest.mark.asyncio
+async def test_strategy_metrics_endpoint_serves_each_strategy(client, stores):
+    """The MCP get_rts_run(part="strategies") reads this for Desk runs."""
+    session_store, run_store = stores
+    run, *_ = _two_strategy_run(session_store, run_store)
+    body = (await client.get(f"/api/runs/{run.id}/strategy-metrics")).json()
+    assert body["run_id"] == run.id and [m["name"] for m in body["strategies"]] == ["A", "B"]
+    assert (await client.get("/api/runs/nope/strategy-metrics")).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_refused_entries_endpoint_pages_the_recorded_list(client, stores):
     session_store, run_store = stores
     run, *_ = _two_strategy_run(session_store, run_store)

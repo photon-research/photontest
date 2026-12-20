@@ -33,8 +33,8 @@ def target_weights(data: pd.DataFrame) -> pd.DataFrame:
     return weights
 
 
-def run(data: pd.DataFrame, *, leverage: float = 1.0) -> dict[str, Any]:
-    """Run all six parts together on Rust. Leverage scales each part's size."""
+def run(data: pd.DataFrame, *, leverage: float = 1.5) -> dict[str, Any]:
+    """Run all five parts together on Rust. Leverage scales each part's size."""
     if not np.isfinite(leverage) or leverage <= 0:
         raise ValueError("leverage must be a positive finite number")
     weights = target_weights(data)
@@ -68,20 +68,13 @@ def run(data: pd.DataFrame, *, leverage: float = 1.0) -> dict[str, Any]:
             max_positions=2, qty_type="percent", quantity=0.075 * leverage,
         ),
         AdvancedStrategy(
-            name="QqqDip", side="long", symbols=["QQQ"],
-            entry_setup="C[252] > 0 and C < Highest(H, 10) - 3 * MA(H - L, 25)",
-            exit_rule="C > H[1] or BarsHeld >= 10",
+            name="TltMonthEnd", side="long", symbols=["TLT"],
+            entry_setup="C[252] > 0 and TradingDaysLeftInMonth = 5", exit_rule="EndOfMonth",
             entry_time="this_close", exit_time="this_close",
             max_positions=1, qty_type="percent", quantity=0.20 * leverage,
         ),
         AdvancedStrategy(
-            name="WeakClose", side="long", symbols=["SPY", "QQQ"],
-            entry_setup="C[252] > 0 and (C - L) / Max(H - L, 0.0001) < 0.2",
-            exit_rule="BarsHeld >= 1", entry_time="this_close", exit_time="this_close",
-            max_positions=2, qty_type="percent", quantity=0.10 * leverage,
-        ),
-        AdvancedStrategy(
-            name="TltMonthEnd", side="long", symbols=["TLT"],
+            name="IefMonthEnd", side="long", symbols=["IEF"],
             entry_setup="C[252] > 0 and TradingDaysLeftInMonth = 5", exit_rule="EndOfMonth",
             entry_time="this_close", exit_time="this_close",
             max_positions=1, qty_type="percent", quantity=0.20 * leverage,
@@ -89,6 +82,7 @@ def run(data: pd.DataFrame, *, leverage: float = 1.0) -> dict[str, Any]:
     ]
     for strategy in strategies:
         strategy.slippage = "0.0001 * FillPrice"
+        strategy.commission = "0.0035 * Shares"
         strategy.price_round = 0.0
     options = {
         "core": "rust_only",
@@ -123,7 +117,7 @@ def run(data: pd.DataFrame, *, leverage: float = 1.0) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=quickstart.data_path(), help="Path to the Parquet price file")
-    parser.add_argument("--leverage", type=float, default=1.0, help="Scale every part in both versions (default: 1)")
+    parser.add_argument("--leverage", type=float, default=1.5, help="Scale every part in both versions (default: 1.5)")
     args = parser.parse_args()
     path = args.data.expanduser().resolve()
     if not path.is_file():

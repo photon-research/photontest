@@ -13,6 +13,7 @@ Gotchas / invariants:
   GUI + MCP behavior identical, including flexdata-universe routing keys.
 """
 from __future__ import annotations
+import contextlib
 import json
 import os
 import hashlib
@@ -63,11 +64,17 @@ SCRIPT_TOOL_DEFINITIONS = [
                     "'Settings', '7. Formulas', 'Strategy items', 'Order types'. Omit for the whole guide."}}),
     ("default_data", "Show the data a script without its own DataFile or Import runs on (the data argument, "
                      "PHOTONTEST_DEFAULT_DATA, or the default_data setting), or 'none'.", {}),
-    ("get_rts_run", "Read an RTS run: status, metrics, a page of trades, or a downsampled equity curve. Works for "
-                    "in-process runs (run ids from run_rts_script or sweep_script) and for PhotonDesk runs.", {
+    ("list_columns", "List the trusted column functions a script can name in Column(...): outputs, parameters with "
+                     "defaults, warm-ups, extra inputs, full-history outputs and, for a weights tree, its nodes and "
+                     "slots. With --python-dir it lists the agent's own modules too (agent: true).", {}),
+    ("get_rts_run", "Read an RTS run: status, metrics, per-strategy metrics, a page of trades, or a downsampled "
+                    "equity curve. Works for in-process runs (run ids from run_rts_script or sweep_script) and for "
+                    "PhotonDesk runs.", {
         "run_id": {"type": "string", "description": "A run_id from run_rts_script, sweep_script or Desk"},
-        "part": {"type": "string", "enum": ["status", "metrics", "trades", "equity"], "default": "status",
-                 "description": "status; metrics (all portfolio metrics); trades (one page); equity (downsampled)"},
+        "part": {"type": "string", "enum": ["status", "metrics", "strategies", "trades", "equity"],
+                 "default": "status",
+                 "description": "status; metrics (all portfolio metrics); strategies (metrics of each strategy, "
+                                "target trackers included); trades (one page); equity (downsampled)"},
         "wait_s": {"type": "number", "minimum": 0, "maximum": 600, "default": 0,
                    "description": "Desk runs: wait up to this many seconds for the run to finish"},
         "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "trades: index of the first trade"},
@@ -77,7 +84,26 @@ SCRIPT_TOOL_DEFINITIONS = [
                        "description": "equity: at most this many points per curve (evenly spaced, ends kept)"}}),
 ]
 
-TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS) + [
+# Offered only by a server started with --python-dir, at write_safe or above (any profile).
+AGENT_MODULE_NAME_PROPERTY = {"type": "string", "description": "The module name: one identifier (letters, digits, "
+                              "underscores; a letter first), e.g. my_book. The module is agent_columns.<name>."}
+AGENT_TOOL_DEFINITIONS = [
+    {"name": "write_column_module",
+     "description": "Create or replace a Python column module in the --python-dir folder (agent_columns/<name>.py) "
+                    "and load it. It is trusted local code that runs with the user's rights, not a sandbox. "
+                    "Returns its column functions like list_columns; a script names one as "
+                    "Column(\"agent_columns.<name>:<function>\", ...).",
+     "parameters": {"type": "object", "required": ["name", "source"], "properties": {
+         "name": AGENT_MODULE_NAME_PROPERTY,
+         "source": {"type": "string", "description": "The whole module, e.g. 'import photontest as pt\\n\\n"
+                    "@pt.column(\"v\", warmup=20)\\ndef ma(bars, n=20):\\n    return bars.C.rolling(n).mean()\\n'"}}}},
+    {"name": "delete_column_module",
+     "description": "Delete a Python column module from the --python-dir folder (agent_columns/<name>.py).",
+     "parameters": {"type": "object", "required": ["name"], "properties": {"name": AGENT_MODULE_NAME_PROPERTY}}},
+]
+AGENT_TOOLS = frozenset(tool["name"] for tool in AGENT_TOOL_DEFINITIONS)
+
+TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT_TOOL_DEFINITIONS) + [
     {"name": name, "description": description,
      "parameters": {"type": "object", "properties": properties,
                     "required": (["run_id"] if name == "get_rts_run" else
@@ -1192,7 +1218,7 @@ PARAMETER_DESCRIPTIONS = {
 # --profile rts: the tools a script workflow needs (write, check, run, read results, compare, vary).
 RTS_PROFILE_TOOLS = frozenset({
     "run_quickstart", "list_scripts", "read_script", "write_script", "check_script", "language_guide", "default_data",
-    "list_datasets", "describe_dataset", "run_rts_script", "get_rts_run", "compare_runs",
+    "list_columns", "list_datasets", "describe_dataset", "run_rts_script", "get_rts_run", "compare_runs",
     "get_metric_definitions", "list_numbers", "sweep_script", "alone_runs",
     "share_preview", "share_upload", "share_delete",
 })
@@ -1261,6 +1287,29 @@ def build_mcp_call_tool_result(resp: Dict[str, Any]):
     return types.CallToolResult(content=[types.TextContent(type="text", text=txt)], isError=is_err)
 
 
+#: Runs that use agent modules (--python-dir) execute one at a time in this process.
+AGENT_RUN_LOCK = Lock()
+
+
+def save_agent_copy(session: Any, run_id: str, desk_running: bool) -> Dict[str, str]:
+    """Save, with a stored run of agent modules, the exact source of each agent module it loaded
+    (``<run folder>/agent_columns/<name>.py``) and ``agent_columns.json`` (where it ran, each module's sha256), so a
+    later rewrite or delete cannot lose the code that made it. Returns module name -> sha256."""
+    from photontest.columns import agent_sources
+
+    folder = Path(session._result_store.get_run(run_id).artifact_path)
+    (folder / "agent_columns").mkdir(exist_ok=True)
+    modules: Dict[str, str] = {}
+    for module, source in agent_sources().items():
+        (folder / "agent_columns" / (module.partition(".")[2] + ".py")).write_bytes(source)
+        modules[module] = hashlib.sha256(source).hexdigest()
+    (folder / "agent_columns.json").write_text(json.dumps({
+        "desk_running": desk_running, "agent_modules": modules,
+        "message": "Uses agent column modules, so it ran in the MCP server process (never on Desk); saved copies of "
+                   "the modules are in the run's agent_columns folder."}), encoding="utf-8")
+    return modules
+
+
 class _ToolReportedError(RuntimeError):
     """A tool result that names its own failure in a top-level "error"."""
 
@@ -1281,6 +1330,7 @@ class PhotonTestMCPServer:
         transport: str = "in_process",
         data_roots: Optional[tuple[str, ...]] = None,
         profile: str = "full",
+        python_dir: Optional[str] = None,
     ):
         if permissions not in {"read_only", "write_safe", "destructive"}:
             raise ValueError(
@@ -1304,6 +1354,12 @@ class PhotonTestMCPServer:
         if not self.idempotency_scope:
             raise ValueError("idempotency_scope must not be blank")
         self._portfolio_save_lock = Lock()
+        # --python-dir: the person who starts the server trusts agent-written column modules in this folder, for
+        # this process only. Nothing else (a script, a config, a tool call) can set it.
+        self.agent_folder: Optional[Path] = None
+        if python_dir is not None:
+            from photontest.columns import trust_agent_folder
+            self.agent_folder = trust_agent_folder(python_dir)
         self.session = AgentSession(
             AgentSessionConfig(
                 permissions=permissions,
@@ -1379,7 +1435,7 @@ class PhotonTestMCPServer:
     _LIVE_TOOLS = _LIVE_MUTATION_TOOLS | _READ_ONLY_LIVE_TOOLS
     _READ_ONLY_GENERAL_TOOLS = {
         "list_numbers", "list_scripts", "read_script", "check_script", "language_guide", "default_data", "get_rts_run",
-        "gui_state", "view_run",
+        "list_columns", "gui_state", "view_run",
         "get_capabilities",
         "get_metric_definitions",
         "list_datasets",
@@ -1418,6 +1474,8 @@ class PhotonTestMCPServer:
     }
 
     def _is_tool_allowed(self, tool_name: str) -> bool:
+        if tool_name in AGENT_TOOLS:
+            return self.agent_folder is not None and self.permissions in ("write_safe", "destructive")
         if tool_name in self._LIVE_TOOLS and not _LIVE_CLIENT_INSTALLED:
             return False
         allowed = PROFILES[self.profile]
@@ -1619,12 +1677,18 @@ class PhotonTestMCPServer:
             return script_tool(tool_name, args, self.session._data_catalog.list_directories())
         elif tool_name == "get_rts_run":
             return self._get_rts_run(args)
+        elif tool_name == "list_columns":
+            from photontest.columns import installed_columns
+            return {"columns": installed_columns()}
+        elif tool_name in AGENT_TOOLS:
+            return self._column_module_tool(tool_name, args)
         elif tool_name in {"gui_state", "open_in_desk", "view_run"}:
             from photontest_mcp.desk_tools import desk_tool
             return desk_tool(tool_name, args, self.session._data_catalog.list_directories())
         elif tool_name in {"list_numbers", "sweep_script", "alone_runs"}:
             from photontest_mcp.variant_tools import variant_tool
-            return variant_tool(tool_name, args, self.session._data_catalog.list_directories(), self.session)
+            return variant_tool(tool_name, args, self.session._data_catalog.list_directories(), self.session,
+                                agent_script=self._agent_script)
         elif tool_name == "run_rts_script":
             return self._run_rts_script(args)
         elif tool_name in {"share_preview", "share_upload", "share_delete"}:
@@ -2284,14 +2348,49 @@ class PhotonTestMCPServer:
         else:
             raise ValueError(f"Unknown tool: {tool_name}")
     
+    def _column_module_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """write_column_module and delete_column_module: one plain file in the --python-dir package folder."""
+        import keyword
+        import tempfile
+        from photontest.columns import (AGENT_MODULE_NAME, AGENT_PACKAGE, agent_columns, agent_module_file,
+                                        forget_agent_modules)
+
+        name = args.get("name")
+        if not isinstance(name, str) or not AGENT_MODULE_NAME.fullmatch(name) or keyword.iskeyword(name):
+            raise ValueError("name must be one identifier: letters, digits and underscores, a letter first, at most "
+                             f"64 characters, not a Python keyword; got {name!r}")
+        module, path = f"{AGENT_PACKAGE}.{name}", self.agent_folder / f"{name}.py"
+        if tool_name == "delete_column_module":
+            if agent_module_file(module) is None:
+                raise FileNotFoundError(f"No agent column module {name} ({path})")
+            path.unlink()
+            forget_agent_modules()
+            return {"deleted": module, "path": str(path)}
+        source = args.get("source")
+        if not isinstance(source, str):
+            raise ValueError("source must be the module text")
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"{path} is a link or not a file; remove it by hand first")
+        encoded = source.encode("utf-8")
+        # Write beside the file and swap it in, so a failed write never leaves a truncated module.
+        fd, temporary = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=self.agent_folder)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(encoded)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        forget_agent_modules()
+        return {"module": module, "path": str(path), "bytes_written": len(encoded), "columns": agent_columns(name)}
+
     def _get_rts_run(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """One part of an in-process run (this server's result store) or of a Desk run, bounded."""
         from photontest_mcp.desk_bridge import DeskBridge
 
         run_id = str(args["run_id"])
         part = str(args.get("part") or "status")
-        if part not in {"status", "metrics", "trades", "equity"}:
-            raise ValueError("part must be status, metrics, trades or equity")
+        if part not in {"status", "metrics", "strategies", "trades", "equity"}:
+            raise ValueError("part must be status, metrics, strategies, trades or equity")
         wait_s = float(args.get("wait_s", 0) or 0)
         if not 0 <= wait_s <= 600:
             raise ValueError("wait_s must be between 0 and 600")
@@ -2302,6 +2401,9 @@ class PhotonTestMCPServer:
             status = self.session.get_run_status(run_id)
             answer: Dict[str, Any] = {"run_id": run_id, "status": status["status"],
                                       "error_message": status["error"], "desk_running": False}
+            saved = Path(self.session._result_store.get_run(run_id).artifact_path) / "agent_columns.json"
+            if saved.is_file():  # a run of agent modules: where it ran, and its saved module copies
+                answer.update(json.loads(saved.read_text(encoding="utf-8")))
             if part == "status":
                 return answer
             result = self.session.get_run_result(run_id)
@@ -2312,6 +2414,8 @@ class PhotonTestMCPServer:
                 from photontest_mcp.variant_tools import metric_units
                 answer["metrics"] = result.portfolio_metrics
                 answer["metric_units"] = metric_units(result.portfolio_metrics or {})
+            elif part == "strategies":
+                answer["strategies"] = list(result.strategy_metrics or [])
             elif part == "trades":
                 answer["trades"] = self._page_rows(result.trades or [], offset, limit)
             else:
@@ -2483,91 +2587,118 @@ class PhotonTestMCPServer:
             if key.casefold().startswith("save") and key.casefold().endswith("as"):
                 resolve_within_roots(_rts_output_path(value, script, output_dir, bindings), roots)
 
-        bridge = DeskBridge.discover()
-        if bridge is not None:
-            # Never fall back after submission: that could execute a script twice.
-            run = bridge.request("POST", "/api/rts/run", {
-                "path": str(script), "source_text": source_text, "mode": mode,
-                "data": args.get("data"), "bindings": bindings,
-                "output_dir": str(output_dir or script.parent), "origin": "agent",
-                "engine_options": engine_options,
-            })
-            answer = {"run_id": run["id"], "session_id": run["session_id"],
-                      "desk_url": bridge.run_link(run), "status": run["status"]}
-            if self._as_bool(args.get("wait"), False):
-                answer["summary"] = bridge.get_run(run["id"], "metrics", wait_s)
-                answer["status"] = answer["summary"]["status"]
-            return answer
-        data = args.get("data")
-        if isinstance(data, str):
-            data = str(resolve_within_roots(data, roots))
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            try:
-                result = run_rts(
-                    script,
-                    mode=mode,
-                    file_bindings=bindings or None,
-                    output_dir=output_dir,
-                    source_text=None if source_text is None else str(source_text),
-                    data=data,
-                    engine_options=engine_options,
-                )
-            except RtsRefusal:
-                raise
-            except ValueError as exc:  # A run-time refusal: locate it in the script like check_script does.
-                raise refusal_from_exception(index, exc, file=str(script)) from exc
-        messages = list(dict.fromkeys(str(w.message) for w in caught))
-        summary: Dict[str, Any] = {
-            "mode": result.mode,
-            "status": "completed",
-            "desk_running": False,
-            "message": "Desk was not running; executed in-process.",
-            "core_path": getattr(result, "core_path", None),
-            "core_fallback": getattr(result, "core_fallback", None),
-            "tables": {name: len(table) for name, table in result.tables.items()},
-            "artifacts": {name: str(path) for name, path in result.artifact_paths.items()},
-            # At most 20 distinct engine warnings, each cut to 300 characters.
-            "warnings": [message[:300] for message in messages[:20]],
-            "warnings_total": len(messages),
-            "data_used": result.data_used,
-        }
-        if notes := getattr(result, "notes", ()):
-            summary["notes"] = list(notes)
-        if result.mode == "test":
-            from photontest.app_services.worker.worker_main import _rts_result_model
-            model = _rts_result_model("pending", str(script), result.results)
-            authority = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
-            import pandas as pd
-            from numbers import Real
-            bar_dates = [pd.Timestamp(d).isoformat() for d in authority.get("bar_dates") or []]
-            for trade in model.trades or []:
-                for key in ("entry_date", "exit_date"):
-                    value = trade.get(key)
-                    if (isinstance(value, Real) and not isinstance(value, bool) and float(value).is_integer()
-                            and 0 <= int(value) < len(bar_dates)):
-                        trade[key + "_idx"], trade[key] = int(value), bar_dates[int(value)]
-            model.core_path = model.core_path or summary["core_path"]
-            model.core_fallback = model.core_fallback or summary["core_fallback"]
-            summary["run_id"] = self.session.store_result(model, name=script.stem, source_path=str(script),
-                                                          notes="run_rts_script")
-            from photontest_mcp.variant_tools import ROW_METRICS, TESTLIST_NOTE, metric_units
-            summary["metrics"] = {key: (model.portfolio_metrics or {}).get(key) for key in ROW_METRICS}
-            summary["metric_units"] = metric_units(ROW_METRICS)
-            testlist = result.tables.get("testlist")
-            if testlist is not None and len(testlist):
-                rows = json.loads(testlist.to_json(orient="records", date_format="iso"))
-                summary["testlist"] = rows[0] if len(rows) == 1 else rows
-                summary["testlist_note"] = TESTLIST_NOTE
-            summary["n_trades"] = len(model.trades or [])
-            if model.learn:
-                summary["learn"] = model.learn
-        if result.mode == "optimize":
-            summary["trials"] = result.optimization.n_trials
-            summary["seed"] = result.optimization.seed
-            summary["best"] = dict(result.optimization.best.config)
-            summary["score"] = result.optimization.best.objective
-        return summary
+        bridge = desk = DeskBridge.discover()
+        agent = self._names_agent_module(authored.effective_source)
+        # Agent-module runs go one at a time: each loads, runs and saves exactly its own modules.
+        with AGENT_RUN_LOCK if agent else contextlib.nullcontext():
+            if agent:
+                bridge = None  # agent modules run only in this process; Desk keeps its own trust settings
+                from photontest.columns import forget_agent_modules
+                forget_agent_modules()  # the run loads exactly the agent modules it uses
+            if bridge is not None:
+                # Never fall back after submission: that could execute a script twice.
+                run = bridge.request("POST", "/api/rts/run", {
+                    "path": str(script), "source_text": source_text, "mode": mode,
+                    "data": args.get("data"), "bindings": bindings,
+                    "output_dir": str(output_dir or script.parent), "origin": "agent",
+                    "engine_options": engine_options,
+                })
+                answer = {"run_id": run["id"], "session_id": run["session_id"],
+                          "desk_url": bridge.run_link(run), "status": run["status"]}
+                if self._as_bool(args.get("wait"), False):
+                    answer["summary"] = bridge.get_run(run["id"], "metrics", wait_s)
+                    answer["status"] = answer["summary"]["status"]
+                return answer
+            data = args.get("data")
+            if isinstance(data, str):
+                data = str(resolve_within_roots(data, roots))
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                try:
+                    result = run_rts(
+                        script,
+                        mode=mode,
+                        file_bindings=bindings or None,
+                        output_dir=output_dir,
+                        source_text=None if source_text is None else str(source_text),
+                        data=data,
+                        engine_options=engine_options,
+                    )
+                except RtsRefusal:
+                    raise
+                except ValueError as exc:  # A run-time refusal: locate it in the script like check_script does.
+                    raise refusal_from_exception(index, exc, file=str(script)) from exc
+            messages = list(dict.fromkeys(str(w.message) for w in caught))
+            summary: Dict[str, Any] = {
+                "mode": result.mode,
+                "status": "completed",
+                "desk_running": desk is not None,
+                "message": ("The script names an agent column module (agent_columns), which runs only in this MCP "
+                            "server; executed in-process, not on Desk." if desk is not None
+                            else "Desk was not running; executed in-process."),
+                "core_path": getattr(result, "core_path", None),
+                "core_fallback": getattr(result, "core_fallback", None),
+                "tables": {name: len(table) for name, table in result.tables.items()},
+                "artifacts": {name: str(path) for name, path in result.artifact_paths.items()},
+                # At most 20 distinct engine warnings, each cut to 300 characters.
+                "warnings": [message[:300] for message in messages[:20]],
+                "warnings_total": len(messages),
+                "data_used": result.data_used,
+            }
+            if notes := getattr(result, "notes", ()):
+                summary["notes"] = list(notes)
+            if result.mode == "test":
+                from photontest.app_services.worker.worker_main import _rts_result_model
+                model = _rts_result_model("pending", str(script), result.results)
+                authority = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
+                import pandas as pd
+                from numbers import Real
+                bar_dates = [pd.Timestamp(d).isoformat() for d in authority.get("bar_dates") or []]
+                for trade in model.trades or []:
+                    for key in ("entry_date", "exit_date"):
+                        value = trade.get(key)
+                        if (isinstance(value, Real) and not isinstance(value, bool) and float(value).is_integer()
+                                and 0 <= int(value) < len(bar_dates)):
+                            trade[key + "_idx"], trade[key] = int(value), bar_dates[int(value)]
+                model.core_path = model.core_path or summary["core_path"]
+                model.core_fallback = model.core_fallback or summary["core_fallback"]
+                summary["run_id"] = self.session.store_result(model, name=script.stem, source_path=str(script),
+                                                              notes="run_rts_script")
+                if agent:
+                    summary["agent_modules"] = save_agent_copy(self.session, summary["run_id"], desk is not None)
+                from photontest_mcp.variant_tools import ROW_METRICS, TESTLIST_NOTE, metric_units
+                summary["metrics"] = {key: (model.portfolio_metrics or {}).get(key) for key in ROW_METRICS}
+                summary["metric_units"] = metric_units(ROW_METRICS)
+                testlist = result.tables.get("testlist")
+                if testlist is not None and len(testlist):
+                    rows = json.loads(testlist.to_json(orient="records", date_format="iso"))
+                    summary["testlist"] = rows[0] if len(rows) == 1 else rows
+                    summary["testlist_note"] = TESTLIST_NOTE
+                summary["n_trades"] = len(model.trades or [])
+                if model.learn:
+                    summary["learn"] = model.learn
+            if result.mode == "optimize":
+                summary["trials"] = result.optimization.n_trials
+                summary["seed"] = result.optimization.seed
+                summary["best"] = dict(result.optimization.best.config)
+                summary["score"] = result.optimization.best.objective
+            return summary
+
+    def _names_agent_module(self, effective_source: str) -> bool:
+        """With --python-dir: the expanded script (Includes in, comments out) names an agent column module."""
+        import re
+        from photontest.rts_import import _strip_comments
+        return (self.agent_folder is not None
+                and re.search(r"\bagent_columns\s*\.", _strip_comments(effective_source)) is not None)
+
+    def _agent_script(self, path: Path, source_text: Optional[str]) -> bool:
+        """``_names_agent_module`` of a script file (or its given text), with its Includes expanded."""
+        if self.agent_folder is None:
+            return False
+        from photontest.rts_import import _compose_rts_source
+        from photontest.rts_variants import _read
+        text = (source_text if source_text is not None else _read(path)).lstrip("\ufeff")
+        return self._names_agent_module(_compose_rts_source(text, source_path=Path(path).resolve(), mode="test")[0])
 
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
         """Return tool definitions for MCP registration."""
@@ -2586,6 +2717,7 @@ def create_server(
     data_roots: Optional[tuple[str, ...]] = None,
     transport: str = "in_process",
     profile: str = "full",
+    python_dir: Optional[str] = None,
 ) -> PhotonTestMCPServer:
     """Create an MCP server instance."""
     return PhotonTestMCPServer(
@@ -2595,6 +2727,7 @@ def create_server(
         data_roots=data_roots,
         transport=transport,
         profile=profile,
+        python_dir=python_dir,
     )
 
 
@@ -2607,6 +2740,7 @@ def run_server_http(
     idempotency_scope: Optional[str] = None,
     data_roots: Optional[tuple[str, ...]] = None,
     profile: str = "full",
+    python_dir: Optional[str] = None,
 ):
     """Run HTTP JSON-RPC server for testing.
 
@@ -2628,6 +2762,7 @@ def run_server_http(
         data_roots=data_roots,
         transport="http",
         profile=profile,
+        python_dir=python_dir,
     )
     MAX_BODY_BYTES = 1_000_000  # 1MB safety cap for local testing
     requested_host = host
@@ -2741,6 +2876,7 @@ def run_server(
     idempotency_scope: Optional[str] = None,
     data_roots: Optional[tuple[str, ...]] = None,
     profile: str = "full",
+    python_dir: Optional[str] = None,
 ):
     """Run the network-free MCP stdio transport."""
     try:
@@ -2776,6 +2912,7 @@ def run_server(
         data_roots=data_roots,
         transport="stdio",
         profile=profile,
+        python_dir=python_dir,
     )
 
     @server.list_tools()
@@ -2817,6 +2954,10 @@ def main(argv=None):
                         help="Allowed data/script root (repeatable; defaults to ./data and ~/data)")
     parser.add_argument("--profile", default="full", choices=sorted(PROFILES),
                         help=f"Tool set: full (every tool, default) or rts (the {len(RTS_PROFILE_TOOLS)} tools for .rts script work)")
+    parser.add_argument("--python-dir", default=None, metavar="PATH",
+                        help="Let the agent write Python column modules into PATH/agent_columns (made if missing) and "
+                             "trust them in this process: trusted local code with your rights, not a sandbox. "
+                             "Off by default")
     args = parser.parse_args(argv)
     if args.http:
         run_server_http(
@@ -2827,6 +2968,7 @@ def main(argv=None):
             idempotency_scope=args.idempotency_scope,
             data_roots=tuple(args.data_root) if args.data_root is not None else None,
             profile=args.profile,
+            python_dir=args.python_dir,
         )
     else:
         started = run_server(
@@ -2835,6 +2977,7 @@ def main(argv=None):
             idempotency_scope=args.idempotency_scope,
             data_roots=tuple(args.data_root) if args.data_root is not None else None,
             profile=args.profile,
+            python_dir=args.python_dir,
         )
         if not started:
             raise SystemExit(1)

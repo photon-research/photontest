@@ -108,7 +108,10 @@ def test_owner_carry_core_and_resume_match_loop(carry):
 
 @pytest.mark.parametrize("core", ["off", "auto"])
 @pytest.mark.parametrize("entry_time", ["next_open", "next_close"])
-def test_reporting_carry_preserves_runtime_allocation_and_statistics(core, entry_time):
+def test_reporting_carry_reaches_runtime_allocation_and_statistics(core, entry_time):
+    """543 X1 + D1: the funding a shared strategy pays is part of its net equity, so its statistics (X1) and its
+    own-basis S.Alloc (D1) read it, as RealTest's per-strategy S.Equity. Each 10 % entry is 0.1 * (the net curve at
+    the decision close + the 2000 offset to the shared AccountSize) / 100 shares, with or without funding."""
     outputs = []
     snapshots = []
     for carry in (None, "funding"):
@@ -117,12 +120,16 @@ def test_reporting_carry_preserves_runtime_allocation_and_statistics(core, entry
         outputs.append(run_simulation(portfolio, selector_mode="realtest", options=options,
                                       snapshot_row=3, snapshot_sink=captured.append))
         snapshots.append(captured[0])
-    # Carry leaves allocation and trades unchanged (own-basis sizing, decision D1 is separate) ...
-    for si in range(2):
-        assert outputs[0].trades[si]
-        assert outputs[0].trades[si] == outputs[1].trades[si]
-    # ... but the strategy statistics advance on the net curve, carry included, as RealTest's do (543 X1):
-    # the statistic profit moves by exactly the funding each owner paid or earned through the last closed row.
+    # D1: the funding paid moves the next entry's size (before D1 the trades were equal).
+    for output in outputs:
+        for si in range(2):
+            assert output.trades[si]
+            for trade in output.trades[si]:
+                net = output.strategy_net_equity_curves[int(trade["entry_date"]) - 1, si]
+                assert trade["shares"] == pytest.approx(0.1 * (net + 2000.0) / 100.0, rel=1e-12, abs=0.0)
+    assert outputs[0].trades[0] != outputs[1].trades[0]
+    # X1: the strategy statistics advance on the net curve, carry included: the statistic profit moves by exactly
+    # the change of each owner's net curve through the last closed row; Idle is unchanged.
     from photontest.engine.driver_runtime import RT_PROFIT
     without, with_carry = (snapshot.payload["carry"]["rt_statistics"] for snapshot in snapshots)
     carry_paid = (outputs[1].strategy_net_equity_curves[2, :2] - outputs[0].strategy_net_equity_curves[2, :2])

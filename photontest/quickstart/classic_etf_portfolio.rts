@@ -1,4 +1,4 @@
-// Classic ETF Portfolio: the book `photontest quickstart` runs. Six textbook rules share one account.
+// Classic ETF Portfolio: the book `photontest quickstart` runs. Five textbook rules share one account.
 // A learning example, not investment advice.
 //
 // Monthly parts, decided at the close and filled at the next open:
@@ -7,19 +7,16 @@
 //   SPY or TLT (10%)     whichever of SPY and TLT rose more over the last 63 sessions.
 // Daily trend part, decided at the close and filled at the next open:
 //   Bond and gold (15%)  TLT and GLD, each held while its close is above its 200-day average.
-// Short trades, filled at the signal close (a market-on-close order):
-//   QQQ dip (20%)        buy when QQQ closes more than three average daily ranges (25 days) below its 10-day high;
-//                        sell at the close above the prior day's high, or after 10 sessions.
-//   Weak close (20%)     SPY and QQQ, 10% each: buy when the close is in the bottom fifth of the day's range (IBS
-//                        below 0.2), sell at the next close.
+// Month-end parts, bought and sold at the close (a market-on-close order):
 //   TLT month-end (20%)  hold TLT over the last five sessions of each month.
-// The parts add up to more than 100% only when the short trades overlap; then the account borrows, and borrowed
-// cash costs 5% a year. Leverage scales every part (1.5 is shown in the report).
-// Costs: 1 basis point (0.01%) slippage per fill, no commission, as for liquid ETFs at a commission-free broker.
+//   IEF month-end (20%)  hold IEF over the last five sessions of each month.
+// The shares above are at Leverage 1. The book runs at Leverage 1.5: every part is 1.5 times as big, so the account
+// borrows when the parts add up to more than it holds; borrowed cash costs 5% a year. At Leverage 1 the parts' shares
+// add up to 105% at most.
+// Costs: 1 basis point (0.01%) slippage per fill plus $0.0035 a share commission, as at a low-cost broker.
 //
 // Sources: Jegadeesh and Titman (1993) and Moskowitz, Ooi and Pedersen (2012), momentum; Faber (2007, 2010),
-// trend and ETF rotation; Antonacci (2014), rotation with a cash rule; Connors and Alvarez (2008) and Pagonidis
-// (2014), short dips and IBS in index ETFs; the Treasury month-end effect (Quantpedia).
+// trend and ETF rotation; Antonacci (2014), rotation with a cash rule; the Treasury month-end effect (Quantpedia).
 // `photontest quickstart` downloads the prices and runs this file. Change your own copy in ~/PhotonTest/scripts.
 
 Settings:
@@ -35,9 +32,9 @@ Settings:
     EndOfTestExits: True
 
 Parameters:
-    Leverage: 1
+    Leverage: 1.5
     SlipBp: 1
-    PerShare: 0
+    PerShare: 0.0035
     FillDelay: 0
 
 Data:
@@ -50,9 +47,6 @@ Data:
     AboveTrend: C > MA(C, 200)
     SpyMom: Extern($SPY, ROC(C, 63))
     TltMom: Extern($TLT, ROC(C, 63))
-    DipSignal: C < Highest(H, 10) - 3 * MA(H - L, 25)
-    Rebound: C > H[1]
-    LowIbs: (C - L) / Max(H - L, 0.0001) < 0.2
     MonthEndWindow: TradingDaysLeftInMonth = 5
 
 Template: Fund
@@ -94,27 +88,18 @@ Strategy: BondGoldTrend
     Quantity: Leverage * 15 / 2
     MaxPositions: 2
 
-Strategy: QqqDip
+Strategy: TltMonthEnd
     Using: Fund
-    EntrySetup: Symbol = $QQQ and Ready[FillDelay] and DipSignal[FillDelay]
+    EntrySetup: Symbol = $TLT and Ready[FillDelay] and MonthEndWindow[FillDelay]
     EntryTime: ThisClose
-    ExitRule: Rebound[FillDelay] or BarsHeld >= 10
+    ExitRule: EndOfMonth[FillDelay]
     ExitTime: ThisClose
     Quantity: Leverage * 20
     MaxPositions: 1
 
-Strategy: WeakClose
+Strategy: IefMonthEnd
     Using: Fund
-    EntrySetup: (Symbol = $SPY or Symbol = $QQQ) and Ready[FillDelay] and LowIbs[FillDelay]
-    EntryTime: ThisClose
-    ExitRule: BarsHeld >= 1
-    ExitTime: ThisClose
-    Quantity: Leverage * 20 / 2
-    MaxPositions: 2
-
-Strategy: TltMonthEnd
-    Using: Fund
-    EntrySetup: Symbol = $TLT and Ready[FillDelay] and MonthEndWindow[FillDelay]
+    EntrySetup: Symbol = $IEF and Ready[FillDelay] and MonthEndWindow[FillDelay]
     EntryTime: ThisClose
     ExitRule: EndOfMonth[FillDelay]
     ExitTime: ThisClose

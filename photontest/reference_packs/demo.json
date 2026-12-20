@@ -533,6 +533,118 @@
      ]
     ]
    }
+  },
+  {
+   "name": "target_events_daily",
+   "kind": "builtin",
+   "builtin": "target_events_daily",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "name": "OvernightDay",
+     "side": "long",
+     "entry_setup": "",
+     "exit_rule": "",
+     "position_mode": "target",
+     "qty_type": "weight",
+     "target_events": {
+      "next_open": "IIF(DayOfWeek == 5, 0.3, 0)",
+      "this_close": "0.5"
+     }
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "OvernightDay": {
+      "final_equity": 105540.799316,
+      "NetProfit": 5540.799316,
+      "ROR": 0.436338,
+      "MaxDD": 0.0,
+      "Sharpe": 96.060373,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
+   "name": "weight_book_daily",
+   "kind": "builtin",
+   "builtin": "weight_book_daily",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "weights": "photontest.examples.weight_book:DEMO_BOOK",
+     "name": "DemoBook"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "DemoBook": {
+      "final_equity": 107955.997803,
+      "NetProfit": 7955.997803,
+      "ROR": 0.626535,
+      "MaxDD": 0.0,
+      "Sharpe": 47.23691,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
   }
  ]
 }

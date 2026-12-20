@@ -84,9 +84,10 @@ or its fill feedback. It retains today's resting exit prices. A book whose strat
 enter ThisClose with a market order also decides its entries on the forming row and
 sends one net MOC per symbol (it needs the forming-data contract; see the live
 README). Still refused at activation: limit-on-close entries, NextClose entries,
-close-timed stop/limit exits, and a book that mixes close entries with resting
-limit/stop entries. A resting limit or stop entry keeps working through the
-pre-close event until the close; other ordinary orders are canceled there. A
+and close-timed stop/limit exits. A resting limit or stop entry keeps working through the
+pre-close event until the close; other ordinary orders are canceled there. In a book that
+also enters at the close, the close event cancels its resting entries first (they work from
+the open to about 15:47; a level touched only after that is a backtest fill and a live miss). A
 provisional close that differs from the final close can leave model/broker drift:
 it is reported and never bought back. Fills after the MOC cutoff are exited at the
 next open.
@@ -142,6 +143,17 @@ runs are protected. Operators can preview or perform conservative cleanup with
   less than the band allows, on both cores. The cash-factor search can miss a factor that fits.
   It never breaches a cap.
 - In target books on the Python engine, a working remainder may fail to hold its StatsGroup slot.
+- Event-timed targets (`target_events`, one target owner trading at the open and at the close) run on the
+  Rust core only: the Python engine and previews refuse them by name, and a run the Rust core cannot take stops
+  instead of falling back. Orders runs take them on Rust; live and paper trading take them through the close route
+  with `portfolio_options.core: rust` (the close decided on the forming bar, one MOC per symbol); open flips of
+  target owners (the new side at the open) are not supported live yet. No StatsGroup `MaxNewPositions` over such an
+  owner. RTS spells it `TargetNextOpen` and `TargetThisClose`. A backtest's close event decides on the bar's final
+  close (`docs/reference/TARGET_POSITION_MODE.md`).
+- On the Rust core a StatsGroup with caps cannot hold a target sleeve and an ordinary (order-mode, rules) sleeve
+  together, nor a target tracker; such a run is refused by name. Give each kind its own group, or cap the account.
+- On the Rust core a target tracker's formula cannot read the book (its position, equity or the account); a universe
+  membership column (`is_in_universe`) gates target owners only, so it is refused beside an ordinary strategy.
 - `event_realism` runs on both cores for its fill blocks (halts, LULD pauses, no shares to borrow, SSR). The Rust
   core refuses its costs by name (`event_realism_participation_bps` above 0, which is the default, a nonzero
   `SpreadBps` with `event_realism_spread_slippage_factor` above 0, a nonzero `BorrowFee` on a short book) and

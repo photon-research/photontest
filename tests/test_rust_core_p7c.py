@@ -575,16 +575,16 @@ def test_order_sized_to_zero_waits_for_a_later_bar_after_an_intrabar_exit(case):
     assert [t["entry_date"] for t in _rows(reference)[1]["trades"]] == ([] if case == "new_order" else [4])
 
 
-def test_test_clock_strategy_beside_daily_on_a_grid_missing_an_hour_stays_on_python():
-    # Python evaluates the hourly strategy on its interval clock, where the missing 14:00 is a NaN bar.
+def test_test_clock_strategy_beside_daily_on_a_grid_missing_an_hour_runs_on_rust():
+    # Python evaluates the hourly strategy on its interval clock, where the missing 14:00 is a NaN bar; plan 543 row
+    # 37(e): the core runs that test plan as a native clock (sessions.prepare), so the run stays on Rust.
     frame = _hourly(drop=["2024-01-08 14:00"])
     frame = frame[frame.index.get_level_values("symbol") == "B"]
     build = lambda: [AdvancedStrategy(name="H", side="long", entry_setup="ROC(C, 3) > 0", exit_rule="BarsHeld >= 3",
                                       entry_limit="L", qty_type="shares", quantity=50., setup_score="ROC(C, 5)"),
                      AdvancedStrategy(name="D", side="long", entry_setup="C < MA(C, 8)", exit_rule="False",
                                       entry_limit="L", decision_timeframe="1d", qty_type="percent", quantity=.3)]
-    reason = _fallback(build, frame, HOURLY, capital=100_000.)
-    assert "missing an intraday bar" in reason
+    _strict(build, frame, HOURLY, capital=100_000.)
     # Without the Daily strategy the run is not clock-managed and stays on Rust.
     _strict(lambda: build()[:1], frame, HOURLY, capital=100_000.)
 

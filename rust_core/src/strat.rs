@@ -62,6 +62,10 @@ pub struct StrategySpec {
     pub qty_round_explicit: bool,
     #[serde(default)]
     pub price_round_explicit: bool,
+    /// 543 row 15 ([PY] _compute_fill_price's fast path): the fill price takes slippage_bps + fee_bps in one
+    /// multiplication; otherwise the fee multiplies after the slippage and the cost models (`PortfolioSpec::fee_bps`).
+    #[serde(default)]
+    pub fee_fast: bool,
     /// [PY] D1 rt_default_tick: without its own PriceRound the step is RealTest's default TickSize, 0.01 at or
     /// above a price of 1 and 0.0001 below, chosen by the price being rounded.
     #[serde(default)]
@@ -84,9 +88,6 @@ pub struct StrategySpec {
     /// [PY] alloc_own_offset: the native start less the sleeve.
     #[serde(default)]
     pub native_offset: f64,
-    /// Only the bounded imported MinFreeCash=0 admission may reduce an order.
-    #[serde(default)]
-    pub cash_floor_reduce: bool,
     /// E2c ordinary Reduce: the dollar floor a reduced entry must reach (Reduce: True is 1); None: no Reduce.
     #[serde(default)]
     pub reduce_floor: Option<f64>,
@@ -143,6 +144,10 @@ pub struct StrategySpec {
     /// Legacy implicit market timing with unshifted entry context fills this row's open.
     #[serde(default)]
     pub same_bar_open: bool,
+    /// 543 row 10 ([PY] resolve_market_entry, price_on_market='close' without an EntryTime): a market entry of this
+    /// NextOpen strategy fills at its fill bar's close, as a close fill (re-entry pass, close watermarks).
+    #[serde(default)]
+    pub market_close: bool,
     /// [PY] D11: a next-open market entry sized and capped at the previous grid row's close (its fill bar's open
     /// when that close is missing): any such entry of the sequential selector, and one without EntryTime (no
     /// RealTest timing defaults) of the RealTest selector.
@@ -189,6 +194,15 @@ pub struct StrategySpec {
     /// a clock context (the core's own day: a daily test's next row).
     #[serde(default)]
     pub day_expiry: Vec<i64>,
+    /// Row 23 {TIF: Day} on a resting ExitStop / ExitLimit of a scheduled strategy: the level is frozen per logical
+    /// session (`day_session`, by grid row: [PY] compiler day_session_index from order_timing
+    /// .build_scheduled_window_maps), not per owner period ([PY] driver.py _scheduled_exit_owner_key).
+    #[serde(default)]
+    pub exit_stop_day: bool,
+    #[serde(default)]
+    pub exit_limit_day: bool,
+    #[serde(default)]
+    pub day_session: Vec<i64>,
     /// DailySetup's Daily clock when it is [PY]'s own Daily plan (a native clock), else None (the core's UTC days).
     #[serde(default)]
     pub daily_gate_clock: Option<usize>,
@@ -231,12 +245,20 @@ pub struct TargetStrategy {
     /// NextClose: decides on the previous row (from the previous close's book) and fills at this bar's close.
     #[serde(default)]
     pub next_close: bool,
+    /// Event-timed targets (`target_events`): due at NextOpen and at ThisClose, each with its own formula
+    /// (`target_next_open`, `target_this_close` in `fields`).
+    #[serde(default)]
+    pub events: bool,
     /// The strategy's allocation of the planning capital (0: the whole capital).
     pub allocation: f64,
     pub strategy_score: f64,
     pub max_per_turn: i64,
     /// The strategy name's rank among all strategies (a planner tie-break).
     pub name_rank: usize,
+    /// A removed owner kept to run off its holdings in live ([PY] `_live_run_off`): its orders only reduce toward
+    /// flat (an older core ignores the field and may open: spec.py sends it only for such an owner).
+    #[serde(default)]
+    pub run_off: bool,
 }
 
 /// The run's target policy and constraints ([PY] core/program.py _targets).
@@ -272,6 +294,11 @@ pub struct TargetPortfolio {
     pub min_free_cash: f64,
     /// The buying-power multiple of the cash check (1 without leverage).
     pub leverage: f64,
+    /// The supplied is_in_universe input: a target's eligibility at its decision row beside a finite close there (a
+    /// member: a value above 0; [PY] reads the column alone, KNOWN_BUGS Target-Universe-No-Close-1); None: a finite
+    /// close there.
+    #[serde(default)]
+    pub universe_node: Option<usize>,
 }
 
 fn sorted_unique<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<usize>, D::Error> {
@@ -294,6 +321,10 @@ pub struct StatsGroupSpec {
     pub members: Vec<usize>,
     /// 0 = unlimited.
     pub max_same_symbol: i64,
+    /// MaxSameCat (sequential selector): the members' positions, working orders and this pass's cells in the
+    /// candidate's Category ([PY] allocator.try_schedule); None = unlimited.
+    #[serde(default)]
+    pub max_same_category: Option<i64>,
     pub max_positions: Option<f64>,
     pub max_new_positions: Option<f64>,
     pub max_gross_exposure: Option<f64>,
@@ -302,12 +333,20 @@ pub struct StatsGroupSpec {
     /// The MaxEntries allowance per open-position count of the members (a count past the end reads the last
     /// entry); frozen lazily at the period's first fill attempt.
     pub max_entries_available: Option<Vec<i64>>,
+    /// A MaxEntries rule reading the book (row 7): the member whose lowered `group_max_entries` field holds it,
+    /// evaluated on the live book at the period's first fill attempt instead of a table.
+    #[serde(default)]
+    pub max_entries_formula: Option<usize>,
     /// The budget's owner period per grid row ([PY] strategy_clock.entry_budget_owner_rows of the first member's
     /// clock), given when a late decision row (D17/Q6) belongs to the period it decides; else the core's own days.
     #[serde(default)]
     pub budget_owner: Option<Vec<i64>>,
     #[serde(default)]
     pub min_free_cash: Option<f64>,
+    /// MaxNewInv: dollars the members' orders admitted on one bar may hold, at their order prices ([PY] the bounded
+    /// cap row's max_new_invested, reset every bar).
+    #[serde(default)]
+    pub max_new_invested: Option<f64>,
     /// Net (long - short) exposure band of positions, working orders and this call's orders, as fractions of
     /// allocation equity (MinNetExp / MaxNetExp).
     #[serde(default)]
@@ -436,6 +475,9 @@ pub struct SettlementLeg {
     /// The account model refuses the position (`account_capability`, read in its turn after the slot and the close).
     #[serde(default)]
     pub account_refused: bool,
+    /// The position side (+1 long, -1 short): a target owner's legs may be of either side (stage 1c).
+    #[serde(default)]
+    pub side: f64,
 }
 
 /// One deferred exit fill ([PY] step_inputs.py deferred_exits tuple): quantity and price in the units of
@@ -523,6 +565,11 @@ pub struct PortfolioSpec {
     /// E8 ([PY] volume_overflow='spill'): a capped entry fills the bar's remaining budget and its rest keeps working.
     #[serde(default)]
     pub volume_spill: bool,
+    /// spec.py _check_volume_caps: volume spill beside a cap that reads the order reservations. [PY]
+    /// _reserved_order_values reserves a market remainder at its position's fill price, the core at its anchor:
+    /// spec.py refuses a strategy without entry legs; an exact 0 leg makes a market order at run time (refused there).
+    #[serde(default)]
+    pub spill_reserving_caps: bool,
     /// [PY] volume_overflow_remainder_policy='cancel': a remainder is dropped once a slice of the order has filled.
     #[serde(default)]
     pub spill_cancel: bool,
@@ -621,6 +668,11 @@ pub struct PortfolioSpec {
     pub event_realism: Vec<Option<usize>>,
     #[serde(default)]
     pub split_node: Option<usize>,
+    /// The `is_in_universe` membership column (spec.py, target runs only): a target decision may open or add a
+    /// symbol only where it is a member on the decision row (target.rs eligibility, read as
+    /// `TargetPolicy.universe_node` when that is unset; spec.py hands the node to the target policy).
+    #[serde(default)]
+    pub universe_node: Option<usize>,
     #[serde(default)]
     pub balance_interest: Option<BalanceInterest>,
     #[serde(default)]
@@ -685,6 +737,10 @@ pub struct PortfolioSpec {
     pub realtest: bool,
     #[serde(default)]
     pub statistics_time_offset_ms: i64,
+    /// Row 57(b): each grid row's statistics date (YYYYMMDD, [PY] driver.py rt_calendar_dates: the bar's local
+    /// calendar date) when the source's dates are not UTC dates; empty: the UTC date of the row's time + offset.
+    #[serde(default)]
+    pub statistics_dates: Vec<f64>,
     /// Python scheduled source rows select raw fill for attached entry-bar exits.
     #[serde(default)]
     pub clock_managed: bool,
@@ -748,6 +804,15 @@ pub struct PortfolioSpec {
     /// being the symbol's previous completed bar's (`fill_volumes`); 0 = off.
     #[serde(default)]
     pub sqrt_impact_coef: f64,
+    /// 543 row 50b ([PY] impact_model, impact_models.impact_bps): 0 none, 1 linear (coef * participation * 1e4 bps),
+    /// 2 sqrt (coef * sqrt(participation) * 1e4 bps), participation = |shares| / the `fill_volumes` volume.
+    #[serde(default)]
+    pub impact_model: u8,
+    #[serde(default)]
+    pub impact_coef: f64,
+    /// 543 row 15 ([PY] fee_bps under fee_model='price_impact'): the fee in bps embedded in every fill price.
+    #[serde(default)]
+    pub fee_bps: f64,
     /// Long, short (absolute), gross account allocation caps, as equity fractions.
     #[serde(default)]
     pub exposure_caps: [Option<f64>; 3],
@@ -764,6 +829,10 @@ pub struct PortfolioSpec {
     pub max_new_entries: Option<i64>,
     #[serde(default)]
     pub max_leverage: Option<f64>,
+    /// The account MinFreeCash floor (0: none): the pyramid add's cash check, the sequential selector's check at each
+    /// entry fill (row 17 b); the RealTest selector's entries ignore it. Target fills read it from the target policy.
+    #[serde(default)]
+    pub min_free_cash: f64,
     /// E1b capital sizing ([PY] capital_sizing.effective_capital): sizing reads the equity times `capital_factor`, or
     /// `fixed_sizing_capital` when set (the two are exclusive).
     #[serde(default = "one")]
@@ -826,6 +895,10 @@ fn yes() -> bool { true }
 fn entry_order_days_default() -> usize { 1 }
 
 impl PortfolioSpec {
+    /// [PY] size_priced_entries: a cost that depends on the fill size (sqrt_impact, impact_model) prices a sized fill
+    /// again with its quantity.
+    pub fn size_priced(&self) -> bool { self.sqrt_impact_coef > 0.0 || self.impact_model != 0 }
+
     pub fn apply_fixed_slippage(&self, price: f64, direction: f64) -> f64 {
         if self.fixed_slippage_bps > 0.0 {
             price * (1.0 + direction * (self.fixed_slippage_bps / 1e4))

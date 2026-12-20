@@ -261,7 +261,7 @@ def test_group_caps_mixing_target_and_other_members_refuse(caps, member):
     other = _orders(side="long", max_positions=3, is_tracker=member == "tracker")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        with pytest.raises(Exception, match="caps over target members beside ordinary or tracker members"):
+        with pytest.raises(Exception, match=r"caps over target members beside ordinary \(order-mode\) members"):
             run_backtest([other, _target("weight", "this_close", expr=LONG_SHORT)], _panel(volume=False), 100_000.0,
                          {**BASE, "selector_mode": "realtest", **_group(["o0", "t0"], **caps), "core": "rust_only"})
 
@@ -281,9 +281,10 @@ def test_group_caps_with_participation():
 GROUP_REFUSED = {
     "max_entries": ({"max_entries": 2}, "MaxEntries"),
     "max_same_symbol": ({"max_same_symbol": 1}, "MaxSameSymbol with a target member"),
-    "max_symbol_exposure": ({"max_symbol_exposure": 0.2}, "MaxSymbolExposure with a target member"),
-    "min_free_cash": ({"min_free_cash": 1000.0}, "MinFreeCash with a target member"),
-    "formula_cap": ({"max_gross_exposure": "0.1 + 0.2"}, "formula caps with a target member"),
+    # (46.4: a group MaxSymbolExposure, MinFreeCash and value formula caps run on Rust,
+    # tests/test_target_group_value_caps.py; a count formula cap stays refused)
+    "count_formula_cap": ({"max_positions": "1 + 1"},
+                          "count formula caps with a target member|max_positions formula does not support target"),
 }
 
 
@@ -355,8 +356,8 @@ def test_this_close_drops_a_no_quote_remainder_before_planning():
 
 
 def test_python_does_not_apply_these_group_caps_to_a_target_leg():
-    # KNOWN_BUGS Target-Group-Caps-1: [PY] ignores a group's MaxSameSymbol for a target leg and raises on its
-    # MaxSymbolExposure and MinFreeCash
+    # KNOWN_BUGS Target-Group-Caps-1: [PY] ignores a group's MaxSameSymbol for a target leg; since 46.4 it applies the
+    # group's MaxSymbolExposure and MinFreeCash at the fill (both bind here)
     frame = _panel(volume=False, seed=3)
     strategies = [_target("shares", "this_close", name="t0"), _target("shares", "this_close", name="t1")]
     options = {**BASE, "selector_mode": "realtest"}
@@ -364,8 +365,8 @@ def test_python_does_not_apply_these_group_caps_to_a_target_leg():
     capped = _run(strategies, frame, {**options, **_group(["t0", "t1"], max_same_symbol=1)}, "python")
     assert [row["equity_curve"] for row in _rows(capped)] == [row["equity_curve"] for row in _rows(plain)]
     for caps in ({"max_symbol_exposure": 0.01}, {"min_free_cash": 99_000.0}):
-        with pytest.raises(ValueError, match="does not support target"):
-            _run(strategies, frame, {**options, **_group(["t0", "t1"], **caps)}, "python")
+        clipped = _run(strategies, frame, {**options, **_group(["t0", "t1"], **caps)}, "python")
+        assert [row["equity_curve"] for row in _rows(clipped)] != [row["equity_curve"] for row in _rows(plain)]
 
 
 def test_group_max_new_positions_over_both_timings_refuses():
@@ -404,14 +405,11 @@ def test_target_only_spill_with_a_group_runs():
     assert _rows(spill)[0]["equity_curve"] == _rows(plain)[0]["equity_curve"]
 
 
-def test_tracker_with_participation_and_an_account_cap_keeps_the_gate():
+def test_tracker_with_participation_and_an_account_cap_runs_on_rust():
+    # row 49 (b): the entry cap beside the account caps runs on Rust; a tracker is exempt from both
     tracker = _orders(name="Benchmark", side="long", is_tracker=True)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with pytest.raises(Exception, match="entry volume participation with exposure caps"):
-            run_backtest([tracker], _panel(), 100_000.0, {**BASE, "selector_mode": "realtest",
-                         "exposure_mode": "weight", "max_volume_participation": 0.05, "max_gross_exposure": 1.0,
-                         "core": "rust_only"})
+    _assert_same([tracker], _panel(), {**BASE, "selector_mode": "realtest", "exposure_mode": "weight",
+                                       "max_volume_participation": 0.05, "max_gross_exposure": 1.0}, kernel=False)
 
 
 def test_a_core_without_target_volume_support_cannot_ignore_the_cap(monkeypatch):

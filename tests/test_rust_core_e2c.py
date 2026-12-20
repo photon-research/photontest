@@ -62,15 +62,11 @@ def test_reduce_matches_python(caps, reduce, build, seed):
     assert (_trade_keys(plain) == _trade_keys(reduced)) == (CAPS[caps] == {"min_net_exposure": 0.15})
 
 
-@pytest.mark.parametrize("options,fields,reason", [
-    ({"stats_groups": {"Book": {"strategies": "ALL", "min_free_cash": 60_000.0}}}, {}, "Reduce with a MinFreeCash floor"),
-    ({"stats_groups": {"Book": {"strategies": "ALL", "max_gross_exposure": "0.1 + 0.2"}}}, {},
-     "Reduce with StatsGroup exposure or invested caps"),
-    ({"stats_groups": {"Book": {"strategies": "ALL", "max_invested": 30_000.0}}}, {},
-     "Reduce with StatsGroup exposure or invested caps"),
-])
-def test_other_reduce_forms_keep_named_refusals(options, fields, reason):
-    build = [_strategy("A", "long", entry_setup="C > 0", reduce=True, **{"qty_round": None, **fields}),
+def test_other_reduce_forms_keep_named_refusals():
+    # Reduce with StatsGroup caps and MinFreeCash floors runs on Rust (tests/test_rust_rc_b2_reduce.py); a
+    # non-number Reduce stays refused (the Python engine refuses it too)
+    build = [_strategy("A", "long", entry_setup="C > 0", qty_round=None),
              _strategy("B", "short", entry_setup="C > 0", qty_round=None)]
-    with pytest.raises(RustFallbackRefused, match=reason):
-        run_backtest(build, _frame(0), 100_000., {**WEIGHT, "max_invested": 20_000.0, **options, "core": "rust_only"})
+    build[0].reduce = -5.0
+    with pytest.raises((RustFallbackRefused, ValueError), match="(?i)reduce must be a bool or a finite non-?negative"):
+        run_backtest(build, _frame(0), 100_000., {**WEIGHT, "max_invested": 20_000.0, "core": "rust_only"})

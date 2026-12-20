@@ -104,14 +104,56 @@ a script from someone else.
    `engine_options: {"core": "rust_only"}` runs on the Rust core and stops instead of falling back
    (see below); use it for research. `mode` is `test`
    (default), `scan` or `optimize`; Orders mode is not offered over MCP.
-5. **Read results.** `get_rts_run(run_id, part)` with `part` = `status`, `metrics`, `trades` or
-   `equity`. `wait_s` waits for a run that is still going (up to 600). Trades are paged with
-   `offset` and `limit` (default 50). Equity is downsampled to `max_points` per curve (default 500).
+5. **Read results.** `get_rts_run(run_id, part)` with `part` = `status`, `metrics`, `strategies`, `trades` or
+   `equity`. `strategies` gives the metrics of each strategy (target trackers included). `wait_s` waits for a run
+   that is still going (up to 600). Trades are paged with `offset` and `limit` (default 50). Equity is downsampled
+   to `max_points` per curve (default 500).
 6. **Change and compare.** Edit the script, check, run again, then
    `compare_runs(run_id_a, run_id_b)`.
 
 `language_guide` returns the RTS language guide, or one section of it with `section`, for example
 `Settings`.
+
+`list_columns` lists the trusted column functions a script can name in `Column(...)`: their outputs, parameters with
+defaults, warm-ups, extra inputs, full-history outputs and, for a weights tree (`docs/guides/WEIGHT_BOOKS.md`), its
+nodes and slots. A tree's parameters are named `<node>__<param>`; pass them in `Column(...)` like any parameter.
+
+### Python columns written by the agent (`--python-dir`, off by default)
+
+The person who starts the server can let the agent write its own Python column and tree modules:
+
+```bash
+photontest-mcp --profile rts --data-root /abs/path/project --python-dir /abs/path/project/agent_py
+```
+
+- The folder is made if it is missing. Modules live in its package `agent_columns`
+  (`/abs/path/project/agent_py/agent_columns/<name>.py`) and a script names them as
+  `Column("agent_columns.<name>:<function>", ...)`.
+- `write_column_module(name, source)` writes one module (`name` is one identifier, for example `my_book`), loads it
+  and returns its column functions in the same shape as `list_columns`; a module that does not load is listed with
+  its error. `delete_column_module(name)` deletes it. Both need `write_safe` or `destructive` and exist only with
+  `--python-dir`. `list_columns` marks agent modules `"agent": true`.
+- A rewrite takes effect at once: after every write or delete the next run loads each agent module from its file
+  again, a module that another one imports (`from agent_columns.helpers import ...`) included. The look-ahead checks
+  run on agent modules as on any column. A remembered pass of an agent column covers every module file in the
+  folder, so any change to any of them, by hand too, makes the next run check again. Runs that use agent modules go
+  one at a time.
+- Each `run_rts_script` test (and each stored `sweep_script` or `alone_runs` variant) that uses agent modules keeps
+  a saved copy of the exact bytes of every agent module it ran, in the run's folder (`agent_columns/<name>.py`),
+  and lists each module's sha256 under `agent_modules` (also in `get_rts_run`), so a later rewrite or delete cannot
+  lose the code behind a result.
+- What is trusted: only plain files directly in that `agent_columns` folder, only in this server process. A link,
+  a file anywhere else, a script, a config or a tool call never makes code trusted. The package loads straight from
+  the folder; the folder never goes on the import path. Without the option a script
+  that names `agent_columns.<name>` is refused with a message that names `--python-dir`.
+- Runs that name an agent module stay in this process, even when PhotonDesk runs (`desk_running: true` and a
+  `message` that says so, kept for `get_rts_run`); Desk keeps its own trust settings. The check reads the script
+  with its Includes and without comments. A `sweep_script` or `alone_runs` call with a Desk
+  `session_id` is refused for such a script. `workers` above 1 start separate processes, which do not trust the
+  folder: keep `workers: 1`.
+- **This is not a sandbox.** An agent module is ordinary Python that runs with the rights of the user who started
+  the server: it can read and write files and reach the network. Turn the option on only for an agent you would let
+  run code on this computer.
 
 ### Number variants
 
@@ -202,6 +244,14 @@ says so:
 Set `engine_options: {"core": "rust_only"}` for research runs. It stops with an error if the Rust
 core cannot run the script. Set `engine_options: {"core": "python"}` when the user explicitly
 requests the reference engine.
+
+Event-timed targets are the one exception: a target strategy with `target_events` (one target
+owner that trades at the next open and at this close, each event with its own formula) runs on the
+Rust core only and never falls back. `validate_portfolio` and `start_run` accept it in a
+PortfolioConfig strategy (`"position_mode": "target"`, `"target_events": {"next_open": "...",
+"this_close": "..."}`, no `quantity_expr` or timing); a run Rust cannot take stops with the reason.
+Live trading takes it only through the close route with `portfolio_options.core: rust`; see
+`docs/reference/TARGET_POSITION_MODE.md`.
 
 ## When a run is refused
 

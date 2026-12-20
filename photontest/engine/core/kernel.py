@@ -75,7 +75,7 @@ from photontest.engine.core.layout import (
     TF_DEC, TF_FPX, TF_J, TF_KIND, TF_NCOMP, TF_OPENED, TF_Q, TF_REAL, TF_REM, TF_REQ, TF_SI, TF_XKIND, TF_XPX,
     TFK_ATTR, TFK_EXT, TFK_LIQ, TGE_EQUITY, TGE_NONE, TGE_UNSUP, U_PRICED_OUT, U_TARGET_LOTS, U_TARGET_PLAN, TD_H0, TD_HN, H_TGT_PRICE, H_TGT_PLAN, R_NO_SHORT,
 )
-from photontest.engine.core.target_plan import map_get, map_set, plan, pysum_map
+from photontest.engine.core.target_plan import _eligibility, map_get, map_set, plan, pysum_map, settled_target
 from photontest.engine.core.exprs import (
     OS_SCHED, OS_WORKING, OS_WORKING_OTHER, V_BARS_HELD, V_CAND_SH, V_CASH, V_EQUITY, V_FILL_PRICE, V_GROSSEXP,
     V_LONGEXP, V_NETEXP, V_ORDER_SRC, V_PENDCOUNT, V_POS_SHARES, V_POSCOUNT, V_SHORTEXP, entry_formula_bar,
@@ -88,7 +88,7 @@ from photontest.engine.codes import (REJ_CAPACITY, REJ_MAX_SAME_SYMBOL, REJ_MAX_
 from photontest.engine.types import RT_BOUNDED_GROUP_CAP_FIELDS, RT_GROUP_CAP_FIELDS
 from photontest.engine.core.numerics import (
     npsum_sparse,
-    advance_realtest_statistics,
+    advance_realtest_statistics, flow_free_profit,
     apply_cost_bps, f32_bits, f64_bits, npsum, pymax, pymin, round_nearest,
 )
 from photontest.engine.allocator import (
@@ -1349,13 +1349,16 @@ def _account_at(P, St, W, bar, t):
 def _own_account(P, St, W, t, si, bar, flag):
     """(OwnEquity, AccountEquity) of a formula with snapshot flag ``flag`` (bit 2: it reads
     AccountEquity), W.snap holding the strategy snapshot at ``bar``: RealTest's S.Equity is
-    the snapshot's equity net of the strategy's commission (the shared snapshot is gross)
-    from its own start (the loop's _own_equity_value)."""
+    the snapshot's equity net of the strategy's commission, with its carry (the shared
+    snapshot is gross), from its own start (the loop's _own_equity_value)."""
     if not flag:
         return 0.0, 0.0
     own = W.snap[3]
     if P.SHARED and not P.TRK[si]:
         own = own - St.SF[SF_CUM_COMM, si]
+        if si != P.SOLE:
+            # D1 (543): its carry as it stands; the sole owner's is in the account postings
+            own = own + St.SF[SF_TRK_CARRY, si]
     if si == P.SOLE:
         # 1f: the sole owner's S.Equity is the account's money, its postings as they stand
         own = own + St.A[A_EXO] - (St.OF[si] if P.OF else 0.0)
@@ -4527,25 +4530,28 @@ def _allocate_py(P, St, W, t, reentry):
                                                       NAN, 0.0)
     W.al_detail[:] = 0
     if P.HAS_SCORES:
-        mask, reasons = _allocate_py_scored(P, W, t)
+        mask, reasons = _allocate_py_scored(P, St, W, t)
     elif P.SELECTOR == SEL_SEQUENTIAL:
         mask, reasons, _ = allocate_entries_sequential(
             0, W.al_sig, W.al_score, W.al_skip, P.XDEP_IDS, P.XDEP_CNT, W.al_univ, W.al_act,
             W.al_pend, W.al_exit, W.al_wap, W.maxpos, W.al_pcnt, W.al_ms, P.SG_MEM,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE, P.ALLOW_OPP,
-            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None)
+            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None,
+            St.I[I_TSIDE])
     elif P.SELECTOR == SEL_TURNS:
         mask, reasons, _ = allocate_entries_turns(
             0, W.al_sig, W.al_score, W.al_skip, P.XDEP_IDS, P.XDEP_CNT, W.al_univ, W.al_act,
             W.al_pend, W.al_exit, W.al_wap, W.maxpos, W.al_pcnt, W.al_ms, P.SG_MEM,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE, P.ALLOW_OPP,
-            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None)
+            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None,
+            St.I[I_TSIDE])
     else:
         mask, reasons, _ = allocate_entries_global(
             0, W.al_sig, W.al_score, W.al_skip, P.XDEP_IDS, P.XDEP_CNT, W.al_univ, W.al_act,
             W.al_pend, W.al_exit, W.al_wap, W.maxpos, W.al_pcnt, W.al_ms, P.SG_MEM,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE, P.ALLOW_OPP,
-            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None)
+            True, W.al_catv, W.al_catc, W.al_ecat, W.al_gcat, W.al_trk, W.al_detail if P.REFUSED else None,
+            St.I[I_TSIDE])
     if P.REFUSED:
         for si in range(S):
             for j in range(N):
@@ -4638,7 +4644,7 @@ def _allocate_py(P, St, W, t, reentry):
 
 
 @njit(cache=True)
-def _allocate_py_scored(P, W, t):
+def _allocate_py_scored(P, St, W, t):
     """C.2 under the Python selectors: the allocator runs over the strategy rows in W.sord
     order (Extern ids remapped into that row space) and its mask is put back in place."""
     p = W.sord
@@ -4659,19 +4665,22 @@ def _allocate_py_scored(P, W, t):
             0, W.al_sig[p], W.al_score[p], W.al_skip[p], ids, P.XDEP_CNT[p], W.al_univ, W.al_act[p],
             W.al_pend[p], W.al_exit[p], W.al_wap[p], W.maxpos[p], W.al_pcnt[p], W.al_ms[p], sg,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE[p], P.ALLOW_OPP,
-            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None)
+            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None,
+            St.I[I_TSIDE][p])
     elif P.SELECTOR == SEL_TURNS:
         mask_p, reason_p, _ = allocate_entries_turns(
             0, W.al_sig[p], W.al_score[p], W.al_skip[p], ids, P.XDEP_CNT[p], W.al_univ, W.al_act[p],
             W.al_pend[p], W.al_exit[p], W.al_wap[p], W.maxpos[p], W.al_pcnt[p], W.al_ms[p], sg,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE[p], P.ALLOW_OPP,
-            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None)
+            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None,
+            St.I[I_TSIDE][p])
     else:
         mask_p, reason_p, _ = allocate_entries_global(
             0, W.al_sig[p], W.al_score[p], W.al_skip[p], ids, P.XDEP_CNT[p], W.al_univ, W.al_act[p],
             W.al_pend[p], W.al_exit[p], W.al_wap[p], W.maxpos[p], W.al_pcnt[p], W.al_ms[p], sg,
             P.SG_MSS, P.BLOCK_REENTRY, P.REQ_FLAT_PREV, P.ALLOW_MULTI, P.SIDE[p], P.ALLOW_OPP,
-            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None)
+            True, catv, W.al_catc[p], W.al_ecat[p], W.al_gcat, W.al_trk[p], details if P.REFUSED else None,
+            St.I[I_TSIDE][p])
     mask = np.zeros_like(mask_p)
     reasons = np.zeros_like(reason_p)
     for k in range(S):
@@ -6603,7 +6612,9 @@ def _allocate(P, St, W, t, reentry):
                             continue
                         occ = ((I[I_ACTIVE, k2, j] != 0 and not W.rel[k2, j])
                                or W.sched[k2, j] or W.po[k2, j] or ((dx and W.dc_union[k2, j]) or (lat and I[I_LAT, k2, j] != 0)))
-                        if occ and P.SIDE[k2] != side:
+                        # a target slot's own side (a side="long" target owner may be short)
+                        held = St.I[I_TSIDE, k2, j] if P.TGT[k2] and St.I[I_TSIDE, k2, j] != 0 else P.SIDE[k2]
+                        if occ and held != side:
                             opp = True
                             break
                     if opp:
@@ -8663,6 +8674,18 @@ def _tgt_batch(P, St, W, t, bnd, nb, trk):
                 W.tg_raw[b, j] = float(rows[qr, j]) if qr >= 0 else NAN
             W.tg_elig[b, j] = P.UNIV[row, j]
             W.tg_setup[b, j] = float(srows[P.SCORE_B2R[si, row], j])
+            rv = W.tg_raw[b, j]
+            if not W.tg_elig[b, j] and on and np.isfinite(rv) and np.isfinite(ref[j]) and ref[j] > 0.0:
+                # an ineligible symbol's new decision keeps only the closing part of its working remainder, measured
+                # from the actual holding: an order begun inside the universe never opens outside it
+                kept = _eligibility(pos, W.tg_wk[b, j])
+                if kept != W.tg_wk[b, j]:
+                    if kept == 0.0:
+                        _tgt_work_pop(St, si, j)
+                        W.tg_won[b, j] = False
+                    else:
+                        F[F_TWORK, si, j] = kept
+                    W.tg_wk[b, j] = kept
         if P.RTS[si]:
             # a runtime SetupScore (_target_setup_score): the quantity's context at the decision
             # row after every raw target; -inf when not due or not finite
@@ -8886,6 +8909,17 @@ def _tgt_batch(P, St, W, t, bnd, nb, trk):
             I[I_TPRIOR_SEQ, si, j] = _tgt_seq(St)
         F[F_TPRIOR, si, j] = TA[r, TA_TGT]
         _tgt_sg_reserve(P, St, si, j, cur, app, raw_px[j])
+    # a decided cell already at its target is a decision too, with or without an execution quote: its target
+    # replaces an older prior target (a cell without one gets no record)
+    for b in range(nb):
+        si = W.tg_b[b]
+        for j in range(N):
+            if I[I_TPRIOR_SEQ, si, j] < 0:
+                continue
+            target = settled_target(W.tg_unit[b], W.tg_raw[b, j], W.tg_alloc[b], ref[j], (P.PV, P.PV_BY_SYMBOL), j,
+                                    W.tg_pos[b, j], W.tg_wk[b, j], W.tg_won[b, j])
+            if target == target:
+                F[F_TPRIOR, si, j] = target
     # external economics per symbol, in first-appearance order: components are the nonzero
     # requested quantities (working remainder plus approved delta)
     for j in range(N):
@@ -9743,12 +9777,13 @@ def _bar(P, St, W, t):
     A = St.A
     S = P.S
     N = P.N
-    # Preserve the allocation/statistics basis before fills and flows. Public NET now
-    # includes owner carry; shared real runtime equity remains gross of that carry.
+    # Preserve the own-basis allocation before fills and flows: the net equity at the previous
+    # close, a shared real strategy's carry included (D1 543, the loop's _runtime_net_previous).
     runtime_net_previous = np.empty(S, np.float64)
     for si in range(S):
         if P.SHARED and not P.TRK[si]:
-            runtime_net_previous[si] = St.SF[SF_PREV_CLOSE_EQ, si] - St.SF[SF_CUM_COMM, si]
+            runtime_net_previous[si] = (St.SF[SF_PREV_CLOSE_EQ, si] - St.SF[SF_CUM_COMM, si]
+                                        + St.SF[SF_TRK_CARRY, si])
         else:
             runtime_net_previous[si] = St.NET[t - 1, si] if t > 0 else P.INIT[si]
     St.AI[AI_ORDER_COUNTER] = 0  # DRV1-05: priorities restart each bar (t * 1_000_000 + counter); every pass shares it
@@ -10352,14 +10387,19 @@ def _bar(P, St, W, t):
             # runtime_net_previous.
             previous = St.NET[t - 1, si] if t > P.START else P.INIT[si]
             profit = St.NET[t, si] - previous
+            flowed = False
             if P.OF and not P.TRK[si]:
                 flow = _owner_cash_flow(P, si, t)
                 profit = profit - flow
                 owner_cash += flow
+                flowed = flow != 0.0
             if not P.SHARED and not P.TRK[si]:
                 flow_share = flow_rest if si == flow_last else flow_per
                 flow_rest = flow_rest - flow_share
                 profit = profit - flow_share
+                flowed = flowed or flow_share != 0.0
+            if flowed:
+                profit = flow_free_profit(profit, St.NET[t, si], previous)
             allocation = _eq_base(P, St, si)
             if P.RT_COMPOUNDED.size:
                 account_previous = St.EQ[t-1, 0] if t > P.START else P.INIT_CAPITAL
@@ -10381,6 +10421,8 @@ def _bar(P, St, W, t):
                     group_profit[g] += profit
         previous = St.EQ[t-1, 0] if t > P.START else P.INIT_CAPITAL
         profit = (eq_close - previous) - P.CF_IN[t] - owner_cash
+        if P.CF_IN[t] != 0.0 or owner_cash != 0.0:
+            profit = flow_free_profit(profit, eq_close, previous)
         compounded = False
         for si in range(S):
             if P.ALLOC_BASIS[si] != 3:
@@ -10435,8 +10477,8 @@ def _bar(P, St, W, t):
         if P.HAS_ALLOC:
             for si in range(S):
                 if P.ALLOC_BASIS[si] != 0:
-                    runtime_net_current = W.eqs[si] if (P.TRK[si] or not P.SHARED) else W.eqs[si] - St.SF[SF_CUM_COMM, si]
-                    nch[si] = _alloc_value(P, si, comb, runtime_net_current)
+                    # D1 (543): the net equity at this close, carry included (the loop's net curve)
+                    nch[si] = _alloc_value(P, si, comb, St.NET[t, si])
         if P.AMO:  # D.4: the working orders' notional at the valuation close
             comb = comb - _orders_notional(P, St, W.vclose, nch)
         for si in range(S):

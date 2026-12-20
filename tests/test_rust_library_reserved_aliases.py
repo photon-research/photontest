@@ -77,6 +77,8 @@ CASES = {
     "crypto_like": dict(library={**_CAPS, "max_positions_multiplier": 0.8, "global_volatility_multiplier": 1.0},
                       columns={"CanTrade": "up"}, gate="CanTrade and C > C[1]",
                       quantity_expr="global_volatility_multiplier * 30 / 100"),
+    # row 54: cap inputs with valid cells (the stripped guard is the formula the core evaluates)
+    "caps_input": dict(library={}, columns=_CAPS),
     # Row 54: an alias of a static Library formula, read by a strategy field
     "multiplier_rt": dict(library={**_CAPS, "quantity_multiplier": "0.5 + 0.5 * (C > C[1])"},
                           quantity_expr="quantity_multiplier_rt * 0.3"),
@@ -92,7 +94,7 @@ CASES = {
                            options={"data_definitions": {"UpRank": {"expression": "#Rank(C > C[1])",
                                                                     "bar_size": "1d"}}}),
 }
-# Runs Rust refuses: a formula names an alias, or a cap source is a matrix
+# Runs Rust refuses: a formula names an alias, or a cap source is a Library formula
 REFUSED = {
     "caps_read_as_rt": (dict(library={key: str(value) for key, value in _CAPS.items()} | dict(_CAPS),
                              quantity_expr="0.3 * maxlongnetexposure_rt / basemaxexposure_rt"), "reserved alias"),
@@ -107,9 +109,9 @@ REFUSED = {
                                      gate="Extern(S0, CanTrade_like) > 0"), "reserved alias cantrade_like"),
     "alias_in_library_item": (dict(library={**_CAPS, "Gate": "CanTrade_like"}, columns={"CanTrade": "up"},
                                    gate="Gate"), "reserved alias cantrade_like"),
+    # a Library formula cap feeds [PY]'s stripped guard, whose scalar fallback on invalid cells is not mirrored
     "caps_library_formula": (dict(library={key: f"{value} + 0 * C" for key, value in _CAPS.items()}),
-                             "maxlongnetexposure, maxshortnetexposure as a matrix"),
-    "caps_input": (dict(library={}, columns=_CAPS), "maxlongnetexposure, maxshortnetexposure as a matrix"),
+                             "a stripped SetupSkip exposure guard over the Library formula maxlongnetexposure"),
 }
 
 

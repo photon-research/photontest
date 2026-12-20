@@ -37,6 +37,12 @@ run, read results, change, compare.
 | `share_upload` | `digest` from `share_preview` | publishes exactly that page after the user's yes; `url`, `id`, a Markdown badge line and the delete command |
 | `share_delete` | `id` | deletes a page this computer shared |
 
+With `--python-dir PATH` (off by default) the server also offers `write_column_module` (`name`, `source`: writes
+`PATH/agent_columns/<name>.py`, loads it, returns its column functions like `list_columns`) and
+`delete_column_module` (`name`), at `write_safe` or above. The server trusts those files in its own process only;
+runs that name them stay in this process even when Desk runs. It is trusted local code with the user's rights, not a
+sandbox: see [the agent guide](../agent/AGENTS.md#python-columns-written-by-the-agent---python-dir-off-by-default).
+
 Script tools reuse the `AgentSessionConfig.data_roots` / data catalogue roots.
 Only `.rts` paths are accepted; traversal and symlinks outside those roots are
 refused. Scripts, data files, output folders and bindings must all be inside the

@@ -77,6 +77,20 @@ What each part means:
 - **The result** is a dict from each output name to a DataFrame with the same dates and symbols. A function with
   one output may return the DataFrame itself, as `momentum_z` does.
 
+Three more settings of `@pt.column`, all optional:
+
+- **`inputs=("Earn", ...)`** names extra columns of the loaded data (beside O, H, L, C and V) that the function
+  reads, as `bars["Earn"]` (a DataFrame like `bars.C`). Only declared names are visible; a declared name the data
+  does not have stops the run with a message that names it. Inputs come from the data file or `extra_matrices`;
+  Data items and Library formulas are made later and cannot be inputs, and an input that another column or
+  feature provider of the run makes is refused by name. The look-ahead checks cut and change inputs
+  like prices.
+- **`warmup={"fast": 20, "slow": 120}`** gives one warm-up per output, so a short output is not held back by a long
+  one. A warm-up function may return such a dict too.
+- **`full_history=True`** (or a list of outputs) says an output reads its history from the start on purpose, for
+  example a drawdown from the highest value ever. The short-history check skips those outputs only; see
+  [section 6](#6-look-ahead-checks).
+
 Three rules keep a column honest. PhotonTest checks the first two (see [section 6](#6-look-ahead-checks)).
 
 1. Use only rows up to the current one. `shift(n)` with a positive `n`, `rolling(...)` and statistics across
@@ -87,7 +101,7 @@ Three rules keep a column honest. PhotonTest checks the first two (see [section 
 ## 2. Make PhotonTest trust it
 
 PhotonTest runs column code only from modules you have said you trust. A script can name a function. It can
-never make code trusted. There are two ways to trust a module.
+never make code trusted. There are two ways to trust a module, and a third for MCP agents.
 
 **Install a package that offers it.** The package's `pyproject.toml` lists its columns in the
 `photontest.columns` entry-point group:
@@ -117,6 +131,15 @@ export PYTHONPATH=$PWD/examples/columns/demo_columns
 
 Either way, the function must also carry the `@pt.column` marker. Trust is checked before anything is imported.
 PhotonDesk and the MCP server read the variable when they start, so set it before you start them.
+
+**Or let an MCP agent write modules into one folder.** Start the MCP server with `--python-dir PATH`. The agent then
+writes modules with the MCP tool `write_column_module` into `PATH/agent_columns/` and a script names them as
+`Column("agent_columns.<name>:<function>", ...)`. The server trusts the plain files directly in that folder, and only
+in its own process; a link, a file elsewhere, a script or a config is never trusted, and without the option such a
+`Column(...)` is refused with a message that names `--python-dir`. A rewritten module takes effect at the next run.
+Look-ahead checks work as for any column. Live and paper trading never read `--python-dir`: there a module is
+trusted only in the two ways above. This is trusted local code that runs with your rights, not a sandbox. Details:
+[the agent guide](../agent/AGENTS.md#python-columns-written-by-the-agent---python-dir-off-by-default).
 
 ## 3. Use it in a script
 
@@ -219,8 +242,8 @@ Each `Column(...)` item calls the function on its own, so `channel` runs twice h
 
 ## 5. Warm-up, dates and labels
 
-- **Warm-up.** The column is missing before each symbol's first bar and for its first `warmup` bars, even if the
-  function returned a number there. A symbol that starts late gets its own warm-up. A missing value follows the
+- **Warm-up and gaps.** The column is missing before each symbol's first bar, on any date the symbol has no bar,
+  and for its first `warmup` bars, even if the function returned a number there. A symbol that starts late gets its own warm-up. A missing value follows the
   normal rule: a condition that reads it is false.
 - **The test start does not move.** A column never delays the first bar of any strategy. If you need the column
   ready on the first test day, load more history before `StartDate`.
@@ -256,6 +279,13 @@ rolling statistics round a little differently when history starts later. Two mis
 A failure stops the backtest. The message names the column, the test, the symbol and the first date that
 changed, and says what to try: fix the column, raise `warmup`, or set `causal_check = "off"`. If the history is
 too short to run the checks, the run stops and says how many bars it needs.
+
+A function with several outputs is computed once per run for each set of parameters, however many `Column(...)`
+items read its outputs, and its checks rerun it once per changed history, comparing every output the run reads
+(each past its own warm-up; an output no checked `Column(...)` item reads is not compared). A weights tree
+(`WEIGHT_BOOKS.md`) compares all its outputs, its node outputs included. An output declared `full_history` skips only the short-history test; the cut and future-change tests still
+run on it. The run's notes name each such column: `the short-history look-ahead check is skipped for script columns
+'Drawdown' (they read history from the start on purpose: full_history)`.
 
 A pass is remembered until PhotonTest exits. It holds for the same column file, the same parameters (defaults
 included), the same settings and the same data. If you edit the column's file while PhotonTest runs, the new code

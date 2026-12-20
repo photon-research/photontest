@@ -28,6 +28,10 @@ class SessionInputs:
     coarse: Any = None
     plans: Any = ()  # each clock's representative plan
     default_execution_symbols: list[str] | None = None
+    # Row 5: a supplied unscoped Daily source (Import Parent without a Session) owns the unscoped Daily clock's
+    # producer for every symbol ([PY] expression_preparation._supplied_daily_context): clock id -> per symbol
+    # (calendar, {column: values per period}).
+    producers: Any = None
 
 
 def _timeframe_extern_sizes(strategies, options) -> list[str]:
@@ -36,7 +40,10 @@ def _timeframe_extern_sizes(strategies, options) -> list[str]:
     from photontest.expr_ast import FuncCall, UnaryOp, Variable, walk
     from photontest.expr_parser import parse_expression
 
+    from photontest.dsl_field_contract import target_event_formulas
+
     texts = [getattr(st, name, None) for st in strategies for name in LOWERED_FIELDS]
+    texts += [text for st in strategies for _, text in target_event_formulas(st)]
     texts += list(dict(options.get("library") or {}).values())
     texts += [item.get("expression") for item in (options.get("data_definitions") or {}).values() if isinstance(item, dict)]
     sizes = []
@@ -77,7 +84,13 @@ def prepare(frame, strategies, options):
     boundary_clock = bool(options.get("session_boundary_time") and any(strategy_clock(st) for st in strategies))
     expression_clock = (timeframe in INTRADAY
                         and has_expression_clock_bindings(strategies, options))
-    if options.get("tf_data") and not named:
+    supplied_sources = options.get("tf_data")
+    # Row 5 (Import Parent): an unscoped supplied Daily source on an intraday test is the unscoped Daily clock's
+    # producer for every symbol ([PY] _supplied_daily_context); that clock runs [PY]'s own plan.
+    producer = bool(supplied_sources) and not named
+    if producer and (timeframe not in INTRADAY or set(supplied_sources) != {"1d"}
+                     or not isinstance(supplied_sources["1d"], pd.DataFrame)
+                     or supplied_sources["1d"].attrs.get("session")):
         from photontest.engine.rust.dispatch import RustUnsupported
         raise RustUnsupported("supplied timeframe sources without a named Session are not supported yet")
     # A coarser strategy clock on an intraday test puts the Python engine on its scheduled clock context, whose
@@ -85,7 +98,11 @@ def prepare(frame, strategies, options):
     mixed_clock = (timeframe in INTRADAY
                    and any(canonical_clock(strategy_clock(st)) not in ("", timeframe)
                            for st in strategies if strategy_clock(st)))
-    if not named and not boundary_clock and not expression_clock and not mixed_clock:
+    if timeframe == "1d" and not named and not boundary_clock and not producer:
+        legacy = _legacy_daily_clocks(frame, strategies, options, definitions)
+        if legacy is not None:
+            return legacy
+    if not named and not boundary_clock and not expression_clock and not mixed_clock and not producer:
         return SessionInputs(frame, {}, [], [None] * len(strategies))
     # Data-only clocks participate in the same resolver without becoming executable strategies.
     requested = list(strategies)
@@ -111,7 +128,8 @@ def prepare(frame, strategies, options):
     native = set()
     if timeframe in INTRADAY:
         from photontest.engine.source_clock import NEXT_SESSION_COMPLETION
-        days_from_plan = bool(context.metadata.calendar) or NEXT_SESSION_COMPLETION in context.metadata.provenance
+        days_from_plan = (producer or bool(context.metadata.calendar)
+                          or NEXT_SESSION_COMPLETION in context.metadata.provenance)
         if not days_from_plan:
             from photontest.bar_context import compute_session_ids
             # [PY]'s session of each bar (source_clock._first_observed_windows, local dates and local midnight)
@@ -143,14 +161,21 @@ def prepare(frame, strategies, options):
         # A coarser intraday strategy clock (4h on 1h bars, 1h on 30m bars) runs [PY]'s own interval plan too.
         base = timeframe
         native |= {key[1] for key in keys[:len(strategies)] if key[1] in INTRADAY and key[1] != base}
+        # Row 37(e): [PY]'s test plan tiles each session with periods, so an hour missing from the whole grid is a
+        # period without a row (a NaN bar; lookbacks across it read NaN). Beside a coarser strategy clock the
+        # test-clock strategies then run that plan too, as a native clock.
+        if (len(context.test_plan.scheduled_period_starts) != len(context.source_starts)
+                and any(key[1] != base for key in keys[:len(strategies)])):
+            native.add(base)
     if not context.metadata.calendar:
         from photontest.engine.expression_preparation import _reject_observed_forecasts
         from photontest.expr_parser import parse_expression
         from photontest.engine.rust.lower import lowered_fields
         for st, key in zip(requested, keys):
             if key[1] == "1d":
-                for field in lowered_fields(st):
-                    text = getattr(st, field, None)
+                from photontest.dsl_field_contract import target_event_formulas
+                for field, text in [*((name, getattr(st, name, None)) for name in lowered_fields(st)),
+                                    *target_event_formulas(st)]:
                     if isinstance(text, str) and text.strip():
                         _reject_observed_forecasts(parse_expression(text), f"strategy {st.name!r} field {field!r}",
                                                    frame.columns)
@@ -162,7 +187,17 @@ def prepare(frame, strategies, options):
     coarse = None
     default_execution_symbols = None
     supplied_daily_session = None
-    if options.get("tf_data"):
+    producers = None
+    if producer:
+        from photontest.engine.rust.dispatch import RustUnsupported
+        from photontest.engine.run import coerce_to_cache, _prepare_coarse_execution_bindings
+        # [PY]'s own checks of the supplied source (an intraday strategy naming a Daily-only symbol raises there)
+        _, daily_only, _, _ = _prepare_coarse_execution_bindings(
+            requested, coerce_to_cache(frame, options, strategies=strategies), options, context)
+        if daily_only is not None:
+            raise RustUnsupported("supplied Daily source with Daily-only execution symbols requires a named Session")
+        producers = {}
+    elif options.get("tf_data"):
         from photontest.engine.rust.dispatch import RustUnsupported
         supplied = options["tf_data"]
         primary = set(frame.index.get_level_values(1))
@@ -226,6 +261,12 @@ def prepare(frame, strategies, options):
             representative = context.strategy_plans[si]
             per_symbol = context.strategy_symbol_plans[si] if context.strategy_symbol_plans else None
             plans = per_symbol or (representative,) * len(symbols)
+            if producers is not None and key == ("", "1d"):
+                clocks.append(_supplied_producer_clock(plans, context, options, symbols, producers, ident))
+                plans_by_clock.append(representative)
+                if si < len(strategies):
+                    strategy_ids.append(ident)
+                continue
             try:
                 import photon_rust_core as _rust_core
                 share_plans = bool(getattr(_rust_core, "supports_shared_named_clocks", False))
@@ -307,7 +348,144 @@ def prepare(frame, strategies, options):
         if si < len(strategies):
             strategy_ids.append(clock_ids[key])
     return SessionInputs(frame, clock_ids, clocks, strategy_ids, context, coarse, plans_by_clock,
-                         default_execution_symbols)
+                         default_execution_symbols, producers or None)
+
+
+_LEGACY_READ = None
+
+
+def _legacy_daily_clocks(frame, strategies, options, definitions):
+    """Row 37(a, b): Weekly and Monthly clocks on a Daily test ([PY]'s unscheduled path: strategies with a
+    Weekly/Monthly `bar_size` and no decision_timeframe, and Extern(~Weekly/~Monthly) / Data items of those sizes)
+    run [PY]'s own legacy plans (strategy_clock.build_strategy_clock_plan over the daily input dates, as
+    expression_preparation does) as native clocks: each period's bar aggregates the symbol's days in it (also the
+    unpublished leading and trailing periods), a period is published at its decision row, executions are the daily
+    bars. None when the run is not on that path."""
+    import re
+    from photontest.engine.rust.lower import canonical_clock, strategy_clock
+    from photontest.engine.source_clock import resolve_source_clock_metadata
+
+    global _LEGACY_READ
+    if _LEGACY_READ is None:
+        _LEGACY_READ = re.compile(r"~\s*([A-Za-z0-9]+)")
+    # A target sleeve on a Weekly/Monthly clock decides on its own clock's rows (target.rs boundary, row 46), not on a
+    # legacy native plan: it neither asks for one nor takes one's clock id
+    target = [str(getattr(st, "position_mode", "orders")) == "target" for st in strategies]
+    wanted = {canonical_clock(strategy_clock(st)) for st, tg in zip(strategies, target) if strategy_clock(st) and not tg}
+    texts = [str(value) for st in strategies for value in vars(st).values() if isinstance(value, str)]
+    texts += [str(value) for value in (options.get("library") or {}).values()]
+    for item in definitions.values():
+        if isinstance(item, dict):
+            texts.append(str(item.get("expression") or ""))
+            wanted.add(canonical_clock(item.get("bar_size") or ""))
+    wanted |= {canonical_clock(name) for text in texts for name in _LEGACY_READ.findall(text)}
+    sizes = [size for size in ("1w", "1mo") if size in wanted]
+    if not sizes:
+        return None
+    # [PY] run.py lowers an explicit decision_timeframe of 1w/1mo on a Daily test without a declared source
+    # timeframe onto the legacy bar_size first (normalize_existing_clock_path), then resolves the clock metadata
+    from photontest.engine.source_clock import normalize_existing_clock_path
+    strategies = normalize_existing_clock_path(strategies, frame, options=options)
+    if resolve_source_clock_metadata(frame, options=options, strategies=strategies) is not None:
+        return None
+    from photontest.engine.expression_preparation import check_legacy_clock_slice
+    from photontest.engine.rust.source_cache import level_unique
+    from photontest.engine.strategy_clock import build_strategy_clock_plan, normalize_strategy_bar_size
+
+    # [PY] expression_preparation raises these for the unscheduled clock slice: the same errors here
+    check_legacy_clock_slice(strategies, [normalize_strategy_bar_size(getattr(st, "bar_size", None)) or "daily"
+                                          for st in strategies])
+    dates = pd.DatetimeIndex(sorted(level_unique(frame.index, 0)))
+    symbols = list(level_unique(frame.index, 1))
+    ms = dates.as_unit("ns").asi8 // 1_000_000
+    prices = frame[list("OHLC")].to_numpy(dtype=np.float64)
+    whole = (np.isfinite(prices) & (prices > 0)).all(axis=1)
+    has_bar = np.zeros((len(dates), len(symbols)), dtype=bool)
+    has_bar[dates.get_indexer(frame.index.get_level_values(0)),
+            pd.Index(symbols).get_indexer(frame.index.get_level_values(1))] = whole
+    # A symbol missing a day after its first bar: [PY]'s unscheduled path decides, carries and exits around such a
+    # day in its own way (an exit on a decision day without the symbol's bar fills at its last close); not ported.
+    # Such runs keep their earlier route (the core's own Weekly clock, Monthly refused).
+    seen = np.maximum.accumulate(has_bar, axis=0)
+    if np.any(seen & ~has_bar):
+        return None
+    try:
+        import photon_rust_core as _rust_core
+        share_plans = bool(getattr(_rust_core, "supports_shared_named_clocks", False))
+    except ImportError:
+        share_plans = False
+    clock_ids, clocks, plans = {}, [], []
+    for size in sizes:
+        plan = build_strategy_clock_plan(dates, {"1w": "weekly", "1mo": "monthly"}[size],
+                                         trading_days_per_year=int(options.get("trading_days_per_year", 252)))
+        owner = np.asarray(plan.higher_timeframe_row_index, dtype=np.int64)
+        periods = int(owner.max()) + 1 if len(owner) else 0
+        first = np.zeros(periods, dtype=np.int64)
+        last = np.zeros(periods, dtype=np.int64)
+        for period in range(periods):
+            rows = np.flatnonzero(owner == period)
+            first[period], last[period] = rows[0], rows[-1]
+        item = dict(owner=owner.tolist(), available=np.asarray(plan.available_period_index).tolist(),
+                    decision=np.asarray(plan.decision_mask).tolist(),
+                    next_execution=np.asarray(plan.next_execution_row).tolist(),
+                    # an order of a period expires at the first row after the period
+                    expiry=(last[owner] + 1).tolist(),
+                    starts=ms[first].tolist(), ends=(ms[last] + 86_400_000).tolist(),
+                    # [PY] aggregate_daily_cache builds every period's bar (publication is the decision mask)
+                    complete=[True] * periods, daily=True)
+        clock_ids[("", size)] = len(clocks)
+        clocks.append({"plans": [item], "symbol_plan": [0] * len(symbols)} if share_plans else [item] * len(symbols))
+        plans.append(plan)
+    strategy_ids = [None if tg else clock_ids.get(("", canonical_clock(strategy_clock(st) or "")))
+                    for st, tg in zip(strategies, target)]
+    return SessionInputs(frame, clock_ids, clocks, strategy_ids, None, None, tuple(plans))
+
+
+def _supplied_producer_clock(plans, context, options, symbols, producers, ident):
+    """Row 5: the unscoped Daily clock whose producer is the supplied Daily source ([PY] expression_preparation
+    _supplied_daily_context, view None): each distinct plan shifted by the supplied history before the first fine
+    session (owner/available/ends/complete), the supplied OHLCV of every symbol on its periods (`producer`; NaN
+    where the source has no row) and, for spec.py, the supplied calendar and extra columns. Executions stay on the
+    fine bars (`supplied` is the Daily-only execution source, not set here)."""
+    from photontest.engine.expression_preparation import _supplied_daily_context
+    from photontest.order_timing import build_scheduled_order_expiry_rows
+    from photontest.engine.strategy_clock import CALENDAR_BAR_SIZES
+
+    built: dict[int, tuple] = {}
+    encoded, per_symbol = [], []
+    for j, plan in enumerate(plans):
+        if id(plan) not in built:
+            supplied = _supplied_daily_context(plan, context.trading_windows, context, options, symbols, None)
+            if supplied is None:
+                from photontest.engine.rust.dispatch import RustUnsupported
+                raise RustUnsupported("a supplied Daily source this Daily clock does not read")
+            shifted, frame, _valid, calendar = supplied
+            expiry = build_scheduled_order_expiry_rows(context.source_starts, shifted.scheduled_period_ends,
+                                                      shifted.higher_timeframe_row_index)
+            base = dict(owner=np.asarray(shifted.higher_timeframe_row_index).tolist(),
+                        available=np.asarray(shifted.available_period_index).tolist(),
+                        decision=np.asarray(shifted.decision_mask).tolist(),
+                        next_execution=np.asarray(shifted.next_execution_row).tolist(), expiry=expiry.tolist(),
+                        starts=(pd.DatetimeIndex(shifted.scheduled_period_starts).as_unit("ns").asi8
+                                // 1_000_000).tolist(),
+                        ends=(pd.DatetimeIndex(shifted.scheduled_period_ends).as_unit("ns").asi8
+                              // 1_000_000).tolist(),
+                        complete=np.asarray(shifted.period_complete).tolist(),
+                        daily=shifted.bar_size in CALENDAR_BAR_SIZES)
+            periods = len(shifted.scheduled_period_ends)
+            columns = {name: np.asarray(frame[name].to_numpy(dtype=np.float64)).reshape(periods, len(symbols))
+                       for name in frame.columns}
+            built[id(plan)] = (base, columns, calendar)
+        base, columns, calendar = built[id(plan)]
+        item = dict(base)
+        # A missing value (no volume column, no row that session) is null: JSON has no NaN.
+        rows = np.column_stack([columns[name][:, j] for name in "OHLCV"])
+        item["producer"] = [[v if np.isfinite(v) else None for v in row] for row in rows.tolist()]
+        encoded.append(item)
+        per_symbol.append((calendar, {name: values[:, j] for name, values in columns.items()
+                                      if name not in ("O", "H", "L", "C", "V")}))
+    producers[ident] = per_symbol
+    return encoded
 
 
 def _supplied_daily_rows(daily):
@@ -453,6 +631,32 @@ def shadow_warnings(source, strategies, options):
 _DAY_MS = 86_400_000
 
 
+def _week_calendar(calendars, data, sessions, op) -> None:
+    """The 1w calendar leaves over daily bars (one row per ISO week, its closing day), built once into
+    ``calendars["1w"]``. BarDateTime is [PY]'s unscheduled producer stamp: the week's closing day's bar stamp
+    (expression_preparation calendar_stamp keeps its time of day, e.g. 16:00 on daily bars stamped at the close);
+    a closing day with bars at more than one time is refused for BarDateTime only."""
+    from photontest.bar_context import build_bar_context_vectors
+    from photontest.engine.rust.dispatch import RustUnsupported
+    from photontest.engine.rust.spec import BAR_MS, bar_days
+    if "1w" not in calendars:
+        zone = pd.DatetimeIndex(sessions.frame.index.levels[0]).tz
+        if zone is not None and str(zone) not in ("UTC", "Etc/UTC"):
+            raise RustUnsupported(f"calendar leaf {op} on 1w with a {zone} source index is not supported yet")
+        days = pd.to_datetime(np.unique(bar_days(data["t"], BAR_MS["1d"])), unit="ms")
+        iso = days.isocalendar()
+        keys = (iso["year"].to_numpy() * 100 + iso["week"].to_numpy()).astype(np.int64)
+        last = np.r_[keys[1:] != keys[:-1], True]
+        calendars["1w"] = build_bar_context_vectors(days[last])
+        stamps = np.unique(np.asarray(data["t"], dtype=np.int64))
+        stamp_days = bar_days(stamps, BAR_MS["1d"])
+        closing = [stamps[stamp_days == day] for day in days[last].values.astype("datetime64[ms]").astype(np.int64)]
+        calendars["1w"]["BarDateTime"] = None if any(len(at) != 1 for at in closing) else \
+            _bar_datetime(pd.to_datetime(np.asarray([at[0] for at in closing]), unit="ms"))
+    if op.removeprefix("synth:") == "bardatetime" and calendars["1w"]["BarDateTime"] is None:
+        raise RustUnsupported("BarDateTime of a week whose closing day has bars at more than one time")
+
+
 def _bar_datetime(stamps, timezone=None) -> np.ndarray:
     """[PY] expression_preparation: BarDateTime is yyyymmddhhmm of the producer period's stamp (its end on a scheduled
     clock, the closing day on the unscheduled Daily cache), in the calendar timezone."""
@@ -479,6 +683,43 @@ def _daily_bar_datetime(data, options) -> np.ndarray:
         raise RustUnsupported("BarDateTime of a Daily period whose last bar ends before midnight (the period ends "
                               "with its last bar)")
     return _bar_datetime(pd.to_datetime(days + _DAY_MS, unit="ms"))
+
+
+def supplied_input_columns(program, sessions):
+    """Row 5: lowering reads a data column onto the supplied Daily producer clock as `clock_read(input)|bar` (the
+    column at the symbol's last real fine bar of the period). [PY] reads the supplied source's own column there
+    (_supplied_daily_context includes its extra columns, history prefix too): rewrite each such read into a
+    `supplied_input` node whose prepared values are that column per period (NaN where the source has none)."""
+    from photontest.engine.rust.lower import Node, _COLUMN_READ
+
+    out = {}
+    for ident, node in enumerate(program.nodes):
+        if not (node.op == "clock_read" and node.attr == _COLUMN_READ and node.clock.startswith("named:")):
+            continue
+        k = int(node.clock.split(":")[1])
+        source = program.nodes[node.args[0]]
+        if k not in sessions.producers or source.op != "input":
+            continue
+        columns = []
+        for _calendar, extras in sessions.producers[k]:
+            found = {str(name).casefold(): values for name, values in extras.items()}.get(str(source.attr).casefold())
+            if found is None:
+                from photontest.engine.rust.dispatch import RustUnsupported
+                raise RustUnsupported(f"data column {source.attr!r} on the supplied Daily clock: the supplied source "
+                                      "has no such column")
+            columns.append(np.asarray(found, dtype=np.float64).tolist())
+        replaced = Node("supplied_input", (), source.attr, node.clock)
+        program._index.pop(node, None)
+        program._index[replaced] = ident
+        program.nodes[ident] = replaced
+        out[ident] = columns
+    return out
+
+
+# Calendar leaves a Weekly/Monthly clock of a Daily test (row 37, [PY]'s legacy plan) reads: the fields of each
+# period's closing day, as main's own 1w calendar
+_LEGACY_CALENDAR_LEAVES = frozenset({"date", "bardate", "dayofweek", "day", "month", "year", "datemonth", "dateyear",
+                                     "bardatetime"})
 
 
 def calendar_columns(program, data, options, sessions):
@@ -578,20 +819,7 @@ def calendar_columns(program, data, options, sessions):
         if supports_grid and node.clock == "1w" and str(options.get("timeframe") or "1d").lower() == "1d" and \
                 node.op.removeprefix("synth:") in {"date", "bardate", "dayofweek", "day", "month", "year",
                                                    "datemonth", "dateyear", "bardatetime"}:
-            if "1w" not in calendars:
-                from photontest.engine.rust.spec import BAR_MS, bar_days
-                zone = pd.DatetimeIndex(sessions.frame.index.levels[0]).tz
-                if zone is not None and str(zone) not in ("UTC", "Etc/UTC"):
-                    from photontest.engine.rust.dispatch import RustUnsupported
-                    raise RustUnsupported(f"calendar leaf {node.op} on 1w with a {zone} source index is not "
-                                          "supported yet")
-                days = pd.to_datetime(np.unique(bar_days(data["t"], BAR_MS["1d"])), unit="ms")
-                iso = days.isocalendar()
-                keys = (iso["year"].to_numpy() * 100 + iso["week"].to_numpy()).astype(np.int64)
-                last = np.r_[keys[1:] != keys[:-1], True]
-                calendars["1w"] = build_bar_context_vectors(days[last])
-                # [PY]'s unscheduled producer: the week's closing day
-                calendars["1w"]["BarDateTime"] = _bar_datetime(days[last])
+            _week_calendar(calendars, data, sessions, node.op)
             values = calendars["1w"][aliases.get(name, name)]
             out[ident] = ("grid", np.ascontiguousarray(values, dtype=np.float64))
             continue
@@ -599,10 +827,47 @@ def calendar_columns(program, data, options, sessions):
         for j, (a, b) in enumerate(zip(data["offsets"][:-1], data["offsets"][1:])):
             if node.clock.startswith("named:"):
                 k = int(node.clock.split(":")[1])
+                if sessions.context is None and name.lower() not in _LEGACY_CALENDAR_LEAVES:
+                    # IsInUniverse, SessionId (SessionOpen/High/Low: [PY] raises, a period spans several sessions) and
+                    # the other fields: not on the legacy clock
+                    from photontest.engine.rust.dispatch import RustUnsupported
+                    raise RustUnsupported(f"calendar leaf {node.op} on a Weekly/Monthly clock of a Daily test is not "
+                                          "supported yet")
+                if sessions.context is None and (k, j) not in calendars:
+                    # Row 37: a Weekly/Monthly clock of a Daily test runs [PY]'s legacy plan; its unscheduled path
+                    # (expression_preparation) stamps each period with its closing day, calendar fields and
+                    # BarDateTime alike (the core's own 1w calendar above, R1.4, does the same on ISO weeks); one
+                    # plan for every symbol
+                    if ("legacy", k) not in calendars:
+                        from photontest.engine.rust.source_cache import level_unique
+                        days = pd.DatetimeIndex(sorted(level_unique(sessions.frame.index, 0)))
+                        if days.tz is not None and str(days.tz) not in ("UTC", "Etc/UTC"):
+                            from photontest.engine.rust.dispatch import RustUnsupported
+                            raise RustUnsupported(f"calendar leaf {node.op} on a Weekly/Monthly clock of a Daily test "
+                                                  f"with a {days.tz} source index is not supported yet")
+                        owner = np.asarray(sessions.plans[k].higher_timeframe_row_index, dtype=np.int64)
+                        # each period's closing day ([PY] daily_dates[rows[-1]], as _legacy_daily_clocks' periods)
+                        closing = days[[np.flatnonzero(owner == period)[-1] for period in range(int(owner.max()) + 1)]]
+                        calendars["legacy", k] = {**build_bar_context_vectors(closing),
+                                                  "BarDateTime": _bar_datetime(closing)}
+                    calendars[k, j] = calendars["legacy", k]
+                if sessions.context is not None and sessions.producers and k in sessions.producers and \
+                        aliases.get(name, name) == "BarDateTime":
+                    # Row 5's supplied Daily calendar has no BarDateTime ([PY] stamps the supplied period ends):
+                    # not compared yet
+                    from photontest.engine.rust.dispatch import RustUnsupported
+                    raise RustUnsupported("BarDateTime on the supplied Daily clock (Import Parent without a Session) "
+                                          "is not supported yet")
                 if (k, j) not in calendars:
                     si = next(si for si, value in enumerate(sessions.strategy_ids) if value == k) if k in sessions.strategy_ids else None
                     key = next(key for key, value in sessions.clock_ids.items() if value == k)
-                    if not key[0] and not sessions.context.metadata.calendar:
+                    if sessions.producers and k in sessions.producers:
+                        # Row 5: [PY] _supplied_daily_context's calendar of the supplied session labels
+                        # (history prefix included), build_bar_context_vectors(all_labels)
+                        calendars[k, j] = sessions.producers[k][j][0]
+                        calendar = calendars[k, j]
+                        windows = None
+                    elif not key[0] and not sessions.context.metadata.calendar:
                         # An unnamed first-observed clock (D17/Q6): [PY]'s observed-prefix calendar fields
                         # (expression_preparation, view None).
                         from photontest.engine.expression_preparation import _first_observed_bar_context
@@ -626,7 +891,7 @@ def calendar_columns(program, data, options, sessions):
                                                               calendar_timezone=sessions.context.calendar_timezone or "UTC")
                         # R1.4: the period's own end, before the Daily session date below replaces BarDate
                         calendar["BarDateTime"] = _bar_datetime(ends, sessions.context.calendar_timezone or "UTC")
-                    if key[1] == "1d":
+                    if key[1] == "1d" and (k, j) not in calendars:
                         daily = build_bar_context_vectors(pd.to_datetime(calendar["SessionId"].astype(str), format="%Y%m%d"))
                         for name in ("BarDate", "DayOfWeek", "DateMonth", "DateYear", "Day"):
                             calendar[name] = daily[name]
@@ -648,19 +913,7 @@ def calendar_columns(program, data, options, sessions):
             elif node.clock == "1w" and str(options.get("timeframe") or "1d").lower() == "1d" and \
                     node.op.removeprefix("synth:") in {"date", "bardate", "dayofweek", "day", "month", "year",
                                                        "datemonth", "dateyear", "bardatetime"}:
-                if "1w" not in calendars:
-                    from photontest.engine.rust.spec import BAR_MS, bar_days
-                    zone = pd.DatetimeIndex(sessions.frame.index.levels[0]).tz
-                    if zone is not None and str(zone) not in ("UTC", "Etc/UTC"):
-                        from photontest.engine.rust.dispatch import RustUnsupported
-                        raise RustUnsupported(f"calendar leaf {node.op} on 1w with a {zone} source index is not "
-                                              "supported yet")
-                    days = pd.to_datetime(np.unique(bar_days(data["t"], BAR_MS["1d"])), unit="ms")
-                    iso = days.isocalendar()
-                    keys = (iso["year"].to_numpy() * 100 + iso["week"].to_numpy()).astype(np.int64)
-                    last = np.r_[keys[1:] != keys[:-1], True]
-                    calendars["1w"] = build_bar_context_vectors(days[last])
-                    calendars["1w"]["BarDateTime"] = _bar_datetime(days[last])
+                _week_calendar(calendars, data, sessions, node.op)
                 calendar = calendars["1w"]
                 row = slice(None)
             elif node.clock:
@@ -673,8 +926,9 @@ def calendar_columns(program, data, options, sessions):
                 values = np.asarray(calendar["BarTime"])
                 values = values // 100 if leaf_name == "hour" else values % 100
             elif leaf_name == "is_in_universe" and node.clock.startswith("named:") and \
-                    "supplied" in _clock_symbol_plan(sessions.clocks[int(node.clock.split(":")[1])], j):
-                supplied = _clock_symbol_plan(sessions.clocks[int(node.clock.split(":")[1])], j)["supplied"]
+                    {"supplied", "producer"} & _clock_symbol_plan(sessions.clocks[int(node.clock.split(":")[1])], j).keys():
+                plan = _clock_symbol_plan(sessions.clocks[int(node.clock.split(":")[1])], j)
+                supplied = plan.get("supplied") or plan["producer"]
                 values = np.isfinite(np.array([r[3] for r in supplied], dtype=np.float64))
                 row = slice(None)
             elif leaf_name == "is_in_universe" and node.clock.startswith("named:"):

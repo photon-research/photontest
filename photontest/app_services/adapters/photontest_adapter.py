@@ -118,7 +118,7 @@ def _compile_probe_portfolio(
         _runtime_library_keys,
         _inline_runtime_library_aliases_in_strategies,
     )
-    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
     from photontest.engine.source_clock import (
         normalize_existing_clock_path,
         resolve_scheduled_clocks,
@@ -156,6 +156,7 @@ def _compile_probe_portfolio(
                 str(getattr(strategies[0], field, "") or "")
                 for field in STRATEGY_EXPRESSION_FIELDS
             ),
+            *(text for _, text in target_event_formulas(strategies[0])),
             *(
                 str(value)
                 for value in dict(options.get("library") or {}).values()
@@ -462,7 +463,7 @@ def build_advanced_strategy_from_config(
     from photontest import AdvancedStrategy
     quantity = 1.0 if _lower_imported_zero else cfg.quantity
     quantity_expr = cfg.quantity_expr
-    if _lower_imported_zero and not str(quantity_expr or "").strip():
+    if _lower_imported_zero and not str(quantity_expr or "").strip() and cfg.target_events is None:
         quantity_expr = "0"
 
     strategy = AdvancedStrategy(
@@ -540,6 +541,7 @@ def build_advanced_strategy_from_config(
         entry_score=cfg.entry_score,
         qty_final=cfg.qty_final,
         exec=cfg.exec,
+        target_events=cfg.target_events,
         _selector_contract=cfg._selector_contract,
     )
     strategy.group = cfg.group
@@ -592,6 +594,8 @@ def build_protocol_strategy_from_config(
         if cfg.exec is not None:
             raise ValueError(f"Strategy '{cfg.name}': exec rides declarative strategies only; "
                              "a python strategy cannot carry it")
+        if cfg.target_events is not None:
+            raise ValueError(f"Strategy '{cfg.name}': target_events is not supported on a registered Python strategy")
         if not cfg.python_strategy_id:
             raise ValueError(
                 f"Strategy '{cfg.name}' requires python_strategy_id; arbitrary python_class imports are unsupported"
@@ -943,7 +947,16 @@ def validate_portfolio_config(config: PortfolioConfig, engine: str = "photon", l
             errors.append(f"{prefix}: position_mode must be 'orders' or 'target'")
         # Check required expressions
         if position_mode == "target":
-            if (
+            if getattr(strat, "target_events", None) is not None:
+                from photontest.advanced_strategy import target_events_error
+
+                error = target_events_error(strat.target_events, quantity_expr=strat.quantity_expr,
+                                            entry_time=strat.entry_time, exit_time=strat.exit_time)
+                if str(getattr(strat, "strategy_type", "dsl") or "dsl").lower() == "python":
+                    error = "target_events is not supported on a registered Python strategy"
+                if error:
+                    errors.append(f"{prefix}: {error}")
+            elif (
                 str(getattr(strat, "strategy_type", "dsl") or "dsl").lower() != "python"
                 and (not strat.quantity_expr or not strat.quantity_expr.strip())
             ):

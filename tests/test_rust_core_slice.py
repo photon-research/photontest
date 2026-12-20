@@ -846,7 +846,8 @@ def test_next_close_exit_queues_until_the_next_available_symbol_close():
     assert reference[0]["trades"][0]["exit_date"] == 3
 
 
-def test_non_utc_winamt_calendar_falls_back_precisely():
+def test_non_utc_winamt_calendar_runs_on_rust():
+    # Row 57(b): WinAmt counts the pieces closed on the bar's local date ([PY] rt_calendar_dates), sent per row
     frame = _frame(6, n_sym=1, bars=40)
     frame.index = pd.MultiIndex.from_arrays([
         frame.index.get_level_values("date").tz_localize("America/New_York"),
@@ -855,9 +856,9 @@ def test_non_utc_winamt_calendar_falls_back_precisely():
         entry_time="this_close", exit_rule="BarsHeld >= 1", exit_time="this_close",
         qty_type="shares", quantity_expr="1 + RTWinAmt / 100")
     options = {**OPTIONS, "time_index_guard": "off"}
-    reference = run_backtest(strategy, frame, 10_000., options)
-    candidate = run_backtest(strategy, frame, 10_000., {**options, "core": "rust"})
-    assert "WinAmt on non-UTC calendar dates" in candidate.get("core_fallback", {}).get("reason", "")
+    reference = run_backtest(strategy, frame, 10_000., {**options, "core": "python", "bar_core": "off"})
+    candidate = run_backtest(strategy, frame, 10_000., {**options, "core": "rust_only"})
+    assert candidate["core_path"] == "rust"
     report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
 

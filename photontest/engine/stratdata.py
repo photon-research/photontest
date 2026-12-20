@@ -5,7 +5,8 @@ import re
 
 import numpy as np
 
-from photontest.dsl_field_contract import REALTEST_RUNTIME_NAMES, STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import (REALTEST_RUNTIME_NAMES, STRATEGY_EXPRESSION_FIELDS, TARGET_EVENT_FIELDS,
+                                           target_event_formulas)
 from photontest.expr_ast import Expr, Variable, Number, FuncCall, Offset, CrossAgg, String, walk, ast_to_string
 from photontest.expr_eval import BarContext, eval_scalar, _SCALAR_FUNCTIONS
 from photontest.expr_parser import parse_expression
@@ -221,15 +222,23 @@ def prepare_stratdata(strategies, options):
     rewritten = []
     for strategy in strategies:
         updates = {}
-        for field in STRATEGY_EXPRESSION_FIELDS:
-            value = getattr(strategy, field, None)
+        events = dict(getattr(strategy, "target_events", None) or {})
+        for field, value in [*((name, getattr(strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                             *target_event_formulas(strategy)]:
             if not isinstance(value, str) or not value.strip():
                 continue
             ast = expand(parse_expression(normalize_expression(value)))
             if program.uses(ast):
-                if field not in CONSUMER_FIELDS:
+                # an event formula is a target quantity_expr
+                if field not in CONSUMER_FIELDS and field not in TARGET_EVENT_FIELDS.values():
                     raise ValueError(f"StratData is unsupported in {field}")
-                updates[field] = ast_to_string(bind(ast, strategy.name))
+                text = ast_to_string(bind(ast, strategy.name))
+                event = next((e for e, name in TARGET_EVENT_FIELDS.items() if name == field), None)
+                if event is None:
+                    updates[field] = text
+                else:
+                    events[event] = text
+                    updates["target_events"] = events
         rewritten.append(replace(strategy, **updates) if updates else strategy)
     options["library"] = {name: value for name, value in library.items() if str(name).lower() not in runtime_aliases}
     return rewritten

@@ -55,7 +55,9 @@ def test_imported_and_generic_extrema_event_fills(expression):
 
 @pytest.mark.parametrize('name', ['Max', 'rt_max'])
 def test_group_entry_allowance_accepts_imported_finite_extremum(name):
-    table = _group_entry_table(_group_entry_rule(f'{name}(0,7-PosCount)', {}, 'Book'), 10)
+    rule, book = _group_entry_rule(f'{name}(0,7-PosCount)', {}, 'Book')
+    assert book is False
+    table = _group_entry_table(rule, 10)
     assert table == (7, 6, 5, 4, 3, 2, 1, 0)
 
 

@@ -41,9 +41,16 @@ pub struct SessionPlan {
     /// A Daily/Weekly/Monthly period: its bar is built from the bars a symbol has there; an intraday one needs all.
     pub daily: bool,
     pub supplied: Option<Vec<[Option<f64>; 5]>>,
+    /// Row 5 (Import Parent without a Session): the supplied Daily source's OHLCV per period, the producer of every
+    /// symbol on this clock ([PY] expression_preparation._supplied_daily_context). Unlike `supplied` (a Daily-only
+    /// symbol's own execution source) executions stay on the symbol's fine bars.
+    #[serde(default)]
+    pub producer: Option<Vec<[Option<f64>; 5]>>,
 }
 
 impl SessionPlan {
+    /// The period values a supplied source gives this clock (Daily-only execution or a Parent producer).
+    pub fn given_rows(&self) -> Option<&Vec<[Option<f64>; 5]>> { self.supplied.as_ref().or(self.producer.as_ref()) }
     pub fn source(&self, row: usize) -> Option<usize> {
         self.decision.iter().enumerate().take(row).rev()
             .find_map(|(r, &due)| (due && self.next_execution[r] == row as i32).then_some(r))

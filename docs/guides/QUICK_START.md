@@ -28,14 +28,14 @@ prints the book against SPY:
 
 ```text
 PhotonTest quickstart: Classic ETF Portfolio
-  Prices   Yahoo Finance, 9 ETFs, 2006-02-06 to 2026-12-14 (downloaded now)
-  Backtest 2007-02-08 to 2026-12-14, rust core, 1.5 s, costs included
+  Prices   Yahoo Finance, 9 ETFs, 2006-02-06 to 2026-12-17 (downloaded now)
+  Backtest 2007-02-08 to 2026-12-17, rust core, 4.1 s, costs included
 
                          Book      SPY
-  Annual return         11.0%    10.2%
-  Worst drop            11.6%    55.2%
-  Sharpe ratio           1.19     0.59
-  $100,000 became       $796k    $688k
+  Annual return         11.7%    10.4%
+  Worst drop            17.3%    55.2%
+  Sharpe ratio           1.01     0.60
+  $100,000 became       $905k    $710k
 ```
 
 Your numbers will differ a little: Yahoo revises old prices, and each month adds
@@ -43,23 +43,27 @@ new ones. The full report is
 `~/PhotonTest/reports/classic_etf_portfolio/report.html`. It shows the account
 against SPY and against the rotation's eight funds held in equal parts, how much
 it holds and what it pays for borrowing, the drops, every year, the effect of
-higher costs, of trading one session later and of leverage 1.5, how the book was
+higher costs, of trading one session later and of Leverage 1, how the book was
 picked and what can change the result. Past results, not a recommendation.
 
-The book, in plain words: six textbook rules share one account. A monthly
+The book, in plain words: five textbook rules share one account. A monthly
 rotation (40%) holds the three strongest of eight stock, bond, gold and
-commodity ETFs; a monthly SPY-or-TLT switch (10%) holds the one that rose more
+commodity ETFs, only those with a positive score (an empty slot holds SHY); a monthly SPY-or-TLT switch (10%) holds the one that rose more
 over three months; a trend part (15%) holds TLT and GLD while each is above its
-200-day average. Three short trades fill at their signal close: a QQQ dip
-(20%), a weak-close rule on SPY and QQQ (20%) and TLT over each month's last
-five sessions (20%). The book borrows only when the short trades overlap, at 5%
-a year. Every fill pays 1 basis point (0.01%) of slippage and no commission.
+200-day average. Two month-end parts hold TLT (20%) and IEF (20%) over each
+month's last five sessions, bought and sold at the close. The shares are at
+Leverage 1; the book runs at Leverage 1.5 and borrows at 5% a year when the
+parts add up to more than the account. Every fill pays 1 basis point (0.01%) of
+slippage plus $0.0035 a share.
 The script is
 [`photontest/quickstart/classic_etf_portfolio.rts`](../../photontest/quickstart/classic_etf_portfolio.rts).
 
 What the quickstart leaves on your computer:
 
 - `~/PhotonTest/scripts/classic_etf_portfolio.rts`: your copy of the script, to change.
+  An existing copy is never replaced. If it came from a PhotonTest before the
+  December 2026 book change (six parts, with a QQQ dip), rename it and run
+  `photontest quickstart` again to get the current book.
 - `~/PhotonTest/scripts/data/quickstart_etfs.parquet`: the prices. Later
   runs reuse them; `photontest quickstart --refresh` downloads newer bars.
 - `~/PhotonTest/reports/classic_etf_portfolio/`: `report.html`, `equity.csv`,
@@ -97,7 +101,7 @@ photontest -test ~/PhotonTest/scripts/classic_etf_portfolio.rts --core rust_only
 
 It prints the run's annual return, drawdown and Sharpe ratio, one line per
 part, and writes `summary.csv`, `trades.csv` and `equity.csv`. Compare them with
-the original book (11.0%, 11.6% and 1.19 on our run).
+the original book (11.7%, 17.3% and 1.01 on our run).
 
 `photontest quickstart` always runs the original script, so its report stays
 comparable. The [RTS language guide](../RTS_LANGUAGE.md) explains every line.

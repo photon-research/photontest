@@ -347,6 +347,15 @@ def _init_group_counts(group_members: np.ndarray, state_active: np.ndarray) -> n
 
 
 @njit(cache=True)
+def _held_side(sides, held_sides, k, j):
+    """The side strategy k holds on symbol j: a target slot's own side (a side="long" target owner may be short),
+    else the strategy's side."""
+    if held_sides is not None and held_sides[k, j] != 0:
+        return int(held_sides[k, j])
+    return int(sides[k])
+
+
+@njit(cache=True)
 def try_schedule(  # noqa: PLR0913
     bar: int,
     s: int,
@@ -384,6 +393,7 @@ def try_schedule(  # noqa: PLR0913
     include_pending_in_capacity: bool = False,
     tracker_flags: np.ndarray | None = None,  # (S,) bool; analytic participants
     refusal_details: np.ndarray | None = None,  # (S,N,2): owner (0=strategy,-1=account,g+1), cap subtype
+    held_sides: np.ndarray | None = None,  # (S,N): a target slot's own side (0: the strategy's side)
 ) -> bool:
     is_tracker = tracker_flags is not None and bool(tracker_flags[s])
     if not is_in_universe[bar, j]:
@@ -418,7 +428,7 @@ def try_schedule(  # noqa: PLR0913
                 continue
             if tracker_flags is not None and bool(tracker_flags[k]):
                 continue
-            if state_active[k, j] and int(sides[k]) != side_s:
+            if state_active[k, j] and _held_side(sides, held_sides, k, j) != side_s:
                 sched_reason[s, j] = codes.REJ_OPPOSITE_HELD
                 return False
     if block_same_bar_reentry and state_exited_this_bar[s, j]:
@@ -544,6 +554,7 @@ def allocate_entries_sequential(  # noqa: PLR0913
     stats_group_max_same_category: np.ndarray | None = None,
     tracker_flags: np.ndarray | None = None,
     refusal_details: np.ndarray | None = None,  # (S,N,2): owner (0=strategy,-1=account,g+1), cap subtype
+    held_sides: np.ndarray | None = None,  # (S,N): a target slot's own side (0: the strategy's side)
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     S, _, N = entry_signals.shape
     sched_mask = np.zeros((S, N), dtype=np.bool_)
@@ -579,7 +590,7 @@ def allocate_entries_sequential(  # noqa: PLR0913
                 allow_multi_strategy_same_symbol, sides, allow_opposite_same_sym,
                 sched_mask, sched_reason, sched_score,
                 category_values_eff, category_caps_eff, state_entry_category_eff,
-                group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details,
+                group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details, held_sides,
             )
     return sched_mask, sched_reason, sched_score
 
@@ -614,6 +625,7 @@ def allocate_entries_turns(  # noqa: PLR0913
     stats_group_max_same_category: np.ndarray | None = None,
     tracker_flags: np.ndarray | None = None,
     refusal_details: np.ndarray | None = None,  # (S,N,2): owner (0=strategy,-1=account,g+1), cap subtype
+    held_sides: np.ndarray | None = None,  # (S,N): a target slot's own side (0: the strategy's side)
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     S, _, N = entry_signals.shape
     sched_mask = np.zeros((S, N), dtype=np.bool_)
@@ -658,7 +670,7 @@ def allocate_entries_turns(  # noqa: PLR0913
                     allow_multi_strategy_same_symbol, sides, allow_opposite_same_sym,
                     sched_mask, sched_reason, sched_score,
                     category_values_eff, category_caps_eff, state_entry_category_eff,
-                    group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details,
+                    group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details, held_sides,
                 )
                 if ok:
                     made_progress = True
@@ -696,6 +708,7 @@ def allocate_entries_global(  # noqa: PLR0913
     stats_group_max_same_category: np.ndarray | None = None,
     tracker_flags: np.ndarray | None = None,
     refusal_details: np.ndarray | None = None,  # (S,N,2): owner (0=strategy,-1=account,g+1), cap subtype
+    held_sides: np.ndarray | None = None,  # (S,N): a target slot's own side (0: the strategy's side)
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     S, _, N = entry_signals.shape
     sched_mask = np.zeros((S, N), dtype=np.bool_)
@@ -746,7 +759,7 @@ def allocate_entries_global(  # noqa: PLR0913
             allow_multi_strategy_same_symbol, sides, allow_opposite_same_sym,
             sched_mask, sched_reason, sched_score,
             category_values_eff, category_caps_eff, state_entry_category_eff,
-            group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details,
+            group_category_caps_eff, include_pending_in_capacity, tracker_flags, refusal_details, held_sides,
         )
     return sched_mask, sched_reason, sched_score
 
@@ -857,6 +870,7 @@ def allocate_entries_realtest(  # noqa: PLR0913
     allow_multi_strategy_same_symbol: bool,
     allow_opposite_same_sym: bool,
     tracker_flags: np.ndarray | None = None,  # (S,) bool — E.4 tracker strategies
+    held_sides: np.ndarray | None = None,  # (S,N): a target slot's own side (0: the strategy's side)
     count_exited_this_bar_in_capacity: bool = False,
     count_exited_this_bar_in_stats_groups: bool = False,
     count_pending_in_capacity: bool = False,
@@ -1575,7 +1589,9 @@ def allocate_entries_realtest(  # noqa: PLR0913
                         or sched_mask[k, j]
                         or (count_pending_in_capacity and bool(pending_occupant[k, j]))
                     )
-                    if occupied_opposite and int(sides[k]) != side:
+                    held_side = int(held_sides[k, j]) if held_sides is not None and held_sides[k, j] != 0 \
+                        else int(sides[k])  # a target slot's own side
+                    if occupied_opposite and held_side != side:
                         _opp = True
                         break
                 if _opp:

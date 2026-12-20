@@ -47,6 +47,16 @@ class NotComparable(Exception):
 _BUILTIN_STRATEGY = {"name": "DemoDaily", "side": "long", "entry_setup": "C > MA(C, 3)",
                      "exit_rule": "bars_held >= 3", "max_positions": 1, "qty_type": "percent", "quantity": 0.8}
 _BUILTIN_OPTIONS = {"engine": "photon", "timeframe": "1d", "core": "rust_only"}
+# Each built-in case's strategy: the Python API daily case, and an event-timed target owner holding 50% overnight
+# and 30% during the day after a Friday (examples/target_events_overnight_day.py).
+_BUILTIN_STRATEGIES = {
+    "python_api_daily": _BUILTIN_STRATEGY,
+    "target_events_daily": {"name": "OvernightDay", "side": "long", "entry_setup": "", "exit_rule": "",
+                            "position_mode": "target", "qty_type": "weight",
+                            "target_events": {"next_open": "IIF(DayOfWeek == 5, 0.3, 0)", "this_close": "0.5"}},
+    # a weights book sleeve (pt.weights) of photontest/examples/weight_book.py
+    "weight_book_daily": {"weights": "photontest.examples.weight_book:DEMO_BOOK", "name": "DemoBook"},
+}
 
 
 def _builtin_data():
@@ -57,13 +67,33 @@ def _builtin_data():
 
 def builtin_run(name: str) -> list[dict]:
     """Run a named built-in case: ``run_backtest_advanced_fast`` on the shipped demo data, ``core="rust_only"``."""
-    if name != "python_api_daily":
+    if name not in _BUILTIN_STRATEGIES:
         raise CouldNotRun(f"unknown built-in case {name!r}")
     from photontest.advanced_strategy import AdvancedStrategy
     from photontest.engine_advanced_fast import run_backtest_advanced_fast
 
-    result = run_backtest_advanced_fast(AdvancedStrategy(**_BUILTIN_STRATEGY), _builtin_data(),
-                                        initial_capital=100_000.0, options=dict(_BUILTIN_OPTIONS))
+    spec = _BUILTIN_STRATEGIES[name]
+    if "weights" not in spec:
+        result = run_backtest_advanced_fast(AdvancedStrategy(**spec), _builtin_data(), initial_capital=100_000.0,
+                                            options=dict(_BUILTIN_OPTIONS))
+        return result if isinstance(result, list) else [result]
+    import os
+
+    from photontest.columns import TRUSTED_COLUMN_MODULES_ENV
+    from photontest.tree import weights
+
+    # The shipped book is PhotonTest's own code: trust its module for this run only.
+    before = os.environ.get(TRUSTED_COLUMN_MODULES_ENV)
+    os.environ[TRUSTED_COLUMN_MODULES_ENV] = ",".join(filter(None, (before, spec["weights"].partition(":")[0])))
+    try:
+        strategies, providers = weights(spec["name"], spec["weights"])
+        result = run_backtest_advanced_fast(strategies, _builtin_data(), initial_capital=100_000.0,
+                                            options={**_BUILTIN_OPTIONS, "feature_providers": providers})
+    finally:
+        if before is None:
+            os.environ.pop(TRUSTED_COLUMN_MODULES_ENV, None)
+        else:
+            os.environ[TRUSTED_COLUMN_MODULES_ENV] = before
     return result if isinstance(result, list) else [result]
 
 
@@ -389,7 +419,8 @@ def make_pack(out: Path, *, script: str | None, builtins: Sequence[str], bind: d
     for builtin in builtins:
         results = builtin_run(builtin)
         cases.append({"name": builtin, "kind": "builtin", "builtin": builtin, "data": [_builtin_data_entry()],
-                      "options": {**_BUILTIN_OPTIONS, "strategy": _BUILTIN_STRATEGY, "initial_capital": 100_000.0},
+                      "options": {**_BUILTIN_OPTIONS, "strategy": _BUILTIN_STRATEGIES[builtin],
+                                  "initial_capital": 100_000.0},
                       "expected": {"core_path": _core_paths(results), **summarize(results)}})
     if script:
         script_path = Path(script).expanduser().resolve()
@@ -505,7 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                       help="bind an RTS source path to a local file; may be repeated")
     make.add_argument("--data", help="dataset for a script without Import (CSV/Parquet path)")
     make.add_argument("--name", help="pack name (default: the file name)")
-    make.add_argument("--builtin", action="append", default=[], choices=["python_api_daily"],
+    make.add_argument("--builtin", action="append", default=[], choices=sorted(_BUILTIN_STRATEGIES),
                       help="also add a built-in case on the shipped demo data")
     parsed = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:

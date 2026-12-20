@@ -112,43 +112,44 @@ key, about 10 seconds), runs the **Classic ETF Portfolio** on the Rust core and
 writes a report: `~/PhotonTest/reports/classic_etf_portfolio/report.html`. On a
 desktop it opens in your browser.
 
-What the book does: six textbook rules share one account.
+What the book does: five textbook rules share one account.
 
 | Part | Share | Rule |
 |---|---:|---|
 | Rotation | 40% | each month, the three best of eight stock, bond, gold and commodity ETFs by their 1, 3, 6 and 12 month returns, only if above zero (else short-term Treasuries) |
 | SPY or TLT | 10% | each month, whichever of SPY and TLT rose more over three months |
 | Bond and gold trend | 15% | TLT and GLD, each held while above its 200-day average |
-| QQQ dip | 20% | buy QQQ at the close after a sharp short drop, sell on the first close above the prior day's high |
-| Weak close | 20% | buy SPY or QQQ at a close in the bottom fifth of the day's range, sell at the next close |
 | TLT month-end | 20% | hold TLT over the last five sessions of each month |
+| IEF month-end | 20% | hold IEF (7-10 year Treasuries) over the last five sessions of each month |
 
-The monthly and trend parts trade at the next open; the three short trades
-trade at the close that signals them (a market-on-close order sent just
-before the bell; the last minutes can change the signal). The shares add up to
-more than 100% only when the short trades overlap; then the book borrows (about
-4% of days, at most 1.29 times the account at any close in this test) at 5% a
-year. That needs a margin account, and
-losses grow with borrowing as gains do. Every fill pays 1 basis point (0.01%)
-of slippage and no commission, as at a commission-free broker.
+The shares are at Leverage 1; the book runs at Leverage 1.5, so every part is
+1.5 times as big. The monthly and trend parts trade at the next open; the two
+month-end parts buy and sell at the close (a market-on-close order sent just
+before the bell). When the parts add up to more than the account holds, the
+book borrows at 5% a year (about 30% of days, at most 1.67 times the account
+at any close in this test). That needs a margin account, and losses grow with
+borrowing as gains do. Every fill pays 1 basis point (0.01%) of slippage plus
+$0.0035 a share, as at a low-cost broker.
 
-Our run on 2026-12-16 (prices to 2026-12-14; test February 2007 to December
+Our run on 2026-12-18 (prices to 2026-12-17; test February 2007 to December
 2026, $100,000 start, costs and interest included):
 
 | | Annual return | Worst drop | Sharpe |
 |---|---:|---:|---:|
-| Classic ETF Portfolio | 11.0% | 11.6% | 1.19 |
-| SPY, bought and held | 10.2% | 55.2% | 0.59 |
-| The rotation's eight funds in equal parts | 7.1% | 35.3% | 0.64 |
+| Classic ETF Portfolio | 11.7% | 17.3% | 1.01 |
+| SPY, bought and held | 10.4% | 55.2% | 0.60 |
+| The rotation's eight funds in equal parts | 7.2% | 35.3% | 0.64 |
 
-From 2018 the book made 10.8% a year (Sharpe 1.11) against SPY's 13.0%. It
-trailed SPY in 12 of 18 full years and held up better in 2008, 2018 and 2022,
-the years SPY fell. At 3 basis points plus $0.005 a share it made 9.9%; with
-every trade one session later, 9.2%. At leverage 1.5 (every part half as big
-again) it made 16.0% with a 17.3% worst drop. We wrote the rules down before
-testing them and tried twelve versions, aiming for a Sharpe ratio of about 1.
-No years were held back, so every year shown was seen while picking; a book
-picked that way usually does worse on new data. The report says how it was picked. Your numbers will differ
+From 2018 the book made 11.7% a year (Sharpe 1.00) against SPY's 13.4%. It
+trailed SPY in 11 of 18 full years and held up better in 2008, 2018 and 2022,
+the years SPY fell. At 3 basis points plus $0.005 a share it made 10.9%; with
+every trade one session later, 11.1%. At Leverage 1 (every part two thirds as
+big) it made 8.2% with an 11.6% worst drop. We wrote the first version's rules
+down before testing them and tried twelve versions, aiming for a Sharpe ratio
+of about 1; in December 2026 we replaced its two short close-timed trades with
+the IEF month-end part, picked from about eight add-ons after seeing these years. No years were held back, so
+every year shown was seen while picking; a book picked that way usually does
+worse on new data. The report says how it was picked. Your numbers will differ
 a little: Yahoo revises old prices and each month adds new ones.
 Past results, not a recommendation.
 

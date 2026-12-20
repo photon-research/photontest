@@ -195,6 +195,14 @@ def get_strategy_exposure(run_id: str):
     return {"run_id": run_id, **payload}
 
 
+@router.get("/runs/{run_id}/strategy-metrics")
+def get_strategy_metrics(run_id: str):
+    """The metrics of each strategy saved with a run (target trackers included), or [] when none were saved."""
+    store = _get_run_store()
+    _completed_run(store, run_id)
+    return {"run_id": run_id, "strategies": store.get_strategy_data(run_id).get("strategy_metrics") or []}
+
+
 @router.get("/runs/{run_id}/pnl-attribution")
 def get_pnl_attribution(run_id: str):
     """The engine's P&L breakdown saved with a run (long/short, strategy, StatsGroup,

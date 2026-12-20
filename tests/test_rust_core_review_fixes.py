@@ -112,11 +112,12 @@ def test_financing_charges_only_test_clock_decisions():
     assert candidate["interest_cash_flow"] == pytest.approx(-.4)
 
 
-def test_position_dependent_pyramid_margin_falls_back():
+def test_position_dependent_pyramid_margin_runs_on_rust():
+    # Row 47 (R4.6): the add's FuturesMargin reads Shares as the pre-add holding (110 a contract), blended with the
+    # entry's 100 to 105: 210 of collateral, which the exit reads
     strategy = _strategy(entry_setup="BarNum <= 2", entry_time="next_open", allow_pyramid=True,
                          max_pyramid=1, futures_margin="100 + 10*Shares", exit_rule="S.FuturesMargin > 205")
-    reference = _fallback(strategy, _frame([100., 101., 102., 103., 104.]), _options(),
-                          "pyramiding with position-dependent FuturesMargin")
+    reference, _ = _strict(strategy, _frame([100., 101., 102., 103., 104.]), _options())
     assert reference["trades"][0]["shares"] == 2
 
 

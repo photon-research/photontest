@@ -3216,6 +3216,11 @@ def _compile_portfolio(
             default=None,
             field_name="exit_stop_time",
         )
+        if getattr(strat, "target_events", None) is not None:
+            raise ValueError(
+                f"strategy {name!r}: target_events runs on the Rust core only "
+                "(core='rust_only'; the Python engine has no event-timed targets)"
+            )
         if position_mode == "target":
             if quantity_expr is None or not str(quantity_expr).strip():
                 raise ValueError(
@@ -4841,9 +4846,17 @@ def _compile_portfolio(
                     if not np.isfinite(value) or (not signed and value < 0.0):
                         raise ValueError(f"stats group {_name!r} {cap_name} must be finite"
                                          + ("" if signed else " and nonnegative"))
-                    if any(membership[group_index, si] and strategy.position_mode == "target"
-                           for si, strategy in enumerate(compiled_strats)):
-                        raise ValueError(f"stats group {_name!r} {cap_name} does not support target/DynamicSizing")
+                    target_members = [membership[group_index, si] and strategy.position_mode == "target"
+                                      for si, strategy in enumerate(compiled_strats)]
+                    if any(target_members):
+                        # RealTest DynamicSizing takes the usual capacity constraints: the target fill check applies
+                        # a group MaxSymbolExposure and MinFreeCash over a group of target members (shared cash).
+                        if (cap_name not in {"max_symbol_exposure", "min_free_cash"}
+                                or not all(target_members[si] for si in np.flatnonzero(membership[group_index]))
+                                or (cap_name == "min_free_cash" and not bool(opts.get("shared_cash", True)))):
+                            raise ValueError(f"stats group {_name!r} {cap_name} does not support target/DynamicSizing"
+                                             + ("" if cap_name not in {"max_symbol_exposure", "min_free_cash"} else
+                                                " beside ordinary members or with separate strategy cash"))
                     if any(membership[group_index, si] and strategy.allow_pyramid
                            and strategy.max_pyramid > 0 for si, strategy in enumerate(compiled_strats)):
                         raise ValueError(f"stats group {_name!r} {cap_name} does not support aggregate pyramiding")
@@ -4858,6 +4871,9 @@ def _compile_portfolio(
                             or any(str(item.get("asset_class", "")).lower() in {"future", "futures"} for item in metadata.values()))
                         if generic_futures and not (imported_futures or authored_margin):
                             raise ValueError(f"stats group {_name!r} min_free_cash does not support futures cash-margin reservation")
+                        if any(target_members) and (generic_futures or imported_futures or authored_margin):
+                            raise ValueError(f"stats group {_name!r} min_free_cash with a target member does not "
+                                             "support futures")
                     bounded_values[group_index, RT_BOUNDED_GROUP_CAP_INDEX[cap_name]] = value
                     continue
                 if raw_value is None:
@@ -4929,9 +4945,14 @@ def _compile_portfolio(
                         if owner is not None and str(getattr(owner, "entry_time", None) or "") in {"this_close", "next_close"}:
                             raise ValueError(f"stats group {_name!r} {cap_name} formula with a close-entry first member "
                                              "is not supported yet")
-                        if any(membership[group_index, si_] and getattr(st_, "position_mode", "orders") == "target"
-                               for si_, st_ in enumerate(compiled_strats)):
-                            raise ValueError(f"stats group {_name!r} {cap_name} formula does not support target/DynamicSizing")
+                        target_members = [membership[group_index, si_] and getattr(st_, "position_mode", "orders") == "target"
+                                          for si_, st_ in enumerate(compiled_strats)]
+                        if any(target_members) and (cap_name == "max_positions" or not all(
+                                target_members[si_] for si_ in owners)):
+                            # RealTest DynamicSizing takes the value caps, not the position counts; a value formula
+                            # over a group of target members is read by the target fill check
+                            raise ValueError(f"stats group {_name!r} {cap_name} formula does not support target/DynamicSizing"
+                                             + ("" if cap_name == "max_positions" else " beside ordinary members"))
                         cap_rules.append((group_index, cap_name, int(owners[0]), rule))
                         continue
                 try:

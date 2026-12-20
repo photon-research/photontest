@@ -1893,9 +1893,10 @@ def _snap_equity(P, St, W, t, m, bar):
         r = St.SF[SF_REALIZED, m]
         if P.TRK[m]:
             r = (r + St.SF[SF_TRK_CARRY, m]) - St.SF[SF_CUM_COMM, m]
-        else:
-            r = (r + (St.OF[m] if P.OF else 0.0)) - 0.0
-        return (P.INIT[m] + r) + m2m * P.PV
+            return (P.INIT[m] + r) + m2m * P.PV
+        r = (r + (St.OF[m] if P.OF else 0.0)) - 0.0
+        # D1 (543): a shared real strategy's equity with its carry as it stands (the loop's _scope_carry)
+        return ((P.INIT[m] + r) + m2m * P.PV) + St.SF[SF_TRK_CARRY, m]
     return St.SF[SF_CASH, m] + pos * P.PV
 
 

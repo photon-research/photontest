@@ -3,7 +3,7 @@
 PhotonTest - High-performance backtesting framework with declarative strategies
 """
 
-__version__ = "0.10.4"
+__version__ = "0.10.5"
 
 # Import available modules
 from . import data
@@ -62,11 +62,12 @@ _LAZY_ATTRS: dict[str, str] = {
     "Column": "columns",
     "column": "columns",
     "Learn": "learn.spec",
+    "weights": "tree",
 }
 
 #: Submodules reachable as attributes without being imported eagerly.
 _LAZY_SUBMODULES = frozenset(
-    {"charts", "engine_advanced_fast"}
+    {"charts", "engine_advanced_fast", "tree"}
 )
 
 
@@ -138,4 +139,6 @@ __all__ = [
     "Column",
     "column",
     "Learn",
+    "tree",
+    "weights",
 ]

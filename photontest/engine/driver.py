@@ -180,6 +180,7 @@ from photontest.engine.driver_fill_math import (
     sanitize_limit_extra,
 )
 from photontest.engine.static_percent_sizing import size_static_percent_candidates
+from photontest.engine.core.numerics import flow_free_profit
 from photontest.engine.driver_runtime import (
     initial_realtest_statistics, advance_realtest_statistics, realtest_trade_period_values, RT_INTRADAY_EQUITY_READS,
     RT_STAT_SLOTS, RT_NETPCT, RT_PROFIT, RT_ALLOC,
@@ -1300,6 +1301,13 @@ def run_simulation(
     # proven close settlements and the bars without pre-open orders; all act on the loop.
     _close_decision_row = _step_inputs.close_decision_row if _step_inputs is not None else None
     _close_settlement_legs = (_step_inputs.close_settlements or {}) if _step_inputs is not None else {}
+    # A target owner's close legs settle on the Rust core only (stage 1c): here they fail and name no cell.
+    _close_settlement_legs = {
+        row_: tuple(replace(leg_, failure="target_position_owner")
+                    if leg_.failure is None and leg_.si >= 0
+                    and str(getattr(portfolio.strategies[leg_.si], "position_mode", "orders")) == "target" else leg_
+                    for leg_ in legs_)
+        for row_, legs_ in _close_settlement_legs.items()}
     _missed_open_rows = _step_inputs.missed_open_rows if _step_inputs is not None else frozenset()
     # Bars PROVED to have had no order sent (the live store's answer), the entry carry's own input:
     # missed_open_rows is also named where that proof does not exist, and an entry decided for such
@@ -2039,12 +2047,23 @@ def run_simulation(
             _own_account_flags[id(ast_)] = flags_
         return flags_
 
+    def _scope_carry(si_: int) -> float:
+        """D1 (543): the carry a shared real strategy's positions earned or paid as it stands (dividends, funding,
+        rolls, interest), which its gross snapshot leaves out: a strategy scope's S.Equity (Extern(@name, S.Equity))
+        is its equity with it, as RealTest's S.Equity and the strategy's net curve (a tracker's snapshot and a separate
+        account's cash already hold it)."""
+        return float(tracker_analytic_carry[si_]) if shared_cash and not tracker_mask[si_] else 0.0
+
     def _own_equity_value(si_: int, formula_bar_: int) -> float:
         """The strategy snapshot's equity at the formula bar, net of the strategy's commission
-        in a shared account (the snapshot is gross there), from its own start."""
+        and with its carry in a shared account (the snapshot is gross there), from its own start."""
         eq_ = float(_strategy_runtime_snapshot(si_, formula_bar_=int(formula_bar_))[3])
         if shared_cash and not tracker_mask[si_]:
             eq_ = eq_ - float(cum_commission_paid[si_])
+            if si_ != sole_account_owner:
+                # D1 (543): its carry as it stands (dividends, funding, rolls, interest), as RealTest's
+                # S.Equity; the sole owner's is in the account postings below
+                eq_ = eq_ + float(tracker_analytic_carry[si_])
         if si_ == sole_account_owner:
             # the account's postings as they stand (its owner fees are already in the snapshot)
             eq_ = eq_ + cum_exogenous_carry - (float(owner_fee_carry[si_]) if has_owner_fees else 0.0)
@@ -4287,7 +4306,7 @@ def run_simulation(
     state.strategy_initial_capital = per_strat_init_arr.copy()
     # Step 6: RealTest Allocation formulas (jobs 58f025ed, 7ee2a9f5, e85502d4). A strategy
     # with an allocation basis has S.Alloc = its basis at the previous close times its scale:
-    # the account (combined), its own equity net of commission from its start (own), or that
+    # the account (combined), its own equity net of commission with its carry from its start (own), or that
     # fixed start (start). The start is AccountSize in one account without strategy
     # allocations, else the strategy's sleeve; ``alloc_own_offset`` moves the strategy's
     # equity onto it.
@@ -4881,22 +4900,25 @@ def run_simulation(
     group_entry_counts = np.zeros(len(stats_group_names), dtype=np.int32)
     group_entry_allowances = np.full(len(stats_group_names), np.nan)
     group_entry_members = {}
+    # Row 7: a rule reading book totals (Combined(PositionSum/OrderSum(...))) is evaluated on the live book at the
+    # same moment, through the runtime evaluator; S.Positions is still the members' position count.
+    group_entry_book_rules = set()
     raw_group_entry_limits = getattr(portfolio, "stats_group_max_entries", ())
     for gi, raw_limit in enumerate(raw_group_entry_limits):
         name = stats_group_names[gi]
         if raw_limit is None:
             continue
         from photontest.expr_parser import parse_expression
-        from photontest.expr_ast import Variable, Offset, CrossAgg, walk
         from photontest.engine.library import build_scalar_env, substitute_scalars
+        from photontest.engine.strategy_numbers import max_entries_reads_book
         rule = parse_expression(str(raw_limit))
         rule = substitute_scalars(rule, build_scalar_env(
             {}, dict(opts.get("parameters") or {}), referenced_asts={name: rule},
         ))
-        if any(isinstance(node, (Offset, CrossAgg)) or
-               (isinstance(node, Variable) and node.name.lower() not in {"s.positions", "poscount", "true", "false"})
-               for node in walk(rule)):
-            raise ValueError(f"StatsGroup {name!r} MaxEntries supports scalar formulas and S.Positions only")
+        if max_entries_reads_book(rule, f"StatsGroup {name!r} MaxEntries"):
+            from photontest.engine.compiler import _rewrite_portfolio_intrinsics, lower_indicator_calls
+            rule = _rewrite_portfolio_intrinsics(lower_indicator_calls(rule), preserve_aggregate_funcs=True)
+            group_entry_book_rules.add(gi)
         members = np.flatnonzero(stats_group_members[gi])
         if not len(members):
             raise ValueError(f"StatsGroup {name!r} MaxEntries requires at least one member")
@@ -4917,12 +4939,25 @@ def run_simulation(
         group_entry_members[gi] = members
 
     def _group_entry_limit_reason(si_: int) -> str | None:
+        nonlocal position_sum_cache_active
         for gi, rule in group_entry_rules.items():
             if not stats_group_members[gi, si_]:
                 continue
             if np.isnan(group_entry_allowances[gi]):
                 positions = float(np.count_nonzero(state.active[group_entry_members[gi]]))
-                allowance = float(eval_scalar(rule, BarContext(data={"S.Positions": positions, "PosCount": positions})))
+                if gi in group_entry_book_rules:
+                    # the live book (this period's exits and earlier fills in), read for the group's first member
+                    cached_, position_sum_cache_active = position_sum_cache_active, False
+                    try:
+                        allowance = float(_eval_expr_fallback_ast(
+                            rule, si_=int(group_entry_members[gi][0]), j_=0, bars_held_=0, fill_price_=np.nan,
+                            ne_=0.0, le_=0.0, se_=0.0, ge_=0.0, pos_cnt_si_=int(positions), pend_cnt_si_=0,
+                            eq_ref_=np.nan, cash_ref_=np.nan, formula_bar_=int(t)))
+                    finally:
+                        position_sum_cache_active = cached_
+                else:
+                    allowance = float(eval_scalar(rule, BarContext(data={"S.Positions": positions,
+                                                                         "PosCount": positions})))
                 if not np.isfinite(allowance) or allowance < 0 or allowance != np.floor(allowance):
                     raise ValueError(f"StatsGroup {stats_group_names[gi]!r} MaxEntries must be a finite nonnegative integer")
                 group_entry_allowances[gi] = allowance
@@ -12223,7 +12258,7 @@ def run_simulation(
             # formula bar, as the exit rules read them
             if scope_view is not None:
                 scoped_equity = (float(book_view[0][2]) if combined_scope
-                                 else float(sum(scope_view[1][int(m)][3] for m in members)))
+                                 else float(sum(scope_view[4][int(m)] for m in members)))
                 scoped_cash = (
                     (float(book_view[0][3]) if shared_cash else float(scope_view[3][int(si_)]))
                     if combined_scope else float(sum(scope_view[2][int(m)] for m in members)))
@@ -12232,7 +12267,8 @@ def run_simulation(
                     float(eq_ref_)
                     if combined_scope
                     else float(np.sum(np.asarray(
-                        [_compute_strategy_runtime_snapshot(int(m), bar_eval, scoped_marks)[3] for m in members],
+                        [_compute_strategy_runtime_snapshot(int(m), bar_eval, scoped_marks)[3] + _scope_carry(int(m))
+                         for m in members],
                         dtype=np.float64,
                     )))
                 )
@@ -15128,6 +15164,23 @@ def run_simulation(
                 and int(decision_rows_[j_]) >= 0
                 and bool(is_in_universe[int(decision_rows_[j_]), j_])
             )
+            # an ineligible symbol's new decision keeps only the closing part of its working remainder, measured from
+            # the actual holding: an order begun inside the universe never opens outside it (NaN: no decision, kept)
+            for j_, symbol_ in enumerate(target_symbol_names):
+                key_ = (si_, j_)
+                if symbol_ in eligible_ or key_ not in state.target_state.working_orders \
+                        or not math.isfinite(float(raw_targets_.get(symbol_, math.nan))) \
+                        or not (math.isfinite(prices_[symbol_]) and prices_[symbol_] > 0.0):
+                    continue
+                work_ = float(state.target_state.working_orders[key_])
+                kept_ = _apply_eligibility(float(positions_.get((str(strat_.name), symbol_), 0.0)), work_)
+                if kept_ != work_:
+                    if kept_ == 0.0:
+                        state.target_state.working_orders.pop(key_, None)
+                        working_orders_.pop((str(strat_.name), symbol_), None)
+                    else:
+                        state.target_state.working_orders[key_] = kept_
+                        working_orders_[(str(strat_.name), symbol_)] = kept_
             strategy_inputs_.append(
                 TargetStrategyInput(
                     name=str(strat_.name),
@@ -15554,6 +15607,12 @@ def run_simulation(
                     float(raw_prices_[j_]),
                 )
             effective_execution_adjustments_.append(effective_adjustment_)
+        # a decided cell already at its target is a decision too, with or without an execution quote: its target
+        # replaces an older prior target (a cell without one gets no record)
+        for (strategy_name_, symbol_), settled_target_ in plan_.settled.items():
+            key_ = (name_to_index_[strategy_name_], symbol_to_index_[symbol_])
+            if key_ in state.target_state.prior_targets:
+                state.target_state.prior_targets[key_] = float(settled_target_)
 
         target_external_economics_: dict[int, dict[str, Any]] = {}
         for adjustment_ in effective_execution_adjustments_:
@@ -15637,7 +15696,10 @@ def run_simulation(
             current_external_ = float(target_projected_quantities_[j_])
             permitted_net_ = requested_net_
             cap_reason_ = None
-            if not batch_is_tracker_:
+            # A fill-feedback bar's legs are the broker's proven fills (each capped by what its order filled): they
+            # are booked as filled. The account caps and the volume budget size orders when they are proposed.
+            proven_ = int(t) in _step_fill_rows and not batch_is_tracker_
+            if not batch_is_tracker_ and not proven_:
                 cap_reason_ = _target_account_cap_reason(
                     symbol_index_=j_,
                     current_quantity_=current_external_,
@@ -15657,6 +15719,7 @@ def run_simulation(
                 item_["account_cap_reason"] = cap_reason_
             if (
                 not batch_is_tracker_
+                and not proven_
                 and max_volume_participation > 0.0
                 and has_volume_matrix
             ):
@@ -15728,7 +15791,7 @@ def run_simulation(
         # All reductions fund the boundary before any opening leg competes for
         # cash. Re-quote a common factor because costs may depend on quantity.
         # Reported broker fills are physical truth and retain their own remainder.
-        from .target_execution import (scaled_target_increase, target_fill_fits,
+        from .target_execution import (scaled_target_increase, target_fill_fits, target_fill_cash,
             target_fill_equity, target_value_cap_reason, target_net_floor_breached)
 
         target_cash_dropped_: dict[tuple[int, int], float] = {}
@@ -15905,6 +15968,28 @@ def run_simulation(
                                     cv_[7], True, check_minimum_):
                                 target_clip_reason_ = "min_net_exposure"
                                 return False
+                            if g_ < stats_group_bounded_cap_values.shape[0]:
+                                # the bounded caps of a group of target members (compiler.py): MaxSymbolExposure
+                                # per symbol over the members' held values (an inherited breach may hold or improve),
+                                # MinFreeCash on the shared cash after the quoted fills and their costs
+                                symcap_ = float(stats_group_bounded_cap_values[g_, 5])
+                                if np.isfinite(symcap_):
+                                    limit_ = max(base_, 0.0) * symcap_
+                                    prior_limit_ = max(old_base_, 0.0) * symcap_
+                                    for j_ in range(n):
+                                        old_ = new_ = 0.0
+                                        for owner_ in range(s):
+                                            if stats_group_cap_members[g_, owner_]:
+                                                old_ += abs(reduced_owner_[owner_, j_] * marks_[j_] * _symbol_point_value(j_))
+                                                new_ += abs((owner_before_[owner_, j_] + target_component_fills_.get((owner_, j_), 0.0)) * marks_[j_] * _symbol_point_value(j_))
+                                        if new_ > limit_ + max(0.0, old_ - prior_limit_) + 1e-8:
+                                            target_clip_reason_ = "max_symbol_exposure"
+                                            return False
+                                floor_ = float(stats_group_bounded_cap_values[g_, 4])
+                                if np.isfinite(floor_) and target_fill_cash(float(state.cash[0]), net_, execution_,
+                                        commission_, point_value) < floor_:
+                                    target_clip_reason_ = "min_free_cash"
+                                    return False
                 if np.any(opening_strategies_) and target_net_floor_breached(after_long_ - after_short_,
                         equity_, before_long_ - before_short_, before_equity_, min_net_scalar,
                         use_weight_exposure, check_minimum_):
@@ -17318,6 +17403,31 @@ def run_simulation(
     prior_close_cash_strat: np.ndarray | None = None
     prior_close_shares: np.ndarray | None = None
     prior_close_sides: np.ndarray | None = None
+    def _eval_stats_group_cap_rules() -> None:
+        for cap_gi_, cap_name_, cap_si_, cap_ast_ in getattr(portfolio, "stats_group_cap_rules", ()) or ():
+            # A formula StatsGroup cap (PhotonTest extension): once per bar, on the book at the decision close (its
+            # cash too, not the cash after this open's exits), like MaxNewPos; a missing value is no cap.
+            cap_bar_ = int(t) - 1 if entry_context_shifted[cap_si_] else int(t)
+            cap_value_ = np.nan
+            if cap_bar_ >= 0:
+                book_view[0] = _book_snapshot(cap_bar_)
+                try:
+                    cap_value_ = _eval_expr_fallback_ast(
+                        cap_ast_, si_=cap_si_, j_=0, bars_held_=0, fill_price_=0.0,
+                        **_book_account_reads(cap_si_, cap_bar_),
+                        eq_ref_=float(prev_close_equity_portfolio), cash_ref_=float(book_view[0][3]),
+                        formula_bar_=cap_bar_)
+                finally:
+                    book_view[0] = None
+            stats_group_cap_values[cap_gi_, RT_GROUP_CAP_INDEX[cap_name_]] = (
+                float(cap_value_) if np.isfinite(cap_value_) else (-np.inf if cap_name_ == "min_net_exposure" else np.inf))
+
+    # A formula cap over target members (all members target, compiler.py) is read by the NextOpen target fills, which
+    # run before the allocation: those bars evaluate it first (the same book, so the same value).
+    target_formula_caps_ = bool(target_strategy_indices) and any(
+        bool(stats_group_cap_members[rule_[0], si_]) for rule_ in getattr(portfolio, "stats_group_cap_rules", ()) or ()
+        for si_ in target_strategy_indices)
+
     for t in range(_loop_begin, d):
         split_units_row[0] = int(t) - 1  # this bar's split applies at its open (H.5 below)
         if t > 0:
@@ -17350,10 +17460,12 @@ def run_simulation(
                 scope_strat_ = [_compute_strategy_runtime_snapshot(si_, int(t) - 1, marks_) for si_ in range(s)]
                 values_ = np.where(state.active, _effective_side_rows() * state.shares * marks_[None, :] * point_value,
                                    0.0)
-                scope_view_ = (marks_, scope_strat_,
-                               np.asarray([item_[3] for item_ in scope_strat_], dtype=np.float64)
-                               - np.nansum(values_, axis=1),
-                               None if shared_cash else np.array(state.cash_strat, dtype=np.float64, copy=True))
+                # D1 (543): each strategy's equity with its carry at that close (before this bar's ex-date credits)
+                scope_equity_ = np.asarray([item_[3] + _scope_carry(si_) for si_, item_ in enumerate(scope_strat_)],
+                                           dtype=np.float64)
+                scope_view_ = (marks_, scope_strat_, scope_equity_ - np.nansum(values_, axis=1),
+                               None if shared_cash else np.array(state.cash_strat, dtype=np.float64, copy=True),
+                               scope_equity_)
             book_snapshots[int(t) - 1] = (snapshot_positions_, snapshot_orders_, float(prev_close_equity_portfolio),
                                           float(state.cash[0]), scope_view_)
             book_close_release.setdefault(
@@ -17474,15 +17586,20 @@ def run_simulation(
                     _history_values(int(t)),
                 )
             )
-        # Allocation (sizing) retains the historical gross-minus-commission basis. Capture it
-        # before this bar's fills/flows; the net curves (and the statistics, X1) include carry.
-        _runtime_net_previous = (
+        # Own-basis allocation (sizing) reads the strategy's net equity at the previous close, as
+        # the net curve and the statistics (X1): less its commissions, plus the carry its positions
+        # earned or paid in a shared account (dividends, funding, rolls, interest; D1 543, RealTest's
+        # S.Equity). Capture it before this bar's fills/flows.
+        # The statistics' previous row (X1) is the net curve as this bar began, before a seed rewrites history.
+        _rt_net_previous = (
             state.strategy_net_equity_curves[int(t) - 1].copy()
             if int(t) > 0 else per_strat_init_arr.copy()
         )
+        _runtime_net_previous = _rt_net_previous.copy()
         if shared_cash:
             _runtime_net_previous[~tracker_mask] = (
                 prev_close_equity_strat[~tracker_mask] - cum_commission_paid[~tracker_mask]
+                + tracker_analytic_carry[~tracker_mask]
             )
         runtime_symbol_views_cache.clear()
         _bar_loop_t0 = time.perf_counter()
@@ -18122,7 +18239,10 @@ def run_simulation(
                     cash_delta=-_external_fee,
                     pnl_delta=-_external_fee,
                 )
-            _session_loss[0] += _external_flow  # a deposit or withdrawal moves the daily_loss_limit reference
+            if session_loss_ids is not None:
+                # a deposit or withdrawal moves the daily_loss_limit reference; with the limit off it stays put as
+                # on the core (which runs only then), so a core handoff carries the loop's value
+                _session_loss[0] += _external_flow
             if cf != 0.0:
                 state.cash[0] = float(state.cash[0] + cf)
                 cum_exogenous_carry += cf  # P1.2(b): audit side (2)
@@ -18151,7 +18271,8 @@ def run_simulation(
                     continue
                 # The owner's equity carries both; a CashList amount is an external flow, not P&L.
                 owner_fee_carry[si] += amount
-                _session_loss[0] += flow
+                if session_loss_ids is not None:  # as the account's CashInOut above
+                    _session_loss[0] += flow
                 state.cash[0] += amount
                 cum_exogenous_carry += amount
                 if not shared_cash:
@@ -18371,6 +18492,8 @@ def run_simulation(
                 _fill_latent_pending_orders(_ready_latent)
 
         _allocation_prepare_t0 = _sim_subphase_start()
+        if target_formula_caps_:
+            _eval_stats_group_cap_rules()
         _process_target_boundary(
             "next_open",
             px_open,
@@ -18479,23 +18602,7 @@ def run_simulation(
             _recompute_exp_groups(_exp_px, _rt_exit_release)
         if stats_group_cap_enabled:
             _recompute_stats_group_caps(_exp_px, _rt_exit_release)
-        for cap_gi_, cap_name_, cap_si_, cap_ast_ in getattr(portfolio, "stats_group_cap_rules", ()) or ():
-            # A formula StatsGroup cap (PhotonTest extension): once per bar, on the book at the decision close (its
-            # cash too, not the cash after this open's exits), like MaxNewPos; a missing value is no cap.
-            cap_bar_ = int(t) - 1 if entry_context_shifted[cap_si_] else int(t)
-            cap_value_ = np.nan
-            if cap_bar_ >= 0:
-                book_view[0] = _book_snapshot(cap_bar_)
-                try:
-                    cap_value_ = _eval_expr_fallback_ast(
-                        cap_ast_, si_=cap_si_, j_=0, bars_held_=0, fill_price_=0.0,
-                        **_book_account_reads(cap_si_, cap_bar_),
-                        eq_ref_=float(prev_close_equity_portfolio), cash_ref_=float(book_view[0][3]),
-                        formula_bar_=cap_bar_)
-                finally:
-                    book_view[0] = None
-            stats_group_cap_values[cap_gi_, RT_GROUP_CAP_INDEX[cap_name_]] = (
-                float(cap_value_) if np.isfinite(cap_value_) else (-np.inf if cap_name_ == "min_net_exposure" else np.inf))
+        _eval_stats_group_cap_rules()
         for max_new_gi, max_new_rule in enumerate(getattr(portfolio, "stats_group_max_new_rules", ()) or ()):
             if max_new_rule is None:
                 continue
@@ -19821,6 +19928,7 @@ def run_simulation(
                     allow_multi_strategy_same_symbol=bool(allow_multi_strategy_same_symbol),
                     allow_opposite_same_sym=bool(allow_opposite_same_sym),
                     tracker_flags=tracker_mask if has_trackers else None,
+                    held_sides=None if state.target_state is None else state.target_state.sides,
                     count_exited_this_bar_in_capacity=bool(str(phase or "main").lower() == "reentry" and sg_exited_mode == "blocked"),
                     count_exited_this_bar_in_stats_groups=bool(str(phase or "main").lower() == "reentry" and sg_exited_mode == "blocked"),
                     count_pending_in_capacity=True,
@@ -20028,6 +20136,7 @@ def run_simulation(
                     stats_group_max_same_category=stats_group_max_same_category,
                     tracker_flags=_tracker_p,
                     refusal_details=_refusal_details,
+                    held_sides=None if state.target_state is None else state.target_state.sides[_p],
                 )
                 # Unpermute output back to original strategy indices
                 _sched_mask = np.zeros_like(_sm_p)
@@ -20060,6 +20169,7 @@ def run_simulation(
                     stats_group_max_same_category=stats_group_max_same_category,
                     tracker_flags=tracker_mask,
                     refusal_details=_refusal_details,
+                    held_sides=None if state.target_state is None else state.target_state.sides,
                 )
 
             if _refusal_details is not None:
@@ -21957,11 +22067,12 @@ def run_simulation(
                 if shared_cash and not tracker_mask[si]
                 else eq_si
             )
-            _runtime_net_current[si] = runtime_net_eq_si
             net_eq_si = (
                 runtime_net_eq_si + float(tracker_analytic_carry[si])
                 if shared_cash and not tracker_mask[si] else runtime_net_eq_si
             )
+            # D1 (543): a scheduled NextClose's own-basis allocation, the net equity with carry
+            _runtime_net_current[si] = net_eq_si
             state.strategy_net_equity_curves[t, si] = float(net_eq_si)
             prev_close_equity_strat[si] = float(eq_si)
             # D.2: update per-strategy equity tracking
@@ -22083,17 +22194,25 @@ def run_simulation(
                 # X1 (543): the statistics advance on the net reporting curve, the shared account's carry
                 # (dividends, funding, rolls, interest) included as RealTest does; an owner CashList amount
                 # is a deposit or withdrawal, not profit (Row 22). Sizing keeps _runtime_net_previous.
-                rt_previous_ = (float(state.strategy_net_equity_curves[t - 1, rt_si_]) if t > start
+                # the previous row as the bar began (a seed restored at this bar rewrites it); a flow taken back
+                # out leaves no rounding residual as profit (flow_free_profit)
+                rt_previous_ = (float(_rt_net_previous[rt_si_]) if t > start
                                 else float(per_strat_init_arr[rt_si_]))
-                rt_profit_ = float(state.strategy_net_equity_curves[t, rt_si_]) - rt_previous_
+                rt_current_ = float(state.strategy_net_equity_curves[t, rt_si_])
+                rt_profit_ = rt_current_ - rt_previous_
+                rt_flowed_ = False
                 rt_owner_cash_si_ = portfolio.strategies[rt_si_].owner_cash_in_out
                 if rt_owner_cash_si_ is not None and not tracker_mask[rt_si_]:
                     rt_profit_ -= float(rt_owner_cash_si_[t])
                     rt_owner_cash_ += float(rt_owner_cash_si_[t])
+                    rt_flowed_ = float(rt_owner_cash_si_[t]) != 0.0
                 if not shared_cash and not tracker_mask[rt_si_]:
                     rt_flow_share_ = rt_flow_rest_ if rt_si_ == rt_flow_last_ else rt_flow_per_
                     rt_flow_rest_ = float(rt_flow_rest_ - rt_flow_share_)
                     rt_profit_ -= rt_flow_share_
+                    rt_flowed_ = rt_flowed_ or rt_flow_share_ != 0.0
+                if rt_flowed_:
+                    rt_profit_ = float(flow_free_profit(rt_profit_, rt_current_, rt_previous_))
                 rt_profits_[rt_si_] = rt_profit_
                 rt_allocation_ = float(eq_base_combined) if alloc_combined_rows[rt_si_] and not tracker_mask[rt_si_] else float(eq_base_strat[rt_si_])
                 if rt_compounded.size:
@@ -22114,6 +22233,8 @@ def run_simulation(
                 rt_allocations_[rt_si_] = rt_allocation_
             rt_previous_ = float(state.equity_curves[t-1, 0]) if t > start else float(init_capital)
             rt_profit_ = (float(eq_close) - rt_previous_) - float(cash_in_out[t]) - rt_owner_cash_
+            if float(cash_in_out[t]) != 0.0 or rt_owner_cash_ != 0.0:
+                rt_profit_ = float(flow_free_profit(rt_profit_, float(eq_close), rt_previous_))
             # the account, then each group on its members' summed profit with the account's allocation and flags
             # (written out per array so tools/loop_state_census.py sees both carried arrays change in place)
             rt_group_profits_ = [float(sum(rt_profits_[m_] for m_ in rt_members_)) for rt_members_ in rt_group_members]

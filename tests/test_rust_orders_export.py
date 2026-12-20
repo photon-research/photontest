@@ -341,6 +341,41 @@ def test_working_remainders_refuse(options, reason):
         _orders([_strategy(quantity=20.)], frame, core="rust_only", **options)
 
 
+@pytest.mark.parametrize("entry_time", ["next_open", "this_close"])
+def test_sqrt_impact_orders_export_matches_python(entry_time):
+    """Row 49 (j): slippage_model='sqrt_impact' in Orders mode: the completed book's fills paid the impact on their
+    size, and the next bar's orders are sized from that book, on both cores."""
+    frame, dates = _frame(periods=8)
+    frame["V"] = np.linspace(200., 900., len(frame))
+    frame["enter_held"] = 0.
+    frame.loc[(dates[[0, 3, 6]], slice(None)), "enter_held"] = 1.
+    strategy = _strategy(entry_time=entry_time, exit_rule="BarsHeld >= 2", exit_time=entry_time,
+                         qty_type="percent", quantity=.3)
+    options = dict(slippage_model="sqrt_impact", slippage_model_coef=.2, fee_model="commission")
+    python, rust = [_orders([strategy], frame, core=core, **options) for core in ("python", "rust_only")]
+    _compare_export(python, rust)
+    from photontest.engine.rust.compare import compare_results
+    report = compare_results(python.result, rust.result, kind="case", exact=True)
+    assert report.passed, report.text()
+    trades = [t for row in result_items(rust.result) for t in row.get("trades") or ()]
+    assert trades and any(t["entry_price"] != t["raw_entry_price"] for t in trades)
+
+
+def test_quantity_reading_account_equity_and_strategy_m2m_keeps_the_orders_seed_refusal():
+    """Backtests run these Quantity reads on Rust; Orders mode refuses every Quantity that reads the book ([PY]
+    entry_was_reduced sizes the order again after its fill), these too."""
+    frame, dates = _frame(periods=6)
+    frame["enter_held"] = 0.
+    frame.loc[(dates[0], "A"), "enter_held"] = 1.
+    frame.loc[(dates[-1], "B"), "enter_held"] = 1.
+    frame.loc[(dates[2:], "A"), ["O", "H", "L", "C"]] = [104., 113., 103., 112.]
+    strategy = _strategy(qty_type="shares", quantity_expr="AccountEquity / 1000 + S.M2M / 2")
+    order, = _orders([strategy], frame, core="python").orders.itertuples(index=False)
+    assert order.symbol == "B" and order.quantity > 600.  # 100 A held at 100, marked at 112: S.M2M = 1200
+    with pytest.raises(RustFallbackRefused, match="entry_was_reduced with a Quantity that reads position"):
+        _orders([strategy], frame, core="rust_only")
+
+
 def test_prepricing_children_of_unfilled_entries_refuses():
     frame, _ = _frame()
     strategy = _strategy("parent", entry_time=None, entry_limit="C - 2", exit_limit="FillPrice + 5")

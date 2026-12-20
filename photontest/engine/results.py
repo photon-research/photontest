@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from photontest.engine.types import CompiledPortfolio, SimulationState
 from photontest.engine.step_inputs import SEED_ACCOUNTING_BASIS
@@ -303,23 +304,12 @@ def result_inputs_from_engine(
         side_rows[target_state.strategy_mask, :] = target_state.sides[
             target_state.strategy_mask, :
         ]
-        adjustments = []
-        for adjustment in target_state.adjustments:
-            item = {
-                key: value
-                for key, value in asdict(adjustment).items()
-                if value is not None
-            }
-            item.update(
-                dict(target_state.adjustment_context.get(adjustment.adjustment_id, {}))
-            )
-            adjustments.append((str(adjustment.strategy_name), item))
         target = {
             "strategy_mask": np.asarray(target_state.strategy_mask, dtype=bool).copy(),
-            "adjustments": adjustments,
+            "adjustments": target_state.payload_adjustments(),
             "orders": [dict(order) for order in target_state.orders],
             "fills": [dict(fill) for fill in target_state.fills],
-            "episodes": [asdict(episode) for episode in target_state.episodes],
+            "episodes": target_state.payload_episodes(),
             "decisions": [dict(decision) for decision in target_state.decisions],
             "last_prices": last_prices,
             "quantities": side_rows * state.shares,
@@ -1034,12 +1024,14 @@ def build_results_from_inputs(
     }
     _realtest_metadata_from_inputs(inputs, port_res, account_rows, combined=True, _shared=rt_shared)
     if inputs.exposure_notional is not None:
-        # Preserve the former advanced-indexed layout and its summation order.
+        # Preserve the former advanced-indexed layout and its summation order. The account holds the real
+        # strategies only: a run of trackers alone has no account exposure.
+        real_rows = [i for i, strategy in enumerate(inputs.strategies) if not strategy["is_tracker"]]
         account_notional = np.sum(
-            np.stack([inputs.exposure_notional[i] for i in account_rows], axis=0)
+            np.stack([inputs.exposure_notional[i] for i in real_rows], axis=0)
             .transpose(1, 0, 2),
             axis=1,
-        )
+        ) if real_rows else np.zeros_like(np.asarray(inputs.exposure_notional[0], dtype=np.float64))
         account_exposure = _exposure_series(account_notional, port_arr if port_arr is not None else port_curve)
         port_res.update(account_exposure)
         for result in out[:len(inputs.strategies)]:
@@ -1073,7 +1065,8 @@ def build_results_from_inputs(
         inputs, {
             i for i, strategy in enumerate(inputs.strategies)
             if not strategy["is_tracker"]
-        }
+        },
+        take=True,
     )
     if target_payload is not None:
         port_res["target"] = target_payload
@@ -1098,8 +1091,13 @@ __all__ = ["ResultInputs", "result_inputs_from_engine", "build_results_from_inpu
 def _target_result_payload(
     inputs: ResultInputs,
     strategy_indices: set[int],
+    *,
+    take: bool = False,
 ) -> dict[str, Any] | None:
+    """The ``target`` payload of the results of ``strategy_indices``. Each result gets its own copies of the
+    records, except with ``take`` (the last read of ``inputs.target``): that payload keeps the records themselves."""
     target_state = inputs.target
+    own = (lambda record: record) if take else dict
     if target_state is None or not any(
         target_state["strategy_mask"][index] for index in strategy_indices
     ):
@@ -1110,15 +1108,15 @@ def _target_result_payload(
     }
     symbols = inputs.symbols
     adjustments = [
-        dict(adjustment) for name, adjustment in target_state["adjustments"]
+        own(adjustment) for name, adjustment in target_state["adjustments"]
         if name in names
     ]
     orders = [
-        dict(order) for order in target_state["orders"]
+        own(order) for order in target_state["orders"]
         if str(order.get("strategy_name")) in names
     ]
     fills = [
-        dict(fill)
+        own(fill)
         for fill in target_state["fills"]
         if fill.get("strategy_index") is not None
         and int(fill["strategy_index"]) in strategy_indices
@@ -1131,7 +1129,7 @@ def _target_result_payload(
     }
     external_fills = (
         [
-            dict(fill)
+            own(fill)
             for fill in target_state["fills"]
             if fill.get("record_type") == "target_external_fill"
         ]
@@ -1155,9 +1153,19 @@ def _target_result_payload(
         if int(episode["strategy_index"]) in strategy_indices
     ]
     decisions = [
-        dict(decision) for decision in target_state["decisions"]
+        own(decision) for decision in target_state["decisions"]
         if names.intersection(str(name) for name in decision.get("strategy_names", ()))
     ]
+    for decision in decisions:
+        # The event the decision trades at, and the label of the bar whose data its formulas read (the open decides
+        # on the previous bar, as NextClose does; ThisClose on its own bar). The bar's end follows the data's labels.
+        boundary, bar = decision["execution_boundary"], int(decision["bar_index"])
+        row = bar if boundary == "this_close" else bar - 1
+        decision["event"] = "open" if boundary == "next_open" else "close"
+        decision["decision_bar"] = (
+            pd.Timestamp(inputs.bar_dates[row]).isoformat()
+            if inputs.bar_dates is not None and 0 <= row < len(inputs.bar_dates) else None
+        )
 
     requested_notional = sum(
         abs(float(item["requested_delta"]))

@@ -178,8 +178,7 @@ def test_trade_dates_on_an_hourly_clock():
 
 def test_rust_refuses_what_it_cannot_read_like_python():
     """Rust hands back (rust_only refuses) a TradeStat symbol filter that can be text ([PY] float()s it, the core
-    would compare a string code) or reads an Extern (Extern(B, Symbol) is another index on [PY]), and trade dates on
-    non-UTC calendar dates (as EntryDate / RTBarDate)."""
+    would compare a string code) or reads an Extern (Extern(B, Symbol) is another index on [PY])."""
     from photontest.engine.rust.dispatch import RustFallbackRefused
 
     setup = "Symbol == 0 and BarNum == 1 or Symbol == 1 and BarNum == 6"
@@ -189,8 +188,20 @@ def test_rust_refuses_what_it_cannot_read_like_python():
         text = _strategy(f"TradeStatSum(1, 0, {symbol}) > 0", setup=setup)
         with pytest.raises(RustFallbackRefused, match="text, RTS symbol or Extern symbol filter"):
             _run([text], _bars(("A", "B")), {**OPTIONS, "core": "rust_only", **options})
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_trade_dates_on_local_calendar_dates_match(tz):
+    """Row 57(b): on a non-UTC index the trade dates are the local calendar dates ([PY] rt_calendar_dates); Tokyo
+    midnight is 15:00 UTC of the day before, so a UTC date would be a day early. Rust (rust_only) == the loop."""
     frame = _bars()
-    frame.index = pd.MultiIndex.from_arrays([frame.index.get_level_values("date").tz_localize("America/New_York"),
+    frame.index = pd.MultiIndex.from_arrays([frame.index.get_level_values("date").tz_localize(tz),
                                              frame.index.get_level_values("symbol")], names=["date", "symbol"])
-    with pytest.raises(RustFallbackRefused, match="non-UTC calendar dates"):
-        _run([_strategy("T.DateOut == 20240108")], frame, {**OPTIONS, "time_index_guard": "off", "core": "rust_only"})
+    options = {**OPTIONS, "time_index_guard": "off"}
+    strategies = [_strategy("IsNan(T.DateOut) == 0 and T.DateIn == 20240103 and T.DateOut == 20240108")]
+    loop, _ = _run(strategies, frame, {**options, "core": "python", "bar_core": "off"})
+    assert [t["entry_date"] for t in _rows(loop)[0]["trades"]] == [1]  # the BarNum 6 setup skips
+    rust, _ = _run(strategies, frame, {**options, "core": "rust_only"})
+    assert all(row.get("core_path") == "rust" for row in _rows(rust))
+    report = compare_results(loop, rust, kind="case", exact=True)
+    assert report.passed, report.text()

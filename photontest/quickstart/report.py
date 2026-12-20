@@ -210,9 +210,9 @@ def write_report(path: str | Path, summary: Mapping[str, Any], series: Mapping[s
         f"It trailed SPY in {ys['behind_spy']} of {ys['full_years']} full years"
         + (f" and held up better in the years SPY fell ({', '.join(map(str, ys['ahead_in_spy_down_years']))})."
            if ys["ahead_in_spy_down_years"] else "."))
-    one_line = ("Six textbook rules in one account: a monthly rotation across eight stock, bond, gold and commodity "
-                "funds, an SPY or TLT switch, a bond and gold trend, and three short trades: a QQQ dip, a weak-close "
-                "rule on SPY and QQQ, and TLT over each month's last five sessions.")
+    one_line = ("Five textbook rules in one account at Leverage 1.5: a monthly rotation across eight stock, bond, "
+                "gold and commodity funds, an SPY or TLT switch, a bond and gold trend, and TLT and IEF over each "
+                "month's last five sessions.")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}: PhotonTest quickstart report</title><style>{_CSS}</style></head>
@@ -265,7 +265,7 @@ previous high, on daily closes.</p></div>
 
 <div class="two">
 <div><h2>How sensitive is it?</h2><div class="card">{_sensitivity_table(summary['sensitivity'])}
-<p class="muted small">The same rules with higher costs (3 bp a side plus $0.005 a share), with every trade one session later, and with every part 1.5 times as big.</p></div></div>
+<p class="muted small">The same rules with higher costs (3 bp a side plus $0.005 a share), with every trade one session later, and at Leverage 1 (every part two thirds as big).</p></div></div>
 <div><h2>Where the money went</h2><div class="card">{_holdings_table(summary['months_held'], summary['fund_names'])}
 <p class="muted small">{b['trades']:,} trades, about {b['trades_per_year']:.0f} a year: each month's sale and
 rebuy counts.</p></div></div>

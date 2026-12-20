@@ -105,6 +105,8 @@ class StrategyConfig:
     max_same_cat: Optional[int] = None      # None=unlimited; zero is a real cap
     limit_extra: Optional[str] = None   # Extra intraday excursion required for limit fills
     quantity_expr: Optional[str] = None # Dynamic quantity expression (overrides qty_type/quantity)
+    # Event-timed targets: {"next_open": formula, "this_close": formula} (target mode, Rust core, backtests)
+    target_events: Optional[dict] = field(default=None, kw_only=True)
     exit_qty: Optional[str] = None      # Fraction of current position to exit (0..1)
     exit_limit_qty: Optional[str] = None
     exit_stop_qty: Optional[str] = None
@@ -190,6 +192,7 @@ class StrategyConfig:
             "ignore_dividends",
             "entry_skip_each_bar",
             "exec",
+            "target_events",
         ):
             if result.get(name) is None or (
                 name in ("ignore_dividends", "entry_skip_each_bar") and result[name] is False

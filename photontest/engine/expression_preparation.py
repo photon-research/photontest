@@ -875,6 +875,42 @@ def _reject_observed_forecasts(ast: Expr, label: str, columns: Any = ()) -> None
         )
 
 
+def check_legacy_clock_slice(strategies: Any, bar_sizes: Any) -> None:
+    """The market-order clock slice a Weekly/Monthly `bar_size` strategy on a Daily test supports (the legacy,
+    unscheduled path); the Rust glue calls it too (one check, same errors)."""
+    for strategy, bar_size in zip(strategies, bar_sizes):
+        if bar_size == "daily":
+            continue
+        name = str(getattr(strategy, "name", "strategy"))
+        blocked = [
+            field for field in ("entry_limit", "entry_stop", "exit_limit", "exit_stop")
+            if getattr(strategy, field, None) not in {None, ""}
+            and not (
+                bar_size == "weekly" and field in {"exit_limit", "exit_stop"}
+                and getattr(strategy, field + "_time", None) in {"this_close", "next_close"}
+            )
+        ]
+        if blocked:
+            raise ValueError(
+                f"non-daily strategy {name!r} does not support {', '.join(blocked)} in the "
+                "market-order clock slice"
+            )
+        for timing_field in ("entry_time", "exit_time"):
+            timing = getattr(strategy, timing_field, None)
+            weekly_close_exit = (
+                bar_size == "weekly" and timing_field == "exit_time"
+                and getattr(strategy, "position_mode", "orders") != "target"
+                and timing == "next_close"
+            )
+            if timing not in {None, "this_close", "next_open"} and not weekly_close_exit:
+                raise ValueError(
+                    f"non-daily strategy {name!r} {timing_field}={timing!r} is unsupported; "
+                    "use this_close or next_open"
+                )
+        if getattr(strategy, "calendar_sym", None):
+            raise ValueError(f"non-daily strategy {name!r} CalendarSym is unsupported")
+
+
 def _supplied_daily_context(plan, windows, clock_context, options, symbols, view):
     """Use the existing tf_data input on its own history axis, with close availability."""
     config = options.get("tf_data") or {}
@@ -1014,37 +1050,8 @@ def _prepare_strategy_clock_expressions(
             )
             for bar_size in bar_sizes
         )
-    for strategy, bar_size in zip(strategies, bar_sizes):
-        if scheduled or bar_size == "daily":
-            continue
-        name = str(getattr(strategy, "name", "strategy"))
-        blocked = [
-            field for field in ("entry_limit", "entry_stop", "exit_limit", "exit_stop")
-            if getattr(strategy, field, None) not in {None, ""}
-            and not (
-                bar_size == "weekly" and field in {"exit_limit", "exit_stop"}
-                and getattr(strategy, field + "_time", None) in {"this_close", "next_close"}
-            )
-        ]
-        if blocked:
-            raise ValueError(
-                f"non-daily strategy {name!r} does not support {', '.join(blocked)} in the "
-                "market-order clock slice"
-            )
-        for timing_field in ("entry_time", "exit_time"):
-            timing = getattr(strategy, timing_field, None)
-            weekly_close_exit = (
-                bar_size == "weekly" and timing_field == "exit_time"
-                and getattr(strategy, "position_mode", "orders") != "target"
-                and timing == "next_close"
-            )
-            if timing not in {None, "this_close", "next_open"} and not weekly_close_exit:
-                raise ValueError(
-                    f"non-daily strategy {name!r} {timing_field}={timing!r} is unsupported; "
-                    "use this_close or next_open"
-                )
-        if getattr(strategy, "calendar_sym", None):
-            raise ValueError(f"non-daily strategy {name!r} CalendarSym is unsupported")
+    if not scheduled:
+        check_legacy_clock_slice(strategies, bar_sizes)
 
     library_asts: dict[str, Expr] = {}
     for key, value in library.items():

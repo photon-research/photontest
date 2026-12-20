@@ -125,12 +125,13 @@ result = run_backtest(strategies, data, 1_000_000, options)[-1]
 
 ## Engine note
 
-With a target-weight sleeve present, the Rust core currently refuses a panel
-containing a symbol whose history starts or ends inside that panel, with *"a
-target formula with a clock, Extern or BarNum read on the partial data range of
-X is not supported yet"*. Sleeve 5 is a target-weight sleeve, so an ETF-only
-panel whose symbols all span the whole period runs on the Rust core, while a
-panel containing single stocks or a newly listed ETF falls to the Python core.
+Sleeve 5 is a target-weight sleeve that reads its weights from a data column. On
+a panel with a symbol whose history starts or ends inside the panel (single
+stocks, a newly listed ETF), the column has no value outside the symbol's own
+rows, so the sleeve makes no decision there and holds; the Rust core runs it. A
+target formula with a clock or cross-sectional read on such a symbol is still
+refused by the Rust core (*"... on the partial data range of X is not supported
+yet"*) and falls to the Python core.
 
 The Rust core also refuses leverage under its default sequential selector
 (*"sequential selector with leverage or max_new_entries is not supported yet"*),

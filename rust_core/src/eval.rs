@@ -658,6 +658,11 @@ impl<'a> SymbolEval<'a> {
             },
             Op::PriorObserved => {
                 let x = self.arg(id, 0)?;
+                // spec.py wraps only PriceRound in it: [PY] compiler.py _compile_round_step raises on a negative step
+                // on any row, before its Wave Q3 shift
+                if x.iter().take(n).any(|v| v.is_finite() && *v < 0.0) {
+                    return Err("price_round must be non-negative".into());
+                }
                 let mut last: Option<usize> = None;
                 (0..n).map(|i| {
                     let value = last.map_or(f64::NAN, |k| x[k]);

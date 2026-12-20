@@ -56,6 +56,8 @@ from photontest.dsl_field_contract import (
     STRATEGY_EXPRESSION_FIELDS,
     get_preparable_expression_fields,
     is_runtime_identifier,
+    set_strategy_formula,
+    target_event_formulas,
 )
 from photontest.engine.analysis import (
     analyze_portfolio,
@@ -102,7 +104,7 @@ from photontest.engine.options import (
 )
 from photontest.engine.phase_timing import PhaseTimingRecorder
 from photontest.engine.trace_options import allocator_trace_expression_library
-from photontest.columns import SCRIPT_COLUMN_BUILDER
+from photontest.columns import SCRIPT_COLUMN_BUILDER, full_history_notes
 from photontest.feature_providers import (
     compute_feature_providers,
     feature_provider_contract_entries,
@@ -1691,8 +1693,9 @@ def _field_asts(
 
     asts = list(library_asts.values())
     for strategy in strategies:
-        for field_name in dict.fromkeys((*STRATEGY_EXPRESSION_FIELDS, *get_preparable_expression_fields())):
-            value = getattr(strategy, field_name, None)
+        values = [getattr(strategy, field_name, None)
+                  for field_name in dict.fromkeys((*STRATEGY_EXPRESSION_FIELDS, *get_preparable_expression_fields()))]
+        for value in [*values, *(text for _, text in target_event_formulas(strategy))]:
             if isinstance(value, str) and any(word in value.lower() for word in words):
                 asts.append(parse_expression(value))
     return asts
@@ -1790,8 +1793,8 @@ def _inline_runtime_library_aliases_in_strategies(
     for strategy in strategies:
         new_strategy = copy.copy(strategy)
         changed = False
-        for field_name in STRATEGY_EXPRESSION_FIELDS:
-            expr = getattr(new_strategy, field_name, None)
+        for field_name, expr in [*((name, getattr(new_strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                                 *target_event_formulas(new_strategy)]:
             if expr is None or (isinstance(expr, str) and not expr.strip()):
                 continue
             ast = (
@@ -1822,15 +1825,15 @@ def _inline_runtime_library_aliases_in_strategies(
                 ast, aliases_by_lower, stack=()
             )
             if expanded != ast:
-                setattr(new_strategy, field_name, ast_to_string(expanded))
+                set_strategy_formula(new_strategy, field_name, ast_to_string(expanded))
                 changed = True
         rewritten.append(new_strategy if changed else strategy)
     return rewritten
 
 
 def _inline_runtime_library_aliases_in_group_formulas(options: dict[str, Any], runtime_aliases: Mapping[str, Expr]) -> None:
-    """Inline runtime Library items into StatsGroup MaxNewPos and formula cap formulas (evaluated like strategy
-    fields)."""
+    """Inline runtime Library items into StatsGroup MaxNewPos, MaxEntries and formula cap formulas (evaluated like
+    strategy fields)."""
     groups = options.get("stats_groups")
     if not runtime_aliases or not isinstance(groups, Mapping):
         return
@@ -1840,7 +1843,7 @@ def _inline_runtime_library_aliases_in_group_formulas(options: dict[str, Any], r
     out = {}
     for name, cfg in groups.items():
         formula_keys = {"maxnewpositions", "maxnewpos", "maxpositions", "maxgrossexposure", "maxnetexposure",
-                        "minnetexposure", "maxexposure", "maxgrossexp", "maxnetexp", "minnetexp"}
+                        "minnetexposure", "maxexposure", "maxgrossexp", "maxnetexp", "minnetexp", "maxentries"}
         for key in [k for k in cfg if str(k).lower().replace("_", "") in formula_keys] if isinstance(cfg, Mapping) else ():
             value = cfg.get(key)
             if isinstance(value, str):
@@ -1959,8 +1962,8 @@ def _inline_strategy_parameter_scalars(
             continue
 
         parsed_by_field: dict[str, Expr] = {}
-        for field_name in STRATEGY_EXPRESSION_FIELDS:
-            expr = getattr(strategy, field_name, None)
+        for field_name, expr in [*((name, getattr(strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                                 *target_event_formulas(strategy)]:
             if expr is None or (isinstance(expr, str) and not expr.strip()):
                 continue
             if isinstance(
@@ -1985,7 +1988,7 @@ def _inline_strategy_parameter_scalars(
         for field_name, ast in parsed_by_field.items():
             expanded = substitute_scalars(ast, scalars)
             if expanded != ast:
-                setattr(new_strategy, field_name, ast_to_string(expanded))
+                set_strategy_formula(new_strategy, field_name, ast_to_string(expanded))
                 changed = True
         rewritten.append(new_strategy if changed else strategy)
         any_changed = any_changed or changed
@@ -2704,6 +2707,7 @@ def _run_backtest(
         date_sources = [
             *(str(getattr(strategy, field, "") or "") for strategy in strat_list
               for field in STRATEGY_EXPRESSION_FIELDS),
+            *(text for strategy in strat_list for _, text in target_event_formulas(strategy)),
             *(str(value) for value in dict(opts.get("library") or {}).values()),
             *learn_features.values(),
             *(str(value.get("expression", "")) for value in dict(opts.get("data_definitions") or {}).values()
@@ -2766,6 +2770,7 @@ def _run_backtest(
                 for strategy in strat_list
                 for field in STRATEGY_EXPRESSION_FIELDS
             ),
+            *(text for strategy in strat_list for _, text in target_event_formulas(strategy)),
             *(
                 str(value)
                 for value in dict(opts.get("library") or {}).values()
@@ -2974,7 +2979,7 @@ def _run_backtest(
                 (*STRATEGY_EXPRESSION_FIELDS, *get_preparable_expression_fields())
             )
             if isinstance(value := getattr(strategy, field, None), str)
-        ]
+        ] + [text for strategy in rewritten_strats for _, text in target_event_formulas(strategy)]
         indicator_requests = merge_indicator_requests(
             collect_indicator_requests(rewritten_strats, library_exprs=remaining_fields),
             lib_requests,
@@ -3156,6 +3161,9 @@ def _run_backtest(
             for strategy in rewritten_strats
             for field_name in STRATEGY_EXPRESSION_FIELDS
         ) or any(
+            any(name in text.lower() for name in _session_ohl_names)
+            for strategy in rewritten_strats for _, text in target_event_formulas(strategy)
+        ) or any(
             any(name in str(expr).lower() for name in _session_ohl_names)
             for expr in rewritten_lib_effective.values()
         ) or any(  # a helper reading a supplied data column of that name keeps reading it (L2)
@@ -3239,6 +3247,8 @@ def _run_backtest(
             cache = _merge_extra_matrices_into_cache(cache, provider_mats)
             orders_mode.record_feature_values(bar_dates, symbols, provider_mats)
         for note in _causal_check_off_notes(item.spec for item in loaded_feature_providers):
+            warning_collector.emit(note)
+        for note in full_history_notes([item.spec for item in loaded_feature_providers]):
             warning_collector.emit(note)
     premarket_feature_mats = inject_premarket_feature_matrices(
         rewritten_strats,

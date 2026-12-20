@@ -151,6 +151,8 @@ class TargetPlan:
     adjustments: tuple[TargetAdjustment, ...]
     orders: tuple[PendingOrderSpec, ...]
     diagnostics: Mapping[str, object]
+    # each decided cell already at its target (no adjustment): a decision too, its target replaces a prior target
+    settled: Mapping[TargetKey, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -424,6 +426,7 @@ def plan_targets(request: TargetRequest) -> TargetPlan:
 
     candidates: list[_Candidate] = []
     unpriced: set[str] = set()
+    settled: dict[TargetKey, float] = {}
     for strategy in request.strategies:
         managed_symbols = _managed_symbols(request, strategy)
         missing = managed_symbols.difference(strategy.raw_targets)
@@ -454,6 +457,7 @@ def plan_targets(request: TargetRequest) -> TargetPlan:
                 projected = 0.0  # cancellation dust must not acquire closing priority
             requested_delta = target - projected
             if math.isclose(requested_delta, 0.0, abs_tol=1e-12):
+                settled[key] = target
                 continue
             instrument = _instrument(request, symbol)
             adjustment_id = _stable_id(
@@ -1006,4 +1010,5 @@ def plan_targets(request: TargetRequest) -> TargetPlan:
         adjustments=tuple(adjustments),
         orders=tuple(orders),
         diagnostics=diagnostics,
+        settled=settled,
     )

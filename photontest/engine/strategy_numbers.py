@@ -15,7 +15,7 @@ import copy
 from collections.abc import Mapping
 from typing import Any
 
-from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, set_strategy_formula, target_event_formulas
 from photontest.expr_ast import (
     BinOp, Compare, CrossAgg, Expr, FuncCall, Number, Offset, UnaryOp, Variable, ast_to_string, walk,
 )
@@ -93,15 +93,15 @@ def resolve_strategy_numbers(strategies: list[Any], options: dict[str, Any]) -> 
     out = []
     for i, strategy in enumerate(strategies):
         updates = {}
-        for name in FIELDS:
-            value = getattr(strategy, name, None)
+        for name, value in [*((name, getattr(strategy, name, None)) for name in FIELDS),
+                            *target_event_formulas(strategy)]:
             resolved = _resolve_text(value, numbers, i + 1)
             if resolved is not value:
                 updates[name] = resolved
         if updates:
             strategy = copy.copy(strategy)
             for name, value in updates.items():
-                setattr(strategy, name, value)
+                set_strategy_formula(strategy, name, value)
         out.append(strategy)
     return out
 
@@ -392,3 +392,57 @@ def has_inline_symbol_extern(expression: Any) -> bool:
     return any(isinstance(node, FuncCall) and str(node.name).lower() == "extern" and len(node.args) == 2
                and not (isinstance(node.args[0], Variable) and str(node.args[0].name).startswith("@"))
                for node in walk(ast))
+
+
+MAX_ENTRIES_FORMS = ("supports scalar formulas and S.Positions only, or book totals Combined(PositionSum(item)) / "
+                     "Combined(OrderSum(item)) whose item reads Side, FillFraction and StratNum")
+_MAX_ENTRIES_ITEM_NAMES = frozenset({"side", "fillfraction", "fill_fraction", "stratnum", "true", "false"})
+_MAX_ENTRIES_NAMES = frozenset({"s.positions", "poscount", "true", "false"})
+
+
+def max_entries_reads_book(rule: Expr, what: str) -> bool:
+    """Whether a StatsGroup MaxEntries formula (parameters bound, runtime Library items inlined) reads the book (row
+    7), raising ValueError for a read neither core evaluates there. A scalar rule reads numbers and S.Positions
+    (PosCount: the members' positions). A book rule adds ``Combined(PositionSum(item))`` / ``Combined(OrderSum(item))``
+    whose item reads only the position's or order's own Side, FillFraction and StratNum: the allowance has no symbol
+    and no bar of its own, so market data, another scope and the statistics are refused."""
+    found = False
+
+    def refuse(node: Expr) -> None:
+        raise ValueError(f"{what} {MAX_ENTRIES_FORMS} ({ast_to_string(node)})")
+
+    def visit(node: Expr, item: bool) -> None:
+        nonlocal found
+        if isinstance(node, Number):
+            return
+        if isinstance(node, Variable):
+            low = node.name.lower()
+            if low not in (_MAX_ENTRIES_ITEM_NAMES if item else _MAX_ENTRIES_NAMES) \
+                    and not (item and low.startswith("@")):
+                refuse(node)
+            return
+        if isinstance(node, (BinOp, Compare)):
+            visit(node.left, item)
+            visit(node.right, item)
+            return
+        if isinstance(node, UnaryOp):
+            visit(node.operand, item)
+            return
+        if isinstance(node, FuncCall):
+            low = node.name.lower()
+            scope = (node.args[1:] if low == "extern" and len(node.args) == 2 and isinstance(node.args[0], Variable)
+                     and node.args[0].name.lower() == "@combined" else node.args if low == "combined" else None)
+            if scope is not None and not item and len(scope) == 1 and isinstance(scope[0], FuncCall) \
+                    and scope[0].name.lower() in {"positionsum", "ordersum"} and len(scope[0].args) == 1:
+                found = True
+                visit(scope[0].args[0], True)
+                return
+            if low in AGGREGATES or low in {"extern", "combined", "this"} or low.startswith("tradestat"):
+                refuse(node)
+            for child in node.args:
+                visit(child, item)
+            return
+        refuse(node)  # an offset or a cross-symbol aggregate
+
+    visit(rule, False)
+    return found

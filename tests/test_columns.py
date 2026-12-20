@@ -51,8 +51,12 @@ def checks(monkeypatch):
     """Record each look-ahead check call instead of running it (the checks themselves are WP2's)."""
     calls: list[dict] = []
 
-    def fake_check(alias, run, inputs, full, warmup, key):
-        calls.append({"alias": alias, "run": run, "inputs": inputs, "full": full, "warmup": warmup, "key": key})
+    def fake_check(alias, run, inputs, full, warmup, key, full_history=()):
+        if len(full) == 1:  # one output: unwrap the per-output mappings
+            (name,) = full
+            run, full, warmup = (lambda subset, rerun=run: rerun(subset)[name]), full[name], warmup[name]
+        calls.append({"alias": alias, "run": run, "inputs": inputs, "full": full, "warmup": warmup, "key": key,
+                      "full_history": full_history})
 
     monkeypatch.setattr(causal_check, "check_column", fake_check)
     return calls
@@ -700,7 +704,7 @@ def test_causal_check_off_skips_the_check(checks) -> None:
 
 def test_the_check_runs_through_the_causal_check_module(monkeypatch) -> None:
     """A failing check stops the column with the check's own error (WP2 raises CausalCheckError)."""
-    def failing(alias, run, inputs, full, warmup, key):
+    def failing(alias, run, inputs, full, warmup, key, full_history=()):
         raise causal_check.CausalCheckError(f"Column {alias!r}: cut test failed")
 
     monkeypatch.setattr(causal_check, "check_column", failing)
@@ -935,3 +939,22 @@ def test_a_warmup_zero_column_is_missing_before_a_late_symbols_first_bar_and_pas
     assert np.isnan(out[:90, late]).all()
     assert np.isfinite(out[90:, late]).all()
     assert np.isfinite(out[:, 0]).all()
+
+
+@column("value")
+def held_size(bars):
+    """10 wherever the close is positive: a gap day would read 0 (NaN > 0 is False) unless masked."""
+    return 10.0 * (bars.C > 0)
+
+
+def test_a_column_is_missing_on_a_gap_day_after_the_symbols_first_bar():
+    """A row where the symbol has no bar is no decision (missing), not the function's value there: a target owner
+    reading 10 * (C > 0) would otherwise sell on the gap day and buy back when trading resumes."""
+    cache, mats = _panel(n=120)
+    for key in ("O", "H", "L", "C", "V"):
+        mats[key] = mats[key].copy()
+        mats[key][50, 1] = np.nan  # BBB has no bar on row 50
+    out = _compute([Column(f"{HERE}:held_size", alias="Size")], cache, mats)["Size"]
+    assert np.isnan(out[50, 1])
+    np.testing.assert_array_equal(np.delete(out[:, 1], 50), 10.0)
+    np.testing.assert_array_equal(out[:, [0, 2]], 10.0)

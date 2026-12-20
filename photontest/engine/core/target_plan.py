@@ -288,6 +288,26 @@ def _sort(cf, ci, sscore, setup, nrank, srank, perm, tmp, n):
 
 
 @njit(cache=True)
+def settled_target(unit, rv, a, px, pv, j, pos, work, won):
+    """The target of a decided cell already at it (the plan makes no adjustment there), else NaN, with the plan's
+    conversion and tolerance: a decision too, so its target replaces an older prior target."""
+    if rv != rv or not np.isfinite(rv) or not (np.isfinite(px) and px > 0):
+        return np.nan
+    if unit == TU_SHARES:
+        target = rv
+    elif unit == TU_VALUE:
+        target = rv / (px * symbol_point_value(pv, j))
+    else:
+        if not np.isfinite(a) or a <= 0:
+            return np.nan
+        target = (rv * a) / (px * symbol_point_value(pv, j))
+    projected = pos + (work if won else 0.0)
+    if isclose0(projected):
+        projected = 0.0
+    return target if isclose0(target - projected) else np.nan
+
+
+@njit(cache=True)
 def plan(nd, unit, alloc, sscore, mpt, nrank, raw, elig, setup, pos, work, won, sord, srank, prices, capital,
          pv, lot, mdw, mtv, drb, caps, mq, mon, mord, mn, cf, ci, perm, ptmp, buf, gcnt, goff, gidx, gord, forced,
          admitted, resid, met, held):

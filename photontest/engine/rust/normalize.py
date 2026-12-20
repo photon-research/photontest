@@ -65,5 +65,9 @@ def normalize(strategies: Any, options: Mapping[str, Any] | None, *, frame: Any 
     library = dict(opts.get("library") or {})
     library.update(allocator_trace_expression_library(opts.get("allocator_trace_expressions")))
     library.update(analysis.synthetic_library)
-    return Normalized(list(analysis.strategies_rewritten), library, opts, skipped,
-                      indicator_requests=dict(analysis.indicator_requests))
+    rewritten = list(analysis.strategies_rewritten)
+    # [PY] run.py: the rewrites clone strategies without dynamic metadata; keep the live run-off restriction
+    for source, strategy in zip(coerce_strategies(strategies)[0], rewritten):
+        if bool(getattr(source, "_live_run_off", False)):
+            strategy._live_run_off = True
+    return Normalized(rewritten, library, opts, skipped, indicator_requests=dict(analysis.indicator_requests))

@@ -64,8 +64,8 @@ class DeskBridge:
         return None
 
     def get_run(self, run_id, part='status', wait_s=0):
-        if part not in {'status', 'metrics', 'trades', 'equity'}:
-            raise ValueError('part must be status, metrics, trades or equity')
+        if part not in {'status', 'metrics', 'strategies', 'trades', 'equity'}:
+            raise ValueError('part must be status, metrics, strategies, trades or equity')
         wait_s = float(wait_s)
         if not 0 <= wait_s <= 600:
             raise ValueError('wait_s must be between 0 and 600')
@@ -77,7 +77,10 @@ class DeskBridge:
             time.sleep(min(.2, max(0, deadline - time.monotonic())))
         result = {'run_id': run['id'], 'session_id': run['session_id'], 'status': run['status'],
                   'error_message': run.get('error_message')}
-        if part != 'status':
+        if part == 'strategies':
+            result[part] = (self.request('GET', '/api/runs/' + quote(str(run_id), safe='') + '/strategy-metrics'
+                                         )['strategies'] if run['status'] == 'completed' else None)
+        elif part != 'status':
             key = 'equity_series' if part == 'equity' else part
             result[part] = run.get(key)
         return result

@@ -45,11 +45,11 @@ SENSITIVITY = (
     ("As written", {}),
     ("Costs: 3 bp a side plus $0.005 a share", {"SlipBp": 3, "PerShare": 0.005}),
     ("One session later", {"FillDelay": 1}),
-    ("Leverage 1.5 (every part 1.5 times as big)", {"Leverage": 1.5}),
+    ("Leverage 1 (every part two thirds as big)", {"Leverage": 1}),
 )
 RULES = [
-    "Six textbook rules share one account. Each has a fixed share: the parts are sized so the book is fully invested "
-    "only when they all trade at once, and it borrows only when the short trades overlap.",
+    "Five textbook rules share one account. Each has a fixed share at Leverage 1; the book runs at Leverage 1.5, so "
+    "every part is 1.5 times as big and the account borrows when the parts add up to more than it holds.",
     "<b>Rotation, 40%.</b> At each month's last close it scores eight funds (US large companies SPY, US tech QQQ, "
     "developed markets EFA, emerging markets EEM, long and medium Treasuries TLT and IEF, gold GLD, commodities DBC) by "
     "the average of their 1, 3, 6 and 12 month returns and holds the three best above zero; an empty slot holds SHY, "
@@ -57,21 +57,17 @@ RULES = [
     "<b>SPY or TLT, 10%.</b> At each month's last close it holds whichever of SPY and TLT rose more over the last 63 "
     "sessions.",
     "<b>Bond and gold trend, 15%.</b> TLT and GLD, each held while its close is above its 200-day average.",
-    "<b>QQQ dip, 20%.</b> When QQQ closes more than three average daily ranges below its 10-day high it buys at that "
-    "close, and sells at the close above the prior day's high or after 10 sessions.",
-    "<b>Weak close, 20%.</b> SPY and QQQ, 10% each: when one closes in the bottom fifth of its day's range (IBS below "
-    "0.2) it buys at that close and sells at the next close.",
     "<b>TLT month-end, 20%.</b> It holds TLT over the last five sessions of each month.",
-    "The short trades fill at their signal close, which needs a market-on-close order sent just before the bell. "
-    "Borrowed cash costs 5% a year. Every fill pays 1 basis point (0.01%) of slippage and no commission, as at a "
-    "commission-free broker; the sensitivity table also shows 3 basis points plus $0.005 a share.",
+    "<b>IEF month-end, 20%.</b> It holds IEF, 7-10 year Treasuries, over the last five sessions of each month.",
+    "The month-end parts buy and sell at the close, which needs a market-on-close order sent just before the bell. "
+    "Borrowed cash costs 5% a year. Every fill pays 1 basis point (0.01%) of slippage plus $0.0035 a share, as at a "
+    "low-cost broker; the sensitivity table also shows 3 basis points plus $0.005 a share.",
     "The ideas are old and public: momentum (<a href=\"https://doi.org/10.1111/j.1540-6261.1993.tb04702.x\">Jegadeesh "
     "and Titman, 1993</a>; <a href=\"https://doi.org/10.1016/j.jfineco.2011.11.003\">Moskowitz, Ooi and Pedersen, "
     "2012</a>), trend and ETF rotation (<a href=\"https://papers.ssrn.com/sol3/papers.cfm?abstract_id=962461\">Faber, "
     "2007</a> and <a href=\"https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1585517\">2010</a>; <a href="
-    "\"https://www.optimalmomentum.com/global-equities-momentum/\">Antonacci, 2014</a>), short dips and weak closes in "
-    "index ETFs (Connors and Alvarez, <i>Short Term Trading Strategies That Work</i>, 2008; Pagonidis, <i>The IBS "
-    "Effect</i>, 2014) and the Treasury month-end effect (<a href=\"https://quantpedia.com/\">Quantpedia</a>).",
+    "\"https://www.optimalmomentum.com/global-equities-momentum/\">Antonacci, 2014</a>) and the Treasury month-end "
+    "effect (<a href=\"https://quantpedia.com/\">Quantpedia</a>).",
 ]
 
 
@@ -257,16 +253,13 @@ def _next_steps(copy: Path, made_up: bool) -> list[str]:
 
 
 HOW_PICKED = (
-    "We wrote the parts, their settings and the list of variants down before running any of them, and tried twelve "
-    "books in all: the rotation alone, the full seven-part list, the list without each part, a swap of an RSI(2) dip "
-    "for the weak-close rule, and two more the rule pointed to. The rule was to drop a part when the book without "
-    "it had a higher Sharpe ratio both over the whole test and in 2007-2017; that dropped an SPY trend part, and the "
-    "weak-close rule replaced the RSI(2) dip. The same rule also pointed at the rotation, but without it the book "
-    "made about 6% a year and held up worse from 2018, so we kept it. We aimed for a Sharpe ratio of about 1, and "
-    "no years were held back: every year shown here was seen while picking. A book picked from several tries "
-    "usually does worse on new data than in its test. The QQQ dip's thresholds were chosen while matching a chart in a public "
-    "post, so expect weaker results from that part. Some of the papers behind the rules were published during the "
-    "test period."
+    "We wrote the first version's parts, their settings and the list of variants down before running any of them, "
+    "and tried twelve books in all, aiming for a Sharpe ratio of about 1. That version also had two short trades "
+    "filled at the close, a QQQ dip and a weak-close rule on SPY and QQQ. In December 2026 we replaced them with the "
+    "IEF month-end part, picked from about eight add-ons we tried, and set the book to Leverage 1.5; this version "
+    "was chosen after seeing every year shown here. "
+    "No years were held back. A book picked from several tries usually does worse on new data than in its test. Some "
+    "of the papers behind the rules were published during the test period."
 )
 
 
@@ -285,11 +278,11 @@ def _caveats(summary: dict[str, Any]) -> list[str]:
         f"Momentum can lag for years: the book trailed SPY in {ys['behind_spy']} of {ys['full_years']} full years. "
         "It held up better in the years SPY fell"
         + (f" ({', '.join(map(str, ys['ahead_in_spy_down_years']))})." if ys["ahead_in_spy_down_years"] else "."),
-        "The short trades fill at the same close as their signal, which needs a market-on-close order sent just "
-        "before the bell. Trading one session later costs a lot: see the sensitivity table.",
-        "Borrowing makes gains and losses bigger. At the default size the account paid "
-        f"{summary['leverage']['interest_per_year']:.2%} of its value a year in interest; at leverage 1.5 it borrows "
-        "much more.",
+        "The month-end parts buy and sell at the close, which needs a market-on-close order sent just before the "
+        "bell. The sensitivity table shows every trade one session later.",
+        "Borrowing makes gains and losses bigger. At Leverage 1.5 the account paid "
+        f"{summary['leverage']['interest_per_year']:.2%} of its value a year in interest; the sensitivity table also "
+        "shows Leverage 1.",
         "Start and end dates move the numbers: compare the rows in the By period table.",
         "Yahoo Finance can revise past prices and dividend adjustments, so a run on another day or computer can "
         "differ a little.",

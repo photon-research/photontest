@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, Optional, Sequence
 
-from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
 from photontest.expr_ast import FuncCall, Variable, walk
 from photontest.expr_parser import parse_expression
 from photontest.ta_namespace import ta_ast_to_matrix_name
@@ -130,6 +130,7 @@ def collect_indicator_requests(
             v = getattr(s, attr, None)
             if isinstance(v, str):
                 exprs.append(v)
+        exprs.extend(text for _, text in target_event_formulas(s))
     for expr in (library_exprs or ()):
         if isinstance(expr, str):
             exprs.append(expr)

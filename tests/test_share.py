@@ -224,7 +224,7 @@ def test_hide_symbols_leaves_no_symbol_anywhere(quickstart_results: Path) -> Non
     source.settings = share.script_settings(quickstart.SCRIPT.read_text()) + [("Bench", "spy"), ("File", "QQQ.csv")]
     source.title = "Qqq and SPY swing"
     # The shipped book's own strategy names hold symbols in mixed case.
-    source.strategies = [{"name": name, "trades": 1} for name in ("SpyOrTlt", "QqqDip", "TltMonthEnd", "Rotation")]
+    source.strategies = [{"name": name, "trades": 1} for name in ("SpyOrTlt", "IefMonthEnd", "TltMonthEnd", "Rotation")]
     payload = share.build_payload(source, hide_symbols=True)
     text = json.dumps(payload).upper()
     for symbol in SYMBOLS:

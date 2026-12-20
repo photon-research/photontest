@@ -89,7 +89,7 @@ from photontest.bar_context import (
     engine_session_ids,
     resolve_calendar_trading_windows,
 )
-from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
 from photontest.engine.source_clock import _source_timeframe
 from photontest.engine.step_inputs import order_key
 from photontest.engine.strategy_clock import _INTRADAY_TIMEFRAME_MINUTES, _normalize_timeframe_code
@@ -386,6 +386,7 @@ def _session_dependent(
         return f"decision clock {clock} on a {base_timeframe} base"
     reached = [str(getattr(strategy, field, "") or "")
                for field in (*STRATEGY_EXPRESSION_FIELDS, "daily_setup")]
+    reached += [text for _, text in target_event_formulas(strategy)]
     pending = {str(name): str(text) for name, text in (library or {}).items() if isinstance(text, str)}
     while True:  # library items the strategy reaches, directly or through other items
         used = [name for name in pending

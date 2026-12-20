@@ -13,8 +13,8 @@ the Rust core, writes an HTML report and prints the summary as JSON (status, dat
 equal-weight mix, file paths). Through MCP, call `run_quickstart` (`run_demo` is its older name): it does the same
 inside the first data root and returns the script path and a `run_id`, so `read_script`, `write_script`,
 `run_rts_script`, `get_rts_run` and `compare_runs` continue from there. `offline: true` uses made-up prices and says
-so. Report the numbers as past results, not a recommendation, and say that the book borrows when its short trades
-overlap. JSON fields: `status`, `made_up`, `data` (source, path, first, last, sha256), `period`, `book`, `spy` and
+so. Report the numbers as past results, not a recommendation, and say that the book runs at Leverage 1.5 and borrows when its
+parts add up to more than the account. JSON fields: `status`, `made_up`, `data` (source, path, first, last, sha256), `period`, `book`, `spy` and
 `equal_weight` (annual_return, sharpe, max_drawdown, final_value), `windows`, `years`, `year_summary`, `sensitivity`,
 `leverage` (gross_mean, gross_max, days_borrowing, interest_per_year), `months_held`, `rules`, `how_picked`,
 `caveats`, `next_steps`, `files`; `units` says how to read them (returns are fractions: 0.11 is 11%).

@@ -18,7 +18,7 @@ import copy
 import re
 from typing import Any, Sequence
 
-from .dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from .dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, rewrite_target_events, target_event_formulas
 from .position_context import TRAILING_WATERMARK_NAMES
 
 # ---------------------------------------------------------------------------
@@ -182,6 +182,9 @@ def apply_strategy_vars(strategies: list[Any]) -> list[Any]:
             value = get(field, None)
             if isinstance(value, str) and value:
                 updates[field] = substitute_vars(value, variables)
+        events = rewrite_target_events(strategy, lambda text: substitute_vars(text, variables))
+        if events is not None:
+            updates["target_events"] = events
         selector = get("_selector_contract", None)
         if hasattr(selector, "to_dict") and callable(selector.to_dict):
             selector = selector.to_dict()
@@ -207,10 +210,12 @@ def apply_strategy_vars(strategies: list[Any]) -> list[Any]:
 
 def compiled_expression_texts(strategy: Any) -> list[str]:
     """Each expression field's text as the compiler compiles it (vars applied)."""
-    get = _strategy_getter(apply_strategy_vars([strategy])[0])
+    substituted = apply_strategy_vars([strategy])[0]
+    get = _strategy_getter(substituted)
     texts: list[str] = []
     for field in STRATEGY_EXPRESSION_FIELDS:
         value = get(field, None)
         if isinstance(value, str):
             texts.append(value)
+    texts.extend(text for _, text in target_event_formulas(substituted))
     return texts

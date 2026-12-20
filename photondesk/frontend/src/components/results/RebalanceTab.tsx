@@ -14,6 +14,8 @@ const finiteOrNull = (value: unknown): number | null =>
 interface AdjustmentRow {
   id: string;
   adjustment: Record<string, unknown>;
+  /** The target decision the adjustment belongs to (its event and the bar its formulas read). */
+  decision: Record<string, unknown> | undefined;
   orders: Record<string, unknown>[];
   fills: Record<string, unknown>[];
 }
@@ -26,6 +28,14 @@ const COLUMNS: DataColumn<AdjustmentRow>[] = [
     align: "left",
     text: (r) => String(r.adjustment.symbol ?? ""),
     render: (r) => <span className="font-mono">{String(r.adjustment.symbol ?? "")}</span>,
+  },
+  { key: "event", label: "Event", align: "left", text: (r) => String(r.decision?.event ?? "") },
+  {
+    key: "decision_bar",
+    label: "Decision bar",
+    align: "left",
+    text: (r) => String(r.decision?.decision_bar ?? ""),
+    render: (r) => <span className="font-mono">{String(r.decision?.decision_bar ?? "")}</span>,
   },
   {
     key: "target",
@@ -57,19 +67,19 @@ const COLUMNS: DataColumn<AdjustmentRow>[] = [
 ];
 
 export default function RebalanceTab({ target }: { target?: TargetResult | null }) {
-  const rows = useMemo<AdjustmentRow[]>(
-    () =>
-      (target?.adjustments ?? []).map((adjustment, index) => ({
-        id: String(adjustment.adjustment_id ?? index),
-        adjustment,
-        fills: target!.fills.filter((fill) => fill.adjustment_id === adjustment.adjustment_id),
-        orders: target!.orders.filter((order) => {
-          const metadata = order.metadata as Record<string, unknown> | undefined;
-          return metadata?.target_adjustment_id === adjustment.adjustment_id;
-        }),
-      })),
-    [target],
-  );
+  const rows = useMemo<AdjustmentRow[]>(() => {
+    const decisions = new Map((target?.decisions ?? []).map((decision) => [decision.decision_id, decision]));
+    return (target?.adjustments ?? []).map((adjustment, index) => ({
+      id: String(adjustment.adjustment_id ?? index),
+      adjustment,
+      decision: decisions.get(adjustment.decision_id),
+      fills: target!.fills.filter((fill) => fill.adjustment_id === adjustment.adjustment_id),
+      orders: target!.orders.filter((order) => {
+        const metadata = order.metadata as Record<string, unknown> | undefined;
+        return metadata?.target_adjustment_id === adjustment.adjustment_id;
+      }),
+    }));
+  }, [target]);
 
   if (!target) {
     return (

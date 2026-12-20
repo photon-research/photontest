@@ -9,6 +9,7 @@ lays the program out for the kernel; anything outside raises ``Unsupported``.
 """
 from __future__ import annotations
 
+import hashlib
 from collections import namedtuple
 from contextvars import ContextVar
 from typing import Any
@@ -31,6 +32,8 @@ from photontest.engine.driver_runtime import data_gap_warning, runtime_expressio
 from photontest.engine.types import ClockRows
 from photontest.engine.types import ScheduledRows
 from photontest.expr_ast import Expr
+from photontest.numeric_validation import require_finite_number
+from photontest.target_planning import _economic_leg
 
 Program = namedtuple("Program", [
     "D", "START", "N", "S", "G", "GS", "O", "H", "L", "C", "VALID", "ORD", "UNIV",
@@ -979,6 +982,13 @@ def build_program(loc: dict[str, Any]) -> Program:
              "MaxNewPos formulas are evaluated by the loop on the book at the decision bar's close")
     _require(not (getattr(loc["portfolio"], "stats_group_cap_rules", ()) or ()),
              "formula StatsGroup caps are evaluated by the loop on the book at the decision bar's close")
+    bounded_ = np.asarray(loc["stats_group_bounded_cap_values"], dtype=np.float64)
+    cap_members_ = np.asarray(loc["stats_group_cap_members"], dtype=np.bool_)
+    target_rows_ = np.asarray([str(getattr(st, "position_mode", "orders")) == "target"
+                               for st in loc["portfolio"].strategies], dtype=np.bool_)
+    _require(not (bounded_.shape[0] and cap_members_.ndim == 2 and cap_members_.shape == (bounded_.shape[0], s)
+                  and np.any(np.isfinite(bounded_[:, 4:6]).any(axis=1) & (cap_members_ & target_rows_).any(axis=1))),
+             "a StatsGroup MaxSymbolExposure or MinFreeCash over target members is checked by the loop's target fills")
     scores = loc["setup_scores_packed"]
     score_rows = _row_list([np.ascontiguousarray(rows, dtype=np.float64) for rows in scores.rows])
     cap_on = bool(loc["stats_group_cap_enabled"])
@@ -2507,11 +2517,30 @@ def warnings(P: Program, St: L.State, loc: dict[str, Any]) -> list[dict[str, Any
     return out
 
 
-def _order_request(bar: int, boundary: str) -> Any:
-    """The request fields _order_for_adjustment reads."""
-    from types import SimpleNamespace
-
-    return SimpleNamespace(owner_id="backtest", execution_boundary=boundary, session_id=str(bar))
+def _order_record(name: str, symbol: str, boundary: str, bar: int, adjustment_id: str, row: list) -> dict[str, Any]:
+    """``_order_for_adjustment(request, adjustment).to_dict()`` for a planned adjustment row (a list of its TA
+    values), plus its decision id and bar: the same keys, values and order, built directly (no order object)."""
+    projected, delta = row[L.TA_PROJ], row[L.TA_APP]
+    target = projected + delta
+    if projected != 0 and target * projected >= 0 and abs(target) < abs(projected) or target == 0:
+        side, intent = ("long" if projected > 0 else "short"), "exit_rule"
+    else:
+        side, intent = ("long" if delta > 0 else "short"), "entry"
+    leg = _economic_leg(projected, target)
+    session = str(bar)
+    digest = hashlib.sha256(
+        f"backtest:{name}:{symbol}:{intent}:{boundary}:{session}:target:{leg}".encode()).hexdigest()[:12]
+    return {
+        "intent_key": f"{name}:{symbol}:{intent}:{digest}", "symbol": symbol, "strategy_name": name, "side": side,
+        "quantity": require_finite_number(abs(delta), "quantity", positive=True), "price_type": "market",
+        "limit_price": None, "stop_price": None, "intent": intent, "execution_boundary": boundary,
+        "session_id": session, "parent_intent_key": None, "setup_score": None, "bars_held": 0, "fill_price": None,
+        "metadata": {"target_adjustment_id": adjustment_id, "target_projected_quantity": projected,
+                     "target_quantity": row[L.TA_TGT], "target_approved_delta": delta,
+                     "target_close_quantity": row[L.TA_CLOSE], "target_open_quantity": row[L.TA_OPEN],
+                     "target_economic_leg": leg},
+        "decision_id": f"bar:{bar}:{boundary}", "bar_index": bar,
+    }
 
 
 # planner error code -> message(strategy name, symbol names, symbol or metric index)
@@ -2534,13 +2563,13 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
     """Rebuild the loop's TargetState (empty when the core began) from the kernel's planes
     and logs: sides, lots, prior targets and working orders in their dict orders, then the
     decisions, adjustments with their contexts, orders, fills and episodes, with the loop's
-    ids, hashes and messages."""
-    import hashlib
+    ids, hashes and messages. The log rows are read as Python lists (one ``tolist`` per row):
+    numpy scalar reads per field would dominate a long run."""
     import json
 
     from photontest.engine.target_state import TargetLot, TargetTradeEpisode
     from photontest.engine.types import RT_GROUP_CAP_FIELDS
-    from photontest.target_planning import TargetAdjustment, _order_for_adjustment, _stable_id
+    from photontest.target_planning import TargetAdjustment, _stable_id
 
     ts = loc["state"].target_state
     strategies = loc["portfolio"].strategies
@@ -2548,6 +2577,8 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
     symbols = list(loc["target_symbol_names"])
     policy = loc["opts"].get("target_policy")
     pv = loc["point_value"]
+    point_values = ([float(x) for x in pv] if isinstance(pv, np.ndarray) else [float(pv)] * len(symbols))
+    units = [str(st.qty_type) for st in strategies]
     I, F = St.I, St.F
     ts.sides[...] = np.where(P.TGT[:, None], I[L.I_TSIDE], 0).astype(ts.sides.dtype)
 
@@ -2571,12 +2602,20 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
     ts.working_orders.clear()
     ts.working_orders.update({key: float(F[L.F_TWORK][key]) for key in keys(L.I_TWORK_SEQ)})
 
+    TD = St.TD[: int(St.AI[L.AI_NTD])].tolist()
+    TS = St.TS[:, 0].tolist()
+    TA = St.TA[: int(St.AI[L.AI_NTA])]
+    # each decision's bar, boundary and id, read by its adjustments and fills
+    bars = [int(row[L.TD_BAR]) for row in TD]
+    boundaries = [L.TB_NAMES[int(row[L.TD_BND])] for row in TD]
+    decision_ids = [f"bar:{bar}:{boundary}" for bar, boundary in zip(bars, boundaries)]
+
     decisions = []
-    for row in St.TD[: int(St.AI[L.AI_NTD])]:
-        bar, boundary = int(row[L.TD_BAR]), L.TB_NAMES[int(row[L.TD_BND])]
-        due = [int(x) for x in St.TS[int(row[L.TD_S0]): int(row[L.TD_S0]) + int(row[L.TD_SN]), 0]]
+    for k, row in enumerate(TD):
+        bar, boundary = bars[k], boundaries[k]
+        due = [int(x) for x in TS[int(row[L.TD_S0]): int(row[L.TD_S0]) + int(row[L.TD_SN])]]
         record: dict[str, Any] = {
-            "decision_id": f"bar:{bar}:{boundary}", "bar_index": bar, "execution_boundary": boundary,
+            "decision_id": decision_ids[k], "bar_index": bar, "execution_boundary": boundary,
             "strategy_count": len(due), "strategy_names": [names[si] for si in due],
         }
         if row[L.TD_STATUS]:
@@ -2593,7 +2632,7 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
             if residuals:
                 diagnostics["infeasible_reasons"] = ("infeasible_raw_exposure_bounds",)
                 diagnostics["raw_exposure_residuals"] = residuals
-            held = St.TS[int(row[L.TD_H0]): int(row[L.TD_H0]) + int(row[L.TD_HN]), 0]
+            held = TS[int(row[L.TD_H0]): int(row[L.TD_H0]) + int(row[L.TD_HN])]
             if len(held):
                 diagnostics["unpriced_symbols"] = tuple(symbols[int(j)] for j in held)
             record.update(adjustment_count=int(row[L.TD_NADJ]), order_count=int(row[L.TD_NORD]),
@@ -2603,74 +2642,74 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
             continue
         decisions.append((record, None, -1))
 
-    plan: list[TargetAdjustment] = []
-    for row in St.TA[: int(St.AI[L.AI_NTA])]:
-        drow = St.TD[int(row[L.TA_DEC])]
-        si, j = int(row[L.TA_SI]), int(row[L.TA_J])
-        decision = f"bar:{int(drow[L.TD_BAR])}:{L.TB_NAMES[int(drow[L.TD_BND])]}"
-        projected, target = float(row[L.TA_PROJ]), float(row[L.TA_TGT])
-        plan.append(TargetAdjustment(
-            adjustment_id=_stable_id({"owner": "backtest", "decision": decision, "strategy": names[si],
-                                      "symbol": symbols[j], "projected": projected, "target": target}),
-            strategy_name=names[si], symbol=symbols[j], projected_quantity=projected, target_quantity=target,
-            requested_delta=float(row[L.TA_REQ]), approved_delta=float(row[L.TA_APP]),
-            close_quantity=float(row[L.TA_CLOSE]), open_quantity=float(row[L.TA_OPEN]),
-            reason=L.R_NAMES[int(row[L.TA_REASON])]))
+    # Each planned adjustment's id: target_planning._stable_id of its owner, decision, strategy, symbol, projected
+    # and target, with the same JSON text (sorted keys, compact, float reprs) written directly.
+    quoted_names = [json.dumps(name) for name in names]
+    quoted_symbols = [json.dumps(symbol) for symbol in symbols]
+    quoted_decisions = [json.dumps(decision) for decision in decision_ids]
+    ids = []
+    for dec, si, j, projected, target in zip(*(TA[:, c].tolist() for c in (L.TA_DEC, L.TA_SI, L.TA_J, L.TA_PROJ,
+                                                                          L.TA_TGT))):
+        dec, si, j = int(dec), int(si), int(j)
+        if projected - projected != 0.0 or target - target != 0.0:  # not finite: _stable_id raises its error
+            ids.append(_stable_id({"owner": "backtest", "decision": decision_ids[dec], "strategy": names[si],
+                                   "symbol": symbols[j], "projected": projected, "target": target}))
+            continue
+        text = (f'{{"decision":{quoted_decisions[dec]},"owner":"backtest","projected":{projected!r},'
+                f'"strategy":{quoted_names[si]},"symbol":{quoted_symbols[j]},"target":{target!r}}}')
+        ids.append(hashlib.sha256(text.encode()).hexdigest()[:20])
 
     ts.decisions.clear()
     ts.orders.clear()
     for record, diagnostics, a0 in decisions:
         if diagnostics is not None:
-            items = plan[a0: a0 + diagnostics["adjustment_count"]]
+            items = TA[a0: a0 + diagnostics["adjustment_count"]].tolist()
             record["target_set_hash"] = hashlib.sha256(json.dumps(
-                [(a.strategy_name, a.symbol, a.target_quantity, a.approved_delta) for a in items],
+                [(names[int(row[L.TA_SI])], symbols[int(row[L.TA_J])], row[L.TA_TGT], row[L.TA_APP]) for row in items],
                 separators=(",", ":")).encode()).hexdigest()[:20]
             record["diagnostics"] = diagnostics
-            request = _order_request(record["bar_index"], record["execution_boundary"])
-            for adjustment in items:
-                if adjustment.approved_delta != 0:
-                    order = _order_for_adjustment(request, adjustment).to_dict()
-                    order["decision_id"] = record["decision_id"]
-                    order["bar_index"] = record["bar_index"]
-                    ts.orders.append(order)
+            for k, row in enumerate(items, a0):
+                if row[L.TA_APP] != 0:
+                    ts.orders.append(_order_record(names[int(row[L.TA_SI])], symbols[int(row[L.TA_J])],
+                                                   record["execution_boundary"], record["bar_index"], ids[k], row))
         ts.decisions.append(record)
 
     ts.adjustments.clear()
     ts.adjustment_context.clear()
-    for k, row in enumerate(St.TA[: int(St.AI[L.AI_NTA])]):
+    for k, row in enumerate(TA):
         if not row[L.TA_EXEC]:
             continue
-        adjustment = plan[k]
-        effective = adjustment
-        if row[L.TA_EREASON] or row[L.TA_EAPP] != row[L.TA_APP]:
+        row = row.tolist()
+        dec, si, j = int(row[L.TA_DEC]), int(row[L.TA_SI]), int(row[L.TA_J])
+        projected, target, requested = row[L.TA_PROJ], row[L.TA_TGT], row[L.TA_REQ]
+        approved, reason = row[L.TA_APP], L.R_NAMES[int(row[L.TA_REASON])]
+        if row[L.TA_EREASON] or row[L.TA_EAPP] != approved:
             effective = TargetAdjustment(
-                adjustment_id=adjustment.adjustment_id, strategy_name=adjustment.strategy_name,
-                symbol=adjustment.symbol, projected_quantity=adjustment.projected_quantity,
-                target_quantity=adjustment.target_quantity, requested_delta=adjustment.requested_delta,
-                approved_delta=float(row[L.TA_EAPP]), close_quantity=float(row[L.TA_ECLOSE]), open_quantity=0.0,
-                reason=(adjustment.reason if not row[L.TA_EREASON] else
+                adjustment_id=ids[k], strategy_name=names[si], symbol=symbols[j], projected_quantity=projected,
+                target_quantity=target, requested_delta=requested, approved_delta=row[L.TA_EAPP],
+                close_quantity=row[L.TA_ECLOSE], open_quantity=0.0,
+                reason=(reason if not row[L.TA_EREASON] else
                         "account_model:short_exposure" if int(row[L.TA_EREASON]) == L.R_NO_SHORT
                         else f"stats_group_cap:{RT_GROUP_CAP_FIELDS[int(row[L.TA_EREASON]) - 1]}"))
+        else:
+            effective = TargetAdjustment(
+                adjustment_id=ids[k], strategy_name=names[si], symbol=symbols[j], projected_quantity=projected,
+                target_quantity=target, requested_delta=requested, approved_delta=approved,
+                close_quantity=row[L.TA_CLOSE], open_quantity=row[L.TA_OPEN], reason=reason)
         ts.adjustments.append(effective)
-        drow = St.TD[int(row[L.TA_DEC])]
-        si = int(row[L.TA_SI])
-        capital = float(drow[L.TD_CAP])
-        after = float(adjustment.projected_quantity + effective.approved_delta)
+        capital = TD[dec][L.TD_CAP]
+        after = projected + effective.approved_delta
         context: dict[str, Any] = {
-            "decision_id": f"bar:{int(drow[L.TD_BAR])}:{L.TB_NAMES[int(drow[L.TD_BND])]}",
-            "bar_index": int(drow[L.TD_BAR]), "execution_boundary": L.TB_NAMES[int(drow[L.TD_BND])],
-            "reference_price": float(row[L.TA_REF]), "execution_price": float(row[L.TA_RAWPX]),
-            "point_value": float(pv[int(row[L.TA_J])]) if isinstance(pv, np.ndarray) else float(pv), "target_unit": str(strategies[si].qty_type), "raw_target": float(row[L.TA_RAWT]),
-            "normalized_target_quantity": float(adjustment.target_quantity),
-            "allocation_basis": float(float(row[L.TA_ALLOC]) or capital), "account_equity": capital,
-            "actual_quantity": float(row[L.TA_ACT]), "owned_working_remainder": float(row[L.TA_WORK]),
-            "constrained_target_quantity": after, "raw_delta": float(adjustment.requested_delta),
-            "rounded_delta": float(adjustment.approved_delta),
-            "status": ("suppressed" if effective.approved_delta == 0.0 and adjustment.requested_delta != 0.0
-                       else "approved"),
-            "policy": dict(policy or {}), "internal_quantity_before": float(row[L.TA_ACT]),
-            "internal_quantity_after": after, "broker_net_quantity_before": float(row[L.TA_BROKER]),
-            "broker_net_quantity_after": float(row[L.TA_BAFTER]),
+            "decision_id": decision_ids[dec], "bar_index": bars[dec], "execution_boundary": boundaries[dec],
+            "reference_price": row[L.TA_REF], "execution_price": row[L.TA_RAWPX], "point_value": point_values[j],
+            "target_unit": units[si], "raw_target": row[L.TA_RAWT], "normalized_target_quantity": target,
+            "allocation_basis": row[L.TA_ALLOC] or capital, "account_equity": capital,
+            "actual_quantity": row[L.TA_ACT], "owned_working_remainder": row[L.TA_WORK],
+            "constrained_target_quantity": after, "raw_delta": requested, "rounded_delta": approved,
+            "status": ("suppressed" if effective.approved_delta == 0.0 and requested != 0.0 else "approved"),
+            "policy": dict(policy or {}), "internal_quantity_before": row[L.TA_ACT],
+            "internal_quantity_after": after, "broker_net_quantity_before": row[L.TA_BROKER],
+            "broker_net_quantity_after": row[L.TA_BAFTER],
             "classification": (
                 "suppressed" if effective.approved_delta == 0.0
                 else "flatten" if effective.target_quantity == 0.0
@@ -2685,51 +2724,53 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
 
     ts.fills.clear()
     for row in St.TF[: int(St.AI[L.AI_NTF])]:
+        row = row.tolist()
         kind, bar, si, j = int(row[L.TF_KIND]), int(row[L.TF_BAR]), int(row[L.TF_SI]), int(row[L.TF_J])
         if kind == L.TFK_LIQ:
             exit_kind = L.KIND_NAMES[int(row[L.TF_XKIND])]
             ts.fills.append({
                 "adjustment_id": None, "decision_id": f"liquidation:{bar}:{exit_kind}", "strategy_index": si,
                 "strategy_name": names[si], "symbol_index": j, "symbol": str(symbols[j]), "bar_index": bar,
-                "execution_boundary": exit_kind, "signed_quantity": float(row[L.TF_Q]),
-                "formula_price": float(row[L.TF_FPX]), "execution_price": float(row[L.TF_XPX]),
-                "commission": float(row[L.TF_COMM]), "point_value": float(pv[j]) if isinstance(pv, np.ndarray) else float(pv),
-                "requested_quantity": float(row[L.TF_REQ]), "remaining_quantity": 0.0,
-                "closed_quantity": float(row[L.TF_CLOSED]), "opened_quantity": float(row[L.TF_OPENED]),
-                "realized_pnl": float(row[L.TF_REAL]),
+                "execution_boundary": exit_kind, "signed_quantity": row[L.TF_Q],
+                "formula_price": row[L.TF_FPX], "execution_price": row[L.TF_XPX],
+                "commission": row[L.TF_COMM], "point_value": point_values[j],
+                "requested_quantity": row[L.TF_REQ], "remaining_quantity": 0.0,
+                "closed_quantity": row[L.TF_CLOSED], "opened_quantity": row[L.TF_OPENED],
+                "realized_pnl": row[L.TF_REAL],
             })
             continue
-        boundary = L.TB_NAMES[int(St.TD[int(row[L.TF_DEC]), L.TD_BND])]
+        dec = int(row[L.TF_DEC])
+        boundary = boundaries[dec]
         decision = f"bar:{bar}:{boundary}"
         if kind == L.TFK_EXT:
             ts.fills.append({
                 "adjustment_id": None, "decision_id": decision, "strategy_index": None,
                 "strategy_name": "_broker_net", "symbol_index": j, "symbol": str(symbols[j]), "bar_index": bar,
-                "execution_boundary": boundary, "signed_quantity": float(row[L.TF_Q]),
-                "external_signed_quantity": float(row[L.TF_Q]), "formula_price": float(row[L.TF_FPX]),
-                "execution_price": float(row[L.TF_XPX]), "commission": float(row[L.TF_COMM]),
-                "point_value": float(pv[j]) if isinstance(pv, np.ndarray) else float(pv), "record_type": "target_external_fill", "component_count": int(row[L.TF_NCOMP]),
+                "execution_boundary": boundary, "signed_quantity": row[L.TF_Q],
+                "external_signed_quantity": row[L.TF_Q], "formula_price": row[L.TF_FPX],
+                "execution_price": row[L.TF_XPX], "commission": row[L.TF_COMM],
+                "point_value": point_values[j], "record_type": "target_external_fill",
+                "component_count": int(row[L.TF_NCOMP]),
             })
             continue
         adj = int(row[L.TF_ADJ])
         ts.fills.append({
-            "adjustment_id": plan[adj].adjustment_id if adj >= 0 else f"working:{si}:{j}:{bar}",
+            "adjustment_id": ids[adj] if adj >= 0 else f"working:{si}:{j}:{bar}",
             "decision_id": decision, "strategy_index": si, "strategy_name": names[si], "symbol_index": j,
             "symbol": str(symbols[j]), "bar_index": bar, "execution_boundary": boundary,
-            "signed_quantity": float(row[L.TF_Q]), "formula_price": float(row[L.TF_FPX]),
-            "execution_price": float(row[L.TF_XPX]), "commission": float(row[L.TF_COMM]), "point_value": float(pv[j]) if isinstance(pv, np.ndarray) else float(pv),
-            "requested_quantity": float(row[L.TF_REQ]), "remaining_quantity": float(row[L.TF_REM]),
-            "closed_quantity": float(row[L.TF_CLOSED]), "opened_quantity": float(row[L.TF_OPENED]),
-            "realized_pnl": float(row[L.TF_REAL]), "record_type": "target_attribution_fill",
+            "signed_quantity": row[L.TF_Q], "formula_price": row[L.TF_FPX],
+            "execution_price": row[L.TF_XPX], "commission": row[L.TF_COMM], "point_value": point_values[j],
+            "requested_quantity": row[L.TF_REQ], "remaining_quantity": row[L.TF_REM],
+            "closed_quantity": row[L.TF_CLOSED], "opened_quantity": row[L.TF_OPENED],
+            "realized_pnl": row[L.TF_REAL], "record_type": "target_attribution_fill",
             "external_signed_quantity": 0.0,
         })
 
     ts.episodes.clear()
-    ts.episodes.extend(
-        TargetTradeEpisode(strategy_index=int(row[L.EP_SI]), symbol_index=int(row[L.EP_J]),
-                           side=int(row[L.EP_SIDE]), quantity=float(row[L.EP_Q]),
-                           entry_execution_price=float(row[L.EP_EPX]), exit_execution_price=float(row[L.EP_XPX]),
-                           opened_bar=int(row[L.EP_OBAR]), closed_bar=int(row[L.EP_CBAR]),
-                           gross_pnl=float(row[L.EP_GROSS]), entry_commission=float(row[L.EP_ECOMM]),
-                           exit_commission=float(row[L.EP_XCOMM]), dividends=float(row[L.EP_DIV]))
-        for row in St.TE[: int(St.AI[L.AI_NTE])])
+    for row in St.TE[: int(St.AI[L.AI_NTE])]:
+        row = row.tolist()
+        ts.episodes.append(TargetTradeEpisode(
+            strategy_index=int(row[L.EP_SI]), symbol_index=int(row[L.EP_J]), side=int(row[L.EP_SIDE]),
+            quantity=row[L.EP_Q], entry_execution_price=row[L.EP_EPX], exit_execution_price=row[L.EP_XPX],
+            opened_bar=int(row[L.EP_OBAR]), closed_bar=int(row[L.EP_CBAR]), gross_pnl=row[L.EP_GROSS],
+            entry_commission=row[L.EP_ECOMM], exit_commission=row[L.EP_XCOMM], dividends=row[L.EP_DIV]))

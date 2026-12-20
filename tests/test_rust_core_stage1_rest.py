@@ -220,13 +220,11 @@ def test_account_min_free_cash_on_the_realtest_selector(floor):
     assert "min_free_cash_eval" in handlers(reference) and handlers(candidate) == handlers(reference)
 
 
-def test_account_min_free_cash_with_the_sequential_selector_keeps_a_refusal():
-    from photontest.engine.rust.dispatch import RustFallbackRefused
+def test_account_min_free_cash_with_the_sequential_selector_runs():
+    # row 17 (b): checked at each entry fill (tests/test_rust_rc_b2_sequential.py)
     strategy = AdvancedStrategy(name="s", side="long", entry_setup="C > C[1]", exit_rule="BarsHeld >= 3",
                                 qty_type="percent", quantity=0.3, max_positions=3)
-    with pytest.raises(RustFallbackRefused, match="min_free_cash with the sequential selector"):
-        run_backtest(strategy, _frame(30), 100_000.0, {"timeframe": "1d", "selector_mode": "sequential",
-                                                        "min_free_cash": 1000.0, "core": "rust_only"})
+    _parity(strategy, _frame(30), options={"selector_mode": "sequential", "min_free_cash": 50_000.0})
 
 
 @pytest.mark.parametrize("entry_time", ["next_open", "this_close"])
@@ -301,8 +299,8 @@ def test_sequential_caps_bind():
 
 
 @pytest.mark.parametrize("options, match", [
-    ({"max_new_entries": 1}, "sequential selector with leverage or max_new_entries"),
-    ({"enable_leverage": True, "max_leverage": 2.0}, "sequential selector with leverage or max_new_entries"),
+    ({"stats_groups": [{"name": "g", "strategies": ["L"], "max_positions": 1}]},
+     "sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat"),
 ])
 def test_sequential_selector_keeps_named_refusals(options, match):
     from photontest.engine.rust.dispatch import RustFallbackRefused
@@ -340,6 +338,62 @@ def test_entry_skip_reads_account_equity_with_separate_cash(entry_time):
                          entry_time=entry_time, qty_type="percent", quantity=0.3, max_positions=3, allocation=0.5,
                          entry_skip="AccountEquity < 99700 or Equity < 49600")
     _parity([a, b], _frame(60, ("A", "B", "C")), options={"shared_cash": False, "allow_opposite_same_sym": True})
+
+
+# Quantity reading AccountEquity ([PY] driver._account_equity_value) and S.M2M (the strategy snapshot's
+# mark-to-market, driver_runtime.compute_strategy_runtime_snapshot) at the formula bar
+
+
+@pytest.mark.parametrize("shared_cash", [True, False])
+@pytest.mark.parametrize("quantity", ["AccountEquity * 0.1 / C", "(OwnEquity - S.M2M) * 0.2 / C"])
+def test_quantity_reads_account_equity_and_strategy_m2m(shared_cash, quantity):
+    a = AdvancedStrategy(name="a", side="long", entry_setup="C > C[1]", setup_score="C / C[2]",
+                         exit_rule="BarsHeld >= 3", qty_type="percent", quantity=0.2, max_positions=3, allocation=0.5)
+    b = AdvancedStrategy(name="b", side="long", entry_setup="C < C[1]", exit_rule="BarsHeld >= 2",
+                         qty_type="shares", quantity_expr=quantity, max_positions=3, allocation=0.5)
+    reference, _ = _parity([a, b], _frame(60, ("A", "B", "C", "D")),
+                           options={"selector_mode": "realtest", "shared_cash": shared_cash})
+    assert _rows(reference)[1]["trades"]
+
+
+@pytest.mark.parametrize("qty_price,match", [("order_price", "with the sequential selector"),
+                                              ("fill_price", "with the sequential selector|QtyPrice: FillPrice")])
+@pytest.mark.parametrize("quantity", ["(100000 + S.M2M) * 0.1 / C", "OwnEquity * 0.1 / C",
+                                      "AccountEquity * 0.1 / C"])
+def test_sequential_quantity_reading_the_strategy_marks_keeps_a_named_refusal(quantity, qty_price, match):
+    """[PY] sizes each sequential order at its fill (_fill_one_entry), so a second entry of the bar sees the first
+    fill's cash and marks (6/74 and 10/74 trade events matched when the core sized them at allocation); QtyPrice:
+    FillPrice with these reads stays refused too."""
+    b = AdvancedStrategy(name="b", side="long", entry_setup="C < C[1]", exit_rule="BarsHeld >= 2",
+                         entry_time="next_open", qty_type="shares", quantity_expr=quantity, qty_price=qty_price,
+                         max_positions=3)
+    _refused([b], _frame(60, ("A", "B", "C", "D")), match, options={"selector_mode": "sequential"})
+
+
+@pytest.mark.parametrize("entry_time", ["this_close", "next_close"])
+@pytest.mark.parametrize("quantity", ["AccountEquity * 0.1 / C", "(OwnEquity - S.M2M) * 0.2 / C"])
+def test_close_entry_quantity_reads_account_equity_and_strategy_m2m(quantity, entry_time):
+    a = AdvancedStrategy(name="a", side="long", entry_setup="C > C[1]", exit_rule="BarsHeld >= 3",
+                         entry_time=entry_time, qty_type="percent", quantity=0.2, max_positions=3, allocation=0.5)
+    b = AdvancedStrategy(name="b", side="long", entry_setup="C < C[1]", exit_rule="BarsHeld >= 2",
+                         entry_time=entry_time, qty_type="shares", quantity_expr=quantity, max_positions=3,
+                         allocation=0.5)
+    reference, _ = _parity([a, b], _frame(60, ("A", "B", "C", "D")), options={"selector_mode": "realtest"})
+    assert _rows(reference)[1]["trades"]
+
+
+def test_quantity_account_and_m2m_reads_keep_named_refusals():
+    frame = _bars(_held_a_and_b(120))
+    a = AdvancedStrategy(name="a", side="long", entry_setup="BarNum == 2 and C[1] > 60", exit_rule="BarsHeld >= 10",
+                         qty_type="shares", quantity=5, max_positions=1)
+    for quantity in ("AccountEquity / 1000", "1 + S.M2M / 100"):
+        # same-bar open: [PY] marks the book at this bar's close, after the open the entry fills at (look-ahead)
+        b = AdvancedStrategy(name="b", side="long", entry_setup="BarNum == 3 and C[1] < 60", exit_rule="BarsHeld >= 1",
+                             qty_type="shares", quantity_expr=quantity, max_positions=1)
+        _refused([a, b], frame, "same-bar open", 1000.0, options={"use_prev_bar_for_entries": False})
+        target = AdvancedStrategy(name="t", side="long", position_mode="target", entry_setup="", exit_rule="",
+                                  quantity_expr=quantity, qty_type="shares")
+        _refused([target], frame, "target mode", 1000.0)
 
 
 # C17: close- and open-qualified ExitStop / ExitLimit ([PY] kernel _close_exits / _open_exits)
@@ -434,13 +488,7 @@ def test_intraday_levels_read_the_opening_book(read, entry_time, selector):
         "selector_mode": selector, "allow_opposite_same_sym": True})
 
 
-def test_intraday_levels_reading_the_book_on_a_strategy_clock_keep_a_refusal():
-    from photontest.engine.rust.dispatch import RustFallbackRefused
-    strategy = AdvancedStrategy(name="s", side="long", entry_setup="C > C[1]", exit_rule="BarsHeld >= 3",
-                                exit_stop="FillPrice * (1 - 0.01 * (1 + NetExp))", decision_timeframe="1d",
-                                qty_type="percent", quantity=0.3, max_positions=2)
-    with pytest.raises(RustFallbackRefused, match="reading NetExp or its parts"):
-        run_backtest(strategy, _hourly(), 100_000.0, {"timeframe": "1h", "bar_label": "end", "core": "rust_only"})
+# A strategy clock or a Session: tests/test_rust_parity_p3_exit_levels.py (543 row 33).
 
 
 # C8: a PriceRound formula on a strategy clock reading the bar's own H/L/C/V (the step of the previous observed bar)

@@ -454,7 +454,7 @@ def unknown_strategy_references(strategies: Iterable[Any], scope_names: Iterable
     The same rule as engine preparation (``prepare_expressions``), as a static pass on
     imported strategies (dicts or strategy objects): ``(strategy, field, reference)``.
     """
-    from photontest.dsl_field_contract import get_preparable_expression_fields
+    from photontest.dsl_field_contract import get_preparable_expression_fields, target_event_formulas
     from photontest.expr_ast import FuncCall, Variable, walk
     from photontest.expr_parser import ExpressionSyntaxError, parse_expression
 
@@ -463,8 +463,8 @@ def unknown_strategy_references(strategies: Iterable[Any], scope_names: Iterable
     for strategy in strategies:
         get = strategy.get if isinstance(strategy, dict) else lambda key: getattr(strategy, key, None)
         name = str(get("name") or "<unnamed>")
-        for field in get_preparable_expression_fields():
-            source = get(field)
+        fields = [(field, get(field)) for field in get_preparable_expression_fields()]
+        for field, source in fields + target_event_formulas(strategy):
             if not isinstance(source, str) or "extern" not in source.lower():
                 continue
             try:

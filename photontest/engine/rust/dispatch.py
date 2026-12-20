@@ -170,6 +170,11 @@ def run(
         raise ValueError(f"Settings ShrinkToFit runs on the Rust core only, which refused this run: {reason}")
     if fill_cap_groups(options) and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason
         raise ValueError(f"StatsGroup MaxFillExp runs on the Rust core only, which refused this run: {reason}")
+    if _core(options) != "rust_only" and any(
+            (strategy.get("target_events") if isinstance(strategy, dict) else getattr(strategy, "target_events", None))
+            is not None for strategy in (strategies if isinstance(strategies, (list, tuple)) else [strategies])):
+        # event-timed targets: the Rust core only, never a Python fallback (rust_only: fall_back raises)
+        raise ValueError(f"target_events runs on the Rust core only, which cannot run this one: {reason}")
     fall_back(options, reason)
     return _mark(run_python(strategies, df_or_cache, initial_capital, dict(options)), "python", reason)
 

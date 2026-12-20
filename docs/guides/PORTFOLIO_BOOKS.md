@@ -829,7 +829,28 @@ underneath, and a heatmap per pair of axes (a bar chart for one axis).
 In live, each copy is its own owner with its own orders and recon line; see
 [RTS_LANGUAGE.md](../RTS_LANGUAGE.md#ensembles-photontest).
 
-## 17. Known limits
+## 17. A weights sleeve beside the rule sleeves
+
+A sleeve can also be a weights book: Python functions that return target weights per date and symbol, grouped in
+nodes with slots (close to close, overnight, day), risk overlays and event overlays such as a hedge or an interval
+cap. One target strategy trades the book at each open and each close, on the same account as the rule sleeves
+(`rule_sleeves` and `data` are your own; `examples/weight_books/run_sample_book.py` is a complete runnable copy):
+
+```text
+import photontest as pt
+
+strategies, columns = pt.weights("Core", "sample_book:SAMPLE_BOOK")
+result = pt.run_backtest_advanced_fast(strategies + rule_sleeves, data, initial_capital=1_000_000,
+                                       options={"core": "rust_only", "feature_providers": columns})
+```
+
+In a script, a `DynamicSizing: True` strategy with `QtyType: Weight`, `TargetNextOpen:` and `TargetThisClose:`
+reading the book's columns is the same sleeve. The whole contract, the overlays and the limits are in the
+[Weight books guide](WEIGHT_BOOKS.md); `examples/weight_books/` runs a sample book beside a rules sleeve. The
+drawdown brake and volatility target of sections 3 and 7 size rule sleeves from their realized equity; the book's
+`t.vol_target` and `t.drawdown_brake` work on its model returns inside the book instead.
+
+## 18. Known limits
 
 - The default `CostMarket` and `CostStop` use `[1]` on all exits. This protects ThisClose
   rule exits and forced closes from fill-bar features and reads one bar early on NextOpen

@@ -108,6 +108,7 @@ _STRATEGY_KEYS = frozenset(
         "exit_stop_time",
         "limit_extra",
         "quantity_expr",
+        "target_events",
         "exit_qty",
         "exit_limit_qty",
         "exit_stop_qty",
@@ -898,8 +899,19 @@ def validate_portfolio_dict(
                         source=source,
                     )
                 )
+        if strat.get("target_events") is not None:
+            from photontest.advanced_strategy import target_events_error
+
+            events_error = target_events_error(
+                strat.get("target_events"), position_mode=position_mode, quantity_expr=strat.get("quantity_expr"),
+                entry_time=strat.get("entry_time"), exit_time=strat.get("exit_time"))
+            if stype == "python":
+                events_error = "target_events is not supported on a registered Python strategy"
+            if events_error:
+                notes.append(_note("error", f"{prefix}.target_events", events_error, source=source))
         if position_mode == "target":
-            if stype == "dsl" and not str(strat.get("quantity_expr") or "").strip():
+            events = strat.get("target_events") is not None
+            if not events and stype == "dsl" and not str(strat.get("quantity_expr") or "").strip():
                 notes.append(
                     _note(
                         "error",
@@ -910,7 +922,7 @@ def validate_portfolio_dict(
                 )
             entry_time = str(strat.get("entry_time") or "next_open").strip().lower()
             exit_time = str(strat.get("exit_time") or "next_open").strip().lower()
-            if entry_time != exit_time:
+            if not events and entry_time != exit_time:
                 notes.append(
                     _note(
                         "error",

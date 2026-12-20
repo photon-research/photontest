@@ -456,8 +456,10 @@ def _sk_class(name: str, target: str, binary: bool) -> Any:
     package = module_name.split(".")[0]
     if package in _PACKAGES:
         _imported(name, package, binary)
+    from photontest.columns import _import  # an agent module (--python-dir) loads from its own file
+
     try:
-        module = importlib.import_module(module_name)
+        module = _import(module_name)
     except Exception as exc:
         raise ValueError(f"model = {name}: cannot import '{module_name}': {type(exc).__name__}: {exc}") from exc
     cls = getattr(module, attr, None)

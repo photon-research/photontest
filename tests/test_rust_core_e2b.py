@@ -124,13 +124,8 @@ def test_account_invested_caps_need_no_weight_mode():
     _strict(_limit, {**options, "max_invested": 30_000.0, "max_short_invested": 9_000.0})
 
 
-SEQUENTIAL = {**{k: v for k, v in WEIGHT.items() if k != "rt_selection_mode"}, "selector_mode": "sequential",
-              "allocator_mode": "sequential"}
-
-
 @pytest.mark.parametrize("options,reason", [
     ({**WEIGHT, "min_net_exposure": 0.2, "max_net_exposure": 0.1}, "refused by the Python engine"),
-    ({**SEQUENTIAL, "max_new_entries": 1}, "sequential selector with leverage or max_new_entries"),
 ])
 def test_other_account_cap_forms_keep_named_refusals(options, reason):
     with pytest.raises((RustFallbackRefused, ValueError), match=reason):
@@ -229,17 +224,8 @@ def test_group_min_free_cash_on_a_cash_account_matches_python(build, seed):
     _strict(FLOOR_BUILDS[build], options, seed=seed, binds={"min_free_cash"})
 
 
-@pytest.mark.parametrize("options,reason", [
-    ({**WEIGHT, "shared_cash": False, "stats_groups": {"Book": {"strategies": "ALL", "min_free_cash": 50_000.0}}},
-     "MinFreeCash with separate strategy cash"),
-])
-def test_other_min_free_cash_forms_keep_named_refusals(options, reason):
-    with pytest.raises(RustFallbackRefused, match=reason):
-        run_backtest(_limit(), _frame(0), 100_000., {**options, "core": "rust_only"})
-
-
-def test_reduce_with_a_general_cash_floor_keeps_its_refusal():
-    build = lambda: [_strategy("A", "long", entry_setup="C > 0", reduce=True), _strategy("B", "long")]
-    options = {**WEIGHT, "stats_groups": {"Book": {"strategies": "ALL", "min_free_cash": 50_000.0}}}
-    with pytest.raises(RustFallbackRefused, match="Reduce with a MinFreeCash floor"):
-        run_backtest(build(), _frame(0), 100_000., {**options, "core": "rust_only"})
+def test_group_min_free_cash_with_separate_strategy_cash_matches_python():
+    # row 26: the pool is the members' strategy cash (tests/test_rust_rc_b2_min_free_cash.py has the unequal shapes)
+    options = {**WEIGHT, "shared_cash": False,
+               "stats_groups": {"Book": {"strategies": "ALL", "min_free_cash": 50_000.0}}}
+    _strict(_limit, options, binds={"min_free_cash"})

@@ -22,7 +22,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, rewrite_target_events, target_event_formulas
 from photontest.expr_ast import BinOp, Compare, CrossAgg, Expr, FuncCall, Number, Offset, String, UnaryOp, Variable, ast_to_string, walk
 from photontest.expr_parser import parse_expression
 from photontest.selectors.artifacts import SelectorSnapshotResult
@@ -176,6 +176,8 @@ def strategy_uses_selector_aliases(strategy: Any) -> set[str]:
     aliases: set[str] = set()
     for field_name in STRATEGY_EXPRESSION_FIELDS:
         aliases.update(_selector_alias_names_in_expr(getattr(strategy, field_name, None)))
+    for _, text in target_event_formulas(strategy):
+        aliases.update(_selector_alias_names_in_expr(text))
     return aliases
 
 
@@ -192,8 +194,8 @@ def strategy_selector_dependency_metadata(
         if str(name).strip()
     }
     selected_symbol_day_gate_targets: list[str] = []
-    for field_name in STRATEGY_EXPRESSION_FIELDS:
-        field_value = getattr(strategy, field_name, None)
+    for field_name, field_value in [*((name, getattr(strategy, name, None)) for name in STRATEGY_EXPRESSION_FIELDS),
+                                    *target_event_formulas(strategy)]:
         aliases = tuple(sorted(_selector_alias_names_in_expr(field_value)))
         if not aliases:
             aliases = ()
@@ -418,6 +420,9 @@ def bind_selector_aliases(
             rewritten_value, changed = rewrite_selector_aliases(getattr(strategy, field_name, None), alias_map)
             if changed:
                 updates[field_name] = rewritten_value
+        events = rewrite_target_events(strategy, lambda text: rewrite_selector_aliases(text, alias_map)[0])
+        if events is not None and events != strategy.target_events:
+            updates["target_events"] = events
         rewritten_strategies.append(_replace_strategy_fields(strategy, updates))
 
     return rewritten_strategies, bound_matrices, scope_alias_matrices

@@ -110,8 +110,10 @@ pub const NEXT_CLOSE: u8 = 2;
 /// The book a decision reads (C14 runtime targets): the account equity and cash, the account's long and short values
 /// at the decision's reference prices, each strategy's held count and each cell's signed shares in the formula row's
 /// units, plus the open positions if a named-sleeve sum is needed.
+/// `cash`: each strategy's runtime Cash ([PY] resolve_runtime_strategy_cash: the account's, or with separate strategy
+/// cash the strategy's own bucket).
 struct DecisionBook<'a> {
-    equity: f64, cash: f64, long: f64, short: f64, count: Vec<f64>, signed: Vec<f64>, positions: &'a [AggItem],
+    equity: f64, cash: Vec<f64>, long: f64, short: f64, count: Vec<f64>, signed: Vec<f64>, positions: &'a [AggItem],
 }
 
 fn pymax(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
@@ -473,7 +475,10 @@ struct Candidate {
 struct PlanRow { unit: u8, alloc: f64, sscore: f64, mpt: i64, nrank: usize, raw: Vec<f64>, elig: Vec<bool>, setup: Vec<f64>,
                  pos: Vec<f64>, work: Vec<f64>, won: Vec<bool> }
 
-struct Planned { cands: Vec<Candidate>, resid: [f64; 5], held: Vec<bool>, error: Option<(i64, i64, i64)> }
+/// `settled`: (row, symbol, target) of each decided cell already at its target (no candidate), whose target is still
+/// the owner's newest decision.
+struct Planned { cands: Vec<Candidate>, resid: [f64; 5], held: Vec<bool>, settled: Vec<(usize, usize, f64)>,
+                 error: Option<(i64, i64, i64)> }
 
 fn sort_before(cands: &[Candidate], rows: &[PlanRow], a: usize, b: usize) -> Option<bool> {
     let (ca, cb) = (&cands[a], &cands[b]);
@@ -497,11 +502,12 @@ fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f6
     let n_sym = prices.len();
     let lot = policy.lot;
     let fail = |e: i64, s: i64, j: i64| Planned { cands: Vec::new(), resid: [f64::NAN; 5], held: vec![false; n_sym],
-                                                  error: Some((e, s, j)) };
+                                                  settled: Vec::new(), error: Some((e, s, j)) };
     if !caps[CAP_MIN_NET].is_nan() && !caps[CAP_MAX_NET].is_nan() && caps[CAP_MIN_NET] > caps[CAP_MAX_NET] {
         return Ok(fail(TGE_NET_BOUNDS, -1, -1));
     }
     let mut held = vec![false; n_sym];
+    let mut settled = Vec::new();
     let mut cands: Vec<Candidate> = Vec::new();
     for (s, row) in rows.iter().enumerate() {
         for &j in &policy.symbol_order {
@@ -521,7 +527,10 @@ fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f6
             let mut projected = row.pos[j] + if row.won[j] { row.work[j] } else { 0.0 };
             if projected.abs() <= 1e-12 { projected = 0.0; }
             let requested = target - projected;
-            if requested.abs() <= 1e-12 { continue; }
+            if requested.abs() <= 1e-12 {
+                settled.push((s, j, target));
+                continue;
+            }
             if !(target.is_finite() && projected.is_finite() && requested.is_finite()) {
                 return Err("a non-finite target plan is not supported".into());
             }
@@ -692,7 +701,7 @@ fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f6
         if r > 1e-12 { resid[b] = r; }
     }
     let ordered: Vec<Candidate> = perm.iter().map(|&c| cands[c]).collect();
-    Ok(Planned { cands: ordered, resid, held, error: None })
+    Ok(Planned { cands: ordered, resid, held, settled, error: None })
 }
 
 #[derive(Clone, Copy)]
@@ -721,6 +730,9 @@ pub struct TargetBook {
     /// The book at the previous close: the account cash there (before this bar's balance interest, ex-date dividends
     /// and open trading) and each held slot's signed shares in this bar's split units.
     snap_cash: f64,
+    snap_cash_strat: Vec<f64>,
+    /// Each strategy's equity at the previous close (with trackers only): a tracker's NextOpen and NextClose sizing.
+    snap_equity: Vec<f64>,
     snap: Vec<(usize, f64)>,
     reads_positions: bool,
     snap_positions: Vec<AggItem>,
@@ -732,18 +744,25 @@ pub struct TargetBook {
     /// (node, symbol) -> the formula on the whole grid, for a decision row outside the symbol's data range: [PY]
     /// evaluates targets on the dense matrix, where such a row is NaN input, not a missing value.
     outside: HashMap<(usize, usize), crate::rt::Kept<'static>>,
+    /// 46.4: per StatsGroup, its formula caps (GROUP_CAPS order) on the previous close's book, for the fill checks of
+    /// a group of target members ([PY] driver.py _eval_stats_group_cap_rules before the NextOpen fills).
+    gcaps: Vec<[Option<f64>; 4]>,
     /// symbol -> the static inputs of a runtime target formula on the whole grid (the same rule as `outside`).
     outside_rt: HashMap<usize, crate::rt::KeptColumns<'static>>,
+    /// Stage 1c: this row's target settlement legs' outcomes, (input ordinal, failure reason or None); the engine's
+    /// close phase reports them with the order-mode legs' ([PY] driver.py _close_phase_end).
+    pub settle_report: Vec<(usize, Option<String>)>,
 }
 
-/// The target run's records, as the planes `program.target_records` reads.
+/// The target run's records, as the planes `program.target_records` reads: the tables row-major and flat (rows of
+/// NTD, NTA, NTF and NEP values), handed to Python as arrays.
 #[derive(Default)]
 pub struct TargetRecords {
-    pub td: Vec<Vec<f64>>,
+    pub td: Vec<f64>,
     pub ts: Vec<i64>,
-    pub ta: Vec<Vec<f64>>,
-    pub tf: Vec<Vec<f64>>,
-    pub te: Vec<Vec<f64>>,
+    pub ta: Vec<f64>,
+    pub tf: Vec<f64>,
+    pub te: Vec<f64>,
     /// (strategy, symbol, insertion rank, value) of the prior targets; (strategy, symbol, side, shares) of open slots.
     pub prior: Vec<(usize, usize, i64, f64)>,
     pub open: Vec<(usize, usize, f64, f64)>,
@@ -760,20 +779,23 @@ pub struct Money<'m> {
     pub exited_list: &'m mut Vec<usize>,
 }
 
-struct FillResult { closed: f64, opened: f64, realized: f64, principal: f64, fee: f64 }
+/// A fill's book changes; `legs` are the closed and opened quantities with their sides and `episodes` the range of
+/// `te` rows it closed ([PY] TargetFillResult legs, closed_episodes).
+struct FillResult { closed: f64, opened: f64, realized: f64, principal: f64, fee: f64, legs: [(f64, f64); 2],
+                    episodes: std::ops::Range<usize> }
 
 impl TargetBook {
     pub(super) fn new(spec: &PortfolioSpec, n_sym: usize, reads_aggregate: &[bool]) -> TargetBook {
         let cells = spec.strategies.len() * n_sym;
         let reads_positions = spec.strategies.iter().any(|st| st.target.is_some()
-            && st.ids.quantity_expr.is_some_and(|id| reads_aggregate[id]));
+            && [NEXT_OPEN, THIS_CLOSE].iter().any(|&b| target_formula(st, b).is_some_and(|id| reads_aggregate[id])));
         TargetBook { n_sym, is_target: spec.strategies.iter().map(|st| st.target.is_some()).collect(), seq: 0,
             lots: vec![VecDeque::new(); cells], prior_seq: vec![-1; cells], prior: vec![0.0; cells],
             work_seq: vec![-1; cells], work: vec![0.0; cells], vopen: vec![f64::NAN; n_sym], vclose: vec![f64::NAN; n_sym],
-            pvc: vec![f64::NAN; n_sym], mk: vec![f64::NAN; n_sym], carried: vec![false; n_sym], tvol: vec![0.0; n_sym], snap_cash: f64::NAN, snap: Vec::new(),
-            reads_positions, snap_positions: Vec::new(),
+            pvc: vec![f64::NAN; n_sym], mk: vec![f64::NAN; n_sym], carried: vec![false; n_sym], tvol: vec![0.0; n_sym], snap_cash: f64::NAN, snap_cash_strat: Vec::new(), snap: Vec::new(),
+            snap_equity: vec![0.0; spec.strategies.len()], reads_positions, snap_positions: Vec::new(),
             td: Vec::new(), ts: Vec::new(), ta: Vec::new(), tf: Vec::new(), te: Vec::new(), outside: HashMap::new(),
-            outside_rt: HashMap::new() }
+            outside_rt: HashMap::new(), gcaps: vec![[None; 4]; spec.stats_groups.len()], settle_report: Vec::new() }
     }
 
     /// Evaluate the target formulas over the whole grid for symbols whose data covers only part of it.
@@ -783,7 +805,8 @@ impl TargetBook {
         // strategy may hold needs no column of its own prepared.
         let targets: Vec<(&Option<Vec<String>>, Vec<usize>)> = cx.spec.strategies.iter()
             .filter(|st| st.target.is_some())
-            .map(|st| (&st.symbols, ["quantity_expr", "setup_score"].iter().filter_map(|name| field(st, name))
+            .map(|st| (&st.symbols, ["quantity_expr", "target_next_open", "target_this_close", "setup_score"].iter()
+                .filter_map(|name| field(st, name))
                 .filter(|&id| !matches!(cx.program.nodes[id].op, Op::Const(_))).collect()))
             .collect();
         for j in 0..self.n_sym {
@@ -805,11 +828,11 @@ impl TargetBook {
             // calendar value whether or not the symbol has a bar there, so the padded copy reads the series itself.
             let grid_leaf = |k: usize| cx.program.nodes[k].clock == crate::ir::Clock::Base
                 && matches!(cx.symbols[j].columns.get(&k), Some(crate::data::ColData::Shared { data, .. }) if data.len() == n_rows);
-            if covered && roots.iter().all(|&id| dense_safe(cx.program, id, None)) { continue; }
+            if covered && roots.iter().all(|&id| dense_safe(cx.program, id)) { continue; }
             for &id in &roots {
-                if !dense_safe(cx.program, id, Some(&grid_leaf)) {
-                    return Err(format!("target mode: a target formula with a clock, cross-sectional or data-column \
-                        read on the partial data range of {} is not supported yet", cx.symbols[j].name));
+                if !dense_safe(cx.program, id) {
+                    return Err(format!("target mode: a target formula with a clock or cross-sectional read on the \
+                        partial data range of {} is not supported yet", cx.symbols[j].name));
                 }
             }
             let mut sym = cx.symbols[j].clone();
@@ -880,7 +903,7 @@ impl TargetBook {
             let denom = if book.equity.is_finite() && book.equity != 0.0 { book.equity } else { 1.0 };
             let side = sign(book.signed[k]);
             let mut ctx = PosCtx { position_shares: book.signed[k].abs(), side, portfolio_equity: book.equity,
-                portfolio_cash: book.cash, portfolio_netexp: (book.long + book.short) / denom,
+                portfolio_cash: book.cash[si], portfolio_netexp: (book.long + book.short) / denom,
                 portfolio_longexp: book.long / denom, portfolio_shortexp: book.short / denom,
                 portfolio_grossexp: (book.long - book.short) / denom, portfolio_poscount: book.count[si],
                 ..PosCtx::default() };
@@ -943,11 +966,24 @@ impl TargetBook {
         }
     }
 
+    /// Record each strategy's cash at the previous close, before this bar's balance interest (as the shared `cash`
+    /// handed to `snapshot`): separate strategy cash only.
+    pub(super) fn snapshot_strategy_cash(&mut self, cx: &Ctx) {
+        if !cx.spec.shared_cash { self.snap_cash_strat.clone_from(&cx.strategy_cash.borrow()); }
+    }
+
     /// Record the previous close's book (RUST_CORE_SEMANTICS 10.x): a NextOpen decision sizes from it.
-    pub(super) fn snapshot(&mut self, cx: &Ctx, pos: &Book, cash: f64) {
+    pub(super) fn snapshot(&mut self, cx: &Ctx, pos: &Book, cash: f64, realized: &[f64], cum_comm: &[f64]) {
         self.snap_cash = cash;
+        if cx.spec.strategies.iter().any(|st| st.tracker && st.target.is_some()) {
+            // every strategy's equity at the previous close's marks, before the open's credits and fills
+            for si in 0..cx.spec.strategies.len() {
+                self.snap_equity[si] = seed_strategy_equity(cx, pos, &self.pvc, realized, cum_comm, si);
+            }
+        }
         self.snap.clear();
-        for &k in &pos.active {
+        // (a tracker decides on its own live book)
+        for &k in pos.active.iter().filter(|&&k| !cx.spec.strategies[k / self.n_sym].tracker) {
             let p = pos[k].as_ref().unwrap();
             self.snap.push((k, p.side_of(&cx.spec.strategies[k / self.n_sym]) * p.shares));
         }
@@ -1006,9 +1042,12 @@ impl TargetBook {
     /// `_tgt_fill` / apply_target_fill.
     #[allow(clippy::too_many_arguments)]
     fn fill(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, t: usize, si: usize, j: usize, q: f64, fpx: f64,
-            xpx: f64, comm: f64) -> Result<FillResult, String> {
+            xpx: f64, comm: f64, settle: bool) -> Result<FillResult, String> {
         let lots_error = || "target lots that do not reconcile are not supported".to_string();
-        if !(q.is_finite() && fpx.is_finite() && xpx.is_finite() && comm.is_finite()) || q == 0.0 || fpx <= 0.0 || xpx <= 0.0 {
+        // a delisting's cash settlement may pay nothing; every market fill needs a positive price
+        let floor_ok = |px: f64| if settle { px >= 0.0 } else { px > 0.0 };
+        if !(q.is_finite() && fpx.is_finite() && xpx.is_finite() && comm.is_finite()) || q == 0.0 || !floor_ok(fpx)
+            || !floor_ok(xpx) {
             return Err("an invalid target fill is not supported".into());
         }
         let k = si * self.n_sym + j;
@@ -1020,6 +1059,7 @@ impl TargetBook {
         let close_fee = (comm * close_q) / fq;
         let open_fee = comm - close_fee;
         let mut realized = 0.0;
+        let te_from = self.te.len();
         if close_q < cq || close_q == 0.0 {
             let total = pysum(self.lots[k].iter().map(|l| l.q));
             if (total - cq).abs() > 1e-10 { return Err(lots_error()); }
@@ -1082,11 +1122,15 @@ impl TargetBook {
         }
         let principal = ((-q) * xpx) * cx.pv(j);
         let fee = -comm;
-        *money.cash += principal;
-        cx.cash_delta(si, principal, *money.cash);
-        *money.cash += fee;
-        cx.cash_delta(si, fee, *money.cash);
-        Ok(FillResult { closed: close_q, opened: open_q, realized, principal, fee })
+        if !cx.spec.strategies[si].tracker {
+            // (a tracker's fill moves only its own book: its realized P&L and commissions)
+            *money.cash += principal;
+            cx.cash_delta(si, principal, *money.cash);
+            *money.cash += fee;
+            cx.cash_delta(si, fee, *money.cash);
+        }
+        Ok(FillResult { closed: close_q, opened: open_q, realized, principal, fee, legs: [(cs, close_q), (fs, open_q)],
+                        episodes: te_from..self.te.len() })
     }
 
     /// [PY] _target_quantity_filled: what this bar's target fills of the slot already closed (`exit`) or opened on
@@ -1203,13 +1247,15 @@ impl TargetBook {
         self.tf.push([kind, dec, adj, si, j as f64, t as f64, q, fpx, xpx, comm, req, rem, closed, opened, real, ncomp, xkind]);
     }
 
-    /// `_tgt_liquidate`: sell the whole slot at `raw` (an exit's price and commission).
+    /// `_tgt_liquidate`: sell the whole slot at `raw` (an exit's price and commission). `settle`: a delisting's cash
+    /// payout (R3.6), at `raw` itself (no slippage, PriceRound or fill step; zero allowed) with the strategy's
+    /// commission on that payout, as an ordinary position's delisting close.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn liquidate(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, si: usize, j: usize,
-                     raw: f64, kind: f64) -> Result<(), String> {
+                     raw: f64, kind: f64, settle: bool) -> Result<(), String> {
         let policy = cx.spec.target.as_ref().unwrap();
         let bps = if policy.close_slip_bps > 0.0 { policy.close_slip_bps } else { policy.slippage_bps };
-        self.liquidate_part(cx, pos, money, local, t, si, j, raw, kind, None, bps)
+        self.liquidate_part(cx, pos, money, local, t, si, j, raw, kind, None, bps, settle)
     }
 
     /// [PY] driver.py _apply_step_inputs: a broker exit of a target owner beyond this bar's modeled target exits is
@@ -1229,13 +1275,13 @@ impl TargetBook {
             "stop" => (3.0, policy.stop_slip_bps),
             _ => return Err(format!("fill_corrections: unsupported target exit type {kind:?}")) };
         let bps = if typed > 0.0 { typed } else { policy.slippage_bps };
-        self.liquidate_part(cx, pos, money, local, t, si, j, raw, code, Some(extra), bps)
+        self.liquidate_part(cx, pos, money, local, t, si, j, raw, code, Some(extra), bps, false)
     }
 
     /// `_tgt_liquidate` of `part` shares (None: the whole slot) at `raw`, slipped by `bps`.
     #[allow(clippy::too_many_arguments)]
     fn liquidate_part(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, si: usize, j: usize,
-                      raw: f64, kind: f64, part: Option<f64>, bps: f64) -> Result<(), String> {
+                      raw: f64, kind: f64, part: Option<f64>, bps: f64, settle: bool) -> Result<(), String> {
         let k = si * self.n_sym + j;
         let Some(p) = pos[k].as_ref() else { return Ok(()) };
         let side = p.tside;
@@ -1243,31 +1289,219 @@ impl TargetBook {
         if side == 0.0 || qty <= 0.0 { return Ok(()); }
         let signed = (-side) * qty;
         let policy = cx.spec.target.as_ref().unwrap();
-        let ex = exec_price(cx, si, j, local.at(j, t), raw, side, false, bps, pos)?;
+        let ex = if settle { raw } else { exec_price(cx, si, j, local.at(j, t), raw, side, false, bps, qty, pos)? };
         let comm = commission(cx, si, j, local.at(j, t), qty, ex, true, pos)?;
         let fpx = if policy.fill_pre_fee { raw } else { ex };
-        let result = self.fill(cx, pos, money, t, si, j, signed, fpx, ex, comm)?;
+        let result = self.fill(cx, pos, money, t, si, j, signed, fpx, ex, comm, settle)?;
         Self::orders_legs(cx, t, si, j, side, side, &result, raw, "open", false);
         self.fill_row(TFK_LIQ, -1.0, -1.0, si as f64, j, t, signed, fpx, ex, comm, signed, 0.0, Some(&result), 0.0, kind);
-        account_fill(cx, money, si, &result);
-        if !money.exited[k] { money.exited[k] = true; money.exited_list.push(k); }
+        account_fill(cx, money, si, j, &result, &self.te);
+        if !money.exited[k] && !cx.spec.strategies[si].tracker { money.exited[k] = true; money.exited_list.push(k); }
         Ok(())
     }
 
     /// `_tgt_boundary`: the target strategies whose entry time is this boundary decide on the previous row (NextOpen,
-    /// NextClose) or this row (ThisClose), as one account batch.
+    /// NextClose) or this row (ThisClose), as one account batch; a Daily or Weekly strategy only when that row is a
+    /// decision row of its own clock ([PY] _process_target_boundary: its scheduled source rows / decision mask).
     pub(super) fn boundary(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, bnd: u8)
         -> Result<(), String> {
         if bnd != THIS_CLOSE && t == 0 { return Ok(()); }
+        let row = if bnd == THIS_CLOSE { t } else { t - 1 };
+        // an event owner (`target_events`) is due at both NextOpen and ThisClose; a Daily or Weekly owner only on its
+        // own clock's decision rows
         let due: Vec<usize> = (0..cx.spec.strategies.len()).filter(|&si| cx.spec.strategies[si].target.as_ref()
-            .is_some_and(|x| if x.this_close { THIS_CLOSE } else if x.next_close { NEXT_CLOSE } else { NEXT_OPEN } == bnd))
+            .is_some_and(|x| if x.events { bnd != NEXT_CLOSE }
+                         else { (if x.this_close { THIS_CLOSE } else if x.next_close { NEXT_CLOSE } else { NEXT_OPEN }) == bnd })
+            && cx.clock_decides(si, row))
             .collect();
-        if due.is_empty() { return Ok(()); }
-        self.batch(cx, pos, money, local, t, bnd, &due)
+        if !due.is_empty() {
+            // Formula group caps ([PY] stats_group_cap_rules): once per bar on the book at the previous close, as the
+            // ordinary allocation reads them (engine.rs); compiler.py admits only value caps over target members.
+            for (g, group) in cx.spec.stats_groups.iter().enumerate() {
+                if !group.members.iter().any(|&si| self.is_target[si]) { continue; }
+                for (k, cap) in GROUP_CAPS.iter().enumerate() {
+                    let Some(&si) = group.formula_caps.get(*cap) else { continue };
+                    self.gcaps[g][k] = if t == 0 { None } else {
+                        let j = (0..self.n_sym).find(|&j| local.at(j, t - 1) != usize::MAX).unwrap_or(0);
+                        let id = field(&cx.spec.strategies[si], &format!("group_{cap}")).ok_or("formula group cap node")?;
+                        let bar = Some(local.at(j, t - 1)).filter(|&b| b != usize::MAX);
+                        let v = cx.with_snapshot(t - 1, || cx.eval_close_cash(si, j, id, bar, pos))?;
+                        v.is_finite().then_some(v)
+                    };
+                }
+            }
+        }
+        // [PY] kernel _tgt_boundary: the account's owners in one batch, then each tracker alone against its own book
+        let (trackers, real): (Vec<usize>, Vec<usize>) = due.into_iter().partition(|&si| cx.spec.strategies[si].tracker);
+        let inputs = cx.spec.orders_step_inputs.as_ref();
+        let live_close = bnd == THIS_CLOSE && inputs.is_some_and(|inputs| inputs.close_decision_row == Some(t)
+            || inputs.fill_corrections.contains_key(&t) || inputs.close_settlements.contains_key(&t));
+        if live_close {
+            // Stage 1c, a live close row (live plans from broker truth): every order of the row's earlier events has
+            // ended at the broker, so the owners' working remainders are dropped first. The close event decides on
+            // its forming row (`close_decision_row`); on any other live row the close was decided by that event and the
+            // row books only its proven fills (`close_settlements`, one signed change per cell), so final prices
+            // never trade or leave a working order there (a skipped close event traded nothing; live covers every
+            // stepped row with fill feedback, so a row without it is no live close row and decides natively).
+            for &si in &real {
+                for j in 0..self.n_sym {
+                    if self.work_seq[si * self.n_sym + j] >= 0 { self.work_pop(si * self.n_sym + j); }
+                }
+            }
+            // (a second close event of one session decides beside the first one's settlement of the same row)
+            self.settle(cx, pos, money, local, t, &real)?;
+            if !real.is_empty() && inputs.is_some_and(|inputs| inputs.close_decision_row == Some(t)) {
+                self.batch(cx, pos, money, local, t, bnd, &real, &[])?;
+            }
+        } else if !real.is_empty() {
+            self.batch(cx, pos, money, local, t, bnd, &real, &[])?;
+        }
+        if trackers.is_empty() { return Ok(()); }
+        // the trackers' sizing equities, fixed before any tracker trades (no tracker reads another's fills): the
+        // previous close's for NextOpen and NextClose, this close's for ThisClose
+        let equities: Vec<f64> = if bnd == THIS_CLOSE {
+            (0..cx.spec.strategies.len())
+                .map(|si| seed_strategy_equity(cx, pos, &self.vclose, money.realized, money.cum_comm, si)).collect()
+        } else { self.snap_equity.clone() };
+        for si in trackers { self.batch(cx, pos, money, local, t, bnd, &[si], &equities)?; }
+        Ok(())
+    }
+
+    /// Stage 1c: a live close row's proven close fills ([PY] step_inputs.py close_settlements) of the target owners due
+    /// at the close (`due`; the engine's close phase settles the order-mode owners' legs). Each (owner, symbol) cell
+    /// books its legs as one signed change, the exits closing first, resolved against its actual holding. Per symbol
+    /// the account's true net (every owner's settled legs, the order-mode owners' too) is priced once on the account's
+    /// projected position (`price_net`); every target cell books at that price through the target accounting (FIFO
+    /// lots, realized P&L, entry age); the target owners' part of the net carries its share of the net's commission,
+    /// spread over their net-side cells (an internal match between owners of either kind costs nothing), and is the
+    /// symbol's external fill. No sizing, cap or volume rule resizes proven fills; a change of zero changes
+    /// nothing. Each target leg's outcome goes to `settle_report`; a failed leg leaves its whole cell unchanged.
+    fn settle(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, due: &[usize])
+        -> Result<(), String> {
+        self.settle_report.clear();
+        let Some(legs) = cx.spec.orders_step_inputs.as_ref().and_then(|inputs| inputs.close_settlements.get(&t)) else {
+            return Ok(());
+        };
+        let n = self.n_sym;
+        let mine: Vec<usize> = (0..legs.len()).filter(|&i| legs[i].failure.is_none() && legs[i].si >= 0
+            && legs[i].j >= 0 && self.is_target[legs[i].si as usize]).collect();
+        let mut reasons: HashMap<usize, Option<String>> = mine.iter().map(|&i| (i, None)).collect();
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        for &i in &mine {
+            let (si, j) = (legs[i].si as usize, legs[i].j as usize);
+            if !due.contains(&si) {
+                reasons.insert(i, Some("owner_not_at_close".into()));
+            } else if !cells.contains(&(si, j)) {
+                cells.push((si, j));
+            }
+        }
+        let close = |j: usize| {
+            let i = local.at(j, t);
+            let c = if i == usize::MAX { f64::NAN } else { cx.symbols[j].execution().c(i) };
+            (c.is_finite() && c > 0.0).then_some(c)
+        };
+        // (symbol, [(owner, signed change)]), symbols in first-appearance order
+        let mut changes: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+        for &(si, j) in &cells {
+            let members: Vec<usize> = mine.iter().copied().filter(|&i| reasons[&i].is_none()
+                && legs[i].si as usize == si && legs[i].j as usize == j).collect();
+            let held = pos[si * n + j].as_ref().map_or(0.0, |p| p.tside * p.shares);
+            let entry = |i: usize| legs[i].action == "entry";
+            let exits = pysum(members.iter().filter(|&&i| !entry(i)).map(|&i| legs[i].settled));
+            let mut why = None;
+            for &i in &members {
+                let leg = &legs[i];
+                if leg.settled == 0.0 { continue; }
+                if !entry(i) && sign(held) != leg.side {
+                    why = Some("settled_above_held");
+                } else if entry(i) && leg.account_refused {
+                    why = Some("account_capability");
+                } else if entry(i) && held != 0.0 && sign(held) != leg.side && exits < held.abs() - 1e-9 {
+                    // a reversal opens only after its whole close (the allocator settles exits first)
+                    why = Some("opens_before_close");
+                }
+            }
+            if why.is_none() && exits > held.abs() + 1e-9 { why = Some("settled_above_held"); }
+            let q = pysum(members.iter().map(|&i| legs[i].side * legs[i].settled * if entry(i) { 1.0 } else { -1.0 }));
+            if why.is_none() && q.abs() > 1e-12 && close(j).is_none() { why = Some("no_close_price"); }
+            if let Some(why) = why {
+                for &i in &members { reasons.insert(i, Some(why.into())); }
+            } else if q.abs() > 1e-12 {
+                match changes.iter_mut().find(|(symbol, _)| *symbol == j) {
+                    Some((_, cells)) => cells.push((si, q)),
+                    None => changes.push((j, vec![(si, q)])),
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let policy = cx.spec.target.as_ref().unwrap();
+            let mut owners: Vec<usize> = Vec::new();
+            for (_, cells) in &changes {
+                for &(si, _) in cells { if !owners.contains(&si) { owners.push(si); } }
+            }
+            let capital = self.account_equity(cx, pos, *money.cash, &self.vclose.clone());
+            // the close decision these fills complete (it was made by the live close event)
+            let d = self.new_decision(t, THIS_CLOSE as f64, &owners, capital);
+            let real: Vec<usize> = (0..cx.spec.strategies.len()).filter(|&si| !cx.spec.strategies[si].tracker).collect();
+            for (j, cells) in changes {
+                let rp = close(j).unwrap();
+                let target_net = pysum(cells.iter().map(|c| c.1));
+                // the account's true net: the order-mode owners' settled legs of this symbol too (the engine's close
+                // phase books those); a match between owners of either kind is internal
+                let ordinary = pysum(legs.iter().filter(|leg| leg.failure.is_none() && leg.si >= 0 && leg.j == j as i64
+                    && !self.is_target[leg.si as usize])
+                    .map(|leg| leg.side * leg.settled * if leg.action == "entry" { 1.0 } else { -1.0 }));
+                let net = target_net + ordinary;
+                // the target owners' part of the broker's net order
+                let external = if target_net * net > 0.0 { pymin(target_net.abs(), net.abs()).copysign(net) } else { 0.0 };
+                // the account's projected position before the net ([PY] the batch's pq)
+                let cur = pysum(real.iter().map(|&si| pos[si * n + j].as_ref()
+                    .map_or(0.0, |p| p.side_of(&cx.spec.strategies[si]) * p.shares)));
+                let ea: Vec<(usize, usize, Option<usize>)> = cells.iter().map(|&(si, _)| (si, j, None)).collect();
+                let ef: Vec<[f64; 4]> = cells.iter().map(|&(_, q)| [q, q, q, 0.0]).collect();
+                let members: Vec<usize> = (0..cells.len()).collect();
+                let (price, net_comm) = if net.abs() > 1e-12 {
+                    price_net(cx, local, t, &ea, &ef, &members, j, cur, net, rp, policy, pos)?
+                } else { (rp, 0.0) };
+                let ecomm = if net.abs() > 1e-12 { net_comm * (external.abs() / net.abs()) } else { 0.0 };
+                let basis = pysum(cells.iter().filter(|c| c.1 * net > 0.0).map(|c| c.1.abs()));
+                for (si, q) in cells.iter().copied() {
+                    let k = si * n + j;
+                    let cq = pos[k].as_ref().map_or(0.0, |p| p.shares);
+                    let comm = if basis > 0.0 && q * net > 0.0 { ecomm * (q.abs() / basis) } else { 0.0 };
+                    let fpx = if policy.fill_pre_fee { rp } else { price };
+                    let result = self.fill(cx, pos, money, t, si, j, q, fpx, price, comm, false)?;
+                    self.fill_row(TFK_ATTR, d as f64, -1.0, si as f64, j, t, q, fpx, price, comm, q, 0.0, Some(&result), 0.0,
+                                  0.0);
+                    account_fill(cx, money, si, j, &result, &self.te);
+                    if result.opened > 0.0 && (result.closed > 0.0 || cq == 0.0) {
+                        if let Some(p) = pos.get_mut(k) {
+                            p.entry_row = t;
+                            p.bars_held = 0.0;
+                            p.entry_qty = result.opened;
+                        }
+                    } else if result.opened > 0.0 {
+                        if let Some(p) = pos.get_mut(k) { p.entry_qty += result.opened; }
+                    }
+                    if result.closed > 0.0 && !money.exited[k] {
+                        money.exited[k] = true;
+                        money.exited_list.push(k);
+                    }
+                }
+                if external.abs() > 1e-12 {
+                    self.fill_row(TFK_EXT, d as f64, -1.0, -1.0, j, t, external, rp, price, ecomm, 0.0, 0.0, None,
+                                  cells.len() as f64, 0.0);
+                }
+            }
+        }
+        let mut report: Vec<(usize, Option<String>)> = reasons.into_iter().collect();
+        report.sort_by_key(|item| item.0);
+        self.settle_report = report;
+        Ok(())
     }
 
     fn account_equity(&self, cx: &Ctx, pos: &Book, cash: f64, px: &[f64]) -> f64 {
-        let marks: Vec<(usize, f64)> = pos.active.iter().map(|&k| {
+        let marks: Vec<(usize, f64)> = pos.active.iter().filter(|&&k| !cx.spec.strategies[k / self.n_sym].tracker).map(|&k| {
             let p = pos[k].as_ref().unwrap();
             let st = &cx.spec.strategies[k / self.n_sym];
             let value = p.side_of(st) * p.shares * px[k % self.n_sym] * cx.pv_term(k % self.n_sym);
@@ -1309,8 +1543,8 @@ impl TargetBook {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn batch(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, boundary: u8, due: &[usize])
-        -> Result<(), String> {
+    fn batch(&mut self, cx: &Ctx, pos: &mut Book, money: &mut Money, local: &Local, t: usize, boundary: u8, due: &[usize],
+             equities: &[f64]) -> Result<(), String> {
         let n = self.n_sym;
         let spec = cx.spec;
         let policy = spec.target.as_ref().unwrap();
@@ -1320,6 +1554,9 @@ impl TargetBook {
         // fills at this bar's open, the others at its close.
         let this_close = boundary == THIS_CLOSE;
         let at_close = boundary != NEXT_OPEN;
+        // [PY] kernel _tgt_batch trk: a tracker plans alone on its own equity and book, without the account's caps,
+        // volume budget, cash factor or cash; its fills only move its own book
+        let tracker = spec.strategies[due[0]].tracker;
         let close_at = |row: usize, j: usize| {
             let i = local.at(j, row);
             if i == usize::MAX { f64::NAN } else { cx.symbols[j].execution().c(i) }
@@ -1343,13 +1580,25 @@ impl TargetBook {
                 if ratio != 1.0 && !carried { reference[j] /= ratio; }
             }
         }
+        // [PY] a Weekly target's source rows are per symbol (order_timing.py missing-bar rows): a listed symbol without
+        // this bar's fill price fills on its own later row (NextOpen) or at its last close of the week (ThisClose)
+        if due.iter().any(|&si| spec.strategies[si].weekly) {
+            if let Some(j) = (0..n).find(|&j| { let i = local.at(j, t); i != usize::MAX && i > 0 && !raw_px[j].is_finite() }) {
+                return Err(format!("target mode: a Weekly target meets {}'s missing bar inside its listed range (Python fills \
+                    it on its own row)", cx.symbols[j].name));
+            }
+        }
         let val: Vec<f64> = if at_close { self.vclose.clone() } else { self.vopen.clone() };
         // A NextOpen decision is made at the previous close (live sends its orders before the open): it sizes from that
         // close's book, cash and holdings at the reference prices, never from the open's exits or ex-date credits;
         // the fills still check the actual cash. [PY] reads the cash after both (RUST_CORE_SEMANTICS 13, KNOWN_BUGS).
         // A NextClose decision is made at the same previous close and sizes the same way; [PY] sizes it from this
         // bar's close book and prices (KNOWN_BUGS Target-Next-Close-1).
-        let mut capital = if this_close { self.account_equity(cx, pos, *money.cash, &reference) } else {
+        let mut capital = if tracker {
+            // its own equity at its decision's close (`boundary`; [PY] reads its live equity, KNOWN_BUGS
+            // Target-Tracker-Prior-Close-1)
+            equities[due[0]]
+        } else if this_close { self.account_equity(cx, pos, *money.cash, &reference) } else {
             let marks: Vec<(usize, f64)> = self.snap.iter().map(|&(k, signed)| {
                 let value = signed * reference[k % n] * cx.pv_term(k % n);
                 (k, if value.is_nan() { 0.0 } else { value })
@@ -1374,7 +1623,7 @@ impl TargetBook {
         // previous close's for NextOpen and NextClose, the live close for ThisClose) at the reference prices, before
         // capital sizing; [PY] reads the account after the open's trading (KNOWN_BUGS Target-Prior-Close-1)
         let reads_book = due.iter().any(|&si| {
-            spec.strategies[si].ids.quantity_expr.is_some_and(|id| runtime(cx.program, id))
+            target_formula(&spec.strategies[si], boundary).is_some_and(|id| runtime(cx.program, id))
         });
         let live_positions: Vec<_> = if this_close && self.reads_positions {
             pos.active.iter().map(|&k| position_item(cx, k, pos[k].as_ref().unwrap())).collect()
@@ -1402,11 +1651,18 @@ impl TargetBook {
                 // the formula row's share units: the previous row's, before a split at this bar
                 for (k, v) in signed_cells.iter_mut().enumerate() { if *v != 0.0 { *v /= split_at(cx, local, t, k % n); } }
             }
-            let cash = if this_close { *money.cash } else { self.snap_cash };
+            let cash = if spec.shared_cash {
+                vec![if this_close { *money.cash } else { self.snap_cash }; spec.strategies.len()]
+            } else if this_close { cx.strategy_cash.borrow().clone() } else if self.snap_cash_strat.is_empty() {
+                vec![f64::NAN; spec.strategies.len()]
+            } else { self.snap_cash_strat.clone() };
             let positions = if this_close { &live_positions } else { &self.snap_positions };
             DecisionBook { equity: capital, cash, long, short, count, signed: signed_cells, positions }
         });
-        if cx.cap_on { capital = effective_capital(spec, capital); }
+        if cx.cap_on {
+            // a tracker's share of the sizing capital ([PY] _eff_cap_strat)
+            capital = if tracker { effective_capital_strategies(spec, equities)[due[0]] } else { effective_capital(spec, capital) };
+        }
         // snapshots: the account's net per symbol and the planner's book, in first-appearance order
         let mut real = vec![0.0; n];
         let mut account = Map::new(n);
@@ -1426,21 +1682,29 @@ impl TargetBook {
                 let v = signed(pos, si, j);
                 if v != 0.0 { real[j] += v; }
                 let planned = if this_close { v } else { snap_q[si * n + j] };
-                if planned != 0.0 {
+                if planned != 0.0 && !tracker {
                     let next = account.get(j) + planned;
                     account.set(j, next);
                 }
             }
         }
+        if tracker {
+            // a tracker's planner book is its own live row
+            for j in 0..n {
+                let v = signed(pos, due[0], j);
+                if v != 0.0 { account.set(j, v); }
+            }
+        }
         let row_of_decision = if this_close { t } else { t - 1 };
         let mut rows = Vec::with_capacity(due.len());
+        let mut trimmed: Vec<(usize, f64)> = Vec::new();
         for &si in due {
             let st = &spec.strategies[si];
             let x = st.target.as_ref().unwrap();
-            let alloc = if x.allocation > 0.0 { capital * x.allocation } else { capital };
+            let alloc = if x.allocation > 0.0 && !tracker { capital * x.allocation } else { capital };
             let (mut raw, mut elig, mut setup) = (vec![f64::NAN; n], vec![false; n], vec![0.0; n]);
             let (mut held, mut work, mut won) = (vec![0.0; n], vec![0.0; n], vec![false; n]);
-            let quantity = st.ids.quantity_expr;
+            let quantity = target_formula(st, boundary);
             let score = field(st, "setup_score");
             for j in 0..n {
                 let k = si * n + j;
@@ -1456,7 +1720,26 @@ impl TargetBook {
                     // C14 sound rule: the previous row's share target in the split bar's units
                     raw[j] *= split_at(cx, local, t, j);
                 }
-                elig[j] = close_at(row_of_decision, j).is_finite();
+                // eligibility on the decision row: a close there and, with a membership column, a member; outside it
+                // the plan may reduce or close the symbol but not open or add (a reversal keeps its closing leg).
+                // Sound rule: [PY] kernel tg_elig reads the column alone (UNIV[row, j]), so a member row without prices
+                // can open there (KNOWN_BUGS Target-Universe-No-Close-1, Rust is right)
+                elig[j] = close_at(row_of_decision, j).is_finite()
+                    && policy.universe_node.or(spec.universe_node).is_none_or(|id| {
+                        let i = local.at(j, row_of_decision);
+                        i != usize::MAX && cx.cols[j].get(&id).is_some_and(|col| col.at(i) > 0.0)
+                    });
+                if !elig[j] && won[j] && raw[j].is_finite() && reference[j].is_finite() && reference[j] > 0.0 {
+                    // an ineligible symbol's new decision keeps only the closing part of its working remainder,
+                    // measured from the actual holding: an order begun inside the universe never opens outside it
+                    // (NaN is no decision: the remainder keeps working)
+                    let kept = eligibility(held[j], work[j]);
+                    if kept != work[j] {
+                        trimmed.push((k, kept));
+                        won[j] = kept != 0.0;
+                        work[j] = kept;
+                    }
+                }
                 // (a runtime SetupScore is refused by the field contract in both cores)
                 setup[j] = match score {
                     Some(id) => self.formula_at(cx, id, j, local, row_of_decision, si, None)?,
@@ -1466,10 +1749,13 @@ impl TargetBook {
             rows.push(PlanRow { unit: x.unit, alloc, sscore: x.strategy_score, mpt: x.max_per_turn, nrank: x.name_rank, raw, elig,
                                 setup, pos: held, work, won });
         }
+        for (k, kept) in trimmed {
+            if kept == 0.0 { self.work_pop(k); } else { self.work[k] = kept; }
+        }
         // the planner's constraints; a dollar cap of the absolute exposure mode is a fraction of the planning capital
         let mut caps = [f64::NAN; 6];
         for k in 0..6 {
-            let v = policy.caps[k].unwrap_or(f64::NAN);
+            let v = if tracker { f64::NAN } else { policy.caps[k].unwrap_or(f64::NAN) };
             caps[k] = if k > 0 && !policy.weight_mode && !v.is_nan() { v / capital } else { v };
         }
         let planned = plan(&rows, &reference, capital, &pv, policy, &caps, account)?;
@@ -1481,6 +1767,7 @@ impl TargetBook {
             return Ok(());
         }
         let d = self.new_decision(t, bnd, due, capital);
+        if tracker { self.td[d][TD_TRK] = due[0] as f64; }
         let a0 = self.ta.len();
         let (mut nord, mut nsup) = (0.0, 0.0);
         for c in &planned.cands {
@@ -1577,7 +1864,7 @@ impl TargetBook {
             let mut app = self.ta[r][TA_APP];
             let proj = self.ta[r][TA_PROJ];
             let prop = proj + app;
-            if policy.no_short && !(prop >= 0.0 || proj == prop || (proj * prop > 0.0 && prop.abs() <= proj.abs())) {
+            if policy.no_short && !tracker && !(prop >= 0.0 || proj == prop || (proj * prop > 0.0 && prop.abs() <= proj.abs())) {
                 // an account model without shorting: the slot closes to flat, no short opens
                 let rc = if proj > 0.0 { -proj } else { 0.0 };
                 app = rc;
@@ -1607,9 +1894,19 @@ impl TargetBook {
             if self.prior_seq[k] < 0 { self.prior_seq[k] = self.next_seq(); }
             self.prior[k] = self.ta[r][TA_TGT];
         }
+        // A decided cell already at its target is a decision too, with or without an execution quote: its target
+        // replaces an older prior target (a cell without one gets no record)
+        for &(s, j, target) in &planned.settled {
+            let k = due[s] * n + j;
+            if self.prior_seq[k] >= 0 { self.prior[k] = target; }
+        }
         // external economics per symbol, in first-appearance order: the nonzero requested quantities
-        let covered = spec.orders_step_inputs.as_ref().is_some_and(|inputs| inputs.fill_corrections.contains_key(&t));
-        let tracker_batch = spec.strategies[due[0]].tracker;
+        // Stage 1c: a live close event's decision on its forming row is decided at this close, so the row's fill
+        // coverage (the earlier events' orders) cannot report it: not capped, and its fills are the close decisions.
+        let deciding = this_close && !tracker
+            && spec.orders_step_inputs.as_ref().is_some_and(|inputs| inputs.close_decision_row == Some(t));
+        let covered = !deciding
+            && spec.orders_step_inputs.as_ref().is_some_and(|inputs| inputs.fill_corrections.contains_key(&t));
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut order: Vec<usize> = Vec::new();
         let mut enet = vec![0.0; n];
@@ -1617,7 +1914,17 @@ impl TargetBook {
             let (si, j, _) = ea[e];
             let k = si * n + j;
             let mut req = (if self.work_seq[k] >= 0 { self.work[k] } else { 0.0 }) + ef[e][0];
-            if req != 0.0 && covered && !tracker_batch {
+            if spec.strategies[si].target.as_ref().is_some_and(|x| x.run_off) && !tracker {
+                // [PY] driver.py: a run-off owner's combined order is cut to what reduces its actual holding, and the
+                // forbidden opening part leaves its working order too
+                let allowed = eligibility(signed(pos, si, j), req);
+                if allowed != req {
+                    let rest = allowed - ef[e][0];
+                    if rest != 0.0 { self.work_set(k, rest); } else { self.work_pop(k); }
+                    req = allowed;
+                }
+            }
+            if req != 0.0 && covered && !tracker {
                 // [PY] a covered bar: each leg fills at most what the broker filled of its order; the close first,
                 // the open only after the whole close
                 let held = signed(pos, si, j);
@@ -1643,6 +1950,7 @@ impl TargetBook {
         // the projected book: the account's sum over its strategies, in strategy order
         let mut pq = vec![0.0; n];
         for (j, slot) in pq.iter_mut().enumerate() {
+            if tracker { *slot = signed(pos, due[0], j); continue; }
             let values: Vec<f64> = real_strategies.iter().map(|&si| signed(pos, si, j)).collect();
             // ([PY] one symbol: np.sum over the strategies; else a running sum)
             *slot = if n == 1 { pairwise_sum(&values) } else { values[1..].iter().fold(values[0], |acc, v| acc + v) };
@@ -1651,7 +1959,11 @@ impl TargetBook {
         // E8: the bar's participation budget per symbol, from the previous completed bar's volume (`fill_volumes`, D8;
         // none on a bar that did not trade); None without an entry volume cap
         let mvp = spec.max_volume_participation;
-        let volume_budget = |j: usize| (mvp > 0.0).then(|| {
+        // A covered live row's legs are the broker's proven fills (each capped by what its order filled): they are
+        // booked as filled. The volume budget, the account caps and the cash factor size orders when they are
+        // proposed (on the decision rows), never a fill already made.
+        let proven = covered && !tracker;
+        let volume_budget = |j: usize| (mvp > 0.0 && !tracker && !proven).then(|| {
             let i = local.at(j, t);
             let volume = if i == usize::MAX { 0.0 } else { cx.fill_volume_at(j, i) };
             if volume.is_finite() && volume > 0.0 { volume * mvp } else { 0.0 }
@@ -1680,7 +1992,7 @@ impl TargetBook {
             } else {
                 allocate_net(&mut ef, &members[j], req_net, permitted, 1);
             }
-            self.tvol[j] += permitted.abs();
+            if !tracker { self.tvol[j] += permitted.abs(); }
             let net = permitted;
             if net.abs() <= 1e-12 { continue; }
             let (e_px, e_comm) = price_net(cx, local, t, &ea, &ef, &members[j], j, cur, net, rp, policy, pos)?;
@@ -1692,7 +2004,7 @@ impl TargetBook {
         // A NextOpen (NextClose) batch plans from the previous close's equity; when the trading since has left the
         // account at nonpositive equity at the execution prices, its fills only reduce and nothing new opens.
         let open_equity = if this_close { f64::INFINITY } else { self.account_equity(cx, pos, *money.cash, &val) };
-        if !order.is_empty() {
+        if !order.is_empty() && !tracker && !proven {
             // Only the opening portion joins the common cash factor. Quote factor zero first: only permitted reductions
             // may establish the inherited-cap baseline. Then test one and search the upper limits.
             let before: Vec<f64> = ef.iter().map(|row| row[2]).collect();
@@ -1744,7 +2056,8 @@ impl TargetBook {
                     ecomm[j] = e_comm;
                 }
                 if iteration == 0 { for e in 0..ne { reduced_fills[e] = ef[e][2]; } }
-                let gf = GroupFill { due, opening: &opening, cell_e: &cell_e, ef: &ef, reduced: &reduced_fills, pos };
+                let gf = GroupFill { due, opening: &opening, cell_e: &cell_e, ef: &ef, reduced: &reduced_fills, pos,
+                                     formula: &self.gcaps };
                 if iteration == 0 {
                     reduced_net.copy_from_slice(&enet);
                     reduced_equity = fill_equity(cx, *money.cash, &initial_pq, &enet, &val, &ex, &ecomm);
@@ -1779,7 +2092,7 @@ impl TargetBook {
         // the adjustments' broker view after the net, and the account-cap reason
         for e in 0..ne {
             let (_, j, Some(r)) = ea[e] else { continue };
-            self.ta[r][TA_BAFTER] = self.ta[r][TA_BROKER] + if eon[j] { enet[j] } else { 0.0 };
+            self.ta[r][TA_BAFTER] = self.ta[r][TA_BROKER] + if eon[j] && !tracker { enet[j] } else { 0.0 };
             self.ta[r][TA_XR] = if eon[j] { ereason[j] as f64 } else { 0.0 };
             if ef[e][3] != 0.0 { self.ta[r][TA_XR] = clip_reason as f64; }
         }
@@ -1799,18 +2112,33 @@ impl TargetBook {
             let cq = pos[k].as_ref().map_or(0.0, |p| p.shares);
             let (rp, price, basis) = (raw_px[j], ex[j], ebasis[j]);
             let comm = if basis > 0.0 && quantity * enet[j] > 0.0 { ecomm[j] * (quantity.abs() / basis) } else { 0.0 };
-            if !xon[j] { xon[j] = true; xord.push(j); }
-            xq[j] += quantity;
-            xc[j] += comm;
+            if !tracker {
+                if !xon[j] { xon[j] = true; xord.push(j); }
+                xq[j] += quantity;
+                xc[j] += comm;
+            }
             let fpx = if policy.fill_pre_fee { rp } else { price };
             let old_side = pos[k].as_ref().map_or(0.0, |p| p.tside);
-            let result = self.fill(cx, pos, money, t, si, j, quantity, fpx, price, comm)?;
+            let held = pos[k].as_ref().map(|p| (p.entry_row, p.fill_price));
+            let result = self.fill(cx, pos, money, t, si, j, quantity, fpx, price, comm, false)?;
             let new_side = if quantity > 0.0 { 1.0 } else { -1.0 };
+            if deciding {
+                if let Some((_, export)) = cx.orders.as_ref() {
+                    let mut export = export.borrow_mut();
+                    if let (true, Some((entry_row, entry_price))) = (result.closed > 0.0, held) {
+                        export.close_decisions.push((t, si, j, "exit", old_side, result.closed, rp, cq, entry_row,
+                                                     entry_price));
+                    }
+                    if result.opened > 0.0 {
+                        export.close_decisions.push((t, si, j, "entry", new_side, result.opened, rp, 0.0, t, price));
+                    }
+                }
+            }
             Self::orders_legs(cx, t, si, j, old_side, new_side, &result, rp,
                               if boundary == NEXT_OPEN { "open" } else { "close" }, this_close);
             let adj_row = adj.map_or(-1.0, |r| r as f64);
             self.fill_row(TFK_ATTR, d as f64, adj_row, si as f64, j, t, quantity, fpx, price, comm, req, rem, Some(&result), 0.0, 0.0);
-            account_fill(cx, money, si, &result);
+            account_fill(cx, money, si, j, &result, &self.te);
             if result.opened > 0.0 && (result.closed > 0.0 || cq == 0.0) {
                 if let Some(p) = pos.get_mut(k) {
                     p.entry_row = t;
@@ -1820,7 +2148,8 @@ impl TargetBook {
             } else if result.opened > 0.0 {
                 if let Some(p) = pos.get_mut(k) { p.entry_qty += result.opened; }
             }
-            if result.closed > 0.0 && !money.exited[k] {
+            // (a tracker's close is no account exit: it starts no re-entry pass)
+            if result.closed > 0.0 && !money.exited[k] && !tracker {
                 money.exited[k] = true;
                 money.exited_list.push(k);
             }
@@ -1840,9 +2169,8 @@ impl TargetBook {
         prior.sort_by_key(|x| x.2);
         let open = pos.iter().enumerate().filter_map(|(k, p)| p.as_ref().map(|p|
             (k / self.n_sym, k % self.n_sym, p.side_of(&spec.strategies[k / self.n_sym]), p.shares))).collect();
-        TargetRecords { td: self.td.iter().map(|r| r.to_vec()).collect(), ts: self.ts.clone(),
-            ta: self.ta.iter().map(|r| r.to_vec()).collect(), tf: self.tf.iter().map(|r| r.to_vec()).collect(),
-            te: self.te.iter().map(|r| r.to_vec()).collect(), prior, open, marks: self.vclose.clone() }
+        TargetRecords { td: self.td.concat(), ts: self.ts.clone(), ta: self.ta.concat(), tf: self.tf.concat(),
+            te: self.te.concat(), prior, open, marks: self.vclose.clone() }
     }
 }
 
@@ -1909,11 +2237,19 @@ impl crate::rt::Env for TargetEnv<'_, '_> {
     }
 }
 
+/// The target formula a strategy decides with at this boundary: an event owner's formula of the event, else its
+/// `quantity_expr` (None: the constant `quantity`).
+fn target_formula(st: &crate::strat::StrategySpec, boundary: u8) -> Option<usize> {
+    if st.target.as_ref().is_some_and(|x| x.events) {
+        return field(st, if boundary == NEXT_OPEN { "target_next_open" } else { "target_this_close" });
+    }
+    st.ids.quantity_expr
+}
+
 fn runtime(program: &Program, id: usize) -> bool { program.nodes[id].position || program.nodes[id].portfolio }
 
-/// Whether a target formula evaluates on a symbol's whole-grid copy as [PY]'s dense matrix does. `padded` (the copy
-/// itself, not the covered shortcut) accepts a data column only where it is a whole-grid series (a calendar leaf).
-fn dense_safe(program: &Program, id: usize, padded: Option<&dyn Fn(usize) -> bool>) -> bool {
+/// Whether a target formula evaluates on a symbol's whole-grid copy as [PY]'s dense matrix does.
+fn dense_safe(program: &Program, id: usize) -> bool {
     let mut stack = vec![id];
     let mut seen = std::collections::HashSet::new();
     while let Some(k) = stack.pop() {
@@ -1922,12 +2258,12 @@ fn dense_safe(program: &Program, id: usize, padded: Option<&dyn Fn(usize) -> boo
         if node.clock != crate::ir::Clock::Base { return false; }
         // BarNum is not here: it counts the symbol's own finite closes and is 0 on a row without one, so the padded
         // copy gives it the value [PY] does (run.py cumsum of the valid rows, 0 where invalid). A padded Extern read
-        // is rebuilt over the whole grid (`prepare`); a data column has no value outside the symbol's own rows.
+        // is rebuilt over the whole grid (`prepare`). A data or provider column has no value outside the symbol's own
+        // rows: the padded copy reads NaN there, which is no decision (a calendar leaf reads its whole-grid series).
         // An aggregate item reads the position symbol's rows, independent of the target symbol's data range.
         if matches!(node.op, Op::Aggregate { .. }) { continue; }
         if matches!(node.op, Op::Cross(..) | Op::ClockRead(..)
-            | Op::SessionOhl(_) | Op::SelfRef(_) | Op::Unsupported(_))
-            || (matches!(node.op, Op::DataValue) && padded.is_some_and(|grid_leaf| !grid_leaf(k))) { return false; }
+            | Op::SessionOhl(_) | Op::SelfRef(_) | Op::Unsupported(_)) { return false; }
         // An Extern read is a whole column of the source symbol, prepared by the panel barrier on the source's own
         // bars: nothing under it is evaluated on this symbol's padded copy, so its own subtree needs no check.
         if matches!(node.op, Op::Extern(_)) { continue; }
@@ -1962,20 +2298,35 @@ fn target_slot(t: usize) -> Pos {
     Pos { shares: 0.0, pyramid_level: 0, entry_qty: 0.0, exit_num: 0.0, category: -1, fill_price: f64::NAN, raw_fill: f64::NAN,
         anchor: f64::NAN, entry_row: t, bars_held: 0.0, bars_prev: 0.0, entry_commission: 0.0, dividends: 0.0, roll_costs: 0.0,
         funding: 0.0, margin_unit: 0.0, entry_trade_value: 0.0, entry_kind: "", allocation_basis: 0.0, fraction: 0.0,
-        fraction_basis: 0.0, exit_queued: false, session_close_decision: None, queued_qty: 0.0,
-        src: 0, level_day: -1, levels: (None, None),
+        fraction_basis: 0.0, exit_queued: false, session_close_decision: None, queued_qty: 0.0, src: 0, level_day: (-1, -1), levels: (None, None),
         level_qty: (0.0, 0.0), marks: [f64::NAN; 4], marks_prev: [f64::NAN; 4], excursions: [0.0; 2], excursions_prev: [0.0; 2],
         prev_exit: [f64::NAN; 2], prev_exit_row: [-1; 2], tside: 0.0, holds_fill_close: false, exit_drain: 0.0, exit_num_open: 0.0,
         target_shares: 0.0, held_offset: 0.0, seed_raw: f64::NAN }
 }
 
-/// `_tgt_accounting`: the strategy's realized P&L and commissions.
-fn account_fill(cx: &Ctx, money: &mut Money, si: usize, result: &FillResult) {
+/// `_tgt_accounting` ([PY] _record_target_fill_accounting): the strategy's realized P&L and commissions; for an
+/// account member, the P&L recording (each closed episode's gross P&L on its side, the commission split over the
+/// legs by quantity) and the ledger's principal, fee and realized P&L events.
+fn account_fill(cx: &Ctx, money: &mut Money, si: usize, j: usize, result: &FillResult, te: &[[f64; NEP]]) {
     money.realized[si] += result.realized;
     money.cum_comm[si] -= result.fee;
     cx.own_realized.borrow_mut()[si] = money.realized[si];
     cx.own_commission.borrow_mut()[si] = money.cum_comm[si];
-    let _ = result.principal;
+    if cx.spec.strategies[si].tracker { return; }
+    if let Some(book) = &cx.pnl {
+        let mut book = book.borrow_mut();
+        for episode in &te[result.episodes.clone()] { cx.add_income(&mut book, si, j, episode[2], episode[8]); }
+        let total = 0.0 + result.legs.iter().filter(|leg| leg.1 > 0.0).map(|leg| leg.1).sum::<f64>();
+        for &(side, quantity) in result.legs.iter().filter(|leg| leg.1 > 0.0) {
+            cx.add_income(&mut book, si, j, side, (result.fee * quantity) / total);
+        }
+    }
+    let (si_, j_) = (si as i64, j as i64);
+    cx.account_event_on(si_, j_, "trade_principal", result.principal, 0.0, 0.0, "free_cash", None);
+    if result.fee != 0.0 { cx.account_event_on(si_, j_, "fee", result.fee, result.fee, 0.0, "free_cash", None); }
+    if result.realized != 0.0 {
+        cx.account_event_on(si_, j_, "realized_pnl", 0.0, result.realized, 0.0, "free_cash", None);
+    }
 }
 
 /// Pass 1 fills each member up to the permitted net; pass 2 fills scaled quantities in place.
@@ -2008,15 +2359,20 @@ fn price_net(cx: &Ctx, local: &Local, t: usize, ea: &[(usize, usize, Option<usiz
     let is_entry = cur == 0.0 || cur * proj < 0.0 || (cur * proj > 0.0 && proj.abs() > cur.abs());
     let side = if is_entry { if net > 0.0 { 1.0 } else { -1.0 } } else if cur > 0.0 { 1.0 } else { -1.0 };
     let bar = local.at(j, t);
-    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, policy.slippage_bps, pos)?;
+    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, policy.slippage_bps, net, pos)?;
+    if rp > 0.0 && px <= 0.0 && cx.spec.sqrt_impact_coef > 0.0 {
+        // [PY] _refuse_nonpositive_fill drops the net and warns: a size-priced cost of 100% or more, not copied
+        return Err("target mode: sqrt_impact priced a target fill at or below zero (not supported yet)".into());
+    }
     let comm = commission(cx, pricing, j, bar, net.abs(), px, !is_entry, pos)?;
     Ok((px, comm))
 }
 
-/// `_exec_price` for a target fill: slippage, then PriceRound and the fill-price step.
+/// `_exec_price` for a target fill of `shares`: slippage, the slippage model (fixed bps or sqrt_impact on the fill's
+/// size, [PY] _compute_fill_price shares_context_), then PriceRound and the fill-price step.
 #[allow(clippy::too_many_arguments)]
-fn exec_price(cx: &Ctx, si: usize, j: usize, bar: usize, raw: f64, side: f64, is_entry: bool, bps: f64, pos: &[Option<Pos>])
-    -> Result<f64, String> {
+fn exec_price(cx: &Ctx, si: usize, j: usize, bar: usize, raw: f64, side: f64, is_entry: bool, bps: f64, shares: f64,
+              pos: &[Option<Pos>]) -> Result<f64, String> {
     if !raw.is_finite() { return Ok(raw); }
     let st = &cx.spec.strategies[si];
     let row = (bar != usize::MAX).then_some(bar);
@@ -2029,6 +2385,7 @@ fn exec_price(cx: &Ctx, si: usize, j: usize, bar: usize, raw: f64, side: f64, is
         if is_entry { raw * (1.0 + k) } else { raw * (1.0 - k) }
     } else if is_entry { raw * (1.0 - k) } else { raw * (1.0 + k) };
     let px = cx.spec.apply_fixed_slippage(px, if is_entry { side } else { -side });
+    let px = cx.sqrt_impact(j, row, px, shares, if is_entry { side } else { -side });
     let px = price_round(px, cx.step(si, j, row, px, pos)?)?;
     let step = cx.spec.fill_price_round_step;
     Ok(if step > 0.0 && !st.price_round_explicit && !st.default_tick { (px / step).round_ties_even() * step } else { px })
@@ -2091,6 +2448,14 @@ fn fill_equity(cx: &Ctx, mut cash: f64, held: &[f64], net: &[f64], val: &[f64], 
     cash
 }
 
+/// `target_fill_cash`: the cash after the quoted fills and their costs.
+fn fill_cash(cx: &Ctx, mut cash: f64, net: &[f64], ex: &[f64], comm: &[f64]) -> f64 {
+    for j in 0..net.len() {
+        if net[j] != 0.0 { cash -= (net[j] * ex[j]) * cx.pv(j) + comm[j]; }
+    }
+    cash
+}
+
 /// `target_fill_fits`.
 fn fill_fits(cx: &Ctx, policy: &TargetPortfolio, mut cash: f64, held: &[f64], net: &[f64], val: &[f64], ex: &[f64], comm: &[f64]) -> bool {
     let (mut marks, mut long_value) = (0.0, 0.0);
@@ -2145,7 +2510,7 @@ fn fill_reason(cx: &Ctx, policy: &TargetPortfolio, held: &[f64], net: &[f64], va
             if new > limit + pymax(0.0, old - prior_limit) + 1e-8 { return 11; }
         }
     }
-    let reason = group_fill_reason(cx, gf, val, &marks, equity, before_equity, check_minimum);
+    let reason = group_fill_reason(cx, gf, val, &marks, equity, before_equity, check_minimum, fill_cash(cx, cash, net, ex, comm));
     if reason > 0 { return reason; }
     // the account's min-net floor while the batch opens anything ([PY] driver.py target_net_floor_breached)
     if gf.opening.iter().any(|&o| o) && net_floor_breached(al - ash, equity, bl - bs, before_equity,
@@ -2207,6 +2572,7 @@ struct GroupFill<'a> {
     ef: &'a [[f64; 4]],
     reduced: &'a [f64],
     pos: &'a Book,
+    formula: &'a [[Option<f64>; 4]],
 }
 
 /// [PY] _sg_base (CASH-8): a percent group cap divides by the entering strategy's allocation: the account with
@@ -2252,15 +2618,18 @@ fn net_floor_breached(net: f64, equity: f64, before_net: f64, before_equity: f64
 /// The group part of `_tgt_fill_reason`: per opening strategy of the batch, each of its groups' long and short books
 /// after the quoted fills against the reduction-only quote (held slots on their own side; a group of target strategies
 /// has no resting entry orders), checked against the group's value caps over the strategy's base and its net floor.
+#[allow(clippy::too_many_arguments)]
 fn group_fill_reason(cx: &Ctx, gf: &GroupFill, val: &[f64], marks: &[f64], equity: f64, before_equity: f64,
-                     check_minimum: bool) -> i64 {
+                     check_minimum: bool, cash_after: f64) -> i64 {
     let n = val.len();
     let inf = |x: Option<f64>| x.unwrap_or(f64::INFINITY);
     for &si in gf.due {
         if !gf.opening[si] { continue; }
         let base = group_base(cx, si, equity);
         let old_base = group_base(cx, si, before_equity);
-        for group in cx.spec.stats_groups.iter().filter(|group| group.members.contains(&si)) {
+        for (g, group) in cx.spec.stats_groups.iter().enumerate().filter(|(_, group)| group.members.contains(&si)) {
+            // a formula cap's value this bar, else the static cap
+            let cap = |k: usize, fixed: Option<f64>| if group.formula_caps.contains_key(GROUP_CAPS[k]) { gf.formula[g][k] } else { fixed };
             let (mut gl, mut gs, mut bl, mut bs) = (0.0, 0.0, 0.0, 0.0);
             for &owner in &group.members {
                 let st = &cx.spec.strategies[owner];
@@ -2274,14 +2643,33 @@ fn group_fill_reason(cx: &Ctx, gf: &GroupFill, val: &[f64], marks: &[f64], equit
                     if new.is_finite() { gl += pymax(new, 0.0); gs += pymax(-new, 0.0); }
                 }
             }
-            let caps = [inf(group.max_long_exposure), inf(group.max_short_exposure), inf(group.max_gross_exposure),
-                        inf(group.max_net_exposure), inf(group.max_invested), inf(group.max_long_invested),
+            let caps = [inf(group.max_long_exposure), inf(group.max_short_exposure), inf(cap(1, group.max_gross_exposure)),
+                        inf(cap(2, group.max_net_exposure)), inf(group.max_invested), inf(group.max_long_invested),
                         inf(group.max_short_invested)];
             let reason = value_cap_reason(gl, gs, bl, bs, base, old_base, &caps, true);
             if reason > 0 { return if reason == 7 { 12 } else if reason == 8 { 13 } else { reason }; }
-            if net_floor_breached(gl - gs, base, bl - bs, old_base, group.min_net_exposure.unwrap_or(f64::NAN), true, check_minimum) {
+            if net_floor_breached(gl - gs, base, bl - bs, old_base, cap(3, group.min_net_exposure).unwrap_or(f64::NAN), true,
+                                  check_minimum) {
                 return XR_MIN_NET;
             }
+            // 46.4 ([PY] _tgt_fill_reason): a group MaxSymbolExposure per symbol over the members' held values (an
+            // inherited breach may hold or improve), then MinFreeCash on the cash after the quoted fills
+            if let Some(symcap) = group.max_symbol_exposure.filter(|v| v.is_finite()) {
+                let limit = pymax(base, 0.0) * symcap;
+                let prior_limit = pymax(old_base, 0.0) * symcap;
+                for j in 0..n {
+                    let (mut old, mut new) = (0.0, 0.0);
+                    for &owner in &group.members {
+                        let k = owner * n + j;
+                        let q = gf.pos[k].as_ref().map_or(0.0, |p| p.side_of(&cx.spec.strategies[owner]) * p.shares);
+                        let (delta, reduced) = gf.cell_e.get(&k).map_or((0.0, 0.0), |&e| (gf.ef[e][2], gf.reduced[e]));
+                        old += (((q + reduced) * marks[j]) * cx.pv(j)).abs();
+                        new += (((q + delta) * marks[j]) * cx.pv(j)).abs();
+                    }
+                    if new > limit + pymax(0.0, old - prior_limit) + 1e-8 { return 11; }
+                }
+            }
+            if group.min_free_cash.is_some_and(|floor| floor.is_finite() && cash_after < floor) { return 5; }
         }
     }
     0

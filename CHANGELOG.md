@@ -1,5 +1,119 @@
 # Changelog
 
+## 0.10.5
+
+- Rust core: a Quantity formula that reads `AccountEquity` (RealTest's `Combined(S.Equity)`) or `S.M2M`
+  (`StrategyM2M`) now runs on Rust, with the Python engine's orders and fills: both read the book at the formula
+  bar's close, as `OwnEquity` does. Such runs fell back to Python; their results do not change. With pyramiding, a
+  same-bar open entry, target mode, Orders mode, a Daily, Weekly or session clock over finer bars, `S.M2M` inside
+  Extern, PositionSum, This or an offset, and under the sequential selector they stay on Python.
+- Rust core, sequential selector: a Quantity formula that reads `OwnEquity` now runs on Python. The Python engine
+  sizes each order at its fill, so a later entry of the bar sees the earlier fills' marks; the Rust core sized
+  them all at allocation, so a bar with several entries could size them differently.
+- `load_yfinance` / `load_yfinance_multiple`: a few Yahoo bars whose open or close sits outside their own high-low
+  range (rounding in adjusted prices; SPY has some since 2006) no longer reject the whole download. The bar's high and low are
+  widened to cover its open and close (same bar only, open and close unchanged), and a warning names the symbol, dates and
+  values. Missing, non-finite and non-positive prices are still refused.
+- Rust core: `allow_unresolved_group_members=True` now runs on Rust: a StatsGroup member name that matches no
+  strategy is skipped with the same compile warning (`stats_group_membership`) as on the Python engine, and the group
+  caps apply to the members that do match. Such runs fell back to Python; their results do not change. Without the
+  option an unresolved name still raises the Python engine's error.
+- Rust core: `fee_bps` (under the default `fee_model='price_impact'`) and `impact_model` ('linear', 'sqrt', with
+  `impact_model_coef`) now run on Rust, with the Python engine's fill prices: the fee is one multiplication with
+  `slippage_bps` when no cost formula, fill-type bps, cost model or rounding is on, else it comes after the slippage,
+  the slippage model and the impact model, before PriceRound; the impact model prices each fill with its size, as
+  `slippage_model='sqrt_impact'` does. Runs that used them fell back to the Python engine; their results do not
+  change. Target mode, Orders mode, QtyPrice: FillPrice and an impact model with coefficient 0 stay on Python.
+- Rust core: `price_on_market='close'` now runs on Rust: a market entry of a strategy without an EntryTime (and
+  without the RealTest timing defaults of `allocator_mode='realtest'`) fills at its fill bar's close, after that
+  bar's opening and intrabar fills and in the re-entry pass, as on the Python engine. Such runs fell back to Python;
+  their results do not change. A strategy clock, a Session, Orders mode, volume spill, route slippage formulas
+  (OpenSlip, ...), EntryTradeValue, day orders (`entry_order_days=0`), leverage, and under the sequential selector
+  a price-order strategy or a ThisClose/NextClose strategy beside it stay on Python with the option.
+- Rust core: a known delisting's cash payout (`delist_price`) now books at its declared price under
+  `slippage_model='sqrt_impact'` and `impact_model` too, as without them (no slippage, fee, impact or rounding); the
+  size-priced exit path used to price it again. Rust only: the Python engine ignores `delist_price`
+  (KNOWN_BUGS Delist-Price-1).
+- Rust core, target mode with separate strategy cash and balance interest: a NextOpen or NextClose target formula
+  that reads `Cash` now sizes from the strategy's cash at the previous close, before the night's interest, as the
+  Python engine does. The Rust core read it after the interest, so the target could differ by a few shares.
+- Rust core, target mode: a ThisClose or NextClose target sleeve beside an ordinary sleeve with intraday ExitStop or
+  ExitLimit now runs on Python. The Python engine runs the close target orders before the bar's intraday stop and
+  limit exits, the Rust core after them, so a target could trade a bar apart when such an exit filled earlier in the
+  bar (KNOWN_BUGS Target-Close-Order-1). The results are Python's until the Python order is fixed.
+- Rust core, sequential selector: a Quantity formula that reads `Cash` (for example `IIF(Cash >= 9000, 20, 0)`) now
+  runs on Python. The Python engine sizes each order at its fill, with the cash left after the bar's earlier fills;
+  the Rust core read the cash at allocation, so a bar with several entries could size them differently. The RealTest
+  selector (both engines size at allocation) and `QtyPrice: FillPrice` (both size again at the fill) stay on Rust.
+- Rust core, volume spill (`volume_overflow: spill`) beside money caps: an entry whose EntryLimit/EntryStop is exactly
+  0 on a bar is a market order, and its spilled remainder now hands the run to Python, as a plain market entry
+  already did. The Rust core reserved the remainder at the order price, the Python engine at the position's fill
+  price, so a later entry near a cap such as `max_invested` could be taken on one engine and refused on the other.
+- Strategy-equity sizing (`use_combined_equity=False`, an allocation basis such as RTS `Compounded: False`) now runs
+  on the Rust core beside percent StatsGroup/Combined caps (`MaxExposure`, `MaxNetExp`, `MinNetExp`, `MaxLongExp`,
+  `MaxShortExp`, `MaxSymExp` and their formulas), `QtyPrice: OrderPrice` and `OrderSum(...)` in SetupSkip; it used
+  to hand the whole run to Python. Rust now divides a group cap by the entering strategy's S.Alloc, an order's live
+  `FillFraction` by the reading strategy's S.Alloc, and books an OrderPrice trade's allocation basis on the
+  strategy's own S.Alloc, as the Python engine (RealTest: "percent of S.Alloc"). Results are unchanged; the runs move
+  from Python to Rust. Still on Python: Reduce beside group exposure caps, scheduled NextClose entries with
+  strategy-equity sizing, group caps over a target member, OrderSum with `setupskip_uses_prev_close_equity`.
+  A tracker's OrderSum `FillFraction` reads its own S.Alloc beside combined equity too, as on Python (Rust read the
+  account's there). (543 row 6)
+- **Live: close entries and limit entries in one book.** A book that enters at the close (ThisClose market entries)
+  may now also hold resting limit or stop entry strategies, for example a month-end buy at the close beside a
+  next-session limit dip. Such a book's close event cancels its working limit and stop entries before it plans
+  the close, so they work from the open to about 15:47 New York; a level touched only after that fills in the
+  backtest and not live. Books without close entries keep their entries working to the close as before.
+- Live: a script Parameter read on the close decision bar (for example `Ready[FillDelay]`) no longer refuses a
+  close-entry book; the engine writes Parameters into the formulas as constants.
+- **The quickstart book changed.** The Classic ETF Portfolio (`photontest quickstart`,
+  `photontest/quickstart/classic_etf_portfolio.rts` and its Python twin in `examples/quickstart/`) drops its QQQ dip
+  and weak-close parts and adds an IEF month-end part (20%: IEF over each month's last five sessions, like the TLT
+  month-end part). It now runs at Leverage 1.5 with 1 bp slippage plus $0.0035 a share. On Yahoo prices to
+  2026-12-17: 11.7% a year, Sharpe 1.01, worst drop 17.3% (the old book: 11.0%, 1.19, 11.6% at Leverage 1 and no
+  commission). The report's sensitivity table now shows Leverage 1 instead of Leverage 1.5. A user's existing copy
+  in `~/PhotonTest/scripts` is never replaced; delete it to get the new book.
+- **Behaviour changes for existing books** in the weights-book batch, in one list:
+  - Live: when owners share one partly filled reduction, each owner's part is whole venue lots (whole shares on an
+    equities account whose venue gives no increment), no longer a fraction of a share.
+  - A removed owner kept to run off its holdings (a deploy that drops it) only reduces on the Rust core too.
+  - Target owners: when a symbol leaves the universe, only the closing part of its working remainder keeps working
+    (an opening remainder is dropped).
+  - Results: a book of trackers only reports zero account exposure; each target decision in the target payload
+    names its event (`open` or `close`) and its decision bar.
+  - Script columns: aliases of the same function with the same parameters share one evaluation and one look-ahead
+    check, which also covers the other outputs the run reads.
+  - MCP: new read tools `list_columns` and the per-strategy metrics of `get_rts_run` (`part: "strategies"`).
+- Live target owners at the close (`this_close` and `target_events`) on the Rust core: a deployment with
+  `portfolio_options.core: rust` sends their close as one net MOC per symbol, decided on the forming bar, and books
+  the proven fills next step as one signed change per symbol (FIFO lots, exits first), so a day long to an overnight
+  short is one close order; a crossing close order the venue refuses still sends its exits exit-only. Orders runs
+  step `target_events` owners on Rust. **Behaviour changes:** the close planner no longer drops a target owner's
+  re-entry on a symbol it exits (`close_reentry_refused` stays for order-mode owners); on a live close bar a target
+  owner due at the close drops its working remainders and books only its settled fills; a target owner's proven
+  fills on a live bar are booked as filled (no account, symbol or volume cap re-applied, both cores); on the Rust
+  core a run-off target owner only reduces; two owners' shared partial opening sale is split in whole venue lots
+  (whole shares on an equities account whose venue gives no increment); the close runs the open's failed-weight
+  rule; a refused crossing close order goes exit-only only for a refusal of its new exposure.
+- MCP: `photontest-mcp --python-dir PATH` (off by default) lets an agent write Python column and weights-tree modules
+  into `PATH/agent_columns` (`write_column_module`, `delete_column_module`, at `write_safe` or above) and trusts those
+  files in that server process only; runs that name them stay in the process even when PhotonDesk runs. Trusted local
+  code with the user's rights, not a sandbox. `list_columns` marks them `agent: true`.
+- PhotonDesk: the Rebalance tab shows each target change's event (open or close) and decision bar.
+
+- Rust core: a formula that reads `is_in_universe` reads the supplied membership column, as the Python engine does, not "the row has a close". A run whose data marks a symbol as a member on a row without a price can now count it there (for example in `#Sum(1, is_in_universe)`).
+
+- Script columns (`Column(...)`, weights books): **behaviour change:** a column is now missing on any row where the
+  symbol has no bar (a gap after its first bar too), not the function's value there, so a target owner makes no
+  decision on such a day, and cross-sectional counts over a column (for example `#Count`) no longer include a symbol
+  on a day it has no bar.
+
+- Engine: a run handed from the compiled core to the Python loop (a snapshot or a resume) now keeps the same
+  `daily_loss_limit` reference as an unbroken loop run when the book has cash flows (CashInOut or an owner's
+  CashList). The loop moved that reference by deposits and withdrawals even with the limit off; now it does so only
+  with the limit on, where the run is always on the loop. No result changes: with the limit off the reference is
+  never read. This closes the 0.10.4 known issue.
+
 ## 0.10.4
 
 - Known issue: when a run's state is handed over between the Rust core and the Python loop (a live resume), the
@@ -47,6 +161,13 @@
   partial stops are not supported live yet (use a rule exit with `exit_qty`); a deploy or repin waits while a closing
   exit is pending; New York bar labels keep
   their wall time through the cycle log across DST.
+- A symbol `Extern($SYM, f)` in a Data item on another clock (a `BarSize: Daily` block of an hourly book) whose
+  formula has a value where SYM has no bar (`BarDate`, `BarDateTime`, a constant, `NoNaN(C, 2)`) runs on the Rust core
+  (543 row 3, other clock; it used to hand the run to Python). Rust equals the Python loop: a period of that clock
+  without any of SYM's bars (a missing day, before SYM lists, after it ends) is nan, a period with some of its bars has
+  the value (RealTest guide 13158, 9531-9532). Still refused on Rust: such a formula with a lag or window when SYM
+  misses a row after its first bar, and a time of day (`BarDateTime`, `BarTime`, `Hour`, `Minute`) inside such an
+  Extern on a weekly or monthly clock (the two cores stamp those periods differently).
 
 - PhotonDesk results screen:
   - Compare a finished run with a benchmark, without running it again. On Overview and Monthly, pick SPY, QQQ, DIA, IWM
@@ -88,7 +209,15 @@
   excursions, entry allocation); a supplied value still wins. Before, Rust refused such a seed, so a Rust book's
   deploy with one was refused. Without a FuturesMargin unit or, on a Daily clock over intraday bars, an entry kind, it
   is still refused by name.
-
+- Rust core: `Weekly()`, `Hourly()` and `TF()` on an intraday test now run on Rust, and so do lag 0 (the period so
+  far, up to the current bar only) and a fractional lag (cut to a whole number, as on Python). The Rust core reads
+  the same prepared values as the Python engine, so trades and equity are the same. The same-bar look-ahead checks
+  (a same-bar entry, `PriceRound`, `Slippage`, a fill-bar quantity) read the formula as written, as on Python.
+  Still sent to Python by name: these helpers on a daily test, beside a strategy, Session or Data clock, with
+  supplied timeframe bars (`tf_data`), with a Library item named C, an Extern inside them or them inside an Extern
+  (Python rejects both), `Highest`/`Lowest`/`PercentRank` of them in a strategy formula (Python fails there), an
+  offset, a window or a filtered `#` aggregate of them on a panel with missing bars, with strict warm-up, and when
+  their columns would need more than 4 GiB (543 row 59).
 - A runtime `StrategyScore`, `EntryScore` or `SetupScore` runs on the Rust core when it reads the settled strategy
   statistics (`S.TWEQ`, `S.NetPct[1]`, `S.DDPct`, also periods back) or, for StrategyScore and EntryScore, `NetExp`
   and its parts on the bar's opening book; a SetupScore reads them through `Extern(@Strategy, ...)` or
@@ -147,6 +276,39 @@
   runs on Rust too; it ran on Python. A portfolio rollback keeps the deployment's core; it dropped it, so a
   rolled-back Rust book stepped on the default core until the next restart.
 
+- RTS tests with `MarkToMarket: False` or `EndOfTestExits: False` now run on the Rust core (543 row 4). Their reports
+  read the per-bar dividends or the open positions at the end, which Rust did not return, so every such script
+  fell back to the Python loop. Rust now returns both; trades, curves and reports equal the Python loop. No values
+  change. `SavePositionsAs` with `EndOfTestExits: True` and `S.FuturesMargin`/`S.FreeCash`/`S.Interest` in reports
+  still fall back.
+- Exit levels run on the Rust core in more forms (543 P3-b2; they used to hand the run to Python, results are the
+  Python loop's): `{TIF: Day}` on `ExitStop` / `ExitLimit` on the test clock (no effect there) and on a sub-daily
+  strategy clock (the Day level is frozen for its logical session, a bar level for its owner period, each level on
+  its own key); NetExp and its parts in a resting `ExitStop` / `ExitLimit` on a strategy clock or a Session; close- and
+  open-qualified levels (`ExitStopTime` / `ExitLimitTime`) with pyramid adds; and `NextOpen` levels on a Daily,
+  native or Session clock, which read the `NextOpen` rule's decision row and qualify on its close. Still refused on
+  Rust: a Day exit level on a Daily or coarser clock or on a test-clock strategy beside a strategy clock, `ThisClose` / `NextClose` levels on a
+  coarser clock, target and Orders mode. Book totals (`Combined(PositionSum(...))`, `OrderSum`) in an exit level
+  stay refused by both cores (RealTest documents OrderSum for entry formulas only; native probe pending).
+  Fixed on Rust (results are now the Python loop's): a `NextOpen` `ExitStop` / `ExitLimit` that fills at the open
+  pays its own `StopSlip` / `LimitSlip` (read on the fill bar), not `OpenSlip`, also on the test clock; on a strategy
+  clock or a Session its exit time is the execution bar's start (the open), not its end.
+- Strategy-equity sizing (`use_combined_equity=False`, an allocation basis such as RTS `Compounded: False`) now runs
+  on the Rust core beside percent StatsGroup/Combined caps (`MaxExposure`, `MaxNetExp`, `MinNetExp`, `MaxLongExp`,
+  `MaxShortExp`, `MaxSymExp` and their formulas), `QtyPrice: OrderPrice` and `OrderSum(...)` in SetupSkip; it used
+  to hand the whole run to Python. Rust now divides a group cap by the entering strategy's S.Alloc, an order's live
+  `FillFraction` by the reading strategy's S.Alloc, and books an OrderPrice trade's allocation basis on the
+  strategy's own S.Alloc, as the Python engine (RealTest: "percent of S.Alloc"). Results are unchanged; the runs move
+  from Python to Rust. Reduce beside those caps runs on Rust too, its group headroom over the same S.Alloc.
+  Still on Python: scheduled NextClose entries with strategy-equity sizing, group caps over a target member,
+  OrderSum with `setupskip_uses_prev_close_equity`.
+  A tracker's OrderSum `FillFraction` reads its own S.Alloc beside combined equity too, as on Python (Rust read the
+  account's there). (543 row 6)
+- Rust core: a working entry order under a PriceRound formula (`PriceRound: If(...)`) that rests past its bar
+  (`entry_order_days > 1`) rounds its level again on each later bar with that bar's step, as the Python engine does.
+  Under the RealTest selector the Rust core kept the step of the order's first bar, so a step that changed while the
+  order rested could move a fill (price or bar); the sequential selector's run, which went to Python, now runs on
+  Rust. A clocked or session working order under the sequential selector stays on Python.
 - `Median(x, n)` follows RealTest's window rule on both cores. With `UseAvailableBars: False` (the RTS default, or
   `rt_use_available_bars: False`) it is missing until the symbol has n bars of its own; with available bars (the
   Python API default) it is the median of the bars so far, as before. A window longer than a symbol's bars, a late
@@ -170,8 +332,20 @@
   funding, roll costs, financing), as RealTest and the Rust core do and as `Graphs`/`Results` already showed
   (native `combined_dividends_statistics`). Behaviour change on the Python loop and Numba core: a shared-cash book
   that reads its own or a group's statistics in a formula and holds such carry now gets the carry-inclusive value.
-  An own-basis strategy's statistics allocation now uses the same net previous row on every core (Rust too). Sizing (`S.Equity`,
-  `OwnEquity`, own-basis allocation) is unchanged. (543 X1)
+  An own-basis strategy's statistics allocation now uses the same net previous row on every core (Rust too). (543 X1)
+- Own-basis sizing in a shared account (`S.Equity` read in a formula, `Allocation: S.Equity * k` and its `S.Alloc`)
+  now includes the carry the strategy's positions earn or pay (dividends, futures funding, roll costs, financing),
+  as RealTest's per-strategy `S.Equity` does and as the strategy's `Graphs`/`Results` curve already showed. Behaviour
+  change on every core (Python loop, Numba core, Rust): a book that sizes from its own equity beside other strategies
+  in one account and holds such carry trades different sizes (the `combined_dividends_statistics` book with
+  `Allocation: S.Equity * 0.5` buys 10, 50, 310 shares where it bought 10, 40, 170). A sole strategy's
+  explicit `Allocation: S.Equity * k` now counts its positions' carry too (its `S.Equity` in a formula already read
+  the account's postings). Where a run carries no RealTest compounding metadata (Python API strategies), an own-basis strategy's
+  `S.NetPct` divides by that sizing allocation, so it moves too, and with it the compounded `S.TWEQ` and the
+  percent drawdowns (`S.DDPct`, `S.MaxDDPct`). Separate accounts (`StartPercent`) and
+  `Combined(S.Equity)` sizing are unchanged. Another strategy's equity read through `Extern(@name, S.Equity)` (and
+  its `Cash`) includes that strategy's carry too, at the decision close for a NextOpen setup (Python loop and Numba
+  core; Rust refuses a strategy scope's Equity/Cash read). (543 D1)
 - `FeesList` / `CashList` owner flows run on the Rust core (it used to hand the whole run to Python). The amounts
   post at the start of their session, before its fills, so a same-day deposit can fund an order. The equity
   statistics read in formulas leave CashList amounts out (as native `wave_v/cashlist`); before, Python refused those
@@ -218,6 +392,11 @@
   Python: the same read in a recursive Data item, on a Data or Session clock other than the test's, over a
   cross-symbol rank or a Data value file with values before the listing, and in target mode.
 
+- A cash flow taken back out of a statistics period (CashList, CashInOut) no longer leaves a float residual as
+  profit: a deposit of 1000.01 on a flat book used to make `S.DDBars` 1 on every core while the report showed 0.
+  A seed restored mid-run (Orders step inputs) books its corrected history against the previous row as the bar
+  began, so a corrected fill loss counts in the statistics again (Python loop; Rust refuses S.* reads with a seed).
+  (543 X1 review)
 - `walk_forward_script(end=...)`: every run (candidates, stitched, baseline and the shared load) now hides the bars
   after `end` as a sealed holdout does, so `EndDate: Latest` and `NumBars` count from the last bar on or before `end`
   and the result equals a run on the file cut at `end` (bars after `end` used to move every window, and a long tail

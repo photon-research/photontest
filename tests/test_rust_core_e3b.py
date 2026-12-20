@@ -149,6 +149,12 @@ EQUITY = {
     "invested_skip": dict(setup_skip="RTInvested > 30000"),
     "invested_rule": dict(exit_rule="RTInvested > 30000 or BarsHeld >= 6"),
     "short_invested": dict(side="short", exit_rule="RTShortInv > 15000 or BarsHeld >= 6"),
+    # Quantity reading AccountEquity ([PY] driver._account_equity_value) and S.M2M / StrategyM2M (the strategy
+    # snapshot's mark-to-market, driver_runtime.compute_strategy_runtime_snapshot) at the formula bar
+    "account_quantity": dict(quantity_expr="AccountEquity * 0.2 / C", qty_type="shares"),
+    "m2m_percent": dict(quantity_expr="(OwnEquity - S.M2M) / OwnEquity * 0.2"),
+    "m2m_quantity": dict(quantity_expr="(OwnEquity - StrategyM2M) * 0.2 / C", qty_type="shares"),
+    "m2m_short": dict(side="short", quantity_expr="(OwnEquity - S.M2M) * 0.2 / C", qty_type="shares"),
 }
 
 
@@ -186,6 +192,29 @@ def test_own_equity_of_a_tracker_equals_python():
     _strict(build, _frame())
 
 
+def test_a_strategy_m2m_read_really_changes_the_size():
+    frame = _frame()
+    own = _strict(lambda: [_strategy(quantity_expr="OwnEquity * 0.2 / C", qty_type="shares",
+                                     exit_rule="BarsHeld >= 4")], frame)
+    m2m = _strict(lambda: [_strategy(quantity_expr="(OwnEquity - S.M2M) * 0.2 / C", qty_type="shares",
+                                     exit_rule="BarsHeld >= 4")], frame)
+    assert [t["shares"] for t in own] != [t["shares"] for t in m2m]
+
+
+@pytest.mark.parametrize("fields,match", [
+    (dict(quantity_expr="Extern(@t, S.M2M) * 0.1 / C", qty_type="shares"), "inside Extern"),
+    (dict(quantity_expr="(OwnEquity - S.M2M[1]) * 0.2 / C", qty_type="shares"), "an offset"),
+    (dict(quantity_expr="(OwnEquity - S.M2M) * 0.2 / C", qty_type="shares", allow_pyramid=True, max_pyramid=2),
+     "with pyramiding"),
+    (dict(quantity_expr="AccountEquity * 0.1 / C", qty_type="shares", allow_pyramid=True, max_pyramid=2),
+     "with pyramiding"),
+])
+def test_quantity_account_and_m2m_forms_left_out_keep_a_named_refusal(fields, match):
+    build = lambda: [_strategy(**{"exit_rule": "BarsHeld >= 4", **fields}),
+                     _strategy("t", entry_setup="C < O", exit_rule="BarsHeld >= 4")]
+    _refused(build, _frame(n=30), match)
+
+
 @pytest.mark.parametrize("fields,match", [
     (dict(exit_stop="C * 0.97", exit_stop_qty="0.5 + 0 * nz(PrevExitStop, 0)"), "exit quantity"),
     (dict(exit_rule="OwnEquity[1] > 0"), "ownequity"),
@@ -211,6 +240,10 @@ def test_previous_level_with_pyramiding_is_refused():
 @pytest.mark.parametrize("fields", [dict(exit_rule="UnrealizedPnL > 100 or BarsHeld >= 4"),
                                     dict(exit_stop="max(nz(PrevExitStop, 0), C * 0.97)", exit_rule="BarsHeld >= 4"),
                                     dict(quantity_expr="OwnEquity * 0.1 / C", qty_type="shares",
+                                         exit_rule="BarsHeld >= 4"),
+                                    dict(quantity_expr="(OwnEquity - S.M2M) * 0.1 / C", qty_type="shares",
+                                         exit_rule="BarsHeld >= 4"),
+                                    dict(quantity_expr="AccountEquity * 0.1 / C", qty_type="shares",
                                          exit_rule="BarsHeld >= 4")])
 def test_formula_row_reads_on_a_daily_clock_over_hourly_bars_are_refused(fields):
     rows = []

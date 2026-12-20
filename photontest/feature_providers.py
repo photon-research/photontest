@@ -328,8 +328,14 @@ def compute_feature_providers(
     merged_matrices: dict[str, np.ndarray] = dict(matrices)
     emitted_outputs: dict[str, np.ndarray] = {}
     provenance: list[dict[str, Any]] = []
+    # One run's memo: script columns of the same function and parameters evaluate once, their look-ahead check
+    # compares the outputs this run's specs read, and none takes another provider's output as an input.
+    shared: dict[Any, Any] = {"provider_specs": tuple(provider.spec for provider in providers),
+                              "provider_outputs": frozenset(name for provider in providers
+                                                            for name in provider.definition.outputs)}
     for provider in providers:
         context = {
+            "shared": shared,
             "engine_mode": engine_mode,
             "options": dict(options or {}),
             "provider_name": provider.definition.name,

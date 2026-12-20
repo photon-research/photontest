@@ -1375,6 +1375,11 @@ _USER_ITEM_SECTIONS = frozenset({"charts", "data", "graphs", "library", "paramet
                                   "scan", "stratdata", "testdata", "testscan", "trades"})
 _DATA_CONTROLS = frozenset({"barsize", "bartimes", "session", "datavaluefile"})
 # Strategy/Template keys imported as expressions (rts_walk_forward switches these and Quantity).
+# PhotonTest extension: the two event targets of a DynamicSizing strategy (target_events, Rust core, backtests).
+_TARGET_EVENT_ITEMS = (("next_open", "TargetNextOpen"), ("this_close", "TargetThisClose"))
+# The compiled field of each event (dsl_field_contract.TARGET_EVENT_FIELDS) -> its script item, for note paths.
+_TARGET_EVENT_NAMES = {"target_next_open": "TargetNextOpen", "target_this_close": "TargetThisClose"}
+
 _EXPR_FIELD_MAP = {
     "EntrySetup": "entry_setup",
     "ExitRule": "exit_rule",
@@ -5437,9 +5442,15 @@ def _convert_strategy(
         "shares": "shares",
         "value": "money",
         "percent": "percent",
+        # PhotonTest extension for DynamicSizing strategies: a fraction of equity (0.25 = 25 %), never divided by 100
+        "weight": "weight",
     }
     qty_type = qty_type_map.get(qty_type_raw.lower())
-    if qty_type is None:
+    if qty_type == "weight" and _parse_bool_or_none(_ci_get(merged, "DynamicSizing")) is not True:
+        notes.append(_cn("error", rts.name, "QtyType",
+                         "QtyType: Weight is a PhotonTest extension for DynamicSizing: True strategies", qty_type_raw))
+        qty_type = "shares"
+    elif qty_type is None:
         notes.append(
             _cn(
                 "error",
@@ -5782,6 +5793,9 @@ def _convert_strategy(
             )
         elif enabled:
             out["position_mode"] = "target"
+            events = {event: _ci_get(merged, field) for event, field in _TARGET_EVENT_ITEMS}
+            events = {event: str(text).strip() for event, text in events.items()
+                      if text is not None and str(text).strip()}
             # Symbols: (lowered in _lower_effective_shorthand) is the target strategy's symbol scope
             scope = _ci_get(merged, "Symbols")
             if scope is not None and str(scope).strip():
@@ -5789,7 +5803,24 @@ def _convert_strategy(
             out.pop("side", None)
             out.pop("max_positions", None)
             out.pop("max_setups", None)
-            if not qty_raw:
+            if events:
+                # TargetNextOpen / TargetThisClose (PhotonTest extension): target_events replace Quantity and timing
+                for field in ("TargetNextOpen", "TargetThisClose"):
+                    if _ci_get(merged, field) is None or not str(_ci_get(merged, field)).strip():
+                        notes.append(_cn("error", rts.name, field, "TargetNextOpen and TargetThisClose come together "
+                                         "(both or neither)", ""))
+                for field in ("Quantity", "EntryTime", "ExitTime"):
+                    raw_field = _ci_get(merged, field)
+                    if raw_field is not None and str(raw_field).strip():
+                        notes.append(_cn("error", rts.name, field, f"{field} is not used with TargetNextOpen and "
+                                         "TargetThisClose; remove it", str(raw_field)))
+                for key in ("quantity", "quantity_expr", "entry_time", "exit_time"):
+                    out.pop(key, None)
+                out["target_events"] = {event: normalize_imported_rts_expression(text, resolve_functions=True)
+                                        for event, text in events.items()}
+                if out.get("qty_type") == "percent":  # like Quantity: QtyType Percent 25 is a 0.25 weight
+                    out["target_events"] = {event: f"({text}) / 100" for event, text in out["target_events"].items()}
+            elif not qty_raw:
                 out.pop("quantity", None)
                 out.pop("quantity_expr", None)
                 notes.append(
@@ -5805,9 +5836,10 @@ def _convert_strategy(
                 out["quantity_expr"] = repr(float(out.pop("quantity")))
             entry_boundary = str(out.get("entry_time") or "next_open")
             exit_boundary = str(out.get("exit_time") or "next_open")
-            out["entry_time"] = entry_boundary
-            out["exit_time"] = exit_boundary
-            if entry_boundary != exit_boundary:
+            if not events:
+                out["entry_time"] = entry_boundary
+                out["exit_time"] = exit_boundary
+            if entry_boundary != exit_boundary and not events:
                 notes.append(
                     _cn(
                         "error",
@@ -5833,6 +5865,12 @@ def _convert_strategy(
                         )
                     )
                     out.pop(field_name, None)
+
+    if out.get("position_mode") != "target":
+        for _event, field in _TARGET_EVENT_ITEMS:
+            raw_field = _ci_get(merged, field)
+            if raw_field is not None and str(raw_field).strip():
+                notes.append(_cn("error", rts.name, field, f"{field} needs DynamicSizing: True", str(raw_field)))
 
     compounded_raw = _ci_get(merged, "Compounded")
     if compounded_raw is not None and str(compounded_raw).strip():
@@ -7246,12 +7284,14 @@ def rts_expression_sources(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
     MaxEntries, Library items, Data item formulas and Learn features; owner and field form
     the note path that locates the item in the script.
     """
-    from photontest.dsl_field_contract import FIELD_CONTRACTS
+    from photontest.dsl_field_contract import FIELD_CONTRACTS, target_event_formulas
 
     out = []
     for strategy in cfg.get("strategies", []):
         for field_name in sorted(FIELD_CONTRACTS):
             out.append((strategy["name"], field_name, strategy.get(field_name)))
+        out.extend((strategy["name"], _TARGET_EVENT_NAMES[field_name], text)
+                   for field_name, text in target_event_formulas(strategy))
     for name, group in (cfg.get("engine_options", {}).get("stats_groups") or {}).items():
         members = group.get("strategies") or []
         owner = (members[0] if str(name).startswith("__strategy_caps_") and len(members) == 1
@@ -7923,7 +7963,7 @@ def _rts_minmax_ast(node):
 
 def _rts_formula_context(cfg, script, static):
     """Lower RTS-only missing-value rules and stored/inline indicator contexts."""
-    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS
+    from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, rewrite_target_events
     from photontest.expr_ast import BinOp, Compare, CrossAgg, FuncCall, Number, Offset, UnaryOp, Variable, ast_to_string
     from photontest.expr_parser import ExpressionSyntaxError, parse_expression
 
@@ -7998,6 +8038,9 @@ def _rts_formula_context(cfg, script, static):
     for definition in cfg.get('data_definitions', {}).values():
         definition['expression'] = expression(definition['expression'], stored=True)
     for strategy in cfg.get('strategies', []):
+        events = rewrite_target_events(strategy, expression)  # both event targets convert like Quantity
+        if events is not None:
+            strategy['target_events'] = events
         for field in (*STRATEGY_EXPRESSION_FIELDS, 'daily_setup'):
             if field in strategy:
                 # Runtime cost formulas flatten directly. Their price indicators

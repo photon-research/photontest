@@ -195,11 +195,39 @@ def _refused(build, frame, options, match):
         run_backtest(build(), frame, 100_000., {**options, "core": "rust_only"})
 
 
-def test_refuses_target_mode():
-    build = lambda: [AdvancedStrategy(name="T", side="long", position_mode="target", entry_setup="", exit_rule="",  # noqa: E731
-                                      quantity_expr="If(C > C[3], 20, -15)", qty_type="shares",
-                                      entry_time="next_open", exit_time="next_open")]
-    _refused(build, _frame(), BASE, "target mode: slippage_model='sqrt_impact'")
+def _target(timing="next_open", unit="shares", name="T"):
+    expr = {"shares": "If(C > C[3], 400, -300)", "weight": "If(C > C[3], 0.4, -0.3)"}[unit]
+    return AdvancedStrategy(name=name, side="long", position_mode="target", entry_setup="", exit_rule="",
+                            quantity_expr=expr, qty_type=unit, entry_time=timing, exit_time=timing)
+
+
+@pytest.mark.parametrize("unit", ["shares", "weight"])
+@pytest.mark.parametrize("timing", ["next_open", "this_close"])
+@pytest.mark.parametrize("extra", [{}, {"max_volume_participation": .1}, {"slippage_bps": 4.}],
+                         ids=["plain", "participation", "bps"])
+def test_target_nets_pay_the_impact_on_their_size(timing, unit, extra):
+    """[PY] _quote_target_price: the account's net target order per symbol is priced with its size (shares_context_
+    = |net|), as its liquidation with the slot's shares; the Python bar core equals the loop and Rust."""
+    options = {**BASE, "fee_model": "commission", "commission_fixed": 1., **extra}
+    build = lambda: [_target(timing, unit)]  # noqa: E731
+    reference = _pair(build, _frame(40), options)
+    kernel = run_backtest(build(), _frame(40), 100_000., {**options, "bar_core": "auto"})
+    report = compare_results(reference, kernel, kind="case", exact=True)
+    assert report.passed, report.text()
+    plain = _no_impact(build, _frame(40), options)
+    impacted = [f["execution_price"] for f in reference["target"]["fills"]]
+    bare = [f["execution_price"] for f in plain["target"]["fills"]]
+    assert impacted != bare
+
+
+def test_target_beside_an_ordinary_strategy():
+    build = lambda: [_target("this_close", "weight"), _strategy(name="O", entry_time="this_close")]  # noqa: E731
+    options = {**BASE, "max_volume_participation": .1}
+    reference = run_backtest(build(), _frame(40), 100_000., dict(options))
+    candidate = run_backtest(build(), _frame(40), 100_000., {**options, "core": "rust_only"})
+    assert all(row["core_path"] == "rust" for row in candidate)
+    report = compare_results(reference, candidate, kind="case", exact=True)
+    assert report.passed, report.text()
 
 
 def test_refuses_qty_price_fill_price_as_python():
@@ -254,9 +282,13 @@ def test_an_affordable_frozen_qty_final_order_keeps_its_size():
     assert [t["shares"] for t in reference["trades"]] == [t["shares"] for t in plain["trades"]]
 
 
-def test_refuses_impact_model():
-    _refused(lambda: [_strategy()], _frame(), {**BASE, "slippage_model": "none", "impact_model": "sqrt",
-                                               "impact_model_coef": .05}, "impact_model")
+@pytest.mark.parametrize("model", ["linear", "sqrt"])
+def test_impact_model_runs_on_rust(model):
+    """543 row 50b: impact_model prices each sized fill as sqrt_impact does (Rust used to refuse it)."""
+    options = {**BASE, "slippage_model": "none", "impact_model": model, "impact_model_coef": .05}
+    reference = _pair(lambda: [_strategy()], _frame(), options)
+    plain = run_backtest([_strategy()], _frame(), 100_000., {**options, "impact_model": "none"})
+    assert reference["trades"] and reference["trades"] != plain["trades"]
 
 
 @pytest.mark.parametrize("core, bar_core", [("python", "off"), ("python", "auto"), ("rust_only", "auto")])

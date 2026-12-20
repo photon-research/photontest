@@ -155,10 +155,11 @@ def has_expression_clock_bindings(strategies: Sequence[Any], options: Mapping[st
         getattr(strategy, "daily_setup", None) not in {None, ""} for strategy in strategies
     ):
         return True
-    from photontest.dsl_field_contract import get_preparable_expression_fields
+    from photontest.dsl_field_contract import get_preparable_expression_fields, target_event_formulas
     expressions = list(dict(options.get("library") or {}).values())
     expressions.extend(getattr(strategy, name, None)
                        for strategy in strategies for name in get_preparable_expression_fields())
+    expressions.extend(text for strategy in strategies for _, text in target_event_formulas(strategy))
     return any(isinstance(expression, str) and expression_has_clock_context(expression)
                for expression in expressions)
 

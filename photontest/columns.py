@@ -10,11 +10,15 @@ This module must stay import-light: live code imports ``SCRIPT_COLUMN_BUILDER``.
 
 The user function is called as ``fn(bars, **params)``. ``bars`` has lazy ``O``, ``H``, ``L``,
 ``C`` and ``V`` attributes, each a read-only dates x symbols float DataFrame on calendar rows
-(missing bars are NaN), cut at the test end, with only the symbols that have a close by then.
+(missing bars are NaN), cut at the test end, with only the symbols that have a close by then;
+``bars["Name"]`` reads a declared extra input (a loaded data column) the same way.
 It returns a dict of output name to DataFrame on the same labels (one declared output may be
-returned as a bare DataFrame). Labels are checked and aligned before conversion, the first
-``warmup`` own bars of each symbol become missing, and rows after the test end, the made-up
-bar of an Orders run and symbols not shown are missing.
+returned as a bare DataFrame). Labels are checked and aligned before conversion, rows where the symbol has no
+bar and the first ``warmup`` own bars of each symbol become missing (per output when the warm-up is given per output),
+and rows after the test end, the made-up bar of an Orders run and symbols not shown are missing.
+
+All ``Column(...)`` items of one run that name the same function with the same resolved parameters share one
+evaluation and one look-ahead check, which compares every output the run reads.
 """
 from __future__ import annotations
 
@@ -23,12 +27,16 @@ from dataclasses import dataclass
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.abc
+import importlib.util
 import inspect
 import json
 import keyword
 import marshal
 import os
+from pathlib import Path
 import re
+import sys
 from typing import Any, Callable, Mapping
 
 import numpy as np
@@ -43,6 +51,10 @@ COLUMN_ENTRY_POINT_GROUP = "photontest.columns"
 TRUSTED_COLUMN_MODULES_ENV = "PHOTONTEST_TRUSTED_COLUMN_MODULES"
 #: Keywords of ``Column(...)`` that are never passed to the user function.
 RESERVED_COLUMN_KEYWORDS = ("out", "causal_check")
+#: The package of agent-written column modules: ``<folder>/agent_columns/<name>.py``, imported as
+#: ``agent_columns.<name>``. Trusted only in a process that called ``trust_agent_folder`` (``photontest-mcp
+#: --python-dir``).
+AGENT_PACKAGE = "agent_columns"
 
 # Config keys of a script column spec (all JSON-serialisable):
 #   alias:        the Data item name, as authored ("MomZ")
@@ -56,6 +68,11 @@ _ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _BAR_KEYS = ("O", "H", "L", "C", "V")
 # A live version archive's copy of a local column module (photontest_live.version_archive).
 _ARCHIVED = re.compile(r"_photontest_live_v_[0-9a-f]{64}\.(.+)")
+#: An agent module's own name: one identifier (letters, digits, underscores, a letter first, at most 64 characters).
+AGENT_MODULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+#: The resolved ``<folder>/agent_columns`` this process trusts, or None (the default). Set only by
+#: ``trust_agent_folder``; never by a script, a config or an environment variable.
+_agent_package_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -63,9 +80,16 @@ class ColumnInfo:
     """What ``@pt.column`` records on a function (``fn.__photontest_column__``)."""
 
     outputs: tuple[str, ...]
-    #: Own bars each symbol needs before the output is valid: an int, or a function that takes
-    #: some of the column function's parameters by name and returns one.
-    warmup: int | Callable[..., int] = 0
+    #: Own bars each symbol needs before the output is valid: an int, a mapping of output name to int, or a
+    #: function that takes some of the column function's parameters by name and returns one of these.
+    warmup: int | Mapping[str, int] | Callable[..., Any] = 0
+    #: Extra loaded data columns (not O, H, L, C, V) the function reads as ``bars["Name"]``.
+    inputs: tuple[str, ...] = ()
+    #: Outputs that read history from the start on purpose: the short-history check skips them.
+    full_history: tuple[str, ...] = ()
+    #: Bytes that identify everything the function runs, for a remembered look-ahead pass, when its own code and
+    #: source file do not (a tree built from other functions); b"" means never remembered.
+    identity: Callable[[], bytes] | None = None
 
 
 def is_script_column_spec(spec: Any) -> bool:
@@ -111,26 +135,59 @@ def _output_names(outputs: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def column(outputs: Any = None, *, warmup: int | Callable[..., int] = 0
-           ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def _warmup_problem(value: Any, outputs: tuple[str, ...]) -> str | None:
+    """Why ``value`` is not a warm-up (a whole number, or one per output), or None."""
+    if isinstance(value, Mapping):
+        if set(value) != set(outputs):
+            return f"a warm-up per output must name exactly the outputs {', '.join(outputs)}, not {sorted(value)}"
+        bad = [key for key, item in value.items() if not _valid_warmup(item)]
+        return f"the warm-up of {bad[0]!r} must be a whole number of bars >= 0" if bad else None
+    return None if _valid_warmup(value) else f"the warm-up must be a whole number of bars >= 0, not {value!r}"
+
+
+def column(outputs: Any = None, *, warmup: int | Mapping[str, int] | Callable[..., Any] = 0, inputs: Any = (),
+           full_history: Any = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Mark ``fn(bars, **params)`` as a trusted column function.
 
     ``outputs`` is a name or a list of names; without it the one output is named after the function.
-    ``warmup`` is the number of each symbol's own bars before the output is valid, or a function
-    that takes parameters by name and returns it, e.g. ``warmup=lambda lookback=60: lookback``.
-    It gets the run's value of each parameter it names (the column function's default when the
-    script does not set it).
+    ``warmup`` is the number of each symbol's own bars before the output is valid, a mapping of output name
+    to that number, or a function that takes parameters by name and returns either, e.g.
+    ``warmup=lambda lookback=60: lookback``. It gets the run's value of each parameter it names (the column
+    function's default when the script does not set it).
+    ``inputs`` names extra loaded data columns (not O, H, L, C, V) the function reads as ``bars["Name"]``.
+    ``full_history`` (True for every output, or a list of outputs) marks outputs that read history from the
+    start on purpose (a drawdown from the running peak): the short-history check skips them; the cut and
+    future-change checks still run.
     The function is returned unchanged, so it stays directly callable.
     """
     if callable(outputs) and not isinstance(outputs, str):  # bare @pt.column
-        return column(None, warmup=warmup)(outputs)
-    if not callable(warmup) and not _valid_warmup(warmup):
-        raise ValueError(f"@pt.column warmup must be a whole number of bars >= 0 or a function of the "
-                         f"parameters, not {warmup!r}")
+        return column(None, warmup=warmup, inputs=inputs, full_history=full_history)(outputs)
+    if not callable(warmup) and not isinstance(warmup, Mapping) and not _valid_warmup(warmup):
+        raise ValueError(f"@pt.column warmup must be a whole number of bars >= 0, one per output or a function of "
+                         f"the parameters, not {warmup!r}")
     names = None if outputs is None else _output_names(outputs)
+    extra = (inputs,) if isinstance(inputs, str) else tuple(inputs)
+    for item in extra:
+        if not isinstance(item, str) or not item.strip() or item in _BAR_KEYS:
+            raise ValueError(f"@pt.column inputs must name loaded data columns other than O, H, L, C, V, not {item!r}")
 
     def mark(fn: Callable[..., Any]) -> Callable[..., Any]:
-        info = ColumnInfo(outputs=names or (fn.__name__,), warmup=warmup if callable(warmup) else int(warmup))
+        declared = names or (fn.__name__,)
+        if isinstance(warmup, Mapping):
+            problem = _warmup_problem(warmup, declared)
+            if problem:
+                raise ValueError(f"@pt.column: {problem}")
+        if full_history is True:
+            whole = declared
+        elif full_history is False:
+            whole = ()
+        else:
+            whole = (full_history,) if isinstance(full_history, str) else tuple(full_history)
+            unknown = [item for item in whole if item not in declared]
+            if unknown:
+                raise ValueError(f"@pt.column full_history names {unknown[0]!r}, which is not an output")
+        info = ColumnInfo(outputs=declared, inputs=extra, full_history=whole,
+                          warmup=warmup if callable(warmup) or isinstance(warmup, Mapping) else int(warmup))
         try:
             fn.__photontest_column__ = info
         except (AttributeError, TypeError):
@@ -350,8 +407,12 @@ def column_trust(target: str) -> bool:
     A module is trusted when an installed package offers a function of it in the ``photontest.columns``
     entry-point group, or when it is listed (exact module name) in ``PHOTONTEST_TRUSTED_COLUMN_MODULES``.
     A live version's archived copy (``_photontest_live_v_<ref>.<module>``) is trusted as its original module.
+    In a process started with ``photontest-mcp --python-dir``, ``agent_columns.<name>`` is trusted while its file
+    is a plain file (no link) inside the folder's ``agent_columns`` package (``agent_module_file``).
     """
     module = str(target or "").partition(":")[0].strip()
+    if agent_module_file(module) is not None:
+        return True
     archived = _ARCHIVED.fullmatch(module)
     if archived:
         module = archived.group(1)
@@ -363,14 +424,120 @@ def column_trust(target: str) -> bool:
     return module in {item.strip() for item in os.environ.get(TRUSTED_COLUMN_MODULES_ENV, "").split(",")}
 
 
+def trust_agent_folder(folder: str | os.PathLike[str]) -> Path:
+    """Trust the agent-written modules in ``folder/agent_columns`` for ``Column(...)`` in this process.
+
+    Only ``photontest-mcp --python-dir`` calls this, at start. Creates the folder and the package if missing and
+    loads the package straight from it (the folder never goes on ``sys.path``, so nothing else in it can shadow an
+    import, and an ``agent_columns`` elsewhere on the path is never used). Refuses a package folder or
+    ``__init__.py`` that is a link, and a package of that name already loaded from elsewhere. Returns the package
+    folder."""
+    global _agent_package_dir
+    root = Path(folder).expanduser().resolve()
+    package = root / AGENT_PACKAGE
+    package.mkdir(parents=True, exist_ok=True)
+    init = package / "__init__.py"
+    if package.is_symlink() or init.is_symlink():
+        raise ValueError(f"--python-dir: {package} must be a plain folder with a plain __init__.py, not a link")
+    if not init.exists():
+        init.write_text('"""Column modules written through the PhotonTest MCP server (--python-dir)."""\n',
+                        encoding="utf-8")
+    loaded = sys.modules.get(AGENT_PACKAGE)
+    if loaded is not None and [Path(item).resolve() for item in getattr(loaded, "__path__", ())] != [package]:
+        raise ValueError(f"--python-dir: a package named {AGENT_PACKAGE} is already loaded from elsewhere")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location(AGENT_PACKAGE, init, submodule_search_locations=[str(package)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[AGENT_PACKAGE] = module
+        spec.loader.exec_module(module)
+    if _AgentFinder not in sys.meta_path:
+        sys.meta_path.insert(0, _AgentFinder)
+    _agent_package_dir = package
+    return package
+
+
+class _AgentLoader(importlib.abc.Loader):
+    """Runs an agent module from its file's bytes, read once and kept on the module (never a cached .pyc)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def create_module(self, spec: Any) -> None:
+        return None
+
+    def exec_module(self, module: Any) -> None:
+        source = self.path.read_bytes()
+        module.__photontest_agent_source__ = source
+        exec(compile(source, str(self.path), "exec"), module.__dict__)
+
+
+class _AgentFinder:
+    """Every import of ``agent_columns.<name>`` (``import`` inside an agent module too) loads the trusted file
+    (``agent_module_file``) with ``_AgentLoader``; any other ``agent_columns.<name>`` is not found."""
+
+    @staticmethod
+    def find_spec(name: str, path: Any = None, target: Any = None) -> Any:
+        if _agent_package_dir is None or not name.startswith(AGENT_PACKAGE + "."):
+            return None
+        file = agent_module_file(name)
+        if file is None:
+            raise ModuleNotFoundError(f"No agent column module {name} (a plain file {AGENT_PACKAGE}/<name>.py in the "
+                                      "--python-dir folder)", name=name)
+        return importlib.util.spec_from_file_location(name, file, loader=_AgentLoader(file))
+
+
+def forget_agent_modules() -> None:
+    """Drop every loaded agent module, so the next import runs each one from its current file (a module that imports
+    another one included)."""
+    package = sys.modules.get(AGENT_PACKAGE)
+    for name in [name for name in list(sys.modules) if name.startswith(AGENT_PACKAGE + ".")]:
+        sys.modules.pop(name, None)
+        if package is not None:
+            vars(package).pop(name.partition(".")[2], None)
+
+
+def agent_sources() -> dict[str, bytes]:
+    """The source of each loaded agent module: the exact bytes its loader ran."""
+    return {name: module.__photontest_agent_source__ for name, module in sorted(list(sys.modules.items()))
+            if name.startswith(AGENT_PACKAGE + ".") and hasattr(module, "__photontest_agent_source__")}
+
+
+def agent_module_file(module: str) -> Path | None:
+    """The file of agent module ``agent_columns.<name>`` when this process trusts the folder and the file is a plain
+    file (not a link) directly inside it; else None. Never imports."""
+    package, _, name = str(module or "").partition(".")
+    if _agent_package_dir is None or package != AGENT_PACKAGE or not AGENT_MODULE_NAME.fullmatch(name) \
+            or keyword.iskeyword(name):
+        return None
+    path = _agent_package_dir / f"{name}.py"
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != _agent_package_dir:
+        return None
+    return path
+
+
+def _import(module_name: str) -> Any:
+    """Import a trusted module. An agent module is loaded from its own file's current bytes (again whenever they
+    change, so a rewrite takes effect at once and the old code never runs after it)."""
+    path = agent_module_file(module_name)
+    module = sys.modules.get(module_name)
+    if path is not None and module is not None and \
+            getattr(module, "__photontest_agent_source__", None) != path.read_bytes():
+        sys.modules.pop(module_name, None)  # its file changed: load it again (_AgentFinder)
+    return importlib.import_module(module_name)
+
+
 def _resolve(where: str, target: str) -> tuple[Callable[..., Any], ColumnInfo]:
     module_name, _, attr = target.partition(":")
     if not column_trust(target):
+        if module_name.partition(".")[0] == AGENT_PACKAGE:
+            raise FeatureProviderError(
+                f"{where}: '{module_name}' is an agent-written module. It is trusted only in the MCP server started "
+                f"with --python-dir PATH, as the file PATH/{AGENT_PACKAGE}/<name>.py (not a link)")
         raise FeatureProviderError(
             f"{where}: module '{module_name}' is not trusted. Install it with a '{COLUMN_ENTRY_POINT_GROUP}' entry "
             f"point, or list it in {TRUSTED_COLUMN_MODULES_ENV}")
     try:
-        module = importlib.import_module(module_name)
+        module = _import(module_name)
     except Exception as exc:
         raise FeatureProviderError(f"{where}: cannot import '{module_name}': {type(exc).__name__}: {exc}") from exc
     fn = getattr(module, attr, None)
@@ -407,21 +574,41 @@ def _resolved_params(fn: Callable[..., Any], params: Mapping[str, Any], where: s
     return resolved
 
 
-def _pass_identity(fn: Callable[..., Any], target: str, out: str, resolved: Mapping[str, Any], warmup: int) -> bytes:
+def _pass_identity(fn: Callable[..., Any], info: ColumnInfo, target: str, resolved: Mapping[str, Any],
+                   warmups: Mapping[str, int]) -> bytes:
     """What a remembered look-ahead pass is keyed on, besides the data: the settings, the parameters the function
-    gets (defaults filled in), its code and the bytes of its source file. Empty, so never remembered, when the
-    function has no source file or these cannot be recorded."""
+    gets (defaults filled in), and its code and the bytes of its source file (or the function's declared
+    ``identity``), and for an agent column (``agent_columns``) every module file of the agent folder. Empty, so
+    never remembered, when the function has no source file or these cannot be recorded."""
     try:
-        path = inspect.getsourcefile(fn)
-        if not path:
-            return b""
-        with open(path, "rb") as handle:
-            source = handle.read()
-        settings = json.dumps({"target": target, "out": out, "params": dict(resolved), "warmup": warmup},
+        settings = json.dumps({"target": target, "params": dict(resolved), "warmup": dict(warmups),
+                               "inputs": list(info.inputs), "full_history": list(info.full_history)},
                               sort_keys=True)
-        return b"\0".join((settings.encode(), marshal.dumps(fn.__code__), source))
+        if info.identity is not None:
+            own = info.identity()
+            if not own:
+                return b""
+            parts = [settings.encode(), own]
+        else:
+            path = inspect.getsourcefile(fn)
+            if not path:
+                return b""
+            with open(path, "rb") as handle:
+                parts = [settings.encode(), marshal.dumps(fn.__code__), handle.read()]
+        if target.startswith(AGENT_PACKAGE + ".") and _agent_package_dir is not None:
+            parts.append(_agent_folder_digest())  # an agent module may import any other one
+        return b"\0".join(parts)
     except (AttributeError, OSError, TypeError, ValueError):
         return b""
+
+
+def _agent_folder_digest() -> bytes:
+    """One sha256 over every module file in the agent folder (sorted names and bytes): an edit of any of them, by
+    hand too, changes the remembered-pass key of every agent column."""
+    digest = hashlib.sha256()
+    for path in sorted(_agent_package_dir.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.digest()
 
 
 def _named(fn: Callable[..., Any], values: Mapping[str, Any]) -> dict[str, Any]:
@@ -463,30 +650,149 @@ def script_column_provider(config: Mapping[str, Any]) -> Any:
         out = info.outputs[0]
     elif out not in info.outputs:
         raise FeatureProviderError(f"{where}: {target} has no output '{out}'; it declares {', '.join(info.outputs)}")
-    warmup = info.warmup
     resolved = _resolved_params(fn, params, where, target)
+    warmup = info.warmup
     if callable(warmup):
         try:
             warmup = warmup(**_named(warmup, resolved))
         except Exception as exc:
             raise FeatureProviderError(f"{where}: the warmup function of {target} failed: "
                                        f"{type(exc).__name__}: {exc}") from exc
-    if not _valid_warmup(warmup):
-        raise FeatureProviderError(f"{where}: the warmup of {target} must be a whole number of bars >= 0, "
-                                   f"not {warmup!r}")
-    compute = _column_compute(alias, target, fn, out, len(info.outputs) == 1, params, int(warmup), causal_check,
-                              _pass_identity(fn, target, out, resolved, int(warmup)))
+    problem = _warmup_problem(warmup, info.outputs)
+    if problem:
+        raise FeatureProviderError(f"{where}: {target}: {problem}")
+    warmups = ({name: int(warmup[name]) for name in info.outputs} if isinstance(warmup, Mapping)
+               else dict.fromkeys(info.outputs, int(warmup)))
+    compute = _column_compute(alias, target, fn, out, info, params, resolved, warmups, causal_check,
+                              _pass_identity(fn, info, target, resolved, warmups))
     return FeatureProviderDefinition(name=alias, outputs=(alias,), compute=compute, live_support="supported",
                                      history_bars_required=0)
 
 
+def _plain(value: Any) -> Any:
+    try:
+        json.dumps(value)
+        return value
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def describe_column(target: str) -> dict[str, Any]:
+    """What a trusted column function offers: outputs, parameters with defaults, warm-ups at the defaults, inputs,
+    full-history outputs and, for a weights tree, its nodes and slots."""
+    fn, info = _resolve(f"Column {target!r}", target)
+    signature = list(inspect.signature(fn).parameters.values())[1:]
+    params = {item.name: item.default for item in signature if item.default is not inspect.Parameter.empty
+              and item.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)}
+    required = [item.name for item in signature if item.default is inspect.Parameter.empty
+                and item.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)]
+    warmup = info.warmup
+    if callable(warmup):
+        try:
+            warmup = warmup(**_named(warmup, params))
+        except Exception as exc:  # the defaults may not be enough; say so instead of failing the listing
+            warmup = f"needs parameters ({type(exc).__name__}: {exc})"
+    item: dict[str, Any] = {"target": target, "doc": (inspect.getdoc(fn) or "").split("\n")[0],
+                            "outputs": list(info.outputs), "parameters": {k: _plain(v) for k, v in params.items()},
+                            "required": required,
+                            "warmup": dict(warmup) if isinstance(warmup, Mapping) else warmup,
+                            "inputs": list(info.inputs), "full_history": list(info.full_history)}
+    tree = getattr(fn, "__photontest_tree__", None)
+    if tree is not None:
+        from photontest.tree import describe
+
+        item["tree"] = describe(tree)
+    return item
+
+
+def installed_columns() -> list[dict[str, Any]]:
+    """Every trusted column function: the functions offered in the ``photontest.columns`` entry-point group, the
+    marked functions of the modules in ``PHOTONTEST_TRUSTED_COLUMN_MODULES`` and of the agent modules
+    (``agent_columns``). One that cannot load is listed with its error."""
+    targets: list[str] = []
+    modules = [str(getattr(entry, "value", "") or "").strip() for entry in _column_entry_points()]
+    modules += [item.strip() for item in os.environ.get(TRUSTED_COLUMN_MODULES_ENV, "").split(",") if item.strip()]
+    found: list[dict[str, Any]] = []
+    for value in modules:
+        if ":" in value:
+            targets.append(value)
+            continue
+        try:
+            module = importlib.import_module(value)
+        except Exception as exc:
+            found.append({"target": value, "error": f"cannot import: {type(exc).__name__}: {exc}"})
+            continue
+        targets += [f"{value}:{name}" for name, obj in sorted(vars(module).items())
+                    if isinstance(getattr(obj, "__photontest_column__", None), ColumnInfo)]
+    for target in dict.fromkeys(targets):
+        try:
+            found.append(describe_column(target))
+        except Exception as exc:
+            found.append({"target": target, "error": str(exc)})
+    return found + agent_columns()
+
+
+def agent_columns(name: str | None = None) -> list[dict[str, Any]]:
+    """The marked functions of the agent modules (``--python-dir``), or of the one module ``name``, described like
+    ``installed_columns`` and marked ``"agent": true``. A module that cannot load is listed with its error. Empty
+    when this process trusts no agent folder."""
+    if _agent_package_dir is None:
+        return []
+    names = [name] if name else sorted(path.stem for path in _agent_package_dir.glob("*.py"))
+    found: list[dict[str, Any]] = []
+    for module_name in (f"{AGENT_PACKAGE}.{item}" for item in names):
+        if agent_module_file(module_name) is None:
+            continue
+        try:
+            module = _import(module_name)
+        except Exception as exc:
+            found.append({"target": module_name, "agent": True, "error": f"cannot import: {type(exc).__name__}: {exc}"})
+            continue
+        for attr, obj in sorted(vars(module).items()):
+            if isinstance(getattr(obj, "__photontest_column__", None), ColumnInfo):
+                try:
+                    found.append({**describe_column(f"{module_name}:{attr}"), "agent": True})
+                except Exception as exc:
+                    found.append({"target": f"{module_name}:{attr}", "agent": True, "error": str(exc)})
+    return found
+
+
+def full_history_notes(specs: Any) -> list[dict[str, Any]]:
+    """One info line naming the script column outputs whose short-history check is skipped (declared
+    ``full_history``), or none. Resolves the trusted targets the run has already loaded; skips any it cannot."""
+    named: list[str] = []
+    for spec in specs:
+        config = dict(getattr(spec, "config", None) or {})
+        if getattr(spec, "builder_path", None) != SCRIPT_COLUMN_BUILDER or config.get("causal_check") == "off":
+            continue
+        try:
+            _fn, info = _resolve("", str(config.get("target") or "").strip())
+        except FeatureProviderError:
+            continue
+        out = config.get("out") or (info.outputs[0] if len(info.outputs) == 1 else None)
+        if out in info.full_history:
+            named.append(f"'{config.get('alias')}'")
+    if not named:
+        return []
+    return [{"stage": "info", "handler": "full_history", "exception_type": "Info", "fallback_action": "not_checked",
+             "message": ("the short-history look-ahead check is skipped for script columns " + ", ".join(named)
+                         + " (they read history from the start on purpose: full_history)")}]
+
+
 class _Bars:
-    """Read-only bars for a column function: ``O``, ``H``, ``L``, ``C``, ``V`` DataFrames (dates x symbols), lazy."""
+    """Read-only bars for a column function: ``O``, ``H``, ``L``, ``C``, ``V`` DataFrames (dates x symbols), lazy;
+    ``bars["Name"]`` reads a declared input (or a price field) the same way."""
 
-    __slots__ = ("_load",)
+    __slots__ = ("_load", "_inputs")
 
-    def __init__(self, load: Callable[[str], Any]) -> None:
+    def __init__(self, load: Callable[[str], Any], inputs: tuple[str, ...] = ()) -> None:
         object.__setattr__(self, "_load", load)
+        object.__setattr__(self, "_inputs", tuple(inputs))
+
+    def __getitem__(self, name: str) -> Any:
+        if name not in _BAR_KEYS and name not in self._inputs:
+            raise FeatureProviderError(f"bars[{name!r}] is not a declared input; add it to @pt.column(inputs=...)")
+        return self._load(name)
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("bars is read-only")
@@ -519,6 +825,8 @@ def _bar_frame(where: str, key: str, matrices: Mapping[str, Any], stop: int, see
     except KeyError:
         if key == "V":
             raise _no_volume(where) from None
+        if key not in _BAR_KEYS:
+            raise FeatureProviderError(f"{where}: the data has no column {key!r} (a declared input)") from None
         raise FeatureProviderError(f"{where}: the bars have no {key} prices") from None
     values = np.asarray(raw)[:stop, seen].astype(np.float64)
     if key == "V" and not np.any(values[np.isfinite(values)] > 0):
@@ -572,28 +880,63 @@ def _check_key(identity: bytes, inputs: Mapping[str, Any], index: Any, symbols: 
     return digest.hexdigest()
 
 
-def _check_causal(alias: str, run: Callable[..., Any], inputs: Mapping[str, Any], full: np.ndarray, warmup: int,
-                  key: str) -> None:
+def _function_key(fn: Callable[..., Any]) -> tuple[Any, int]:
+    """What makes two resolved column functions the same: the function, and for a bound method also its instance
+    (``obj.f`` read twice gives two equal but distinct bound methods)."""
+    return getattr(fn, "__func__", fn), id(getattr(fn, "__self__", None))
+
+
+def _read_outputs(shared: Any, fn: Callable[..., Any], info: ColumnInfo, out: str,
+                  resolved: Mapping[str, Any]) -> list[str]:
+    """The outputs the look-ahead check compares, in declared order: every output of a weights tree (a part's leak
+    shows in its own node's outputs), else the outputs the run's checked Column items read from this same function
+    with the same resolved parameters (the grouping of the shared evaluation), ``out`` included."""
+    if getattr(fn, "__photontest_tree__", None) is not None:
+        return list(info.outputs)
+    reads = {out}
+    mine = json.dumps(dict(resolved), sort_keys=True, default=repr)
+    for spec in (shared or {}).get("provider_specs", ()) if isinstance(shared, dict) else ():
+        config = dict(getattr(spec, "config", None) or {})
+        if not is_script_column_spec(spec) or config.get("causal_check", "on") == "off":
+            continue
+        target = str(config.get("target") or "").strip()
+        try:
+            other_fn, _other_info = _resolve("", target)
+            other = _resolved_params(other_fn, dict(config.get("params") or {}), "", target)
+        except FeatureProviderError:
+            continue
+        if _function_key(other_fn) == _function_key(fn) and json.dumps(other, sort_keys=True, default=repr) == mine:
+            reads.add(config.get("out") or info.outputs[0])
+    return [name for name in info.outputs if name in reads]
+
+
+def _check_causal(alias: str, run: Callable[..., Any], inputs: Mapping[str, Any], full: Mapping[str, np.ndarray],
+                  warmups: Mapping[str, int], key: str, full_history: tuple[str, ...]) -> None:
     """Hand-off to the look-ahead checks, looked up at call time."""
     from photontest import causal_check
 
-    causal_check.check_column(alias, run, inputs, full, warmup, key)
+    causal_check.check_column(alias, run, inputs, full, warmups, key, full_history=full_history)
 
 
-def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, single: bool,
-                    params: Mapping[str, Any], warmup: int, causal_check: str, identity: bytes) -> Callable[..., Any]:
+def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, info: ColumnInfo,
+                    params: Mapping[str, Any], resolved: Mapping[str, Any], warmups: Mapping[str, int],
+                    causal_check: str, identity: bytes) -> Callable[..., Any]:
     """The provider's ``compute(cache, matrices, context)``. It reads only ``cache.all_dates``,
-    ``cache.symbols``, ``matrices[k]`` for the price fields it needs and ``context["options"]``,
+    ``cache.symbols``, ``matrices[k]`` for the price fields and inputs it needs and ``context["options"]``,
     which keeps it valid on the Rust glue's restricted views.
 
     The function sees the rows up to the test end and only the symbols with a close in them, in the full run and in
     each look-ahead rerun (a symbol listed later is not known yet); the others get missing values.
+    One evaluation (and one check) is shared, through ``context["shared"]`` (one run's providers), by every alias of
+    the same function with the same resolved parameters; the check compares the outputs the run's checked Column
+    items read, each past its own warm-up.
     ``identity`` keys a remembered look-ahead pass (``_pass_identity``); empty means never remembered."""
     where = f"Column '{alias}'"
+    single = len(info.outputs) == 1
 
-    def evaluate(load: Callable[[str], Any], index: Any, symbols: list[str]) -> np.ndarray:
+    def evaluate(load: Callable[[str], Any], index: Any, symbols: list[str]) -> dict[str, np.ndarray]:
         try:
-            result = fn(_Bars(load), **params)
+            result = fn(_Bars(load, info.inputs), **params)
         except FeatureProviderError:
             raise
         except Exception as exc:
@@ -602,14 +945,21 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, s
             if out not in result:
                 raise FeatureProviderError(f"{where}: {target} returned no output '{out}' (it returned "
                                            f"{', '.join(map(str, result)) or 'nothing'})")
-            result = result[out]
+            frames = {name: result[name] for name in info.outputs if name in result}
         elif not single:
             raise FeatureProviderError(f"{where}: {target} declares several outputs, so it must return a dict of "
                                        "output name to DataFrame")
-        values = _aligned(where, target, result, index, symbols)
-        # Missing before each symbol's first bar (warm-up 0 too) and for its first `warmup` own bars.
-        own_bars = np.cumsum(np.isfinite(load("C").to_numpy()), axis=0)
-        values[own_bars <= warmup] = np.nan
+        else:
+            frames = {out: result}
+        # Missing on every row without the symbol's own bar (before its first bar and in a gap: no decision there)
+        # and for each output's first `warmup` own bars.
+        has_bar = np.isfinite(load("C").to_numpy())
+        own_bars = np.cumsum(has_bar, axis=0)
+        values = {}
+        for name, frame in frames.items():
+            array = _aligned(where, target, frame, index, symbols)
+            array[(own_bars <= warmups[name]) | ~has_bar] = np.nan
+            values[name] = array
         return values
 
     def compute(cache: Any, matrices: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, np.ndarray]:
@@ -632,20 +982,35 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, s
         index = dates[:stop]
         seen = np.flatnonzero(np.isfinite(close[:stop]).any(axis=0))
         names = [symbols[j] for j in seen]
-        inputs: dict[str, Any] = {}
+        shared = (context or {}).get("shared")
+        made = (shared or {}).get("provider_outputs", ()) if isinstance(shared, dict) else ()
+        for name in info.inputs:
+            if name in made:
+                raise FeatureProviderError(f"{where}: input {name!r} is made by a feature provider in this run; "
+                                           "inputs must be columns of the loaded data")
+        memo = (_function_key(fn), json.dumps(dict(resolved), sort_keys=True, default=repr), stop)
+        entry = shared.get(memo) if isinstance(shared, dict) else None
+        if entry is None:
+            inputs: dict[str, Any] = {}
 
-        def load(key: str) -> Any:
-            if key not in inputs:
-                inputs[key] = _bar_frame(where, key, matrices, stop, seen, index, names)
-            return inputs[key]
+            def load(key: str) -> Any:
+                if key not in inputs:
+                    inputs[key] = _bar_frame(where, key, matrices, stop, seen, index, names)
+                return inputs[key]
 
-        full = evaluate(load, index, names)
-        if causal_check != "off":
-            for key in ("O", "H", "L", "C"):
-                load(key)
-            checked = {key: inputs[key] for key in _BAR_KEYS if key in inputs}
+            entry = {"full": evaluate(load, index, names), "load": load, "inputs": inputs, "checked": False}
+            if isinstance(shared, dict):
+                shared[memo] = entry
+        full = entry["full"]
+        if out not in full:
+            raise FeatureProviderError(f"{where}: {target} returned no output '{out}' (it returned "
+                                       f"{', '.join(full) or 'nothing'})")
+        if causal_check != "off" and not entry["checked"]:
+            for key in ("O", "H", "L", "C") + info.inputs:
+                entry["load"](key)
+            checked = {key: entry["inputs"][key] for key in (*_BAR_KEYS, *info.inputs) if key in entry["inputs"]}
 
-            def run(subset: Mapping[str, Any]) -> np.ndarray:
+            def run(subset: Mapping[str, Any]) -> dict[str, np.ndarray]:
                 rows = subset["C"]
                 shown = np.isfinite(rows.to_numpy(dtype=np.float64)).any(axis=0)
 
@@ -654,32 +1019,48 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, s
                         raise _no_volume(where) if key == "V" else FeatureProviderError(f"{where}: no {key} bars")
                     return subset[key].loc[:, shown]
 
-                values = np.full(rows.shape, np.nan, dtype=np.float64)
-                values[:, shown] = evaluate(load_subset, pd.DatetimeIndex(rows.index),
-                                            [str(label) for label in rows.columns[shown]])
+                got = evaluate(load_subset, pd.DatetimeIndex(rows.index),
+                               [str(label) for label in rows.columns[shown]])
+                values = {}
+                for name, part in got.items():
+                    values[name] = np.full(rows.shape, np.nan, dtype=np.float64)
+                    values[name][:, shown] = part
                 return values
 
-            key = _check_key(identity, checked, index, names) if identity else ""
-            _check_causal(alias, run, checked, full, warmup, key)
+            reads = [name for name in _read_outputs(shared, fn, info, out, resolved) if name in full]
+            key = _check_key(identity + "\0".join(reads).encode(), checked, index, names) if identity else ""
+            _check_causal(alias, run, checked, {name: full[name] for name in reads},
+                          {name: warmups[name] for name in reads}, key,
+                          tuple(name for name in info.full_history if name in reads))
+            entry["checked"] = True
         values = np.full(close.shape, np.nan, dtype=np.float64)
-        values[:stop, seen] = full
+        values[:stop, seen] = full[out]
         return {alias: values}
 
     return compute
 
 
 __all__ = [
+    "AGENT_PACKAGE",
     "COLUMN_ENTRY_POINT_GROUP",
     "Column",
     "ColumnInfo",
     "RESERVED_COLUMN_KEYWORDS",
     "SCRIPT_COLUMN_BUILDER",
     "TRUSTED_COLUMN_MODULES_ENV",
+    "agent_columns",
+    "agent_module_file",
+    "agent_sources",
     "column",
     "column_alias_problems",
     "column_trust",
+    "describe_column",
+    "forget_agent_modules",
+    "full_history_notes",
+    "installed_columns",
     "is_script_column_spec",
     "parse_column_item",
     "script_column_aliases",
     "script_column_provider",
+    "trust_agent_folder",
 ]

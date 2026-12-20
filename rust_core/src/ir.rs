@@ -320,6 +320,9 @@ pub enum PosVar {
     OwnEquity,
     /// W4.5: the account's cash plus its real positions at the formula bar's close ([PY] driver._account_equity_value).
     AccountEquity,
+    /// S.M2M / StrategyM2M: the strategy's open positions marked to the formula bar's close against their fills
+    /// ([PY] driver_runtime.compute_strategy_runtime_snapshot strategy_m2m).
+    StrategyM2M,
     /// E3b: RTLongInv (0), RTShortInv (1), RTInvested (2): the strategy's notionals at the last completed bar.
     Invested(usize),
     /// W18 BarsSinceEntry (0) / BarsSinceExit (1): `PosCtx::last_fill`.
@@ -427,7 +430,7 @@ impl Program {
                 "synth:symbol_literal" => Op::SymbolLiteral(n.attr.as_str().ok_or("symbol literal without text")?.to_string()),
                 "synth:symbol" => Op::Symbol,
                 "synth:native_symbol" => Op::NativeSymbol,
-                "dvf" | "input" => Op::DataValue,
+                "dvf" | "input" | "supplied_input" => Op::DataValue,
                 "calendar" => Op::DataValue,
                 "prior_observed" => Op::PriorObserved,
                 "session_ohl" => Op::SessionOhl(field(n.attr.as_str().unwrap_or("")).ok_or("invalid session field")?),
@@ -495,6 +498,8 @@ impl Program {
                 "portfolio:equity" | "portfolio:s.alloc" => Op::PortfolioEquity,
                 "portfolio:ownequity" | "portfolio:own_equity" => Op::Position(PosVar::OwnEquity),
                 "portfolio:accountequity" | "portfolio:account_equity" => Op::Position(PosVar::AccountEquity),
+                "portfolio:s.m2m" | "portfolio:strategym2m" | "portfolio:strategy_m2m" | "portfolio:strat_m2m" =>
+                    Op::Position(PosVar::StrategyM2M),
                 "portfolio:rtlonginv" => Op::Position(PosVar::Invested(0)),
                 "portfolio:rtshortinv" => Op::Position(PosVar::Invested(1)),
                 "portfolio:rtinvested" => Op::Position(PosVar::Invested(2)),

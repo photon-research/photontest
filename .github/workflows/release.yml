@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes a release when a version tag (v0.10.4) is pushed to the public repository:
+# Publishes a release when a version tag (v0.10.5) is pushed to the public repository:
 #   1. photontest (sdist + wheel) and photon-rust-core (wheels for Linux x86-64 and ARM64, macOS Apple Silicon and Intel,
 #      Windows x64, + sdist) to PyPI by trusted
 #      publishing: pypi.org trusts this file and the environment named below, so no API token is stored anywhere.

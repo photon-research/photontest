@@ -128,7 +128,8 @@ Rust core run only the bars before the first input. A run without them is unchan
     maintenance, the exposure-blocked flag or zero volume; it needs a vacant slot. A
     leg that does not resolve to a real cell fails and names no cell (an unknown,
     tracker or target-mode owner, an owner without ThisClose entries for an entry leg, a
-    side that does not fit the owner, an unknown symbol); a leg of a real cell fails, and
+    side that does not fit the owner, an unknown symbol; the Python engine refuses every
+    target owner's leg, ``target_position_owner``); a leg of a real cell fails, and
     leaves its named cell unchanged, for a symbol with no physical close on the bar, an
     occupied slot or a position the account model refuses (entry) or ``settled`` above the
     held quantity (exit). The run refuses the inputs with pyramiding, rebalancing, volume
@@ -137,6 +138,19 @@ Rust core run only the bars before the first input. A run without them is unchan
     in ``NextBarOrders.basis["close_settlements"]`` (``status`` applied or failed,
     with a ``reason``) for the bars the run simulates. Requires the RealTest selector
     when the program has close entries.
+
+    Target owners due at the close (``this_close`` or ``target_events``; Rust core only,
+    stage 1c): on the ``close_decision_bar`` their ThisClose batch is not capped by the
+    bar's fill coverage and each fill reports a decision row per leg (the close leg an exit
+    with the held position's entry bar and price, the open leg an entry). On every other
+    live close bar (one with fill coverage or settlements) they first drop their working
+    remainders (those orders ended at the broker) and do not decide again: each (owner,
+    symbol) cell books the signed sum of its settled legs (exits close first), and per
+    symbol the cells' net is priced once at the native close as a target batch prices it,
+    each cell booked at that price through the target accounting with the net's commission
+    on the net-side cells (none on the internal part); no sizing, cap or volume rule, and a
+    sum of zero changes nothing. A leg that does not fit the cell's holding (an exit above
+    it, an opening leg before the whole close) fails, and its cell is unchanged.
 
 ``missed_open_rows``
     ``[bar ts, ...]``: bars whose pre-open orders were never sent. On such a bar the
@@ -624,7 +638,9 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
             _finite(_get(fill, "average_fill_price"), f"{what} price", positive=True)
             if deferred_ts is not None and _get(fill, "deferred_at_fill_price") else None
         )
-        if targets[si] and deferred_ts is None:
+        if targets[si] and deferred_ts is None and _get(fill, "deferred_exit_ts") is None:
+            # (a target exit fill of an earlier no-close bar is no capacity of this bar's orders: it books through
+            # the excess rule at its own price)
             target_caps[(row, si, j, action, position_side, order_type)] = quantity
             rows.setdefault(row, []).append(("target_fill", si, j, action, position_side, order_type, quantity))
         if action == "entry":
@@ -775,7 +791,13 @@ def _settlement_leg(raw: Any, bar: pd.Timestamp, names: list[str], strategies: l
     elif bool(getattr(strategies[si], "is_tracker", False)):
         failure = "tracker_owner"
     elif targets[si]:
-        failure = "target_position_owner"
+        # A target owner trades either side; its legs settle only where it decides at the close (the Rust core;
+        # the Python engine refuses them, ``target_position_owner``).
+        due = (getattr(strategies[si], "target_events", None) is not None
+               or normalize_entry_time(getattr(strategies[si], "entry_time", None)) == "this_close")
+        failure = None if due else "target_owner_not_at_close"
+        if failure is None and j < 0:
+            failure = "unknown_symbol"
     elif side != sides[si]:
         failure = "side_mismatch"
     elif action == "entry" and normalize_entry_time(getattr(strategies[si], "entry_time", None)) != "this_close":

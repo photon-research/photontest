@@ -10,6 +10,8 @@ available; this contract only governs field-specific runtime state such as
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Mapping
+from typing import Any
 
 from photontest.expr_ast import BinOp, Compare, CrossAgg, Expr, FuncCall, Number, Offset, String, UnaryOp, Variable, walk
 from photontest.expr_parser import parse_expression
@@ -559,6 +561,39 @@ STRATEGY_EXPRESSION_FIELDS: tuple[str, ...] = (
 )
 
 
+# Event-timed targets (`target_events`): each event and the field its formula is compiled as. Code that walks a
+# strategy's expression fields walks these formulas too, each as a target `quantity_expr`.
+TARGET_EVENT_FIELDS: dict[str, str] = {"next_open": "target_next_open", "this_close": "target_this_close"}
+
+
+def target_event_formulas(strategy: Any) -> list[tuple[str, str]]:
+    """(compiled field name, formula) of each event of the strategy's `target_events` (none without it). Code that
+    walks a strategy's expression fields walks these too, each as a target `quantity_expr`."""
+    events = (strategy.get("target_events") if isinstance(strategy, Mapping)
+              else getattr(strategy, "target_events", None)) or {}
+    return [(name, str(events[event])) for event, name in TARGET_EVENT_FIELDS.items() if event in events]
+
+
+def rewrite_target_events(strategy: Any, rewrite: Any) -> dict | None:
+    """The strategy's `target_events` with `rewrite(text)` applied to each formula (None without it), for the code
+    that rewrites a strategy's expression fields."""
+    events = (strategy.get("target_events") if isinstance(strategy, Mapping)
+              else getattr(strategy, "target_events", None))
+    if not events:
+        return None
+    return {event: rewrite(text) if isinstance(text, str) else text for event, text in events.items()}
+
+
+def set_strategy_formula(strategy: Any, key: str, text: str) -> None:
+    """Write a rewritten formula back: an expression field by name, or a `target_events` formula by its compiled
+    field name (a new mapping, so a copied strategy never changes the original's)."""
+    event = next((event for event, name in TARGET_EVENT_FIELDS.items() if name == key), None)
+    if event is None:
+        setattr(strategy, key, text)
+    else:
+        strategy.target_events = {**strategy.target_events, event: text}
+
+
 def normalize_field_name(field_name: str | None) -> str | None:
     if field_name is None:
         return None
@@ -773,6 +808,10 @@ __all__ = [
     "PUBLIC_FIELD_ORDER",
     "RUNTIME_IDENTIFIER_DESCRIPTIONS",
     "STRATEGY_EXPRESSION_FIELDS",
+    "TARGET_EVENT_FIELDS",
+    "rewrite_target_events",
+    "set_strategy_formula",
+    "target_event_formulas",
     "canonical_runtime_identifier",
     "find_unsupported_runtime_identifiers",
     "unsettled_current_period_message",

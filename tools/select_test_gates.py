@@ -708,6 +708,11 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
 
 }
+# A carried loop value the core does not model shows up as a core-handoff snapshot difference; this small handoff test
+# finds one before landing (test_core_handoff.py is nightly-only). 0.10.4 shipped one: daily_loss_limit's reference.
+DEPENDENTS_BY_PATH["photontest/engine/driver.py"] = ((), ("tests/test_owner_fee_runtime_equity.py",))
+# The guide runs its own blocks; a guide edit that breaks one showed up only nightly (12-18).
+DEPENDENTS_BY_PATH["docs/guides/PORTFOLIO_BOOKS.md"] = ((), ("tests/test_portfolio_books_guide.py",))
 DEPENDENTS_BY_PATH["photontest/step_rounding.py"] = (
     ("financial", "live"),
     ("tests/test_review_qty_step_rounding.py", "tests/test_static_percent_sizing.py",
@@ -882,6 +887,9 @@ DEPENDENTS_BY_PREFIX: dict[str, tuple[str, ...]] = {
     # tests do. The names are matched when the selector loads, so a learn test file that lands later needs no edit.
     "photontest/learn/": _test_files("tests/test_learn*.py", "tests/test_rts_learn.py", "tests/test_rust_learn.py",
                                      "tests/test_live_learn_refusal.py", "tests/test_clocked_column_reads.py"),
+    # Weights trees (photontest/tree/) and their sleeve: the tests named for them, in both lanes.
+    "photontest/tree/": _test_files("tests/test_weight_tree.py", "tests/test_weight_sleeve.py",
+                                    "tests/test_mcp_columns.py"),
 }
 # tools/generate_llms_txt.py builds llms.txt and llms-full.txt from these docs; its test fails when they are stale.
 for _llms_source in ("docs/reference/DSL_REFERENCE.md", "docs/reference/dsl/", "docs/RTS_LANGUAGE.md", "docs/agent/"):
@@ -929,12 +937,14 @@ _SHARDS_BY_MODULE: dict[str, tuple[str, ...]] = {
     "photontest/charts/": (),
     "photontest/data_identity.py": ("intraday", "research"),
     "photontest/quickstart/": ("research",),
+    "photontest/shortcut.py": ("research",),  # PhotonDesk icon (Windows/macOS/Linux), from the installers
     "photontest/equity_session_model.py": ("intraday",),
     "photontest/examples/": ("research",),
     "photontest/expr_constants.py": ("dsl-compat",),
     "photontest/feature_providers.py": ("financial", "live", "rust-core"),
     "photontest/instrument_metadata.py": ("live",),
     "photontest/learn/": ("financial", "rust-core"),
+    "photontest/tree/": ("financial", "rust-core"),
     "photontest/local_security.py": ("agent-mcp", "photondesk-backend"),
     "photontest/numeric_validation.py": ("live",),
     "photontest/offset_bars.py": ("financial", "intraday", "live"),
@@ -1075,7 +1085,7 @@ def _classify(path: str) -> set[str]:
         return {"research"}
     if normalized.startswith("tests_playwright/"):  # retained for stale-branch diffs
         return {"photondesk-frontend"}
-    if normalized in {"README.md", "install.sh"}:  # the package's long description and its one-line installer
+    if normalized in {"README.md", "install.sh", "install.ps1"}:  # the package's long description and its one-line installers
         return {"packaging", "docs-authority"}
     if normalized in {
         "pyproject.toml",
@@ -1084,6 +1094,7 @@ def _classify(path: str) -> set[str]:
         "LICENSE",
         "photontest_live/pyproject.toml",
         "server.json",
+        "glama.json",  # Glama MCP catalogue metadata (12-18)
     } or normalized.startswith(("requirements/", "constraints/")):  # install pins; 12-18: they asked for `full`
         return {"packaging"}
     if normalized in {

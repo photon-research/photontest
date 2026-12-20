@@ -5,6 +5,7 @@ paged with offset/limit. Full trades and equity live in each variant's stored ru
 (get_rts_run, get_run_trades, get_run_equity_series).
 """
 from pathlib import Path
+import contextlib
 import time
 from urllib.parse import quote
 
@@ -159,7 +160,10 @@ def _thin_fan(fan, points=60):
             'percentiles': {q: [values[i] for i in keep] for q, values in fan['percentiles'].items()}}
 
 
-def variant_tool(name, args, roots, session=None):
+def variant_tool(name, args, roots, session=None, agent_script=None):
+    """``agent_script(path, text)`` True: the script (Includes expanded) names an agent column module
+    (``--python-dir``), which runs only in this process, so the runs stay here even when Desk runs, a Desk session is
+    refused, and each stored variant run keeps saved copies of the modules."""
     from photontest.rts_variants import list_numbers, prepare_sweep, prepare_alone, execute_plan
     from photontest_mcp.desk_bridge import DeskBridge
     from photontest.local_security import resolve_within_roots
@@ -184,6 +188,13 @@ def variant_tool(name, args, roots, session=None):
             raise ValueError('Provide path, source_text or session_id')
         path = script_path(args.get('path') or Path(roots[0]) / 'agent.rts', roots)
         text = args.get('source_text')
+    desk_running = bridge is not None
+    agent = name != 'list_numbers' and agent_script is not None and agent_script(path, text)
+    if agent:
+        if session_id:
+            raise ValueError('The script names an agent column module (agent_columns), which runs only in this '
+                             'MCP server, not in a Desk session; call again with path instead of session_id')
+        bridge = None
     options = {key: value for key, value in args.items()
                if key not in {'path', 'source_text', 'session_id', 'wait', 'wait_s', 'best_by'} | _PAGED}
     if isinstance(options.get('data'), str):
@@ -234,9 +245,17 @@ def variant_tool(name, args, roots, session=None):
         label = row.get('unit', {}).get('name') or f"variant {row.get('variant_id')}"
         row['run_id'] = session.store_result(model, name=f'{path.stem} {label}', source_path=str(path),
                                              notes=f'{name} {row.get("numbers") or ""}'.strip(), batch_id=batch)
+        if agent:
+            from photontest_mcp.server import save_agent_copy
+            save_agent_copy(session, row['run_id'], desk_running)
 
-    analysis = execute_plan(plan, on_result=store)
-    answer = {'desk_running': False, **compact_analysis(analysis, offset, limit, best_by)}
+    from photontest_mcp.server import AGENT_RUN_LOCK
+    with AGENT_RUN_LOCK if agent else contextlib.nullcontext():  # agent-module runs go one at a time
+        if agent:
+            from photontest.columns import forget_agent_modules
+            forget_agent_modules()  # the runs load exactly the agent modules they use
+        analysis = execute_plan(plan, on_result=store)
+    answer = {'desk_running': desk_running, **compact_analysis(analysis, offset, limit, best_by)}
     alone_units = [row for row in answer.get('units') or [] if row.get('unit', {}).get('kind') != 'portfolio']
     if name == 'alone_runs' and len(alone_units) <= 1:
         # One strategy and no StatsGroups: the unit is the book, so nothing can be missed.

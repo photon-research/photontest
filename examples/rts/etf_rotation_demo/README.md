@@ -28,7 +28,7 @@ own and compares them with buying and holding SPY.
   [FRED Treasury yield](https://fred.stlouisfed.org/series/DGS3MO)
 
 PhotonTest's first-run book, the Classic ETF Portfolio (`photontest quickstart`), uses this rotation (with SHY
-instead of BIL as the reserve) and this dip trade as two of its six parts.
+instead of BIL as the reserve) as one of its five parts.
 
 ## Run it
 

@@ -583,7 +583,9 @@ def test_review8_weekly_calendar_on_a_local_time_index_is_refused():
     frame.index = frame.index.set_levels(frame.index.levels[0].tz_localize("Asia/Tokyo"), level=0)
     st = AdvancedStrategy(name="w", side="long", entry_setup="BarDate == 20240119", exit_rule="BarsHeld >= 1",
                           qty_type="shares", quantity=1, max_positions=1, bar_size="weekly")
-    with pytest.raises(RustFallbackRefused, match="on 1w with a Asia/Tokyo source index"):
+    # row 37 runs a Weekly clock of a Daily test on [PY]'s legacy plan: its calendar path refuses the local index
+    # (rust/sessions.py calendar_columns, integration fix 60fc3237d), no longer the core's own 1w calendar
+    with pytest.raises(RustFallbackRefused, match="Weekly/Monthly clock of a Daily test with a Asia/Tokyo source index"):
         run_backtest(st, frame, 100_000.0, {"timeframe": "1d", "core": "rust_only"})
 
 

@@ -214,15 +214,59 @@ def test_weekly_clock_reads_the_last_real_bar():
     assert _clock_trades("rust_only", frame, "1w", "1h") == python
 
 
-@pytest.mark.parametrize("clock", ["1w", "1mo"])
-def test_weekly_and_monthly_clock_on_daily_bars_still_refuse(clock):
-    pytest.importorskip("photon_rust_core")
-    from photontest.engine.rust.dispatch import RustFallbackRefused
+# A Weekly/Monthly clock on daily bars refused a data column on Rust ("input:flag on 1w") until 653a98ef7 (543 row
+# 37): the clock now runs [PY]'s own legacy plan (strategy_clock.build_strategy_clock_plan) as a native clock, and the
+# column is read at the symbol's last real bar of the period. Parity test of the plans:
+# tests/test_rust_core_legacy_clocks.py::test_legacy_weekly_monthly_clocks_rust_equals_python; the column read is
+# checked here, Rust equal to the Python engine (compare_results exact: trades and equity).
+_CLOCK_DAYS = pd.bdate_range("2024-01-02", periods=130)
 
-    days = pd.bdate_range("2024-01-02", periods=60)
-    frame = _fine_frame(days, "1d")
-    with pytest.raises(RustFallbackRefused, match=f"input:flag on {clock}"):
-        _clock_trades("rust_only", frame, clock, "1d")
+
+def _clock_both(frame, clock, entry_setup="flag > 0"):
+    from photontest.engine.rust.compare import compare_results
+
+    pytest.importorskip("photon_rust_core")
+    runs = {}
+    for core in ("python", "rust_only"):
+        strategy = AdvancedStrategy(name="ClockColumn", side="long", entry_setup=entry_setup,
+                                    exit_rule="BarsHeld >= 1", decision_timeframe=clock, qty_type="shares",
+                                    quantity=1, max_positions=5)
+        runs[core] = run_backtest(strategy, frame, options={"timeframe": "1d", "core": core})
+    assert runs["rust_only"]["core_path"] == "rust"
+    report = compare_results(runs["python"], runs["rust_only"], kind="case", exact=True)
+    assert report.passed, report.text()
+    return sorted((t["symbol"], t["entry_date"]) for t in runs["python"]["trades"])
+
+
+def _period_ends(clock):
+    rows = pd.Series(range(len(_CLOCK_DAYS)))
+    return rows.groupby(_CLOCK_DAYS.to_period("W" if clock == "1w" else "M")).max().to_numpy()
+
+
+@pytest.mark.parametrize("clock", ["1w", "1mo"])
+def test_weekly_and_monthly_clock_on_daily_bars_read_the_column_as_python(clock):
+    trades = _clock_both(_fine_frame(_CLOCK_DAYS, "1d"), clock)
+    assert len(trades) >= 4
+
+
+@pytest.mark.parametrize("clock", ["1w", "1mo"])
+def test_weekly_and_monthly_clock_on_daily_bars_decide_at_the_period_end(clock):
+    """No look-ahead: the decision at a period's last day reads only bars up to that day. A flag set from the day
+    after period p's end through period p+1's end enters at the open after p+1's end, not after p's end; a flag on
+    the last day of period p alone moves the decision (enters after p's end); the earlier days of p do not."""
+    ends = _period_ends(clock)
+    p = 2
+    flat = _fine_frame(_CLOCK_DAYS, "1d")
+    flat["flag"] = 0.0
+
+    def entries(rows):
+        frame = flat.copy()
+        frame.loc[[(_CLOCK_DAYS[row], "AAA") for row in rows], "flag"] = 1.0
+        return _clock_both(frame, clock)
+
+    assert entries(range(ends[p] + 1, ends[p + 1] + 1)) == [("AAA", ends[p + 1] + 1)]
+    assert entries([ends[p]]) == [("AAA", ends[p] + 1)]
+    assert entries(range(ends[p - 1] + 1, ends[p])) == []
 
 
 # --- round 2 -----------------------------------------------------------------------------------------------------

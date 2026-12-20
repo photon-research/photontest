@@ -34,9 +34,17 @@ def test_explicit_timezone_requires_matching_aware_index(source_zone):
                              tz=source_zone)
     frame = _frame(dates, {"SPY": [100] * len(dates)})
     options = dict(timeframe="5m", bar_label="start", timezone="America/New_York", time_index_guard="off")
-    if source_zone == options["timezone"]:
-        # On this clock BarTime reads the source label. The 09:35 bars trigger the 09:40 opens.
+    if source_zone in (options["timezone"], None):
+        # On this clock BarTime reads the source label. The 09:35 bars trigger the 09:40 opens. A naive index is
+        # read as wall times in the declared zone, as on the Python engine (543 row 57(a)).
         assert _run(frame, options=options, entry_setup="BarTime = 935") == [("SPY", 2), ("SPY", 5)]
+        if source_zone is None:
+            python = run_backtest(AdvancedStrategy(name="Example", side="long", exit_rule="BarsHeld >= 1",
+                                                   qty_type="shares", quantity=1, max_positions=1,
+                                                   entry_setup="BarTime = 935"),
+                                  frame, options={"core": "python", "bar_core": "off", "liquidate_on_end": True,
+                                                  **options})
+            assert [(trade["symbol"], trade["entry_date"]) for trade in python["trades"]] == [("SPY", 2), ("SPY", 5)]
     else:
         with pytest.raises(RustFallbackRefused, match="timezone.*not supported"):
             _run(frame, options=options, entry_setup="BarTime = 935")
@@ -169,10 +177,17 @@ def test_daily_close_reads_only_the_completed_session(call):
     assert _run(frame, options=options, **fields) == [("SPY", 4)]
 
 
-def test_daily_forming_close_still_refuses():
-    with pytest.raises(RustFallbackRefused, match="(?i)daily"):
-        _run(_previous_session_frame(), options=dict(timeframe="5m", time_index_guard="off"),
-             entry_setup="BarTime = 935 & Daily(C, 0) > 110")
+def test_daily_forming_high_reads_the_session_so_far():
+    # Daily(H, 0) is the forming session's high: the bars up to the decision bar, never a later one, as on Python
+    dates = _previous_session_frame().index.get_level_values("date").unique()
+    frame = _frame(dates, {"SPY": [100, 120, 100, 100, 100, 100]})
+    options = dict(timeframe="5m", time_index_guard="off", bar_label="close")
+    trades = _run(frame, options=options, entry_setup="Daily(H, 0) > 110")
+    strategy = AdvancedStrategy(name="Example", side="long", exit_rule="BarsHeld >= 1", qty_type="shares",
+                                quantity=1, max_positions=1, entry_setup="Daily(H, 0) > 110")
+    python = run_backtest(strategy, frame, options={**options, "core": "python", "liquidate_on_end": True})
+    assert trades == [(trade["symbol"], trade["entry_date"]) for trade in python["trades"]]
+    assert trades[0] == ("SPY", 2)  # decided on the 120 bar (row 1), not on the 100 bar before it
 
 
 @pytest.mark.parametrize("setup,library", [("Extern(SPY, Daily(C)) > 110", {}),

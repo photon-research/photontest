@@ -304,8 +304,10 @@ def build_plan(strategies: list[Any], library: Mapping[str, Any], options: Mappi
         # a strategy on its own clock keeps the lowering's clock path; only its EntrySkipEachBar formula runs on the
         # test clock, which [PY] prepares for every owner alike
         gate = f"{DECISION_PREFIX}{bar_size}" if scheduled and base else None
-        for field_name in expression_fields:
-            source = getattr(strategy, field_name, None)
+        # an event owner's target formulas are planned as a target quantity_expr, under their own field names
+        from photontest.dsl_field_contract import target_event_formulas
+        for key, field_name, source in [*((name, name, getattr(strategy, name, None)) for name in expression_fields),
+                                        *((key, "quantity_expr", text) for key, text in target_event_formulas(strategy))]:
             if not isinstance(source, str) or not source.strip():
                 continue
             if not base and field_name != "entry_skip":
@@ -324,7 +326,7 @@ def build_plan(strategies: list[Any], library: Mapping[str, Any], options: Mappi
                     if not scheduled:
                         raise ValueError(f"strategy {name!r}: EntrySkipEachBar with a Data item, "
                                          "Extern(~...) or a calendar value needs an intraday test")
-                    updates[field_name] = _rewrite_clock_market_nodes(bound, bar_size=test_key,
+                    updates[key] = _rewrite_clock_market_nodes(bound, bar_size=test_key,
                                                                       register=binder.register)
                 continue
             bound = binder.bind(ast, view=None)
@@ -337,7 +339,7 @@ def build_plan(strategies: list[Any], library: Mapping[str, Any], options: Mappi
                     raise ValueError("DailySetup must be a market expression")
                 # [PY] reads the request through its prior-session gate (<name>_prior_session); the lowering keeps
                 # its own DailySetup gate and reads the request on the Daily clock
-                updates[field_name] = A.Variable(binder.register(binder.ensure_clock("1d"), ast, source=("1d", "")))
+                updates[key] = A.Variable(binder.register(binder.ensure_clock("1d"), ast, source=("1d", "")))
                 continue
             source_phase_exit = False
             if field_name in {"exit_limit", "exit_stop"}:
@@ -351,7 +353,7 @@ def build_plan(strategies: list[Any], library: Mapping[str, Any], options: Mappi
                 ast = _rewrite_clock_market_nodes(ast, bar_size=bar_size, register=binder.register)
             if field_name in gate_fields and gate is not None:
                 ast = A.BinOp("&", A.Variable(gate), ast)
-            updates[field_name] = ast
+            updates[key] = ast
         plan.fields.append(updates if base or updates else None)
         plan.gates.append(gate)
     for key, expression in (library_asts if context_bindings else {}).items():

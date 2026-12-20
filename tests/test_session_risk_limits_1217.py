@@ -349,16 +349,25 @@ def test_a_first_day_fee_counts_against_the_starting_equity(core):
     assert probe_entries(run(flat, book, core, daily_loss_limit=0.05, **fees))[0] == stamp(SESSIONS[1], "09:31")
 
 
-@pytest.mark.parametrize(("flow", "second_day", "latched"), [
+FLOWS = pytest.mark.parametrize(("flow", "second_day", "latched"), [
     (-3_000.0, 80.0, False),  # a withdrawal is no loss: AAA back at 80 (no change from the prior close)
     (10_000.0, 60.0, True),  # a deposit raises the reference: 1000 lost of 19000 is past 5%
 ])
-def test_deposits_and_withdrawals_move_the_reference(core, flow, second_day, latched):
+
+
+def flow_case(flow, second_day):
+    """The held book with an owner CashList amount on the second session, whose probe decides at its 09:31 close."""
     book = [held(owner_cash_in_out=[[SESSIONS[1], flow]]), probe(
         entry_setup="Day == 27 and BarTime == 0931")]
     data = loss_panel(second_day=second_day)
     # the first session ends with AAA at 80 too, so the second day's reference is 9000 + the flow
     data.loc[(slice(stamp(SESSIONS[0], "15:40"), stamp(SESSIONS[0], "15:59")), "AAA"), ["O", "H", "L", "C"]] = 80.0
+    return book, data
+
+
+@FLOWS
+def test_deposits_and_withdrawals_move_the_reference(core, flow, second_day, latched):
+    book, data = flow_case(flow, second_day)
     got = probe_entries(run(data, book, core, daily_loss_limit=0.05))
     assert got == ([] if latched else [stamp(SESSIONS[1], "09:32")])
 
@@ -371,11 +380,11 @@ def test_loss_cores_give_the_same_trades():
     assert "resting" not in {row[0] for row in got}
 
 
-def test_a_reseed_mid_session_keeps_the_latch():
+def full_and_reseeded(data, book, at):
+    """A loop run with a 5% limit, and the same run resumed from its snapshot before the bar at ``at``."""
     import photontest.engine.run as run_module
 
     real = run_module.run_simulation
-    book, data = [held(), probe()], loss_panel()
 
     def go(**kwargs):
         captured = {}
@@ -391,11 +400,26 @@ def test_a_reseed_mid_session_keeps_the_latch():
             run_module.run_simulation = real
 
     full, portfolio = go()
-    row = list(pd.DatetimeIndex(portfolio.bar_dates)).index(stamp(SESSIONS[0], "15:40"))
+    row = list(pd.DatetimeIndex(portfolio.bar_dates)).index(at)
     kept = []
     go(snapshot_row=row, snapshot_sink=kept.append)
     resumed, _ = go(resume=kept[0])
+    return full, resumed
+
+
+def test_a_reseed_mid_session_keeps_the_latch():
+    full, resumed = full_and_reseeded(loss_panel(), [held(), probe()], stamp(SESSIONS[0], "15:40"))
     assert probe_entries(resumed) == probe_entries(full) == [stamp(SESSIONS[1], "09:31")]
+    assert trips(resumed) == trips(full)
+
+
+@FLOWS
+def test_a_reseed_after_a_flow_keeps_the_moved_reference(flow, second_day, latched):
+    """Resumed after the second session's deposit or withdrawal and before the close that decides the latch (the
+    loop's own snapshot: a run with the limit never runs on the compiled core)."""
+    book, data = flow_case(flow, second_day)
+    full, resumed = full_and_reseeded(data, book, stamp(SESSIONS[1], "09:31"))
+    assert probe_entries(resumed) == probe_entries(full) == ([] if latched else [stamp(SESSIONS[1], "09:32")])
     assert trips(resumed) == trips(full)
 
 

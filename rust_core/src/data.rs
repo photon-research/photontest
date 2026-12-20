@@ -471,7 +471,7 @@ impl<'a> Symbol<'a> {
             for &owner in &plan.owner {
                 if owner >= 0 && (owner as usize) < n_p { row_count[owner as usize] += 1; }
             }
-            if plan.supplied.is_none() {
+            if plan.given_rows().is_none() {
                 for i in 0..self.base.len() {
                     let owner = plan.owner[first + i];
                     if owner < 0 || owner as usize >= n_p { continue; }
@@ -492,7 +492,7 @@ impl<'a> Symbol<'a> {
                 }
             }
             for k in 0..plan.ends.len() {
-                if let Some(supplied) = &plan.supplied {
+                if let Some(supplied) = plan.given_rows() {
                     let row = supplied[k].map(|v| v.unwrap_or(f64::NAN));
                     bars_o[k] = row[0]; bars_h[k] = row[1]; bars_l[k] = row[2]; bars_c[k] = row[3]; bars_v[k] = row[4];
                     continue;
@@ -611,6 +611,7 @@ mod tests {
             complete: vec![true, true, false],
             daily,
             supplied: None,
+            producer: None,
         }
     }
 

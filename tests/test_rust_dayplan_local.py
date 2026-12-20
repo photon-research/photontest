@@ -9,6 +9,7 @@ Two splits found on 11-25, refused on aecdccdf6, now equal on both cores:
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -336,3 +337,101 @@ def test_scheduled_day_order_on_a_native_hourly_clock_rests_its_session(boundary
                           **({"session_boundary_time": boundary} if boundary else {})})
     assert [(t[0], t[2]) for t in python] == [("H", 2), ("H", 2)]
     assert rust == python
+
+
+# --- Row 57 (a, b): statistics dates and a declared timezone on local calendar dates ------------------------------
+# [PY] dates its RealTest statistics, EntryDate/RTBarDate and T.DateIn/T.DateOut by the bar's local calendar date
+# (driver.py rt_calendar_dates: the labels normalized in the source's zone); the core buckets UTC days unless spec.py
+# sends the local dates. Hourly bars from UTC midnight converted to New York (or Tokyo): each local day starts at
+# 05:00 (or 15:00) UTC, so a UTC day and a local day split the bars differently.
+
+ROW57 = {"timeframe": "1h", "selector_mode": "realtest", "allocator_mode": "realtest", "rt_selection_mode": "turns",
+         "shared_cash": True, "use_combined_equity": True, "realtest_cost_semantics": True, "fee_model": "commission",
+         "liquidate_on_end": True, "allow_negative_free_cash": True, "qty_round_step": 0.0,
+         "rt_source_lifecycle": True, "time_index_guard": "off"}
+
+
+def _seeded(bars=120, symbols=("S0", "S1"), seed=6):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2024-01-01", periods=bars, freq="h")
+    parts = []
+    for symbol in symbols:
+        c = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, bars)))
+        o = c * np.exp(rng.normal(0, 0.003, bars))
+        parts.append(pd.DataFrame({"date": idx, "symbol": symbol, "O": o, "H": np.maximum(o, c) * 1.002,
+                                   "L": np.minimum(o, c) * 0.998, "C": c, "V": 500.0}))
+    frame = pd.concat(parts).set_index(["date", "symbol"]).sort_index()
+    frame.attrs.update(timeframe="1h", bar_label="start")
+    return frame
+
+
+def _zone(frame, tz, convert=True):
+    """convert: the same instants shown in ``tz`` (local dates move); else the wall times localized to ``tz``."""
+    out = frame.copy()
+    dates = out.index.get_level_values("date")
+    dates = dates.tz_localize("UTC").tz_convert(tz) if convert else dates.tz_localize(tz)
+    out.index = pd.MultiIndex.from_arrays([dates, out.index.get_level_values("symbol")], names=["date", "symbol"])
+    out.attrs = dict(frame.attrs)
+    return out
+
+
+def _local(**fields):
+    spec = dict(name="Local", side="long", entry_setup="BarNum % 2 == 1", entry_time="this_close",
+                exit_rule="BarsHeld >= 1", exit_time="this_close", qty_type="shares", quantity=1)
+    return AdvancedStrategy(**{**spec, **fields})
+
+
+def _exact(strategy, frame, options):
+    """The Python loop and Rust (rust_only: no fallback) bar-exact; returns the loop's result."""
+    pytest.importorskip("photon_rust_core")
+    from photontest.engine.rust.compare import compare_results
+
+    reference = run_backtest(strategy, frame, 10_000., {**ROW57, **options, "core": "python", "bar_core": "off"})
+    candidate = run_backtest(strategy, frame, 10_000., {**ROW57, **options, "core": "rust_only"})
+    assert candidate["core_path"] == "rust"
+    report = compare_results(reference, candidate, kind="case")
+    assert report.passed, report.text()
+    return reference
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+@pytest.mark.parametrize("quantity", ["1 + RTWinAmt / 100", "1 + 100 * RTNetPct[1]", "1 + RTNumber"],
+                         ids=["winamt", "netpct", "number"])
+def test_statistics_on_local_calendar_dates_match(tz, quantity):
+    reference = _exact(_local(quantity_expr=quantity), _zone(_seeded(), tz), {})
+    assert len(reference["trades"]) >= 50
+
+
+def test_position_dates_on_local_calendar_dates_match():
+    # RTBarDate > EntryDate exits at the first bar of the next local date: 00:00 New York is row 5 (05:00 UTC)
+    reference = _exact(_local(exit_rule="RTBarDate > EntryDate", entry_time="next_open", exit_time="next_open"),
+                       _zone(_seeded(), "America/New_York"), {})
+    first = min((t for t in reference["trades"] if t["symbol"] == "S0"), key=lambda t: t["entry_date"])
+    assert (first["entry_date"], first["exit_date"]) == (1, 6)
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Europe/London"])
+@pytest.mark.parametrize("fields", [dict(quantity_expr="1 + RTNumber"),
+                                    dict(entry_setup="C > C[1]", decision_timeframe="1d", entry_time="next_open",
+                                         exit_time="next_open", quantity_expr="1 + RTWinAmt / 100")],
+                         ids=["statistics", "daily"])
+def test_declared_timezone_on_a_naive_index_matches(tz, fields):
+    # [PY] reads a naive index's times as wall times in the declared zone (the same run as the localized index)
+    naive = _seeded()
+    reference = _exact(_local(**fields), naive, {"timezone": tz})
+    localized = run_backtest(_local(**fields), _zone(naive, tz, convert=False), 10_000.,
+                             {**ROW57, "core": "python", "bar_core": "off"})
+    def key(result):
+        return [(t["symbol"], t["entry_date"], t["exit_date"], round(t["shares"], 9), round(t["entry_price"], 9))
+                for t in result["trades"]]
+    assert key(reference) and key(reference) == key(localized)
+
+
+def test_declared_timezone_other_than_an_aware_index_stays_refused():
+    # [PY] dates its statistics in the index's zone and its sessions in the declared one: not proven, Rust refuses
+    from photontest.engine.rust.dispatch import RustFallbackRefused
+
+    pytest.importorskip("photon_rust_core")
+    with pytest.raises(RustFallbackRefused, match="explicit timezone must match"):
+        run_backtest(_local(quantity_expr="1 + RTNumber"), _zone(_seeded(), "UTC"), 10_000.,
+                     {**ROW57, "timezone": "America/New_York", "core": "rust_only"})

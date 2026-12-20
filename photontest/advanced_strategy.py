@@ -16,10 +16,36 @@ Important gotchas:
 - `limit_extra` controls intraday limit-touch inference only; it never changes
     the stored limit price itself.
 """
-from typing import Any, Optional
-from dataclasses import dataclass
+from typing import Any, Mapping, Optional
+from dataclasses import dataclass, field
 import dataclasses
 from .strategy_base import StrategyBase
+
+from .dsl_field_contract import TARGET_EVENT_FIELDS, rewrite_target_events, target_event_formulas  # noqa: F401
+
+
+def target_events_error(events: Any, *, position_mode: Any = "target", quantity_expr: Any = None,
+                        entry_time: Any = None, exit_time: Any = None) -> Optional[str]:
+    """Why a `target_events` mapping is invalid on this strategy, or None (one rule for every surface)."""
+    if events is None:
+        return None
+    if str(position_mode or "orders").strip().lower() != "target":
+        return "target_events needs position_mode='target'"
+    if not isinstance(events, Mapping):
+        return "target_events must be a mapping of event to target formula"
+    keys = set(events)
+    if len(keys) == 1 and keys <= set(TARGET_EVENT_FIELDS):
+        return ("target_events needs both next_open and this_close; for one event use quantity_expr with "
+                f"entry_time={next(iter(keys))!r}")
+    if keys != set(TARGET_EVENT_FIELDS):
+        return f"target_events keys must be exactly next_open and this_close, got {sorted(map(str, keys))}"
+    for event, formula in events.items():
+        if not isinstance(formula, str) or not formula.strip():
+            return f"target_events[{event!r}] must be a non-empty formula"
+    for name, value in (("quantity_expr", quantity_expr), ("entry_time", entry_time), ("exit_time", exit_time)):
+        if value is not None and str(value).strip():
+            return f"target_events replaces {name}: leave {name} unset"
+    return None
 
 
 @dataclass
@@ -61,10 +87,20 @@ class AdvancedStrategy(StrategyBase):
     # Post-allocation ordering and final absolute-share adjustment.
     entry_score: Optional[str] = None
     qty_final: Optional[str] = None
-    
+    # Event-timed targets (target mode, Rust core, backtests): {"next_open": formula, "this_close": formula}; the
+    # owner trades to each event's target at that event (docs/reference/TARGET_POSITION_MODE.md).
+    target_events: Optional[dict] = field(default=None, kw_only=True, metadata={"digest_omit_none": True})
+
     def __post_init__(self):
         """Initialize advanced strategy after creation"""
         super().__post_init__()  # Call parent initialization
+        if self.target_events is not None:
+            self.target_events = dict(self.target_events)
+        error = target_events_error(self.target_events, position_mode=self.position_mode,
+                                    quantity_expr=self.quantity_expr, entry_time=self.entry_time,
+                                    exit_time=self.exit_time)
+        if error:
+            raise ValueError(f"strategy {self.name!r}: {error}")
         # Note: entry_limit + entry_stop can both be provided.
         # The execution engine applies a deterministic priority when both are present.
 

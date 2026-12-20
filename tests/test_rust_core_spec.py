@@ -73,7 +73,9 @@ def test_refuses_other_group_entry_formulas(rule):
 def test_group_entry_table_per_position_count(rule, most, table):
     from photontest.engine.rust.spec import _group_entry_rule, _group_entry_table
 
-    assert _group_entry_table(_group_entry_rule(rule, {}, "Pair"), most) == table
+    # _group_entry_rule gives (rule, reads_book) since row 7; a scalar rule keeps the table
+    parsed, book = _group_entry_rule(rule, {}, "Pair")
+    assert not book and _group_entry_table(parsed, most) == table
 
 
 @pytest.mark.parametrize("members,reason", [(["ALL", "A"], "wildcard"),
@@ -83,6 +85,14 @@ def test_group_entry_table_per_position_count(rule, most, table):
 def test_refuses_unsupported_members(members, reason):
     with pytest.raises(RustUnsupported, match=reason):
         _spec(stats_groups={"Pair": {"members": members}})
+
+
+def test_skips_unresolved_members_with_the_option():
+    # [PY] compiler.py skips them (allow_unresolved_group_members), the ALL-with-a-name list stays refused
+    spec = _spec(allow_unresolved_group_members=True, stats_groups={"Pair": {"members": ["B", "Missing", "A"]}})
+    assert spec["stats_groups"][0]["members"] == [0, 1]
+    with pytest.raises(RustUnsupported, match="wildcard"):
+        _spec(allow_unresolved_group_members=True, stats_groups={"Pair": {"members": ["ALL", "Missing"]}})
 
 
 def test_refuses_mixed_clock_group_entry_budget():
@@ -108,10 +118,11 @@ def test_caps_are_emitted_with_rt_group_caps_false_as_python_compiles_them():
     assert group["max_gross_exposure"] == 0.3
 
 
-def test_marks_open_only_price_timing_and_refuses_close_price_orders():
+def test_marks_open_only_price_timing_and_passes_close_price_orders():
     assert _spec([_strategy("A", entry_time="NextOpen")])["strategies"][0]["price_at_open"] is True
-    with pytest.raises(RustUnsupported, match="ThisClose supports market entries only"):
-        _spec([_strategy("A", entry_time="ThisClose")])
+    # Row 35: a close price order runs on the core's close pass (it was refused)
+    row = _spec([_strategy("A", entry_time="ThisClose")])["strategies"][0]
+    assert row["entry_time"] == "this_close" and "entry_limit" in row["fields"]
     assert _spec([_strategy("A", entry_time="Intraday")])["strategies"][0]["entry_time"] == "next_open"
 
 
@@ -127,8 +138,11 @@ def test_explicit_intraday_exit_timing_is_supported(field):
     level = {"exit_limit_time": {"exit_limit": "C * 1.02"}, "exit_stop_time": {"exit_stop": "C * 0.98"}}[field]
     _spec([_strategy("A", **{field: "intraday", **level})])
     _spec([_strategy("A", **{field: "next_open", **level})])  # C17 (W4.5) on the base clock
+    # 543 P3-b2 row 34 (1886e8434): NextOpen on a Daily clock runs, Rust == Python loop in
+    # tests/test_rust_parity_p3_exit_levels.py::test_next_open_levels_on_a_strategy_clock_or_session
+    _spec([_strategy("A", **{field: "next_open", **level}, decision_timeframe="1d")])
     with pytest.raises(RustUnsupported, match=field):
-        _spec([_strategy("A", **{field: "next_open", **level}, decision_timeframe="1d")])
+        _spec([_strategy("A", **{field: "this_close", **level}, decision_timeframe="1d")])
 
 
 def test_clock_managed_mixed_daily_and_plain_explicit_hourly():

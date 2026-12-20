@@ -225,22 +225,18 @@ def test_qty_final_reading_the_fill_price_stays_a_python_error():
 
 
 @pytest.mark.parametrize("over,options,reason", [
-    (dict(qty_final="Shares", entry_limit=None, entry_time="next_open", max_per_turn=None),
+    (dict(qty_final="Shares", entry_time="next_open", max_per_turn=None),
      {"selector_mode": "sequential", "allocator_mode": "sequential", "rt_selection_mode": "default"},
-     "QtyFinal with the sequential selector"),
-    (dict(qty_final="Shares", entry_limit=None, entry_time="this_close"), {}, "QtyFinal with close entries"),
-    (dict(qty_price="fill_price", entry_limit=None, entry_time="this_close"), {},
-     "QtyPrice: FillPrice with close entries"),
+     "QtyFinal on price orders with the sequential selector"),
+    (dict(qty_final="Shares", entry_limit=None, entry_time="this_close", max_per_turn=None),
+     {"selector_mode": "sequential", "allocator_mode": "sequential", "rt_selection_mode": "default"},
+     "QtyFinal with close entries and the sequential selector"),
+    # row 24 (RC-b2c): market close entries, pyramiding, StatsGroup caps and a Cash/Equity runtime Quantity run
+    # (tests/test_rust_rc_b2_qty_final.py); a close-price order keeps a refusal there
     (dict(qty_final="Shares"), {"enable_leverage": True, "max_leverage": 1.5},
      "QtyFinal with leverage or capital sizing"),
     (dict(qty_final="Shares"), {"capital_factor": 0.5}, "QtyFinal with leverage or capital sizing"),
-    (dict(qty_final="Shares", allow_pyramid=True, max_pyramid=2, entry_limit=None, entry_time="next_open"), {},
-     "QtyFinal with pyramiding"),
-    (dict(qty_final="Shares"), {"stats_groups": {"G": {"strategies": ["A"], "max_entries": 1}}},
-     "QtyFinal with StatsGroup caps"),
     (dict(qty_final="Shares * PosCount"), {}, "qty_final reads"),
-    (dict(qty_price="fill_price", quantity_expr="Equity * 0.1", qty_type="money"), {},
-     "QtyPrice: FillPrice with a runtime Quantity formula"),
 ])
 def test_other_forms_keep_named_refusals(over, options, reason):
     sts = [_strategy("A", "long", **{"qty_price": None, **over})]

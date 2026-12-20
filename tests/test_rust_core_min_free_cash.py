@@ -8,7 +8,6 @@ import pytest
 import photontest as pt
 from photontest import AdvancedStrategy
 from photontest.engine.rust.compare import compare_results
-from photontest.engine.rust.dispatch import RustUnsupported
 from photontest.engine.rust.lower import lower
 from photontest.engine.rust.normalize import normalize
 from photontest.engine.rust.spec import _stats_groups, portfolio_spec
@@ -76,8 +75,8 @@ def test_selection_floor_does_not_reclip_a_margin_gap_fill(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("change", ["floor", "name", "shared_cash", "cash_account", "positions", "side", "cost", "price_order", "caps", "multiple"])
 def test_wider_min_free_cash_forms_take_the_general_form(change):
-    # E2b: the general form runs these on Rust (tests/test_rust_core_e2b.py compares them with Python); separate
-    # strategy cash keeps its named refusal
+    # E2b: the general form runs these on Rust (tests/test_rust_core_e2b.py compares them with Python; separate
+    # strategy cash: tests/test_rust_rc_b2_min_free_cash.py)
     fields = {"name": "S", "side": "long", "entry_setup": "1", "exit_rule": "0",
               "qty_type": "shares", "quantity": 5000, "max_positions": 1}
     options = {"selector_mode": "realtest", "allow_negative_free_cash": True,
@@ -104,11 +103,7 @@ def test_wider_min_free_cash_forms_take_the_general_form(change):
     strategies = [AdvancedStrategy(**fields)]
     if change == "multiple":
         strategies.append(AdvancedStrategy(name="other", side="long", entry_setup="1", exit_rule="0"))
-    if change == "shared_cash":
-        with pytest.raises(RustUnsupported, match="MinFreeCash with separate strategy cash"):
-            _stats_groups(strategies, options)
-    else:
-        assert _stats_groups(strategies, options)[0]["min_free_cash"] == cfg["min_free_cash"]
+    assert _stats_groups(strategies, options)[0]["min_free_cash"] == cfg["min_free_cash"]
 
 
 def test_reduce_without_the_bounded_floor_takes_the_ordinary_form():
@@ -118,4 +113,4 @@ def test_reduce_without_the_bounded_floor_takes_the_ordinary_form():
     program = lower(norm.strategies, norm.library, base_timeframe="1d", options=norm.options)
     # E2c: ordinary Reduce (tests/test_rust_core_e2c.py compares it with Python)
     strategy = json.loads(portfolio_spec(norm.strategies, program, norm.options, 100_000))["strategies"][0]
-    assert strategy["reduce_floor"] == 1.0 and not strategy["cash_floor_reduce"]
+    assert strategy["reduce_floor"] == 1.0

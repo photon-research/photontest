@@ -142,6 +142,42 @@ def load_csv(path: str, symbol: Optional[str] = None, *,
     return df[base_cols + extra_cols]
 
 
+def _widen_yahoo_bar_ranges(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """Repair Yahoo bars whose open or close sits outside their own high-low range, with a warning.
+
+    Yahoo's adjusted daily bars carry a few such bars (SPY and QQQ have three between 2007 and 2012), and one of
+    them used to reject the whole download. The bar's high becomes the largest and its low the smallest of its own
+    O, H, L and C: same-bar data only, so no look-ahead, and the open and close are never changed. Every repaired
+    bar is named in the warning. Bars with missing, non-finite or non-positive prices are left for the validator.
+    """
+    prices = df[['O', 'H', 'L', 'C']].apply(pd.to_numeric, errors='coerce')
+    usable = np.isfinite(prices).all(axis=1) & (prices > 0).all(axis=1)
+    top = prices.max(axis=1)
+    bottom = prices.min(axis=1)
+    bad = usable & ((prices['H'] < top) | (prices['L'] > bottom))
+    if not bool(bad.any()):
+        return df
+    rows = prices.loc[bad]
+    gap = np.maximum((top[bad] - rows['H']) / top[bad], (rows['L'] - bottom[bad]) / bottom[bad])
+    shown = "; ".join(
+        f"{pd.Timestamp(ts).date()}: O={r.O:.6g} H={r.H:.6g} L={r.L:.6g} C={r.C:.6g}"
+        for ts, r in rows.head(5).iterrows()
+    )
+    more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
+    message = (
+        f"load_yfinance({symbol}): {len(rows)} Yahoo bar(s) had the open or close outside the high-low range "
+        f"({shown}{more}; largest gap {100 * float(gap.max()):.3g}%"
+        f"{', rounding size' if float(gap.max()) < 1e-6 else ''}). Their high and low were widened to cover "
+        f"the open and close; the rest of the data is unchanged."
+    )
+    warnings.warn(message, UserWarning, stacklevel=3)
+    logger.warning(message)
+    df = df.copy()
+    df.loc[bad, 'H'] = top[bad]
+    df.loc[bad, 'L'] = bottom[bad]
+    return df
+
+
 def load_yfinance(
     symbol: str, 
     start: Optional[Union[str, datetime]] = None,
@@ -253,6 +289,7 @@ def load_yfinance(
             raise ValueError(f"Missing required column '{col}' in loaded data for {symbol}")
     if 'V' not in df.columns:
         df['V'] = 0  # Add volume if missing
+    df = _widen_yahoo_bar_ranges(df, symbol)
     validate_ohlcv_frame(df, context=f"load_yfinance({symbol})")
     base_cols = ['symbol', 'O', 'H', 'L', 'C', 'V']
     extra_cols = [c for c in df.columns if c not in base_cols and c != 'symbol']

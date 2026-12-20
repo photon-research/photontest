@@ -7,7 +7,7 @@ used to explain reductions and reversals.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal
 
 import numpy as np
@@ -55,6 +55,9 @@ class TargetTradeEpisode:
         return float(self.gross_pnl - self.entry_commission - self.exit_commission + self.dividends)
 
 
+_EPISODE_FIELDS = tuple(item.name for item in fields(TargetTradeEpisode))
+
+
 @dataclass(frozen=True, slots=True)
 class TargetFillResult:
     signed_quantity: float
@@ -100,6 +103,20 @@ class TargetState:
 
     def side(self, strategy_index: int, symbol_index: int) -> int:
         return int(self.sides[int(strategy_index), int(symbol_index)])
+
+    def payload_adjustments(self) -> list[tuple[str, dict[str, Any]]]:
+        """The result payload's adjustments, (strategy name, item): the adjustment's set fields in field order (as
+        ``dataclasses.asdict`` without the Nones; its values are immutable, so no copies), then its context."""
+        out = []
+        for adjustment in self.adjustments:
+            item = {key: value for key, value in vars(adjustment).items() if value is not None}
+            item.update(self.adjustment_context.get(adjustment.adjustment_id, {}))
+            out.append((str(adjustment.strategy_name), item))
+        return out
+
+    def payload_episodes(self) -> list[dict[str, Any]]:
+        """The result payload's trade episodes: each episode's fields in field order (as ``dataclasses.asdict``)."""
+        return [{name: getattr(episode, name) for name in _EPISODE_FIELDS} for episode in self.episodes]
 
     def accrue_dividend(self, strategy_index: int, symbol_index: int, per_share: float) -> None:
         """Attribute an already-booked cash dividend to the held FIFO lots."""

@@ -158,8 +158,8 @@ def daily_last_row_bars_held(reference, candidate, frame, options=None) -> list[
     accounting still compare strictly, and a trade outside the condition stays a strict difference.
     ``reference`` is the Python result (its temporal contract names the Daily strategies and its session labels
     the days), ``frame`` the bars both ran on; a Daily-only symbol (``options["tf_data"]["1d"]``) has its day's bar
-    on the day's last grid row, and a symbol with its own Session window (``"S00 08:00 - 09:30"``, UTC) ends its
-    day at its last bar inside that window. The exit row must also be the day's Daily decision row, its last grid
+    on the day's last grid row (inside its own Session window when it has one), and a symbol with its own Session
+    window (``"S00 08:00 - 09:30"``, UTC) ends its day at its last bar inside that window. The exit row must also be the day's Daily decision row, its last grid
     row of any symbol (inside that symbol's own window): an exit before the day decides holds no close of that day
     on either core, so a Rust Bars one lower there is a real difference and stays strict (Codex fix check P2).
     """
@@ -199,8 +199,9 @@ def daily_last_row_bars_held(reference, candidate, frame, options=None) -> list[
         day_last = {label: int(row) for row, label in enumerate(labels)}
         for date, symbol in daily_only.index:
             label = int(pd.Timestamp(date).strftime("%Y%m%d"))
-            if label in day_last:
-                last_row.setdefault((str(symbol), label), day_last[label])
+            if label in day_last:  # its own Session window ends its day at the window's last grid row
+                own_last = decision_row.get((str(symbol), label)) if str(symbol) in windows else None
+                last_row.setdefault((str(symbol), label), day_last[label] if own_last is None else own_last)
     by_name = {row.get("strategy_name"): row for row in cand_rows}
     expected = []
     for row in ref_rows:

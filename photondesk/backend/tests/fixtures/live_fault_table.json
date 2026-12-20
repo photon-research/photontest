@@ -930,7 +930,7 @@
   "code": "stop_held_watched",
   "level": "info",
   "scope": "symbol",
-  "response": "counted as protection while PhotonOMS shows the watch working and the hold is from today; otherwise it is protection_uncovered as before",
+  "response": "counted as protection while PhotonOMS shows the watch working, on any day (H-67 option A); otherwise the stop is kept and the symbol pages protection_uncovered, never contained",
   "clears": "n/a",
   "clear_rule": "Nothing to clear: reported only, trading is normal.",
   "runbook": "photontest_live/README.md#fault-stop-held-watched"

@@ -1,0 +1,27 @@
+// sample_book.rts: the sample weights book as a script, beside a rules sleeve. Guide: docs/guides/WEIGHT_BOOKS.md
+// First: python make_sample_data.py, and trust the book module:
+//   export PHOTONTEST_TRUSTED_COLUMN_MODULES=sample_book PYTHONPATH=$PWD/examples/weight_books
+
+Settings:
+    DataFile: weight_book_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    CoreOpen: Column("sample_book:SAMPLE_BOOK", out = "book_open", trend__lookback = 60)
+    CoreClose: Column("sample_book:SAMPLE_BOOK", out = "book_close", trend__lookback = 60)
+
+Strategy: Core
+    DynamicSizing: True
+    QtyType: Weight
+    TargetNextOpen: CoreOpen
+    TargetThisClose: CoreClose
+
+Strategy: Dip
+    Side: Long
+    EntrySetup: C < MA(C, 20) and C > MA(C, 200)
+    ExitRule: BarsHeld >= 5
+    MaxPositions: 2
+    QtyType: Percent
+    Quantity: 10

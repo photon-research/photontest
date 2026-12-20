@@ -2,7 +2,7 @@
 
 A probe only: no engine change. The fixture keeps the order price, the raw fill and the execution fill apart (a limit
 entry the open gaps through: order = limit, raw = open; a Slippage formula moves the execution price off the raw fill;
-fee_bps, which Python embeds in the fill, is refused by the Rust core). Each call site: Rust (``core="rust_only"``) ==
+no fee_bps, which both cores embed in the fill). Each call site: Rust (``core="rust_only"``) ==
 Python loop, bar-exact, under rt_fillprice_pre_fee True and False:
 
 - held exit: ExitStop / ExitLimit read FillPrice on a position held from an earlier bar ([PY] driver.py
@@ -12,8 +12,8 @@ Python loop, bar-exact, under rt_fillprice_pre_fee True and False:
   fill under False ([PY] _reset_trailing_watermarks); the Rust core keeps the raw seed and refuses False (spec.py);
 - pyramid add averaging: FillPrice after an add;
 - trade P&L: entry/exit prices, raw prices and P&L of every trade (compare_results case mode);
-- spilled remainder: its money-cap reservation at state.fill_price ([PY] _reserved_order_values); Rust refuses
-  volume participation with exposure caps, so the site is not reachable there.
+- spilled remainder: its money-cap reservation at state.fill_price ([PY] _reserved_order_values); the core reserves
+  a market remainder at its order's anchor, so spill with a market entry beside money caps stays refused (spec.py).
 
 Finding: no site differs on the base clock. [PY] formulas read the execution fill under both settings
 (_formula_fill_price prefers fill_price_exec under True; state.fill_price is the execution fill under False), as the
@@ -129,8 +129,8 @@ def test_trade_prices_and_pnl(pre_fee):
 
 def test_spill_remainder_reservation_is_refused():
     # [PY] _reserved_order_values: a spilled market remainder reserves money-cap room at state.fill_price (the raw
-    # fill under True, the execution fill under False). The Rust core refuses volume participation with exposure caps
-    # today, so this site cannot differ; when that refusal goes, the reservation needs the same basis.
+    # fill under True, the execution fill under False). The core reserves it at the order's anchor (neither basis), so
+    # spill with a market entry beside money caps is refused by name; lifting it needs the same basis under both.
     from photontest.engine.rust.dispatch import RustFallbackRefused
     frame = _frame(n=30, symbols=("A", "B"), seed=19)
     frame.loc[(slice(None), "A"), "V"] = 500.0  # 10 % participation: 50 shares a bar, the rest spills

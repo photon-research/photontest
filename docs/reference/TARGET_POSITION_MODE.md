@@ -2,7 +2,7 @@
 
 Date: 2026-08-15
 Status: shipped backtest/research contract; live execution enabled since L4T (2026-10), proven offline on the
-stub broker only, not on paper; two open live defects (see Live boundary)
+stub broker; a paper period is the next gate. Exact FIFO lots stay approximate in two live cases (see Live boundary)
 
 Target mode lets a strategy state its desired signed position on every decision row. The engine
 translates the difference between projected and desired position into ordinary fills. Existing
@@ -46,12 +46,85 @@ Target strategies require an explicit `quantity_expr`. Their entry and exit timi
 must be `next_open`, `this_close`, or `next_close`. `next_close` evaluates the prior row's decision
 and fills at the current close; the first bar has no prior decision. Order-entry/exit rules, stop/limit fields, pyramiding,
 and partial-exit fields are rejected because they would create a second source of position intent.
-Trackers are supported as separate analytic target books and do not participate in the physical account.
+Trackers are supported as separate analytic target books and do not participate in the physical account. Each
+tracker plans alone, after the account's owners of the same boundary, on its own equity and book: it moves no
+account cash and takes no account cap, cash factor or volume budget, so the account's results are the same with
+trackers on, off or reordered. On the Rust core a tracker's next-open or next-close decision sizes from its equity at
+the previous close (as the account's owners do), and no tracker's sizing reads another tracker's fills. A tracker's
+target formula may not read the book, and a StatsGroup
+with caps may not hold a target tracker (both refused by name).
+
+A target decision is made only where its symbol is eligible on the decision row: it has a close there and, when
+the data carries an `is_in_universe` membership column, it is a member there. Outside the universe a symbol may be
+reduced or closed but not opened or added; a reversal through flat keeps only its closing leg, and a working
+remainder keeps only the part that closes the actual holding. A formula reading `is_in_universe` reads the column.
+On the Rust core the membership column is refused beside an ordinary (order-mode) strategy, whose entries would need
+it too.
+
+A symbol that lists late or drops out has no rows outside its own data. A target formula that reads a data or
+provider column there reads NaN, which is no decision: the position is held, and nothing trades without a bar.
 
 `Shares`, `Side`, and `FillPrice` describe the current attributed target position when a runtime
 formula is evaluated. A reversal closes existing FIFO lots before opening the opposite side.
 Splits, dividends, commissions, slippage, point value, lot size, exposure, cash, equity, and PnL use
 the same engine accounting as ordinary fills.
+
+## Event-timed targets
+
+One target owner can trade at the open and at the close of the same bar. Give it `target_events`, a
+mapping with exactly the two events `next_open` and `this_close`, each with its own target formula,
+instead of `quantity_expr` and a timing:
+
+```python
+strategy = AdvancedStrategy(
+    name="core", side="long", entry_setup="", exit_rule="",
+    position_mode="target", qty_type="weight",
+    target_events={"next_open": "W_open", "this_close": "W_close"},
+)
+```
+
+Per bar t:
+
+- Open event: the `next_open` formula on row t-1, exactly as a `next_open` owner. It decides on data up
+  to the close of t-1, sizes from the book at that close (its prices and cash, before the open's fills
+  and ex-date credits) and fills at the open of t. Bar 0 has no open event.
+- Close event: the `this_close` formula on row t, exactly as a `this_close` owner. It sizes from the
+  live book at this close and fills at the close of t, after the bar's intrabar exits.
+
+At each event the owner trades the difference between its projected position and that event's
+target, as one order per symbol: an overnight exit and a day entry at one open net into one order,
+and a change from long to short is one reversal (FIFO lots close first). NaN means no decision for
+that symbol at that event: the position is held, and a working remainder keeps working under the
+usual remainder rule. Prior targets, working remainders and the `target_policy` deadbands carry
+across events; each event is a new decision of the owner. The owner joins the account's existing
+open batch and close batch, planned together with the other target owners due there. Every other
+target field and option keeps its meaning.
+
+Holding through an event is NaN there, not a repeated value: a target is converted to shares at
+each event's own capital and price, so repeating a weight at the next event re-sizes the position.
+The three holdings:
+
+| Holding | `this_close` | `next_open` |
+|---|---|---|
+| close to close | w(t) | NaN |
+| close to next open (overnight) | w(t) | 0 |
+| open to close (day) | 0 | w(t), filled at the next open |
+
+Each record of the `target` payload's `decisions` names its `event` (`open` or `close`; a NextClose
+decision is `close`) and its `decision_bar`, the row label of the bar whose data its formulas read
+(t-1 for the open and for NextClose, t for ThisClose). It is the label, not a computed time: when
+that bar's close is known follows the data's `bar_label` convention (a start-labelled hourly bar
+labelled 10:00 closes at 11:00). A backtest's close event decides on the bar's final close; the run
+says so in one info note (live decisions see the forming bar).
+
+Limits in this release: the Rust core only (the Python engine refuses `target_events` by name, and a
+run the Rust core cannot take stops with its reason instead of falling back; Orders runs step it on Rust,
+previews refuse it), live only through the close route below (a deployment with `core: rust`), no StatsGroup
+`MaxNewPositions` over an event owner (each event is its own batch), and no RTS syntax yet. An event owner may be a
+tracker. A one-key mapping is refused: one event is the ordinary form, `quantity_expr` with that `entry_time`.
+
+Intraday decision times need no event owner: a single-event owner on intraday bars whose formula is
+NaN outside the chosen bar times decides only at those times.
 
 ## Policy and constraints
 
@@ -76,6 +149,10 @@ so the band behaves the same in both. The Rust core runs target mode and is the 
 run yet is refused by name: the run falls back to the Python engine with that reason, or stops under
 `core="rust_only"`; `photontest -check` lists these reasons before a run. General symbol, long, short, gross, net, StatsGroup, eligibility, and maintenance
 constraints remain shared engine constraints. Reductions are considered before increases.
+On the Rust core a StatsGroup with caps over a target sleeve and an ordinary (order-mode, rules) sleeve together is
+refused by name (`StatsGroup '<name>' caps over target members beside ordinary (order-mode) members`): one shared
+count and value book across the target batches and the ordinary allocator is not built. Put the two sleeves in
+separate groups, or use the account caps, which both kinds share.
 
 At an execution boundary, decreasing and closing legs fund the increasing legs. Target quantities
 remain as planned at the causal decision row. All increasing legs share the largest common scale
@@ -172,6 +249,43 @@ logs a warning; the deploy continues. Owner quantities, broker truth and the own
 
 Refused: a bounded StatsGroup cap on a target member (`engine/compiler.py`, stats group caps), in
 backtest and live alike.
+
+### Target owners at the close
+
+A target owner that decides at the close (a single-event `this_close` owner, or an event owner with
+`target_events`) trades live through the close route of `photontest_live/README.md` ("Close-timed entries"):
+a deployment with `portfolio_options.core: rust` and the close-entry rules (auction orders, the 15:47 decision,
+the forming contract; its close target formula is a decision-bar read like a close entry's setup). On the Rust
+core only: the Python engine refuses it by name. Per close event:
+
+- Decision. One provisional step decides the close on the forming row t. Its close batch is not capped by row
+  t's fill feedback (the open's orders), and it plans from broker truth: the owner's working remainders of the
+  day's earlier orders are dropped first (those orders ended at the broker). Each fill of that batch is a close
+  decision: the close leg an exit of the old side (with its entry bar and price), the open leg an entry of the new
+  side.
+- Orders. The decisions become close legs, netted with the other owners into one MOC per symbol. A reversal (a
+  day long to an overnight short, say) is one order through zero; its legs fill exits first.
+- Settlement. The next step books each owner's proven fills of that close as one signed change per symbol at the
+  native close: FIFO lots close first, then the new side opens; realized P&L and entry age as any target fill, no
+  sizing, cap or volume rule, and a change of zero changes nothing. The account's true net of the symbol (every
+  owner's settled legs, order-mode owners' too) is priced once; the target owners carry only their part of its
+  costs, so a target owner's internal transfer with any other owner costs it nothing (an order-mode owner's leg keeps
+  the order-mode settlement's own pricing). The final close of row t never
+  decides again: an unfilled part leaves no working order (the next event plans from the real position), and a
+  skipped close event traded nothing there. That rests on the fill feedback, which a live step gives for every bar it
+  covers (a zero fill where nothing was sent); a run without fill feedback on that bar (an Orders sheet, a backtest)
+  decides that close natively on the final data and books it as filled.
+- Refused orders. A crossing close order that the venue refuses for its new side (a short with no borrow) still
+  sends the exits it carried, exit-only; the owner ends flat. A proven fill whose bar has no close is booked on the
+  symbol's next good bar (the target feedback path), held until then.
+- Restarts replay such a book's records on Rust directly (a `target_events` tracker makes a book Rust-only too).
+
+On every live step the broker's proven fills of a target owner are booked as filled (both cores): the symbol, account
+and volume caps size orders when they are proposed, never a fill already made. Two owners sharing one partly filled
+order take their parts in whole venue lots. A removed owner kept to run off its holdings (a deploy that drops it) only
+reduces toward flat, on both cores.
+
+Not yet: open flips of target owners (the new side at the open) are a later stage.
 
 Speed: a session that continues target state (every live session after its opening) cannot use the
 Numba kernel (`engine/core/program.py`, "target continuation"), so every live step runs the Python

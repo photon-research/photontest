@@ -62,6 +62,18 @@ REALTEST_STRATEGY_ELEMENTS: dict[str, RealTestStrategyElement] = {
         "mapped",
         "Visible/Hidden retain the original and add a tracker; True is a Photon standalone-tracker extension; False/None disable tracking",
     ),
+    "targetnextopen": RealTestStrategyElement(
+        "TargetNextOpen",
+        "mapped",
+        "PhotonTest extension (Rust core, backtests): with DynamicSizing: True and TargetThisClose, the target the "
+        "strategy trades to at the next open (target_events next_open); NaN holds through the open",
+    ),
+    "targetthisclose": RealTestStrategyElement(
+        "TargetThisClose",
+        "mapped",
+        "PhotonTest extension (Rust core, backtests): with DynamicSizing: True and TargetNextOpen, the target the "
+        "strategy trades to at this close (target_events this_close)",
+    ),
     "entryskipeachbar": RealTestStrategyElement(
         "EntrySkipEachBar",
         "mapped",

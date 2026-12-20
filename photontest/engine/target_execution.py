@@ -78,6 +78,14 @@ def target_fill_fits(cash, held, net, valuation, execution, commission, point_va
     return cash >= floor and (leverage == 1.0 or long_value <= max(equity, 0.0) * leverage)
 
 
+def target_fill_cash(cash, net, execution, commission, point_value):
+    """Cash after the quoted fills and their costs (a StatsGroup MinFreeCash floor reads it)."""
+    for j in range(len(net)):
+        if net[j] != 0.0:
+            cash -= (net[j] * execution[j]) * symbol_point_value(point_value, j) + commission[j]
+    return cash
+
+
 def target_fill_equity(cash, held, net, valuation, execution, commission, point_value):
     """Equity at carried boundary marks after the quoted fills and their costs."""
     for j in range(len(net)):

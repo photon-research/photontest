@@ -941,7 +941,7 @@ it does not mean every value RealTest accepts.
 | Entry signal | `EntrySetup`, `SetupScore` (higher is taken first), `SetupSkip`, `EntrySkip`, `EntryScore`, `StrategyScore`, `DailySetup` |
 | Entry orders | `EntryTime`, `EntryLimit`, `EntryStop`, `LimitExtra` |
 | Exits | `ExitRule`, `ExitTime`, `ExitLimit`, `ExitLimitTime`, `ExitStop`, `ExitStopTime`, `ExitQty`, `ExitLimitQty`, `ExitStopQty` |
-| Size | `QtyType` (`Shares`, `Value` or `Percent`), `Quantity`, `QtyFinal`, `QtyPrice`, `QtyRound`, `DynamicSizing`, `Allocation`, `StartPercent`, `Compounded`, `Reduce`, `EntryTradeValue`, `ExitTradeValue` |
+| Size | `QtyType` (`Shares`, `Value` or `Percent`; `Weight` with `DynamicSizing`), `Quantity`, `QtyFinal`, `QtyPrice`, `QtyRound`, `DynamicSizing`, `TargetNextOpen` and `TargetThisClose` (PhotonTest), `Allocation`, `StartPercent`, `Compounded`, `Reduce`, `EntryTradeValue`, `ExitTradeValue` |
 | Limits | `MaxPositions`, `MaxSetups`, `MaxEntries`, `MaxPerTurn`, `MaxNewPos`, `MaxSameSym`, `MaxExposure`, `MaxGrossExp`, `MaxInvested`, `MaxLongExp`, `MaxLongInv`, `MaxShortExp`, `MaxShortInv`, `MaxNetExp`, `MinNetExp`, `MaxNetInv`, `MinNetInv`, `MaxNewExp`, `MaxNewInv`, `MaxSymExp`, `MaxCatExp`, `MaxCatInv`, `MinFreeCash`, `Category`, `MaxSameCat` |
 | Costs | `Commission`, `Slippage`, `OpenSlip`, `CloseSlip`, `LimitSlip`, `StopSlip`, `FeesList`, `IgnoreDividends`, `FuturesMargin`, `RollCost`; `CashList` (dated deposits and withdrawals), `CashInOut` (a date formula's deposits, daily bars) |
 | Short forms (PhotonTest) | `Hold`, `Symbols`, `Filter`, and the top-level `Default:` line; see [Short forms](#short-forms-photontest). `Ensemble`; see [Ensembles](#ensembles-photontest) |
@@ -953,6 +953,11 @@ Notes on the common ones:
 
 - `QtyType: Percent` with `Quantity: 10` means 10% of equity. `Shares` (the default) is a number of
   shares; `Value` is an amount of money.
+- `TargetNextOpen:` and `TargetThisClose:` (PhotonTest extension, Rust core, backtests) give a `DynamicSizing: True`
+  strategy two targets: the one it trades to at the next open (missing = hold through the open) and the one at this
+  close. Give both or neither; `Quantity`, `EntryTime` and `ExitTime` are then not used. `QtyType: Weight` (also an
+  extension, only with `DynamicSizing`) reads targets as fractions of equity: `0.25` is 25%, never divided by 100.
+  A weights book (`docs/guides/WEIGHT_BOOKS.md`) gives both targets as columns.
 - `Commission` is money per fill. A plain number is a fixed amount; a formula can use `Shares` and
   `FillPrice`, for example `0.0005 * Shares * FillPrice` for 0.05% of the traded value.
 - `Slippage` is in price points: money per share or contract, a number or a formula.

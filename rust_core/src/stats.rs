@@ -46,6 +46,14 @@ struct Period {
     roll_costs: f64,
 }
 
+/// A statistic period's profit once a cash flow (an owner CashList amount) came out of it ([PY] core/numerics.py
+/// flow_free_profit): taking the flow back out of the curve can leave a rounding residual of a few ulps of the curve
+/// (1000.01 deposited on 100000: -5.2e-12), which S.DDBars would count; that residual is zero.
+pub fn flow_free_profit(profit: f64, current: f64, previous: f64) -> f64 {
+    let scale = current.abs().max(previous.abs());
+    if profit.abs() <= 8.0 * 2.220446049250313e-16 * scale { 0.0 } else { profit }
+}
+
 /// Imported RealTest compounding metadata ([PY] driver.py rt_compounded.size): per strategy then the account, the
 /// compounding and drawdown-compounding flags and the statistics start (core/numerics.py native_start).
 #[derive(Clone)]

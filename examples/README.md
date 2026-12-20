@@ -4,7 +4,7 @@ Start with the [install and quick start](../docs/guides/QUICK_START.md). Run the
 examples from the source checkout unless the example says it also works from an installed wheel.
 
 Start here: `photontest quickstart` downloads free daily ETF prices and runs the **Classic ETF Portfolio**, the
-first-run book PhotonTest shows everywhere: six textbook rules in one account. Its script is
+first-run book PhotonTest shows everywhere: five textbook rules in one account. Its script is
 [`photontest/quickstart/classic_etf_portfolio.rts`](../photontest/quickstart/classic_etf_portfolio.rts) and its
 Python version is [`quickstart/classic_etf_portfolio.py`](quickstart/README.md). More sample books, with their
 charts and numbers, are in [`rts/books`](rts/books/README.md).

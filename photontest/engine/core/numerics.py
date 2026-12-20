@@ -43,6 +43,17 @@ def advance_realtest_statistics(out, profit, allocation, compounded, native_star
     values[9] = max(values[9], values[6])
     values[10] = max(values[10], values[7])
 
+
+@njit(cache=True)
+def flow_free_profit(profit, current, previous):
+    """A statistic period's profit once a cash flow (owner CashList, account CashInOut) came out of it. The flow sits
+    inside the curve's own sums, so taking it back out can leave a rounding residual of a few ulps of the curve (1000.01
+    deposited on 100000: -5.2e-12) that S.DDBars would count as a drawdown bar. That residual is no profit: zero.
+    Rust stats.rs flow_free_profit is the same."""
+    scale = max(abs(current), abs(previous))
+    return 0.0 if abs(profit) <= 8.0 * 2.220446049250313e-16 * scale else profit
+
+
 CHUNK = 8192
 _POW10 = np.array([10.0**k for k in range(23)], dtype=np.float64)
 

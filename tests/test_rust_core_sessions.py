@@ -206,7 +206,7 @@ def test_named_extra_input_samples_last_owner_row():
     assert (first["shares"], first["entry_price"], first["exit_price"], first["pnl"]) == (7., 116., 316., 1400.)
 
 
-@pytest.mark.parametrize('seed', [2])
+@pytest.mark.parametrize('seed', [2, 3])
 def test_named_session_corpus_with_extra_inputs(seed):
     strategies, frame, options, capital = corpus.hetero_session_case(seed)
     # 1e item 6: s1's AllowMissingBar entry decides on a symbol's other bars of a day missing its last one.
@@ -220,8 +220,9 @@ def test_named_session_corpus_with_extra_inputs(seed):
         assert left.get('build_warning_details', []) == right.get('build_warning_details', [])
 
 
-@pytest.mark.parametrize('seed,reason', [(1,'runtime offsets require a static base-clock source'),
-                                         (3,'exit_stop read')])
+# seed 3 (s0's intraday ExitStop reads NetExp on a Session) runs since 543 P3-b2 row 33 (1886e8434): Rust == Python loop
+# in test_named_session_corpus_with_extra_inputs[3] and test_rust_parity_p3_exit_levels.py
+@pytest.mark.parametrize('seed,reason', [(1,'runtime offsets require a static base-clock source')])
 def test_named_session_unrelated_runtime_combinations_stay_refused(seed, reason):
     from photontest.engine.rust.spec import run
     from photontest.engine.rust.dispatch import RustUnsupported

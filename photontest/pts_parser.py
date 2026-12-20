@@ -815,13 +815,14 @@ def parse_pts(text: str) -> tuple[dict[str, Any], list[ConfigNote]]:
                     f"Strategy '{rest}' PositionMode must be Orders or Target"
                 )
             if position_mode == "target":
-                if not str(strat.get("quantity_expr") or "").strip():
+                # event-timed targets (target_events) replace QuantityExpr and the timing; config_schema checks them
+                if strat.get("target_events") is None and not str(strat.get("quantity_expr") or "").strip():
                     raise PtsParseError(
                         f"Strategy '{rest}' target mode requires QuantityExpr"
                     )
                 entry_time = str(strat.get("entry_time") or "next_open")
                 exit_time = str(strat.get("exit_time") or "next_open")
-                if entry_time != exit_time:
+                if entry_time != exit_time and strat.get("target_events") is None:
                     raise PtsParseError(
                         f"Strategy '{rest}' target EntryTime and ExitTime must match"
                     )

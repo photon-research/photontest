@@ -287,16 +287,10 @@ def test_generated_sequential_books():
 @pytest.mark.parametrize("updates, options, message", [
     ({"qty_round": "1 + 9 * (C > 40)", "allow_missing_bar": True, "entry_time": "next_open"}, {},
      "a QtyRound formula with AllowMissingBar"),
-    ({"qty_round": "1 + 9 * (C > 40)", "entry_limit": "C * 0.99"}, {"entry_order_days": 2},
-     "a QtyRound formula with AllowMissingBar"),
-    ({"max_setups": "2 - S.Positions"}, {}, "a MaxSetups formula with the sequential selector"),
     ({"setup_skip": "NetExp > 0.5"}, {}, "a SetupSkip reading the book with the sequential selector"),
     ({"qty_type": "fraction", "quantity": 0.1}, {}, "QtyType fraction with the sequential selector"),
-    ({"entry_limit": "C * 0.99", "price_round": "0.01 + 0.04 * (C > 40)"}, {"entry_order_days": 2},
-     "a PriceRound formula on a working order"),
-    ({"max_per_turn": 1}, {"include_refused_entries": True}, "refused-entry reports with MaxPerTurn"),
     ({}, {"stats_groups": [{"name": "g", "strategies": ["a"], "max_positions": 1}]},
-     "sequential selector with StatsGroups"),
+     "sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat"),
 ])
 def test_forms_left_out_keep_a_named_refusal(updates, options, message):
     st = AdvancedStrategy(**{**LONG, "name": "a", **updates})
@@ -319,11 +313,29 @@ def test_sequential_refused_entry_report_accepts_max_per_turn_covering_all_symbo
     assert report.passed, report.text()
 
 
-def test_sequential_refused_entry_report_keeps_fallback_for_a_trimmed_candidate():
+def _reports_on_rust(strategies, frame, options):
+    """Rust (core_path rust) == the Python loop (bar_core off): trades, equity and refused-entry reports."""
+    options = {**BASE, **options, "include_refused_entries": True}
+    reference = run_backtest(strategies, frame.copy(), 100_000, {**options, "core": "python", "bar_core": "off"})
+    candidate = run_backtest(strategies, frame.copy(), 100_000, {**options, "core": "rust"})
+    assert candidate["core_path"] == "rust", candidate.get("core_fallback")
+    report = compare_results(reference, candidate, kind="case", exact=True)
+    assert report.passed, report.text()
+    assert np.array_equal(np.asarray(reference["equity_curve"], float), np.asarray(candidate["equity_curve"], float))
+    assert candidate["trades"] == reference["trades"]
+    assert candidate["refused_entries"] == reference["refused_entries"]
+    return reference
+
+
+# Row 41 (664bf980, core flag supports_max_per_turn_reports): the sequential selector reports the candidates its
+# MaxPerTurn trim drops as Python does, so these two forms run on the core (they kept a refusal before).
+def test_refused_entry_reports_with_max_per_turn_run_on_rust():
+    reference = _reports_on_rust([AdvancedStrategy(**{**LONG, "name": "a", "max_per_turn": 1})], _frame(), {})
+    assert any(row.get("cap_name") == "max_per_turn" for row in reference["refused_entries"])
+
+
+def test_sequential_refused_entry_report_of_a_trimmed_candidate_runs_on_rust():
     st = AdvancedStrategy(**{**LONG, "name": "a", "entry_setup": "BarNum == 1", "setup_score": "C",
                             "max_positions": 3, "max_per_turn": 1})
-    frame = _frame(bars=20, symbols=2)
-    result = run_backtest([st], frame, 100_000, {**BASE, "include_refused_entries": True, "core": "rust"})
-    assert result["core_path"] == "python"
-    assert "refused-entry reports with MaxPerTurn" in result["core_fallback"]["reason"]
-    assert any(row.get("cap_name") == "max_per_turn" for row in result["refused_entries"])
+    reference = _reports_on_rust([st], _frame(bars=20, symbols=2), {})
+    assert any(row.get("cap_name") == "max_per_turn" for row in reference["refused_entries"])
