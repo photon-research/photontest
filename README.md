@@ -230,6 +230,8 @@ The [RealTest import guide](https://github.com/photon-research/photontest/blob/m
 a full import, and the [compatibility guide](https://github.com/photon-research/photontest/blob/main/docs/reference/REALTEST_COMPATIBILITY.md)
 lists what is supported and where results can differ.
 
+PhotonTest is not affiliated with RealTest or its maker.
+
 ## Free and paid
 
 - **Free (MIT license):** everything in this repository. Backtesting,

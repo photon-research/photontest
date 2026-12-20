@@ -8,10 +8,11 @@ PhotonTest, and to check an imported script.
 
 - **A PhotonTest source checkout.** The client, `tools/realtest_api.py`, is not
   part of the installed wheel. Run it with the checkout's Python environment.
-- **Access to a RealTest service.** This is a private HTTPS job service on a
-  Windows machine with a licensed RealTest install (currently beta 2.0.99.22). Its
-  owner gives you the URL and a bearer token. PhotonTest does not include
-  RealTest or a licence.
+- **Your own RealTest service.** This is a private HTTPS job service that you run
+  on your own Windows machine with your own licensed RealTest install (currently
+  beta 2.0.99.22), with its URL and a bearer token. The RealTest licence covers
+  only its licensed user, so keep the service for your own use and do not share
+  its URL or token. PhotonTest does not include RealTest or a licence.
 - The script and data from [Import a RealTest script](IMPORT_REALTEST_SCRIPT.md)
   (`momentum.rts` and `prices.csv`), and an installed PhotonTest for the
   PhotonTest side.
@@ -22,7 +23,7 @@ put the token on a command line:
 ```bash
 mkdir -p ~/.config/realtest-service && chmod 700 ~/.config/realtest-service
 cat > ~/.config/realtest-service/connection.json <<'JSON'
-{"url": "https://<service-host>", "token": "<token from the service owner>"}
+{"url": "https://<your-service-host>", "token": "<your service token>"}
 JSON
 chmod 600 ~/.config/realtest-service/connection.json
 ```
