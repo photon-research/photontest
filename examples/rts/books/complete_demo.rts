@@ -1,4 +1,4 @@
-// Complete Demo from the Python strategy library. This is a learning example, not advice.
+// Complete Demo from the Python strategy library.
 // Three sleeves share one cash account. Signals read the close; every fill is at the next open.
 // TrendSPY: SPY above its 50-, 100- and 200-day averages, target weight up to 40%, scaled to 15%
 // yearly volatility and rebalanced each session (moving-average timing, Faber 2007).

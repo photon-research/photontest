@@ -7,9 +7,7 @@ the whole portfolio bar by bar.
 
 This guide is for people and for coding agents. It covers what a script can contain, what each part
 does in PhotonTest, what PhotonTest adds, and what it refuses and why. It is short on purpose. The
-detailed rules, with their evidence, are in
-[REALTEST_COMPATIBILITY.md](reference/REALTEST_COMPATIBILITY.md) and
-[REALTEST_MEASURED_RULES.md](reference/REALTEST_MEASURED_RULES.md). The full
+detailed rules are in [PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). The full
 formula language (shared with the Python DSL) is in [DSL_REFERENCE.md](reference/DSL_REFERENCE.md).
 For RealTest's own syntax and behavior, see the [RealTest documentation](https://mhptrading.com/docs/).
 
@@ -47,7 +45,7 @@ Two rules of thumb:
 | `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. |
 | `photontest rt-audit SCRIPT` | `audit_realtest_script` (`--profile full`) | Reads the script without running it and lists every finding: `first-class`, `translated`, `recipe-required`, `live-rejected`, `unsupported`. It exits with code 2 when anything is `unsupported`. Add `--json` for machine-readable output. |
 | `photontest -check SCRIPT` | `check_script` | Checks the script without data and prints each problem as `FILE:LINE:COL: error: message`. What the Rust core cannot run yet depends on the data, so `-check` does not see it: `-test --core rust_only` stops at the first such reason before it simulates any trading, and a plain `-test` prints the reason on stderr the moment it falls back to the slower Python engine. |
-| `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RealTest, for Test mode. See "Expanding a script" below. |
+| `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RTS, for Test mode. See "Expanding a script" below. |
 
 Over MCP, `--output DIR` is the `output_dir` argument, `--bind SOURCE=LOCAL` is `bindings`
 (`{"SOURCE": "LOCAL"}`) and `--data` is `data`; every path must be inside the server's data roots.
@@ -61,7 +59,7 @@ From Python, `photontest.realtest_execution.run_rts(path, mode="test")` does the
 
 ### Expanding a script (PhotonTest)
 
-`photontest expand SCRIPT` prints the plain RealTest script that a run imports. It is the same lowering the run
+`photontest expand SCRIPT` prints the plain RTS script that a run imports. It is the same lowering the run
 uses (`photontest.rts_expand.expand_rts`, from `rts_import.lower_rts_script`), so the expanded script imports to
 the same strategies, Data and StatsGroups and trades exactly the same. Use it to read what a short script does, or
 to hand a script to RealTest.
@@ -153,17 +151,17 @@ Strategy: Commented
 | `StatsGroup`, `Combined` | Limits on a group of strategies, or on all of them. See [10](#10-groups-of-strategies). | Supported for position counts, same-symbol counts and exposure and investment caps. |
 | `Benchmark` | A strategy kept apart from the account, for comparison. | Supported as a named section: `Benchmark: Name`. |
 | `Sessions` | Named trading sessions, for example `9:30 - 16:00`. | Supported. |
-| `StratData` | Formulas over each strategy's results, stored once per bar. | Supported within limits; native RealTest evidence is still pending. |
+| `StratData` | Formulas over each strategy's results, stored once per bar. | Supported within limits. |
 | `Scan` | A scan run by `-scan`. | Supported as an explicit workflow. |
 | `Optimize` | An optimization run by `-optimize`. | Supported as an explicit workflow. |
 | `Orders` | Tomorrow's orders, written by `-orders`. | A file only. Nothing is sent. |
-| `Results`, `Graphs` | Custom result columns. | `-test` computes them for the `S.*` statistics that have a reporting history. On intraday data there is one row per trading session, as RealTest. |
+| `Results`, `Graphs` | Custom result columns. | `-test` computes them for the `S.*` statistics that have a reporting history. On intraday data there is one row per trading session. |
 | `Trades`, `TestScan` | Custom trade columns and test-scan output. | Kept when the script is loaded or audited; `-test` refuses them. |
 | `Charts` | Chart settings. | Ignored. |
 | `TestData` | Formulas for test-level data. | Ignored if no strategy uses it; refused if a strategy trades on it. |
-| `DataValueFile`, `EventList` | Extra values or events from a file. | Numeric value files and daily event lists within limits; see the compatibility reference. |
+| `DataValueFile`, `EventList` | Extra values or events from a file. | Numeric value files and daily event lists within limits; see [PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). |
 | `TradeList` | Trades read from a file and played back. | Kept for review; not executed as a test. |
-| `WalkForward` | RealTest's continuous walk-forward. | Refused. |
+| `WalkForward` | Continuous walk-forward. | Refused. |
 
 An unknown section name is refused.
 
@@ -193,7 +191,7 @@ Strategy: AnyBar
     ExitRule: BarsHeld >= 3
 ```
 
-- `DataSource: CSV` is the only data source. RealTest's own data providers (Norgate, RTD files and
+- `DataSource: CSV` is the only data source. Data providers (Norgate, RTD files and
   so on) are not read.
 - `CSVFile` is one file. `DataPath` is a folder of CSV files, one per symbol.
 - `CSVFields` maps columns by position. `Date`, `Symbol` and `Close` are required. A missing
@@ -225,8 +223,7 @@ Strategy: AnyBar
 data. PhotonTest takes the first of: the `--data` option (the `data` argument over MCP), the `PHOTONTEST_DEFAULT_DATA` environment
 variable, the `default_data` setting. The script's own source always wins over the default. A
 `CSVFile` that the script names but that is not on this PC is still an error (bind it with
-`--bind`). Each run records the data it actually used. This is a PhotonTest extension: RealTest
-always reads its own data file.
+`--bind`). Each run records the data it actually used. This is a PhotonTest extension.
 
 **Test dates.** `StartDate` and `EndDate` take a date (`2025-01-31`, `20250131`, `1/31/2025`,
 `31-Jan-2025`) or `Earliest` / `Latest`. `Latest` is the last bar of a local CSV or Parquet source;
@@ -240,13 +237,13 @@ Every Settings item is applied, ignored with a note, or refused. An unknown name
 |---|---|---|
 | Applied | `AccountSize`, `BarSize`, `StartDate`, `EndDate`, `DataFile`, `AllowSameName`, `EndOfTestExits`, `UseAvailableBars`, `DateInput` | `BarSize` is the test clock: `Daily` or an intraday size such as `Hourly`. `UseAvailableBars: True` lets an indicator start before it has its full window; omitted means False. |
 | Applied with limits | `DateSym`, `NumBars` | Need a single local Daily source. |
-| Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest. The limits are in the compatibility reference. |
+| Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest, within the limits in [PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). |
 | Applied | `Funding`, `EMAPrecision`, `Calendar`, `Dividends` (PhotonTest) | PhotonTest extensions. See [11](#11-what-photontest-adds). |
 | Ignored | Workflow items: `TestName`, `KeepTrades`, `DateDisplay`, `AlwaysImport`, `ReportsFolder`, `ReportContent`, the `Orders...` items, `OrderClerkFolder`, `ExchangeMap`, `HolidayList`, `SkipTestIf`, `SymChangeList`, the `ScanNo...` items | PhotonTest runs no RealTest refresh or follow-up action. |
 | Output files | `SaveTradesAs`, `SaveStatsAs`, `SavePositionsAs`, `SaveTestListAs`, `SaveScanAs`, `TestOutput`, `ResultsFile`, `SaveChartsTo` | Loading or auditing a script ignores them. `-test` writes the first four (Daily data only) and `-scan` writes `SaveScanAs`. `TestOutput` may be `None`, `Trades` or `Stats`. `ResultsFile` and `SaveChartsTo` stop a run. |
 | Used only by `-optimize` | `OptimizeMode`, `OptIterations`, `OptWalkForward` and the other `Opt...` items | Ignored by `-test`. |
 | Refused | `Currency`, `CommCurrency`, `RandomSeed`, `RiskFreeRate`, `StatsIncludeCash` | They change results and have no settled mapping yet. For a rate series use `RiskFreeRateSym`. |
-| Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | RealTest itself rejects these in Settings. Put them in a Strategy or Template. |
+| Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | These are strategy items, not Settings. Put them in a Strategy or Template. |
 | Refused | `StatsRollover`, `LogDetail`, `LogFile`, `SaveHistoryAs`, `SaveStatsInclude`, `ResultsByYear`, `OptNoStats` | Their meaning is not settled. |
 
 ```rts
@@ -346,7 +343,7 @@ Strategy: Down
 
 ### Short forms (PhotonTest)
 
-These items are **PhotonTest additions**. Each is shorthand: PhotonTest turns it into the plain RealTest
+These items are **PhotonTest additions**. Each is shorthand: PhotonTest turns it into the plain RTS
 items shown here when it imports the script, so a script with them trades exactly like the long form.
 `photontest -check` names the ones a script uses.
 
@@ -625,8 +622,8 @@ Every target, setting, refusal and report line: [the columns and Learn guide](gu
 |---|---|---|
 | Numbers | `10`, `0.5`, `-3` | |
 | Arithmetic | `+ - * /` and brackets | |
-| Comparison | `> < >= <= = <> !=` | A single `=` compares, as in RealTest. |
-| Logic | `and`, `or`, `not` | Use the words. `&`, `\|`, `&&` and `\|\|` are refused, as RealTest refuses them. |
+| Comparison | `> < >= <= = <> !=` | A single `=` compares. |
+| Logic | `and`, `or`, `not` | Use the words. `&`, `\|`, `&&` and `\|\|` are refused. |
 | Earlier bars | `C[1]`, `MA(C, 20)[2]` | `[1]` is the bar before this one. |
 | Condition | `IF(cond, a, b)` | |
 
@@ -661,7 +658,7 @@ is not listed and you are not sure, run the script: an unknown function stops th
 | Highs and lows | `Highest`, `Lowest`, `HHV`, `LLV`, `Peak`, `Trough` |
 | Windows | `Sum`, `Median`, `Product`, `Rank`, `PercentRank`, `Slope`, `LinReg`, `Correl` |
 | Counting | `Cross(a, b)`, `CountTrue(cond, n)`, `TrueInRow(cond, n)`, `SumSince(cond, x)`, `WhenTrue(cond, x)` |
-| Math | `Abs`, `Max`, `Min`, `Round`, `Sqr` (square root, as in RealTest), `Sqrt`, `Log`, `Exp`, `Sign` |
+| Math | `Abs`, `Max`, `Min`, `Round`, `Sqr` (square root), `Sqrt`, `Log`, `Exp`, `Sign` |
 | Choice | `IF`, `Select`, `Switch`, `InSet`, `NoNan`, `IsNan`, `Rescale` |
 
 Window lengths must be fixed numbers or parameters. A length that changes from bar to bar is
@@ -690,7 +687,7 @@ A `#` function compares all symbols on the same bar.
 | `#Rank x` | Rank of x across symbols; 1 is the highest. Tied symbols share their average rank. |
 | `#PercentRank x` | Rank as 0 to 100; 100 is the highest. |
 | `#DenseRank x` | Rank without gaps; 1 is the highest. |
-| `#Avg x`, `#Sum x`, `#Count x`, `#Median x` | Average, total, count and median across symbols. `#Count x` counts the symbols where x has a value, true or false, as RealTest does; `#Sum cond` counts where cond is true. |
+| `#Avg x`, `#Sum x`, `#Count x`, `#Median x` | Average, total, count and median across symbols. `#Count x` counts the symbols where x has a value, true or false; `#Sum cond` counts where cond is true. |
 
 `#OnePerDate` (except around `Extern($SYM, x)`) and `#SlowCalc` are refused. `#ByGroup`, `#BySect`,
 `#ByIndu` and the other `#By...` tags need the matching group column in the data.
@@ -725,8 +722,7 @@ Strategy: BestUptrend
 A common older form uses a fake low score instead: `#Rank IF(Cond, x, -1)`. It ranks the excluded symbols after
 the others. The two forms pick the same symbols while at least k symbols pass `Cond`. When fewer than k pass,
 `Rank <= k` with `-1` can also pick excluded symbols, because they rank right after the others; with `NaN` it
-never does. PhotonTest gives the same result on the Python, Numba and Rust cores. Native RealTest check pending:
-it is not yet confirmed that RealTest also leaves a `NaN` symbol unranked.
+never does. PhotonTest gives the same result on the Python, Numba and Rust cores.
 
 ### Extern
 
@@ -734,8 +730,8 @@ it is not yet confirmed that RealTest also leaves a `NaN` symbol unranked.
 
 | Form | Meaning |
 |---|---|
-| `Extern($BTCUSDT, x)` | x computed on another symbol at the same time. On a row where BTCUSDT has no bar (a hole in its data, before it lists, after its data ends) the value is `NaN`, whatever x is, as in RealTest: `Extern($BTCUSDT, BarDateTime) = BarDateTime` is true only where BTCUSDT has a bar now. A lag or window in x (`C[3]`, `Sum(V > 0, 3)`) counts BTCUSDT's own bars. |
-| `Extern(~Daily, x)` | x on daily bars, read from a formula on smaller bars. It always sees the last finished day, never the day in progress. `~Weekly` works the same way, and so do RealTest's intraday sizes `~Hourly`, `~4-Hour`, `~30-Minute` (any `~N-Hour` or `~N-Minute` PhotonTest has a clock for: 1, 2, 5, 10, 15, 20, 30 minutes, 1, 4, 8 hours; another size stops with an error). The run accepts this in `EntrySetup`, `SetupScore` and `ExitRule`, and `rt-audit` gives the same answer as the run. |
+| `Extern($BTCUSDT, x)` | x computed on another symbol at the same time. On a row where BTCUSDT has no bar (a hole in its data, before it lists, after its data ends) the value is `NaN`, whatever x is: `Extern($BTCUSDT, BarDateTime) = BarDateTime` is true only where BTCUSDT has a bar now. A lag or window in x (`C[3]`, `Sum(V > 0, 3)`) counts BTCUSDT's own bars. |
+| `Extern(~Daily, x)` | x on daily bars, read from a formula on smaller bars. It always sees the last finished day, never the day in progress. `~Weekly` works the same way, and so do the intraday sizes `~Hourly`, `~4-Hour`, `~30-Minute` (any `~N-Hour` or `~N-Minute` PhotonTest has a clock for: 1, 2, 5, 10, 15, 20, 30 minutes, 1, 4, 8 hours; another size stops with an error). The run accepts this in `EntrySetup`, `SetupScore` and `ExitRule`, and `rt-audit` gives the same answer as the run. |
 | `Extern(@Name, Shares = 0)` | In `EntrySetup`: true when strategy or group `Name` does not hold this symbol. |
 
 ```rts
@@ -925,15 +921,15 @@ Settings:
 | `FillPrice` | `Slippage` | The current fill's raw price (entry or exit). |
 | `BarsHeld` | Exits | Bars since entry, counted on the strategy's own bars. |
 
-Strategy statistics such as `S.Equity` are supported only in a bounded set of fields; see the
-compatibility reference. On intraday bars `S.Equity` in a formula is refused (see
+Strategy statistics such as `S.Equity` are supported only in a bounded set of fields; see
+[PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). On intraday bars `S.Equity` in a formula is refused (see
 [12](#12-what-photontest-refuses)).
 
 ## 8. Strategy items
 
 Every item in a Strategy or Template is mapped to PhotonTest, kept as a note, or refused. An unknown
-item is refused. "Mapped" means PhotonTest runs it within the limits in the compatibility reference;
-it does not mean every value RealTest accepts.
+item is refused. "Mapped" means PhotonTest runs it within the limits in
+[PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md); values outside those limits are refused.
 
 | Purpose | Items |
 |---|---|
@@ -1000,7 +996,7 @@ Strategy: Sized
 - A price of exactly 0 is no price.
 - `{TIF: Day}` after a price keeps the order working for the rest of the session. The default is
   one bar (`{TIF: Bar}`).
-- `DaysHeld` is refused: RealTest itself does not accept it. Use `BarsHeld`.
+- `DaysHeld` is refused: it is not part of the script language. Use `BarsHeld`.
 
 ```rts
 Strategy: DipBuyer
@@ -1054,9 +1050,9 @@ Combined:
 
 ## 11. What PhotonTest adds
 
-Each of these is a **PhotonTest addition**: RealTest does not have it. `photontest -check` names the
+Each of these is a **PhotonTest addition**. `photontest -check` names the
 additions a script uses on one line, and `photontest -check --realtest` reports each one as an error.
-That flag finds the known additions only; it does not prove that native RealTest runs the script. The
+That flag finds the known additions only; it says nothing about how any other tool runs the script. The
 table is generated from the registry `photontest/rts_additions.py`.
 
 <!-- generated:rts-additions -->
@@ -1064,12 +1060,12 @@ table is generated from the registry `photontest/rts_additions.py`.
 |---|---|---|---|
 | Default data | behaviour | None: needs the PhotonTest engine | A script with no `Import` and no `DataFile` runs on your default data: `--data`, else the `PHOTONTEST_DEFAULT_DATA` environment variable, else the `default_data` setting. See [more](RTS_LANGUAGE.md#4-where-the-bars-come-from). |
 | Funding | setting | None: needs the PhotonTest engine | Perpetual-futures funding. `Funding: FundingFee` charges the funding rate column of the data on the value of each open position at each funding time. `Funding: <formula>` sets the amount per share, for example `FundingFee * 2` to test higher funding. `Funding: StoreValue(funding, rate_x_mark)` charges a catalog event dataset (rate times settlement mark) on the bar each settlement ends in, and stops when a settlement is unknown. Available rates are charged by default unless a Commission formula already uses a funding item. `Funding: 0` turns automatic funding off. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. RealTest fixes p at 0.005, which is the default. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. The default p is 0.005. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Calendar | setting | None: needs the PhotonTest engine | The exchange calendar, for example `Calendar: NYSE`. Period ends such as `EndOfWeek` then see holidays: with Good Friday off, Thursday ends the week. Engine option `calendar`; giving the option a different value is an error. Without the line, period ends follow Monday to Friday. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Dividends | setting | None: needs the PhotonTest engine | `Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole, as in RealTest. RealTest's `Reduce:` is not the same: it can make an order bigger. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import. It reserves no capital; caps and statistics stay book-relative. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. RealTest checks every cap when the order is placed. Rust core only; live and paper trading refuse it. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. Rust core only; live and paper trading refuse it. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | FillShrink | statsgroup field | None: needs the PhotonTest engine | `FillShrink: 50` beside `MaxFillExp`: a fill that does not fit is cut to the room left instead of refused, never above its order, and still refused when less than 50 percent of it fits. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Using: @Group | statsgroup field | Shorthand: imported as plain RealTest text | `Using: @Dips, Trend` in a StatsGroup lists the members of StatsGroup `Dips` plus `Trend`. The names are filled in at import; only members are copied, not caps or Budget. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Default template | top section | Shorthand: imported as plain RealTest text | `Default: Base` on its own line: every Strategy and Benchmark without `Using:` uses Template `Base`. Lowered at import to `Using: Base`. See [more](RTS_LANGUAGE.md#short-forms-photontest). |
@@ -1079,11 +1075,11 @@ table is generated from the registry `photontest/rts_additions.py`.
 | Ensemble | strategy field | Shorthand: imported as plain RealTest text | `Ensemble: N, Cut` makes one strategy per combination of the listed Parameters' values (`index_dip__N2_Cut10`, ...), each with its `Quantity` divided by the number of copies; a StatsGroup named after the block holds the copies. Data items that read an axis get one copy per value. See [more](RTS_LANGUAGE.md#ensembles-photontest). |
 | Ensemble() | function | Shorthand: imported as plain RealTest text | `Ensemble(10, 15, 20)` inside a strategy item or a Data item it reads: one copy per value, as with `Ensemble:`, without a Parameters line. The same call text is one axis. See [more](RTS_LANGUAGE.md#ensembles-photontest). |
 | Filter | strategy field | Shorthand: imported as plain RealTest text | `Filter: F`, usually in a template, is ANDed into each strategy's EntrySetup: `(F) and (E)`. A strategy's own Filter replaces the template's. See [more](RTS_LANGUAGE.md#short-forms-photontest). |
-| Formula caps | statsgroup field | None: needs the PhotonTest engine | A StatsGroup's `MaxPositions`, `MaxExposure`, `MaxNetExp` or `MinNetExp` may be a formula, evaluated once per bar on the book at the decision close. RealTest caps are numbers only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| Tracker: True | strategy field | None: needs the PhotonTest engine | Runs the strategy as a standalone tracker. RealTest uses `Visible` or `Hidden` to add a tracker; PhotonTest accepts those too. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| EntrySkipEachBar | strategy field | None: needs the PhotonTest engine | `EntrySkipEachBar: True`: a daily strategy's resting entry checks `EntrySkip` on every intraday bar it waits, on the previous bar's close and the intraday clock, and is cancelled when it holds. RealTest checks `EntrySkip` once, on the decision bar. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| Book totals bars back | syntax | None: needs the PhotonTest engine | `Combined(PositionSum(...))[k]` (also `OrderSum` and an item built from them) is the book total at the close `k` bars back. RealTest's guide says `PositionSum(...)[offset]` has no meaningful result. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| StdDev(S.NetPct, n) | function | None: needs the PhotonTest engine | The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last `n` completed bars. Kept as a PhotonTest addition until a native RealTest check settles it. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Formula caps | statsgroup field | None: needs the PhotonTest engine | A StatsGroup's `MaxPositions`, `MaxExposure`, `MaxNetExp` or `MinNetExp` may be a formula, evaluated once per bar on the book at the decision close. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Tracker: True | strategy field | None: needs the PhotonTest engine | Runs the strategy as a standalone tracker. The `Visible` and `Hidden` tracker forms are accepted too. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| EntrySkipEachBar | strategy field | None: needs the PhotonTest engine | `EntrySkipEachBar: True`: a daily strategy's resting entry checks `EntrySkip` on every intraday bar it waits, on the previous bar's close and the intraday clock, and is cancelled when it holds. Without it, `EntrySkip` is checked once, on the decision bar. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Book totals bars back | syntax | None: needs the PhotonTest engine | `Combined(PositionSum(...))[k]` (also `OrderSum` and an item built from them) is the book total at the close `k` bars back. Any other bars-back read of the book is refused. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| StdDev(S.NetPct, n) | function | None: needs the PhotonTest engine | The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last `n` completed bars. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | IsStopLimitFill | function | None: needs the PhotonTest engine | `IsStopLimitFill` in a Commission or Slippage formula is 1 for a stop or limit fill and 0 for a market fill, so one cost item can price both exit kinds. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | StoreValue | function | None: needs the PhotonTest engine | `StoreValue(premium_1h, close)` reads a field of a catalog dataset (the PhotonData client's `datasets()`) on each bar: the latest record published by the bar's close (an event dataset: the sum of the events during the bar), known only at that close, like `C`. A coarser clock reads each completed period (an interval value at its last bar, an event sum); a forming period is refused; live and paper trading refuse it. See [more](RTS_LANGUAGE.md#datasets-photontest). |
 | Column() | function | None: needs the PhotonTest engine | `MomZ: Column("lab.features:momentum_z", lookback = 60)`, as a whole Data item, makes a column from a trusted Python function marked `@pt.column` (offered by an installed package, or its module listed in `PHOTONTEST_TRUSTED_COLUMN_MODULES`). It runs before the bar loop on the test bar size, and formulas read `MomZ` like any other column. `-check` never imports the function. Backtests only. See [more](RTS_LANGUAGE.md#columns-photontest). |
@@ -1114,25 +1110,25 @@ item and the reason.
 
 | Refused | Why | Use instead |
 |---|---|---|
-| `&`, `\|`, `&&`, `\|\|` | RealTest rejects them. | `and`, `or` |
-| `DaysHeld` | RealTest does not recognize it. | `BarsHeld` |
+| `&`, `\|`, `&&`, `\|\|` | Not part of the script language. | `and`, `or` |
+| `DaysHeld` | Not part of the script language. | `BarsHeld` |
 | `DateBars(date)` | It looks at bars after today (look-ahead). | |
 | `FwdRet`, `FwdVol`, `Barrier` outside a `Learn` target | They read later bars (look-ahead). | A [`Learn(target = ...)`](#learn-photontest) item. |
-| `S.Equity` or `Combined(S.Equity)` in a formula on intraday bars | RealTest reads them from later bars (look-ahead). | Size with `QtyType: Percent`. |
-| `KAMA`, `AEMA`, `AESD`, `ICDF`, `Random` and `RandomSeed` | RealTest's start-up values or random numbers are not reproduced. | Compute the values elsewhere and read them as data. |
-| `#OnePerDate x`, `#SlowCalc` | RealTest's results are not reproduced. | |
-| A window length that changes by bar, or a Library argument used as a window length | No exact reproduction. | A fixed number or a parameter. |
-| A Data item that is only `NaN` | PhotonTest cannot keep RealTest's meaning of a missing value. | |
+| `S.Equity` or `Combined(S.Equity)` in a formula on intraday bars | On intraday bars they would read later bars of the day (look-ahead). | Size with `QtyType: Percent`. |
+| `KAMA`, `AEMA`, `AESD`, `ICDF`, `Random` and `RandomSeed` | Not supported yet. | Compute the values elsewhere and read them as data. |
+| `#OnePerDate x`, `#SlowCalc` | Not supported yet. | |
+| A window length that changes by bar, or a Library argument used as a window length | Not supported. | A fixed number or a parameter. |
+| A Data item that is only `NaN` | Its meaning as a missing value cannot be kept. | |
 | A strategy that trades on `TestData` | TestData is not run. | Move the formula to `Data`. |
 | Unknown sections, settings or strategy items | Nothing should be dropped silently. | |
 | The Settings and strategy items listed as refused in [5](#5-settings) and [8](#8-strategy-items) | No settled mapping yet. | |
-| `WalkForward` | Continuous walk-forward state is not reproduced. | `-optimize` |
+| `WalkForward` | Not supported. | `-optimize` |
 | Data providers other than local CSV or Parquet | PhotonTest reads only local files. | Export the bars to CSV. |
 
 PhotonTest also keeps every run causal: a decision never uses a price or value that was not known at
-that moment. Where RealTest would use a later value, PhotonTest refuses or waits for the finished bar.
-The cases are listed under "Deliberate RealTest differences" in the
-[compatibility reference](reference/REALTEST_COMPATIBILITY.md#deliberate-realtest-differences).
+that moment. Where a formula or an order would need a later value, PhotonTest refuses or waits for the
+finished bar. The cases are listed under "PhotonTest's own rules" in
+[PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 
 ```rts
 // expect-error: Boolean operator '&' is refused

@@ -1,4 +1,4 @@
-// Starter book from the Python strategy library. This is a learning example, not advice.
+// Starter book from the Python strategy library.
 // Global trend targets 8% of the account per qualifying ETF. Compare the month-end close
 // with the last ten month-end closes, then rebalance at the next open (Faber, 2007).
 // QQQ buys a weak close and sells above the prior high, both at that close (Pagonidis, 2014).

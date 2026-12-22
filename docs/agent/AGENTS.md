@@ -87,8 +87,7 @@ a script from someone else.
 
 0. **First run.** `run_quickstart` downloads free daily ETF prices (no key) into `photontest_quickstart/` in the
    first data root, runs the Classic ETF Portfolio sample book on the Rust core, writes an HTML report and returns its numbers,
-   the `script` path and a `run_id`. Read that script, change it and continue with the steps below. Its numbers are
-   past results, not a recommendation.
+   the `script` path and a `run_id`. Read that script, change it and continue with the steps below.
 
 1. **Find data.** `list_datasets` lists data files in the roots. It is paged: `limit` (default
    100) and `offset`; `truncated: true` means there are more. `describe_dataset` gives the symbols
@@ -288,8 +287,8 @@ These are recommended defaults for serious strategy work, not hard engine rules.
 The full list is in [`../LIMITATIONS.md`](../LIMITATIONS.md). In short:
 
 - A backtest is research. It does not authorise live trading or sending orders to a broker.
-- PhotonTest is not a drop-in RealTest replacement. A matching local result does not prove parity
-  with RealTest; parity claims need a run in native RealTest on the same data.
+- PhotonTest is not a drop-in RealTest replacement. It runs scripts with its own rules and makes no
+  claim that results match any other tool. Do not claim that they do.
 - Some RealTest constructs are refused rather than approximated. The check and the run name them.
 - The bundled demo data is synthetic. It is not market history and says nothing about how a
   strategy would have done.

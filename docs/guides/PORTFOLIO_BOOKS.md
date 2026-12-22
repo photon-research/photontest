@@ -290,8 +290,7 @@ there yet.
 ## 7. A drawdown brake on a group
 
 `Extern(@Trend, S.DDPct)` is the `Trend` group's own drawdown: the account statistics
-computed on the group's P&L (a PhotonTest extension that native RealTest matches on its
-probes). The script below stops new trend entries while the group is more than 10%
+computed on the group's P&L. The script below stops new trend entries while the group is more than 10%
 below its peak. Open positions keep their exits.
 
 ```rts

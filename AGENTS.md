@@ -22,8 +22,7 @@ If either step fails, stop and tell the user what it printed. Do not work around
 
 A first run for a new user: `photontest quickstart` downloads free daily ETF prices from Yahoo Finance (no key), runs
 the Classic ETF Portfolio sample book on the Rust core and writes a report; `photontest quickstart --json` prints the
-same summary as JSON. Through MCP the `run_quickstart` tool does the same inside the data root and returns a `run_id`. Its
-numbers are past results, not a recommendation; report them as such.
+same summary as JSON. Through MCP the `run_quickstart` tool does the same inside the data root and returns a `run_id`.
 
 ## Install, including the Rust core
 
@@ -281,7 +280,8 @@ Only if you change PhotonTest's own code:
 - Install, compile cache, first backtest: `docs/guides/QUICK_START.md`
 - Agent guide (MCP and the RTS loop): `docs/agent/AGENTS.md`; start page `docs/agent/README.md`
 - Cookbook (native and MCP): `docs/agent/COOKBOOK.md`
-- RTS language guide: `docs/RTS_LANGUAGE.md`
+- RTS language guide: `docs/RTS_LANGUAGE.md`; RealTest-style scripts in one page:
+  `docs/PHOTONTEST_AND_REALTEST.md`
 - DSL syntax: `docs/reference/DSL_REFERENCE.md`; where each field is legal:
   `docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md`
 - Engine: `docs/reference/ENGINE_ARCHITECTURE.md`, `docs/reference/ENGINE_OPTIONS_QUICK_REF.md`

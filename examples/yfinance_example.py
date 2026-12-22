@@ -160,4 +160,3 @@ if __name__ == "__main__":
     compare_multiple_stocks()
     
     print("All examples completed!")
-    print("\nNote: These are educational examples. Past performance doesn't predict future results.")

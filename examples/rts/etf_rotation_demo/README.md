@@ -87,12 +87,10 @@ Data file SHA-256:
 ## What can change these results
 
 - We chose this dip rule while trying to match a chart from a public X post. The
-  post's author did not supply the rule. Expect weaker
-  results on fresh data. These overlapping time windows are historical views
+  post's author did not supply the rule. These overlapping time windows are historical views
   of the same test.
 - The combined annual return fell from 18.62% to 13.69% when fills moved one
   session later. A live near-close signal can differ from the final daily bar.
 - Yahoo can revise its bars and dividend adjustments. Share counts and
   commissions are in adjusted-price units, so old per-order costs are
   estimates. The backtest does not model broker margin calls or taxes.
-- This is a learning example. It is not investment advice.

@@ -1,4 +1,4 @@
-// Core-satellite book from the Python strategy library. This is a learning example, not advice.
+// Core-satellite book from the Python strategy library.
 // SPY follows its 200-day average. The strongest qualifying sector gets a range-based size.
 // IEF uses the Python book's cross-strategy check, which asks about holdings in the current symbol.
 // Signals read the close and orders fill at the next open. Each fill costs 0.01% in slippage.

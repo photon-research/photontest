@@ -4,13 +4,12 @@ This guide takes one RealTest `.rts` script from audit to a finished PhotonTest
 run, using the normal importer. It shows what the importer refuses and why, which
 engine options it sets, and how to run the result.
 
-It needs only the installed package. RealTest itself is not needed; to compare the
-result with native RealTest, continue with
-[Compare against native RealTest](COMPARE_WITH_NATIVE_REALTEST.md).
+It needs only the installed package.
 
-PhotonTest imports a bounded subset of RealTest. It is not a drop-in replacement;
-see [`LIMITATIONS.md`](../LIMITATIONS.md) and the
-[RealTest compatibility reference](../reference/REALTEST_COMPATIBILITY.md).
+PhotonTest imports a bounded subset of the RealTest script language and runs it with
+its own rules. It is not a drop-in replacement; see [`LIMITATIONS.md`](../LIMITATIONS.md)
+and [PhotonTest and RealTest-style scripts](../PHOTONTEST_AND_REALTEST.md).
+PhotonTest is not affiliated with RealTest or its maker.
 
 ## 1. A script and its data
 
@@ -69,8 +68,7 @@ Strategy: Momentum
     Slippage: 0
 ```
 
-The same two files also run unchanged in native RealTest. PhotonTest reads the CSV
-named by the `Import` section; it does not read RealTest's `.rtd` files.
+PhotonTest reads the CSV named by the `Import` section; it does not read `.rtd` files.
 
 ## 2. Audit before running
 
@@ -136,18 +134,18 @@ Strategy: HoldTen
 `photontest rt-audit held.rts` exits with status 2 and marks both `DaysHeld` and
 `RandomSeed` as `unsupported`:
 
-- `DaysHeld` is a parse error in native RealTest 2.0.99.22, so the importer refuses
-  it too.
-- `RandomSeed` is refused because RealTest's random-number sequence has not been
-  reproduced.
+- `DaysHeld` is not part of the script language, so the importer refuses it. Use
+  `BarsHeld`.
+- `RandomSeed` is refused because PhotonTest does not support random numbers in
+  scripts yet.
 
-Refusals include syntax that native RealTest itself rejects, settings and forms
-whose native behaviour is not yet settled or reproduced, and unknown settings.
-The compatibility reference lists each refused form with its reason. Recognized
-native settings with no PhotonTest effect are accepted with an explicit "ignored"
-note, including output/workflow settings (`Save...`, `Orders...`, scan and optimize
-settings). This policy applies only to known settings; unknown, native-invalid or
-unsettled names still refuse. PhotonTest produces its own results and does not
+Refusals include syntax that is not part of the script language, settings and forms
+PhotonTest does not support yet, and unknown settings.
+[PHOTONTEST_AND_REALTEST.md](../PHOTONTEST_AND_REALTEST.md#4-not-supported) lists the
+refused forms with their reasons. Known settings with no PhotonTest effect are
+accepted with an explicit "ignored" note, including output/workflow settings
+(`Save...`, `Orders...`, scan and optimize settings). This policy applies only to
+known settings; unknown, invalid or unsupported names still refuse. PhotonTest produces its own results and does not
 launch RealTest workflows.
 
 ## 4. Load and inspect the effective options
@@ -180,7 +178,7 @@ script they include:
 | Option | Value | Why |
 |---|---|---|
 | `analysis_start`, `analysis_end` | `2023-06-01`, `2024-02-23` | The test window from `StartDate`/`EndDate`. Earlier CSV rows still feed indicators. |
-| `qty_round_step` | `1.0` | Whole shares, RealTest's default when `QtyRound` is absent. |
+| `qty_round_step` | `1.0` | Whole shares, the default when `QtyRound` is absent. |
 | `fee_model` | `commission` | Commissions are charged as a separate cash cost. |
 | `liquidate_on_end` | `True` | Positions still open on the last bar are closed. |
 | `allocator_mode`, `selector_mode`, `rt_selection_mode` | `realtest`, `realtest`, `turns` | RealTest-style candidate selection and allocation. |
@@ -283,9 +281,8 @@ exactly what it did before.
 
 ## What the import does not do
 
-- It does not decode `.rtd` files or fetch data from RealTest data providers. Give
+- It does not decode `.rtd` files or fetch data from data providers. Give
   it a CSV `Import` or a `DataFile` that names a local CSV or Parquet file.
-- It does not run scans, optimizations, Orders generation or RealTest's report
+- It does not run scans, optimizations, Orders generation or report
   windows.
-- A successful import is not a claim that the numbers equal native RealTest. Check
-  that with [Compare against native RealTest](COMPARE_WITH_NATIVE_REALTEST.md).
+- A successful import is not a claim that the numbers equal those of any other tool.

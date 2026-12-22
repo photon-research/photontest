@@ -24,12 +24,11 @@ uses this same field/context contract. A Library wrapper does not make a runtime
 identifier legal in an otherwise forbidden field. Unsupported captured window or
 item-scope forms refuse explicitly. Imported `Contracts` aliases `Shares` and has
 the same active-position/target-sizing limits; no new runtime state is added.
-Imported `Month`, `Year`, and `Week` resolve on the expression's owning clock;
-native Week values remain unverified. `Range`/`R` aliases `H-L`, `WAvg` aliases
+Imported `Month`, `Year`, and `Week` resolve on the expression's owning clock. `Range`/`R` aliases `H-L`, `WAvg` aliases
 WMA, and `PctChg` aliases ROC. These aliases use ordinary market-series field
-legality and do not grant runtime or active-position access. Native symbol and
+legality and do not grant runtime or active-position access. Symbol and
 calendar constants are prepared expression inputs. See
-[the LANG1 subset](../REALTEST_COMPATIBILITY.md#lang1-imported-language-subset-2026-10-11).
+[PhotonTest and RealTest-style scripts](../../PHOTONTEST_AND_REALTEST.md).
 
 ## Prepared rounding fields
 
@@ -47,15 +46,15 @@ Bar data in every entry field (`entry_setup`, `setup_score`, `setup_skip`,
 `strategy_score`) reads the setup row, whether the field compiles to a matrix
 or is evaluated at runtime: the bar before the entry bar for `next_open`,
 `intraday` and `next_close`, the entry bar for `this_close`, and the decision
-row on clocked or carried strategies. This is RealTest's rule that all
-entry-related formulas use EntrySetup's current bar. A resting order keeps the
+row on clocked or carried strategies: all entry-related formulas use
+EntrySetup's current bar. A resting order keeps the
 setup row of the bar that created it. Runtime account and position identifiers
 read their values when the entry is processed. `entry_quantity_expr_timing="fill_bar"`
 is an opt-in that moves only `quantity_expr` to the fill row. A `max_setups`
 formula that reads bar data runs on the runtime path (the compiled core falls
 back to the loop for it).
 
-## Imported RTS StratData Consumers (native evidence pending)
+## Imported RTS StratData Consumers
 
 StratData consumers are exactly `entry_setup`, `setup_score`, `setup_skip`,
 `max_setups`, `quantity_expr`, `exit_rule`, `exit_limit`, `exit_stop`,
@@ -64,8 +63,7 @@ Bare item names read the owning strategy; cross-scope reads use fixed
 strategy/Benchmark, StatsGroup or Combined `Extern`.
 
 This is a research loop path; `bar_core="auto"` uses the core's existing
-Unsupported route. Native parsing and timing remain pending. See the [full
-formula and timing contract](../REALTEST_COMPATIBILITY.md#stratdata-f2-native-evidence-pending).
+Unsupported route.
 
 ## Runtime Identifier Groups
 
@@ -78,11 +76,11 @@ Imported RealTest statistics use source-specific runtime identifiers:
 `RTFuturesMargin`, and `RTRollCosts`.
 Bare source `[1]` forms lower to `RTPrevWinAmt`, `RTPrevWinPct`, `RTPrevExits`,
 `RTPrevEntries`, `RTPrevNetPct`, and `RTPrevTWEQ`. They reuse existing prior daily
-records, counts and completed statistic slots; TWEQ uses the imported native
+records, counts and completed statistic slots; TWEQ uses the imported
 compounding metadata, including the settled dollar-valued default/False scope.
 They are available in allocator and exit fields through the existing runtime
 path. Their daily period, scope, offset and intraday restrictions are described
-in [RealTest compatibility](../REALTEST_COMPATIBILITY.md#source-specific-runtime-statistics-and-holding-time-2026-10-04).
+in [PhotonTest and RealTest-style scripts](../../PHOTONTEST_AND_REALTEST.md).
 Photon-authored aliases keep their existing meanings.
 
 Daily imported `S.Invested`, `S.LongInv`, and `S.ShortInv` alias the corresponding
@@ -94,7 +92,7 @@ available. These are imported RTS aliases; they do not change Photon-native
 identifier meanings.
 
 `PrevExitStop` and `PrevExitLimit` expose the held position's last calculated
-exit levels in `exit_*` and `exit_trade_value`. Native beta 2.0.99.22 starts them
+exit levels in `exit_*` and `exit_trade_value`. They start
 undefined; `Max`/`Min` can supply an initial level. Each family commits its rounded
 level once per formula row, retains it on a partial exit, and resets on full close
 or re-entry. Scoped `Extern`, target/pyramid lots and seeded positions refuse
@@ -146,7 +144,7 @@ Static `Extern(@Strategy, ...)`, `Extern(@StatsGroup, ...)`, and `Extern(@combin
 | Fill / position state | `bars_held`, `fill_price`, `fill_shares`, `fill_value`, `is_exit`, `side`, `position_shares` | `fillprice`, `fillshares`, `fillvalue`, `isexit`, `positionshares`, `barsheld` | `slippage`, `exit_*`, or `commission` as listed above; `side` is also legal in `quantity_expr`, `qty_final`, `futures_margin`, and `roll_cost`, and `fill_price` is also legal inside `PositionSum(expr)` item scope in audited entry-side runtime fields | Entry-fill `slippage` uses `bars_held = 0`, `position_shares = 0`, `is_exit = 0`, and `fill_price` as the raw entry price. Exit-side contexts use the live active trade snapshot with `is_exit = 1`. |
 | Trailing watermark state | `high_since_entry`, `low_since_entry`, `close_high_since_entry`, `close_low_since_entry` | `highest_since_entry`, `trailing_high`, `trail_high`, `lowest_since_entry`, `trailing_low`, `trail_low` | `slippage`, `exit_*` | Entry-fill `slippage` sees watermark identifiers as `NaN`. Exit-side contexts see the live active-position watermark state. |
 | Exit mark-to-market and drawdown | `StrategyEquity`, `StrategyDrawdown`, `StrategyDrawdownPct`, `StrategyM2M`, `StrategyMAE`, `StrategyMFE`, `StrategyDrawdownDlr`, `StrategyDrawdownBars` | `S.DDPct`, `S.M2M`, `S.MAE`, `S.MFE`, `S.DDDlr`, `S.DDBars` | `exit_*`; `StrategyEquity`, `StrategyDrawdown`, and `StrategyDrawdownPct` also in `strategy_score` | Active-position exit contract, except that `strategy_score` also reads the live per-strategy equity and drawdown. These use the live per-strategy mark-to-market and drawdown snapshot; they are not legal in other `allocator fields` or `entry_*` fields. |
-| Own and account equity | `OwnEquity`, `AccountEquity` | `own_equity`, `account_equity` | `exit_*`, `quantity_expr`, `qty_final`, `strategy_score`, `entry_skip`, `entry_score` | RealTest's `S.Equity` (outside `Allocation`) and `Combined(S.Equity)` in a formula, read live: open positions at the formula bar's close, realized P&L and cash as they stand. `OwnEquity` is the strategy's own equity net of its commission from AccountSize (one account without strategy allocations) or its sleeve start; `AccountEquity` is the account. The RTS import maps the two RealTest forms to them on daily data. |
+| Own and account equity | `OwnEquity`, `AccountEquity` | `own_equity`, `account_equity` | `exit_*`, `quantity_expr`, `qty_final`, `strategy_score`, `entry_skip`, `entry_score` | The imported `S.Equity` (outside `Allocation`) and `Combined(S.Equity)` in a formula, read live: open positions at the formula bar's close, realized P&L and cash as they stand. `OwnEquity` is the strategy's own equity net of its commission from AccountSize (one account without strategy allocations) or its sleeve start; `AccountEquity` is the account. The RTS import maps the two RealTest forms to them on daily data. |
 | Exit trade lifecycle | `t_profit`, `t_bars_held`, `exit_num`, `fill_qty`, `mae`, `mfe` | `tprofit`, `tbarsheld`, `last_trade_profit`, `last_trade_bars_held`, `exitnum`, `fillqty` | `exit_*` | Active-position exit contract only. These are not populated in `slippage` or `allocator fields`. |
 | Exit unrealized trade mark | `unrealized_pnl`, `unrealized_pct` | `unrealizedpnl`, `unrealizedpct` | `exit_*` | Active-position exit contract only. Uses the formula-bar close mark against the formula-visible `fill_price` basis. |
 
@@ -209,7 +207,7 @@ These names are imported strategy/StatsGroup controls, not expression fields;
 they do not add runtime identifiers to any row above. Strategy caps use the
 same one-member group admission path as StatsGroup caps. `MaxPositions` and
 `MaxPerTurn` resolve finite values and round fractional counts half up;
-`MaxPerTurn: 0` means unlimited and an omitted value retains the native default
+`MaxPerTurn: 0` means unlimited and an omitted value keeps the default
 of one. `MaxEntries` is a distinct fill-count limit. Exposure and investment
 limits use the RTS percentage scale where applicable. Other supported values
 must be static finite numbers or resolved parameters; unsupported dynamic
@@ -247,7 +245,7 @@ statistics read the preceding actual completed source row. The result is total
 position dollars, posted once without another quantity or PointValue scale.
 `RTRollCosts` exposes authored closed-piece costs through imported `S.RollCosts`.
 These fields retain the bounded core eligibility and live refusals documented
-in [RealTest compatibility](../REALTEST_COMPATIBILITY.md).
+in [PhotonTest and RealTest-style scripts](../../PHOTONTEST_AND_REALTEST.md).
 
 ## Notes
 
@@ -265,7 +263,7 @@ in [RealTest compatibility](../REALTEST_COMPATIBILITY.md).
 
 ## Import selection
 
-`Import.ExcludeIf` remains unsupported. Native terminal-bar evaluation can select
-an entire earlier history from future prices; it is refused before execution.
+`Import.ExcludeIf` remains unsupported: evaluated on the last bar, it would select
+an entire earlier history from future prices, so it is refused before execution.
 Local IncludeList/ExcludeList, Import date bounds, NoWeekends and daily RemoveLatest
 are load-time admission controls. Their CSV support adds no runtime DSL fields.

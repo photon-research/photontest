@@ -14,8 +14,8 @@ Use this file when you need to answer one of these questions:
 - when does Photon support a pattern directly versus through translation versus through a recipe
 - where are the current boundaries of the public contract
 
-For supported features and known differences, see the
-[RealTest compatibility guide](../../reference/REALTEST_COMPATIBILITY.md).
+For supported features and PhotonTest's own rules, see
+[PhotonTest and RealTest-style scripts](../../PHOTONTEST_AND_REALTEST.md).
 
 ## Translation Rules
 

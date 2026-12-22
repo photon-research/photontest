@@ -27,7 +27,7 @@ def test_readme_quick_start_runs_the_quickstart_right_after_the_install_checks()
     after_install = commands[commands.index("photontest doctor") + 1:]
     assert [c for c in after_install if c != "photontest reference check"][0] == "photontest quickstart"
     assert quick.index("photontest quickstart") < quick.find("research-journey") or "research-journey" not in quick
-    assert "Classic ETF Portfolio" in quick and "Past results, not a recommendation" in quick
+    assert "Classic ETF Portfolio" in quick
     assert "docs/assets/quickstart_report.png" in quick
 
 

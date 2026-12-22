@@ -9,7 +9,6 @@ runtime state, support claims, test counts, branch names, or deployment history.
 ## Getting started
 
 Short task guides. Each runs from an installed package on made-up data, except the
-native comparison, which needs a source checkout and access to a RealTest service, the
 portfolio books guide, which builds its data file from your own prices and cost model, and
 the columns guide, whose example packages are in the source checkout.
 
@@ -19,8 +18,6 @@ the columns guide, whose example packages are in the source checkout.
   against a fresh run.
 - [Import a RealTest script](guides/IMPORT_REALTEST_SCRIPT.md): audit, refusals,
   effective options and running the import.
-- [Compare against native RealTest](guides/COMPARE_WITH_NATIVE_REALTEST.md): the
-  RealTest service, `tools/realtest_api.py` and trade comparison.
 - [Portfolio books](guides/PORTFOLIO_BOOKS.md): several strategies in one account:
   volatility targeting, volume, symbol and trade limits, a drawdown brake, measured
   costs, dividends, earnings dates, per-sleeve exposure and variants from Python.
@@ -42,9 +39,8 @@ These guides route to the references below for details; they do not replace them
 ## Intraday and mixed-timeframe implementation
 
 - [Mixed-timeframe backtest guide and examples](reference/MIXED_TIMEFRAME_BACKTESTS.md)
-- [Native comparison through the RealTest service](guides/COMPARE_WITH_NATIVE_REALTEST.md)
 
-The mixed-timeframe backtest and native comparison guides cover research.
+The mixed-timeframe backtest guide covers research.
 
 ## Photon V3 and research
 
@@ -60,12 +56,8 @@ The mixed-timeframe backtest and native comparison guides cover research.
   [`METRICS_README.md`](reference/METRICS_README.md)
 - Catalog datasets (`StoreValue`, `Prices:`, `MinOrder:`), generated from PhotonData's catalog:
   [`DATASETS.generated.md`](reference/DATASETS.generated.md)
-- RealTest compatibility:
-  [`REALTEST_COMPATIBILITY.md`](reference/REALTEST_COMPATIBILITY.md)
-- PhotonTest and RealTest in one page (same, PhotonTest-only, different on
-  purpose, not supported): [`PHOTONTEST_AND_REALTEST.md`](PHOTONTEST_AND_REALTEST.md)
-- Each RealTest rule measured on native RealTest, with its result and status:
-  [`REALTEST_MEASURED_RULES.md`](reference/REALTEST_MEASURED_RULES.md)
+- RealTest-style scripts in one page (what PhotonTest reads, PhotonTest-only,
+  PhotonTest's own rules, not supported): [`PHOTONTEST_AND_REALTEST.md`](PHOTONTEST_AND_REALTEST.md)
 - Target-position mode:
   [`TARGET_POSITION_MODE.md`](reference/TARGET_POSITION_MODE.md)
 - Capacity contract:

@@ -6,9 +6,9 @@ Unknown Photon option keys raise `ValueError`, including when `strict_exceptions
 Removed options follow their existing migration rules: values equal to the remaining
 behavior are dropped; other values raise a migration error.
 
-For RTS imports, use the [per-key Settings policy](REALTEST_COMPATIBILITY.md#settings-import-policy-2026-10-03)
-and the linked [compatibility overview](REALTEST_COMPATIBILITY.md) for mapped,
-ignored, refused, and deliberately different behavior. The quick-reference notes
+For RTS imports, use the [per-key Settings policy](../RTS_LANGUAGE.md#5-settings)
+and [PhotonTest and RealTest-style scripts](../PHOTONTEST_AND_REALTEST.md) for what is read, what is
+refused, and PhotonTest's own rules. The quick-reference notes
 below call out only choices that affect engine options; detailed formula and
 source-statistic semantics stay in the [DSL reference](DSL_REFERENCE.md#portfolio-variables-s).
 
@@ -70,7 +70,7 @@ Design and file map: [Rust core](ENGINE_ARCHITECTURE.md#rust-core).
 - **`gap_aware_exits`**: removed. A stop or limit exit that the open gaps through always fills at the open; `True` is dropped, `False` is an error.
 - **`time_index_guard`**: `"warn"` (default), `"strict"`, or `"off"`. Validates input timestamp shape.
 - **`bar_core`**: `"auto"` (default) or `"off"`. Runs eligible simulations in the compiled bar core; both paths are intended to produce identical results.
-- **`strat_data`**: `dict[name, formula]`, normally populated by RTS import. StratData uses the research loop; with `bar_core="auto"`, the core's existing Unsupported route falls back to that loop. No new execution mode; native evidence is pending. See [StratData compatibility](REALTEST_COMPATIBILITY.md#stratdata-f2-native-evidence-pending).
+- **`strat_data`**: `dict[name, formula]`, normally populated by RTS import. StratData uses the research loop; with `bar_core="auto"`, the core's existing Unsupported route falls back to that loop. No new execution mode.
 - **`incremental_preparation`**: `bool` (default `False`). Inside a step session (live cycles, session refresh) prepared formulas that depend only on current and past bars are evaluated on the new rows plus their look-back and spliced onto the stored rows; an overlap check and any input change before the stored rows fall back to full evaluation. Results are identical; outside a session it has no effect.
 - **`session_boundary_time`**: `HH:MM` string. Session rollover for intraday.
 - **`bars_per_session`**: integer. Override for custom calendars.
@@ -81,13 +81,13 @@ Design and file map: [Rust core](ENGINE_ARCHITECTURE.md#rust-core).
 
 Both `bar_core` paths retain a Daily position's Combined exposure until its
 intraday price exit fills and expose Daily entries to scoped PositionSum only
-after filling. See [mixed-clock backtest behavior](REALTEST_COMPATIBILITY.md#engine-batch-settlement-0100-2026-10-05).
+after filling. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 
 ## Intraday / bar grid
 
 - **`timeframe`**: `str` (e.g. `"5m"`, `"1h"`). Required for intraday strategies.
 - **`bars_per_session`**: integer override (auto-detected from `timeframe` if not set).
-- **`sessions`**: optional named local-clock session definitions, including definitions carried by portfolio imports. Use this for per-session windows; see [data and clock compatibility](REALTEST_COMPATIBILITY.md#import-and-shared-account-research-workflow).
+- **`sessions`**: optional named local-clock session definitions, including definitions carried by portfolio imports. Use this for per-session windows; see [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 - **`trading_days_per_year`**: integer (default `252`). Override for crypto (`365`).
 - **`flatten_bars_before_close`**: integer `k >= 1` (default off). Flat by the close, on both cores. The last `k`
   bar slots of each session are the window, placed by timestamp on the declared `calendar` (crypto without a
@@ -123,23 +123,23 @@ after filling. See [mixed-clock backtest behavior](REALTEST_COMPATIBILITY.md#eng
   `engine_options`; then a one-strategy Test result carries the `PORTFOLIO` row too, and its report tables still
   read the strategy's own row.
 
-RealTest `GreedyScoring` is a strategy element, remains unsupported, and has no
+The RTS `GreedyScoring` strategy element is not supported and has no
 engine-option equivalent. Runtime correlation selection filters also refuse;
-see [the compatibility boundary](REALTEST_COMPATIBILITY.md#deliberate-realtest-differences).
+see [Not supported](../PHOTONTEST_AND_REALTEST.md#4-not-supported).
 
 `use_combined_equity=True` sizes participating strategies from shared equity;
 RTS Compounded True without explicit StartPercent selects this with shared cash.
 `stats_groups` also transports imported MaxEntries constraints. These count
 actual entry fills on the group's common strategy clock; they are not pending
 order limits. Keep per-strategy QtyPrice, rounding and bar policies on strategy
-fields, not new global options. See [REALTEST_COMPATIBILITY.md](REALTEST_COMPATIBILITY.md).
+fields, not new global options. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 A `stats_groups` row may also give `max_fill_exposure` (a fraction of the decision equity, RTS `MaxFillExp` in
 percent) and `fill_shrink` (the smallest kept fraction, RTS `FillShrink`): the members' open positions plus each
 entry fill, checked at the fill, working orders never counted; a fill that does not fit is refused, or with
 `fill_shrink` cut to the room left. Rust core only: the Python engine, live and paper trading refuse them. See
 [PHOTONTEST_AND_REALTEST.md](../PHOTONTEST_AND_REALTEST.md#2-only-in-photontest).
 Imported allocation bases and `OwnEquity`/`AccountEquity` formula mappings are
-summarized in [the allocation and equity sections](REALTEST_COMPATIBILITY.md#entry-sizing-base).
+summarized in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 
 ## Exposure caps
 
@@ -210,9 +210,7 @@ These apply when using the Photon engine (default):
 - **`entry_quantity_expr_timing`**: `"setup_bar"` (default) | `"fill_bar"`.
   Controls whether an entry `quantity_expr`, compiled or evaluated at runtime, reads the
   setup bar like the other entry formulas or the fill/allocation bar. `"setup_bar"` is the
-  default everywhere, including RealTest compatibility runs: RealTest calculates Quantity
-  with EntrySetup's current bar. See Quantity and the entry-scenario table in the
-  [RealTest documentation](https://mhptrading.com/docs/). `"fill_bar"` is an explicit
+  default everywhere, including RTS imports. `"fill_bar"` is an explicit
   opt-in; it affects only `quantity_expr` (QtyFinal and the skips keep the setup bar).
 - **`rt_use_available_bars`**: `bool` (default `True`). Allows partial-lookback indicators. When `False`, the run
   starts after the longest indicator lookback of the real strategies; tracker lookbacks do
@@ -220,18 +218,17 @@ These apply when using the Photon engine (default):
   of all strategies (trackers included) would give.
 - **`rt_execution_warmup`**: optional `bool` (default `True`). With `False`, strict windows do not delay
   the first executable bar: every bar runs and unavailable values propagate. The RTS importer always sets
-  `False`, because RealTest never delays the test start.
+  `False`: strict windows never delay the test start of an imported script.
 - **`rt_adx_use_available_bars`**: optional `bool`. Selects ADX's Wilder warmup independently from other indicators.
-- **`rt_adx_seed_mode`**: `"photon"` (default) | `"realtest"`. The RealTest mode seeds first-bar true range from `H-L` while leaving first-bar directional movement unavailable, matching the original Wilder/RealTest alignment. It is explicit so the public Photon ADX golden default remains unchanged.
-- **`rt_ema_precision_pct`**: optional `float` >= 0 (unset = RealTest's 0.005). PhotonTest extension, set by RTS `Settings EMAPrecision`. The RTS import reads it to size the inline EMA/ATR/RSI/ADX window, w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))); 0 reads the whole history. A non-default value is written into the imported formulas, so it must be set before import.
+- **`rt_adx_seed_mode`**: `"photon"` (default) | `"realtest"`. The `"realtest"` mode seeds first-bar true range from `H-L` while leaving first-bar directional movement unavailable, matching the original Wilder alignment. It is explicit so the public Photon ADX golden default remains unchanged.
+- **`rt_ema_precision_pct`**: optional `float` >= 0 (unset = 0.005). PhotonTest extension, set by RTS `Settings EMAPrecision`. The RTS import reads it to size the inline EMA/ATR/RSI/ADX window, w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))); 0 reads the whole history. A non-default value is written into the imported formulas, so it must be set before import.
 - **`rt_rank_mode`**: `"default"` | `"realtest"`. Affects `#rank` tie-breaking.
 - **`ambiguity_mode`**: `"default"` | `"stop"` | `"target"` | `"neither"`.
   `.pts` `Settings: Ambiguity` and uniform/template `.rts` `Ambiguity` import
-  here. Omitted `.rts` `Ambiguity` imports as `"default"`, matching the local
-  native RealTest ambiguity probe.
+  here. Omitted `.rts` `Ambiguity` imports as `"default"`.
 - **`same_bar_entry_exit`**: `bool` (default `True`).
 - **`rt_same_bar_entry_exit_policy`**: `"blocked"` (default) |
-  `"realtest_bar_path"`. Selects the shared RealTest entry-kind/exit-kind and
+  `"realtest_bar_path"`. Selects the shared entry-kind/exit-kind and
   Default-ambiguity bar-path contract for same-bar exits after an intrabar
   entry. A historical
   compatibility profile selects `"realtest_bar_path"`; general Photon behavior
@@ -250,17 +247,17 @@ These apply when using the Photon engine (default):
   bar of that session (calendar sessions and half days); an earlier stop or limit exit fills first; on a daily
   clock it is `"this_close"`. Live it is one MOC order (live README, "Intraday equity books"); not in target mode
   or RTS `ExitTime`. The
-  default changed on 2026-07-30 for RealTest parity; set `exit_time="this_close"` to
+  default changed on 2026-07-30; set `exit_time="this_close"` to
   restore the old behavior.
 - **`exit_order_expr_timing`**: `"prior_bar"` (default) or `"current_bar"`. Selects the
   formula and timed-order qualification bar for ExitStop/ExitLimit. The default changed
-  on 2026-07-31 for RealTest parity; set `exit_order_expr_timing="current_bar"` to
+  on 2026-07-31; set `exit_order_expr_timing="current_bar"` to
   restore the old behavior.
 - **`strict_exceptions`**: `bool` (default `False`). Recon/debug strict surfacing for build/compile fallback failures.
 - **`include_allocator_debug`**: `bool` (default `False`). Include allocator trace records in returned results when `trace_strategies` is set.
 - **`include_refused_entries`**: `bool` (default `False`). Adds `refused_entries`: each refused setup with the
   limit that refused it (`cap_name`, for example `max_positions`, `qty_zero_after_sizing`, `zero_sizing` under the
-  RealTest allocator). An entry whose Quantity is NaN or infinite is refused as `qty_nonfinite`, apart from a
+  `realtest` selector). An entry whose Quantity is NaN or infinite is refused as `qty_nonfinite`, apart from a
   Quantity that rounds to zero shares (A3c, 2026-11-19).
 - **`nonfinite_quantity`** (result field, always on): on each strategy row, `{"count", "symbols", "first_date"}` for
   the entries refused as `qty_nonfinite` (one per setup and bar, the first 10 symbols, the first such date); absent
@@ -319,13 +316,13 @@ A run without them is unchanged. Every timestamp must be a bar of the data befor
   ThisClose entry is not capped or refused by fill feedback, and an Orders run returns the bar's
   close-phase decisions in `NextBarOrders.close_decisions` (entries, close-timed exits with the
   position's entry bar and price, and a quantity-0 row for each position a close-exit strategy
-  held into the close with no exit). The orders frame gains no rows. RealTest selector required
+  held into the close with no exit). The orders frame gains no rows. `selector_mode="realtest"` required
   when the program has close entries.
 - **`close_settlements`**: `{bar: [leg, ...]}`, a leg = `close_event`, `owner`, `symbol`,
   `action` (entry/exit), `side` (long/short), `settled`, `intended`, `order_key`. Only the named
-  (owner, symbol) cells change: they take no native close action, an exit closes exactly
+  (owner, symbol) cells change: they take none of the engine's own close actions, an exit closes exactly
   `settled` shares at the close as a market exit, an entry commits exactly `settled` shares at the
-  close through the native entry commit (no cap, MaxPositions, group, volume or maintenance check;
+  close through the engine's own entry commit (no cap, MaxPositions, group, volume or maintenance check;
   a vacant slot and a ThisClose owner are required). Each leg is reported in
   `basis["close_settlements"]` as applied or failed with a reason; a failed leg changes nothing.
   Both close inputs refuse pyramiding, rebalancing, volume spill, exit participation and fill latency.
@@ -348,11 +345,11 @@ A run without them is unchanged. Every timestamp must be a bar of the data befor
   signed account-currency amount per fill; negative formula results are allowed credits.
 - **`open_slip_bps`**, **`close_slip_bps`**, **`stop_slip_bps`**, **`limit_slip_bps`**: `float` (default `0.0`). Per-fill-type slippage.
 - **`rt_fillprice_pre_fee`**: `bool` (default `True`).
-- **`rt_default_tick`**: `bool` (default `False`). Set by the RTS importer when a script states no `PriceRound` and supplies no tick metadata: strategies without their own `price_round` round order and fill prices to RealTest's default TickSize, 0.01 at or above 1 and 0.0001 below, chosen by the price being rounded. Under any step a nonzero price that would round to 0 keeps its unrounded value (warning `sub_tick_price`). Wave D1.
-- **`price_round_step_ge1`** / **`price_round_step_lt1`**: `float` (default `0.0`). Global directional order-level rounding step for prices >= 1 / < 1. It is applied before each strategy's `price_round`, which is the final rounding step. Imported `.rts` `PriceRound` is per strategy (scalar or prepared market/Data expression); an omitted value does not infer a uniform `TickSize`. See [rounding compatibility](REALTEST_COMPATIBILITY.md#ambiguity-and-per-strategy-rounding).
+- **`rt_default_tick`**: `bool` (default `False`). Set by the RTS importer when a script states no `PriceRound` and supplies no tick metadata: strategies without their own `price_round` round order and fill prices to a default tick size, 0.01 at or above 1 and 0.0001 below, chosen by the price being rounded. Under any step a nonzero price that would round to 0 keeps its unrounded value (warning `sub_tick_price`). Wave D1.
+- **`price_round_step_ge1`** / **`price_round_step_lt1`**: `float` (default `0.0`). Global directional order-level rounding step for prices >= 1 / < 1. It is applied before each strategy's `price_round`, which is the final rounding step. Imported `.rts` `PriceRound` is per strategy (scalar or prepared market/Data expression); an omitted value does not infer a uniform `TickSize`. See the Prices row in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **`qty_round_step`**: `float >= 0` (default `0.0`). Floor-round shares to step.
-  Canonical `.rts` import maps uniform scalar `QtyRound` here and maps omitted
-  RealTest `QtyRound` to `1.0` for whole-share default compatibility.
+  Canonical `.rts` import maps uniform scalar `QtyRound` here and maps an omitted
+  `QtyRound` to `1.0` (whole shares).
 - **`qty_round_mode`**: `"floor"` (default) | `"ceil"` | `"round"`. How to round share quantities.
 - **`qty_min`**: `float` (default `0.0`). Minimum shares; smaller orders rejected.
 - **`qty_lot_size`**: `float` (default `0.0`). Lot-size rounding (overrides `qty_round_step`).
@@ -379,7 +376,7 @@ error (see [removed options](#removed-in-0100)).
 - **`mtm_exposure_use_prev_close`**: retired (A3, 2026-11-15). Decision-time caps always value held positions at quantity × the decision-close mark and divide by that close's equity, whatever `QtyPrice` says; fill-time buying power keeps the open marks. `True` is accepted and ignored; `False` raises.
 - **`selector_mode`**: `"sequential"` (default) | `"turns"` | `"global"` | `"realtest"`. Allocator mode.
 - **`rt_stage_cap_to_free_slots`**: `bool` (default `False`). Freed slots expand effective capacity. C.5.
-- **`reduce`**: `bool | float` or a per-strategy list/array (default `False`). Overrides strategy `reduce` values. Numbers must be finite and non-negative; False/0 disables Reduce. Any enabled value requires `selector_mode="realtest"` (including mapped `allocator_mode` aliases). Shrinks entries to fit continuous caps, including account `max_symbol_exposure`; count caps still skip. A numeric dollar floor applies only to an actual capacity shrink, after existing lot/QtyRound rounding, using shares × constraint price × point value. Below-floor entries skip; equality and full-size entries pass. True means a $1 floor, as in RealTest. The account symbol cap retains signed netting; RTS/StatsGroup symbol caps use gross notional. Floor semantics have native evidence pending (`tests/fixtures/realtest_costs_caps/reduce_floor/`). C.6.
+- **`reduce`**: `bool | float` or a per-strategy list/array (default `False`). Overrides strategy `reduce` values. Numbers must be finite and non-negative; False/0 disables Reduce. Any enabled value requires `selector_mode="realtest"` (including mapped `allocator_mode` aliases). Shrinks entries to fit continuous caps, including account `max_symbol_exposure`; count caps still skip. A numeric dollar floor applies only to an actual capacity shrink, after existing lot/QtyRound rounding, using shares × constraint price × point value. Below-floor entries skip; equality and full-size entries pass. True means a $1 floor. The account symbol cap retains signed netting; RTS/StatsGroup symbol caps use gross notional. C.6.
 
 ### Capital & sizing (Phase D)
 - **`use_combined_equity`**: `bool` (default `True`). Percent sizing uses combined vs per-strategy equity.
@@ -411,7 +408,7 @@ the strategy object (read by the compiler); the engine honors them at runtime:
   PnL is correct), respect exposure / dollar / group / min-free-cash caps (but not the new-position caps), and
   never fire on the position's own entry bar. An intraday ExitStop or ExitLimit that trades on the add's bar
   exits first, so a position it closed (or partly closed) takes no add that bar. Off (`allow_pyramid=False`) is byte-identical.
-  This is a Photon-native aggregate-position model. It is not a lowering of RealTest's independent
+  This is PhotonTest's own aggregate-position model, not a model of independent
   same-symbol positions: importing strategy-level `MaxSameSym > 1` fails as `recipe-required`.
   > Follow-on: first-class exposure on the public `Strategy` dataclass + `.rts` DSL keyword is not yet wired
   > (the fields are read via `getattr`, like `max_positions`/`qty_type`).
@@ -439,8 +436,8 @@ signed target-position mode. Engine options:
   excess. `spill` (C1b) fills the bar's **remaining** participation budget (shared across concurrent
   fills — the occupancy contract), opens/extends the position (share-weighted-average basis), and
   **carries the unfilled remainder forward** as a working order until filled.
-  > `spill` is a deliberate **opt-in divergence** (RealTest has no partial-fill-by-volume model);
-  > `truncate` is byte-identical and preserves RealTest parity. The remainder is the same working
+  > `spill` is an **opt-in** PhotonTest extension;
+  > `truncate` is byte-identical. The remainder is the same working
   > order: it keeps its creation prices and its slot, and a ThisClose remainder fills in the close
   > phase also on a bar without new ThisClose orders. Remainders are
   > canceled on any exit and on delisting, but otherwise persist until filled or the EOD flush (a
@@ -509,7 +506,7 @@ dividend/funding accrual; NOT a fill, never re-bases entry price):
 
 **RealTest-named margin / interest aliases** — RT-cased rates are **percent per year**
 (`25.2` ⇒ `25.2%/yr`), converted to annual fractions before reaching the balance accrual.
-Native snake-case balance-rate keys are already annual fractions. Explicit
+PhotonTest's own snake-case balance-rate keys are already annual fractions. Explicit
 `long_financing_rate_annual` and `short_borrow_rate_annual` with
 `accrue_financing_interest` select the separate per-position, per-bar financing model.
 Its `financing_periods_per_year` divisor defaults to the test timeframe's bars per year
@@ -534,7 +531,7 @@ Its `financing_periods_per_year` divisor defaults to the test timeframe's bars p
   reference does not accrue until a prior close is known, and
   there is no first-test-date accrual. Existing shared-cash, no-StartPercent and
   stock `Compounded: True` constraints remain; no-reference literal results are
-  unchanged. Native evidence for these reference-series semantics is pending.
+  unchanged.
 - **`account_interest_model`**: absent/`"off"` (default, normalized identically) or
   `"balances_v1"`. Nonzero RealTest named balance rates select `balances_v1` automatically;
   zero aliases leave the model unchanged. Nonzero aliases with explicit `"off"` raise a clear
@@ -609,8 +606,8 @@ reference is refused. `ShortLoanIntPct` retains literal-rate behavior.
 - **`TickSize`** (`tick_size`): `float`. **Pure alias** of `fill_price_round_step` (zero new fill math);
   explicit `fill_price_round_step` wins. RT-cased `TickSize` → snake `tick_size` → `fill_price_round_step`.
   Uniform scalar `.rts` `PriceRound` imports to the same final-fill rounding
-  surface. Omitted `.rts` `PriceRound` does not infer RealTest tick-size
-  defaults unless a future metadata contract supplies the tick step explicitly.
+  surface. Omitted `.rts` `PriceRound` does not infer tick-size
+  defaults here unless a future metadata contract supplies the tick step explicitly.
 - **`RollCostBps`** (`roll_cost_bps`): `float` (default unset = identity). A **multiplicative scale** on
   the supplied `futures_roll_cost` price-point matrix: `scale = roll_cost_bps / 1e4`, so `10000` bps ⇒
   `1.0×`, `20000` bps ⇒ `2.0×`. Unset/`None` ⇒ identity `1.0×`; an explicit `0` ⇒ no roll cost; a
@@ -626,7 +623,7 @@ reference is refused. `ShortLoanIntPct` retains literal-rate behavior.
   on, `carry` keeps the unfilled remainder as a working order across bars (landed behavior, byte-identical);
   `cancel` drops the remainder once the order's **first** capped slice has filled (only the first-fill
   bar's slice fills, the rest is dropped). Inert unless spill is enabled.
-  > Opt-in **divergence** from RealTest (no partial-fill-by-volume model); `carry` preserves the landed
+  > Opt-in PhotonTest extension; `carry` preserves the landed
   > spill semantics.
 
 **Named market-impact model (WS3.3.c)** — pluggable extra slippage as a function of participation
@@ -635,7 +632,7 @@ reference is refused. `ShortLoanIntPct` retains literal-rate behavior.
   bps; `sqrt` ⇒ `coef × √participation × 1e4` bps (square-root market impact). `none` ⇒ byte-identical.
 - **`impact_model_coef`**: `float` (default `0.0`). Impact coefficient. Inert (`0` bps) when
   `bar_volume` is non-finite/≤0 or shares unknown — impact never injects `NaN`.
-  > Opt-in **divergence** (RealTest has no participation-impact model); off ⇒ byte-identical.
+  > Opt-in PhotonTest extension; off ⇒ byte-identical.
 
 **Already expressible (no new option needed):**
 - **MOC / market-on-close entry** = `entry_time="this_close"` (close-of-bar market fill). **LOC** = `this_close`
@@ -667,7 +664,7 @@ in the data, or in a feature provider.
 
 ## Removed in 0.10.0
 
-Native RealTest 2.0.99.22 settled one behaviour for each of these. The value that equals the
+Each of these options now has one fixed behaviour. The value that equals the
 remaining behaviour is accepted and ignored (PhotonDesk, MCP and the agent drop it when they
 load a saved portfolio or rerun a saved run); any other value is an error, under permissive
 validation too.
@@ -736,43 +733,36 @@ See [`../data/DATA_SOURCES.md`](../data/DATA_SOURCES.md).
 - **Benchmark**: a named RTS `Benchmark` is an isolated analytic tracker funded from
   `AccountSize`, outside shared cash and aggregate portfolio statistics. Intraday
   Benchmark sizing, Benchmark `Combined`/Extern history, and unsupported tracker
-  allocation forms remain refused because native behavior is noncausal or unsettled.
-  This does not enable `beta_policy`; see [Benchmark compatibility](REALTEST_COMPATIBILITY.md#named-benchmark-definitions-batch-e-2026-10-04).
+  allocation forms remain refused.
+  This does not enable `beta_policy`.
 - **Allocation and equity formulas**: supported `Allocation` bases and daily
   `OwnEquity`/`AccountEquity` mappings use existing strategy/account sizing paths.
-  Intraday forms that read future account state are refused. See [sizing](REALTEST_COMPATIBILITY.md#entry-sizing-base), [equity variables](REALTEST_COMPATIBILITY.md#own-and-account-equity-in-formulas), and [Allocation formulas](REALTEST_COMPATIBILITY.md#allocation-formulas).
+  Intraday forms that read future account state are refused. See [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **Orders and missing bars**: imported `MaxEntries` is a filled-entry budget
   represented by a one-member `stats_groups` entry. Daily/Weekly decisions use the symbol's
-  observed bars under the settled missing-bar rules; formulas that need unavailable
-  current or future data remain refused. See [execution edges](REALTEST_COMPATIBILITY.md#execution-edge-settlement-batch-f-2026-10-04) and [missing bars](REALTEST_COMPATIBILITY.md#per-strategy-missing-bar-and-zero-volume-policies).
+  observed bars under PhotonTest's missing-bar rules; formulas that need unavailable
+  current or future data remain refused. See the Missing bars row in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **Data and indicators**: `CSVDateFmt`, literal `Import` ranges, and the existing
   analysis bounds control source dates and history. Imported MA uses physical bars
   at startup only with `UseAvailableBars=True`; otherwise it requires the full
   physical window. The importer resolves an omitted `UseAvailableBars` to False
-  (RealTest's default) and sets both `use_available_bars` and
+  and sets both `use_available_bars` and
   `rt_library_use_available_bars` from it, so omitted behaves exactly like explicit False. Supplied
   Daily parents expose completed periods only; an
   incomplete terminal session keeps the preceding completed value, and an
   unlagged imported parent-MA consumer is refused in that case. Dynamic exit
   expressions containing imported `rt_ma` retain the existing loop fallback when
   the compiled core cannot handle that expression. `DataValueFile` alignment does not add a Photon option:
-  imported RTS is limited to settled Daily/intraday cases, while Photon-authored
+  imported RTS is limited to supported Daily/intraday cases, while Photon-authored
   Weekly and Monthly value-file alignment retains its existing behavior. See
-  [data inputs](REALTEST_COMPATIBILITY.md#import-and-shared-account-research-workflow)
-  and native MA findings.
+  [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **Account interest**: qualifying nonzero RTS balance rates select `balances_v1`.
   It posts from prior-close balances by elapsed calendar days over 365.25, before
   fills; hourly data posts once per date. This is a deliberate change from the
-  earlier per-bar model. Eligibility and refused account forms are in [account settings](REALTEST_COMPATIBILITY.md#account-setting-settlement-2026-10-04).
+  earlier per-bar model. See the Interest row in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **TestScan**: scan formulas are preserved as ignored output metadata; Photon does
-  not execute the native scan workflow. A native scan with missing `scan.csv` may
+  not run them as a scan. A script whose `scan.csv` is missing may
   produce an import warning for its unavailable output item. That warning does not
-  make the corresponding trading formula a source error. See [TestScan boundaries](REALTEST_COMPATIBILITY.md#what-this-overview-does-not-claim).
+  make the corresponding trading formula a source error. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 
-Native case-level answers and remaining limits are linked from the compatibility
-reference: data input,
-statistics,
-Benchmark,
-orders and partial quantities,
-account settings,
-and calendar interest.
+Remaining limits are listed in [Not supported](../PHOTONTEST_AND_REALTEST.md#4-not-supported).

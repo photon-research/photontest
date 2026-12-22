@@ -190,8 +190,8 @@ rotation -> 3 copies: 1,2,3 (Quantity / 3)
 check: ok
 ```
 
-`photontest -check --realtest demo_short.rts` reports each of those additions as an error, because native RealTest
-does not read them. The expanded script below passes it.
+`photontest -check --realtest demo_short.rts` reports each of those additions as an error, because they are not part of
+the RealTest script language. The expanded script below passes it.
 
 ## What `expand` prints
 

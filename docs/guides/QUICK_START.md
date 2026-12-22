@@ -44,7 +44,7 @@ new ones. The full report is
 against SPY and against the rotation's eight funds held in equal parts, how much
 it holds and what it pays for borrowing, the drops, every year, the effect of
 higher costs, of trading one session later and of Leverage 1, how the book was
-picked and what can change the result. Past results, not a recommendation.
+picked and what can change the result.
 
 The book, in plain words: five textbook rules share one account. A monthly
 rotation (40%) holds the three strongest of eight stock, bond, gold and

@@ -61,11 +61,11 @@ expression wrappers remain a separate interface with their documented lag rules.
 Named sessions can contain split windows and symbol/list rules. A strategy selects
 one with `session`; Data producers can select a session independently. Without a
 calendar, a named-session Daily bar is built from the bars observed inside its
-windows, as in RealTest: a missing opening bar makes the next bar the open and
+windows: a missing opening bar makes the next bar the open and
 days without bars are skipped. A day decides at its last bar when that bar reaches
 the session's declared end; a day missing its tail (or a session wider than the
 data) is known complete only when the next session starts and decides on its first
-bar (RealTest decides at the last observed bar, a look-ahead). Session
+bar (deciding at the last observed bar would be look-ahead). Session
 forecasts (`BarsLeft`, `EndOfWeek`, ...) on that Daily clock need a calendar. Order
 lifetimes and intraday bars still follow the declared session times. Naive
 timestamps without a calendar or timezone are read as UTC wall clock. `DailySetup`
@@ -73,7 +73,7 @@ is an entry filter based on prior completed Daily information. It does not switc
 off management of an existing position.
 
 `NextOpen`, `ThisClose`, and `NextClose` bind to the owning strategy's boundaries.
-NextClose sizes from its decision bar's close (account equity and cash, as RealTest),
+NextClose sizes from its decision bar's close (account equity and cash),
 while shared-capacity admission occurs at execution. It does not reserve a slot in advance.
 
 `{TIF: Day}` keeps a working order through the final window of its logical session,
@@ -118,13 +118,9 @@ between published prices; a carried mark is not an executable quote.
 
 ## Compatibility and results
 
-Native comparisons use pinned RealTest 2.0.99.22 receipts. Two intentional differences
-preserve completed-value behavior: Photon admits each symbol at its own completed
-session boundary, and does not publish an unfinished supplied Daily candle. Native
-may delay heterogeneous admission or expose Daily information earlier.
+Two rules preserve completed-value behavior: PhotonTest admits each symbol at its own
+completed session boundary, and does not publish an unfinished supplied Daily candle.
 
-The native held-coarse marking control crashes in .22; its parity is unverified.
-Local marking and accounting tests do not substitute for that native evidence.
 Quarterly/yearly strategy clocks, nonzero scheduled
 fill latency, vendor import services/RTD storage and live OrderClerk integration are
 outside this backtest feature. Existing target-mode price-order and cross-symbol
@@ -160,7 +156,7 @@ RTS `Tracker: Visible` or `Tracker: Hidden` retains the original strategy and ad
 its tracker copy (`Name_track` or `_Name_track`). Python/config `is_tracker=True`
 identifies an already-existing standalone tracker. PTS saves that identity as
 `IsTracker: True`; loading it does not create another copy. `Tracker: True` in RTS
-is retained as a Photon extension with a warning, not native RealTest syntax.
+is retained as a PhotonTest extension with a warning.
 Mixed-clock trackers use the same V3 clock and order lifecycle. Their trades and
 net performance remain visible, while real-account cash, exposure and portfolio
 trade statistics exclude them. Strategy-local limits still apply. Percent sizing

@@ -65,11 +65,11 @@ and are `Default-engine-and-live supported` on the default Photon path.
 | `entry_score` | `str\|None` | `None` | Post-allocation fill priority; higher values materialize first |
 | `qty_final` | `str\|None` | `None` | Final entry-size replacement after normal sizing and allocation, in `qty_type` units like `quantity` (a percent strategy's QtyFinal is a fraction of the sizing equity), floored to the quantity step |
 | `allocation` | `float` | `0` | Static initial sleeve weight; all-zero weights mean equal sleeves. This is not a daily allocation expression. |
-| `allocation_basis` | `str\|None` | `None` | RealTest `Allocation` formula: the strategy's S.Alloc (percent base and `Equity`) is the account (`combined`), its own equity (`own`) or its fixed start (`start`) at the close before the fill bar, times `allocation_scale`; `None` keeps the default (the account, or the sleeve with `allocation`). See [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#allocation-formulas). |
+| `allocation_basis` | `str\|None` | `None` | RealTest `Allocation` formula: the strategy's S.Alloc (percent base and `Equity`) is the account (`combined`), its own equity (`own`) or its fixed start (`start`) at the close before the fill bar, times `allocation_scale`; `None` keeps the default (the account, or the sleeve with `allocation`). |
 | `allocation_scale` | `float` | `1` | Positive factor on `allocation_basis` |
 | `slippage` | `float\|str\|None` | `None` | Fixed amount or expression |
 
-RealTest `ExitQty`, `ExitLimitQty`, and `ExitStopQty` are authored as absolute shares. The importer translates them to the fraction contract above using the live `position_shares`; Python-authored Photon strategies use fractions directly. RealTest `DynamicSizing: True` lowers to `position_mode="target"` with its explicit `Quantity` formula; with the PhotonTest fields `TargetNextOpen:` and `TargetThisClose:` (both or neither) it lowers to `target_events` instead (no `Quantity`, `EntryTime` or `ExitTime`), and `QtyType: Weight` to `qty_type="weight"` (a fraction, never divided by 100). The retired Photon-only `dynamic_sizing` field is rejected with a migration error. See [`TARGET_POSITION_MODE.md`](docs/reference/TARGET_POSITION_MODE.md). Static `StartPercent` with `Compounded: True` maps to isolated compounding sleeves. An `Allocation` of `Combined(S.Equity)`, `S.Equity` or `S.StartEquity`, optionally times or divided by a positive constant, imports as `allocation_basis`/`allocation_scale` (the documented default stays the default); these lowerable bases also support explicit `Compounded: False`. Other `Allocation` formulas and mixed per-strategy cash floors remain explicit import errors. Percent sizing and `Equity` read the account at the close of the bar before the fill bar (RealTest `S.Alloc`; see [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#entry-sizing-base)).
+RealTest `ExitQty`, `ExitLimitQty`, and `ExitStopQty` are authored as absolute shares. The importer translates them to the fraction contract above using the live `position_shares`; Python-authored Photon strategies use fractions directly. RealTest `DynamicSizing: True` lowers to `position_mode="target"` with its explicit `Quantity` formula; with the PhotonTest fields `TargetNextOpen:` and `TargetThisClose:` (both or neither) it lowers to `target_events` instead (no `Quantity`, `EntryTime` or `ExitTime`), and `QtyType: Weight` to `qty_type="weight"` (a fraction, never divided by 100). The retired Photon-only `dynamic_sizing` field is rejected with a migration error. See [`TARGET_POSITION_MODE.md`](docs/reference/TARGET_POSITION_MODE.md). Static `StartPercent` with `Compounded: True` maps to isolated compounding sleeves. An `Allocation` of `Combined(S.Equity)`, `S.Equity` or `S.StartEquity`, optionally times or divided by a positive constant, imports as `allocation_basis`/`allocation_scale` (the documented default stays the default); these lowerable bases also support explicit `Compounded: False`. Other `Allocation` formulas and mixed per-strategy cash floors remain explicit import errors. Percent sizing and `Equity` read the account at the close of the bar before the fill bar (RealTest `S.Alloc`).
 
 ### RTS Settings and TestData
 
@@ -79,12 +79,12 @@ keys carry explicit ignored notes. Mode settings are separate block boundaries;
 Settings and TestSettings apply in source order, with the last active declaration
 winning even across repeated or misplaced blocks. Scan/Optimize/Order sections
 are inactive in a direct test, with known controls ignored per key and unknown,
-native-invalid or unsettled names refused. Native-rejected Ambiguity, QtyRound, Compounded and
+invalid or unsupported names refused. Ambiguity, QtyRound, Compounded and
 PriceRound in Settings are import errors. TestData is preserved with an ignored note only when empty or
 unreferenced by trading; trading dependencies are explicit errors naming the chain.
 Dependencies follow authored Library calls and exclude comments and quoted literals;
 unreferenced TestData dates remain metadata. Slash comments cannot change settings.
-Native2 confirms known indented headers. Duplicate Data/Library names require
+Known indented headers are accepted. Duplicate Data/Library names require
 general Settings and active test AllowSameName permission; Parameters use the
 last declaration regardless of the flag. Cross-namespace collisions remain errors.
 When the two Parameters declarations come from different files (a book of `Include:` files), import and `-check`
@@ -92,7 +92,6 @@ add a warning naming both files. Strategy and Benchmark names are not namespaced
 different files is an import error (inside one file the importer keeps its earlier behaviour). Books of sleeve
 files: [Portfolio books guide](docs/guides/PORTFOLIO_BOOKS.md#15-books-of-sleeve-files).
 Repeated settings import, audit and acknowledgement use the same merge.
-See [Settings import policy](docs/reference/REALTEST_COMPATIBILITY.md#settings-import-policy-2026-10-03).
 These rules apply to RTS import; Photon-native `.pts` Settings keep their contract.
 
 `Settings Calendar: <name>` is a PhotonTest extension, not RealTest. It sets the engine option `calendar`
@@ -108,20 +107,18 @@ pays it, where `dividend` is a data column with the cash per share on the ex-dat
 cannot turn off an `EventListFile`'s dividends (an error). An engine option `corporate_action_policy="none"`
 given with `Dividends: True` is an error.
 
-### Imported RTS StratData (native evidence pending)
+### Imported RTS StratData
 
 Imported RTS `StratData` has bounded, research-only support through the loop.
-With `bar_core="auto"`, the compiled core uses its existing Unsupported route;
-native parsing and timing remain unverified. See the [full formula and timing
-contract](docs/reference/REALTEST_COMPATIBILITY.md#stratdata-f2-native-evidence-pending) and the
-[consumer field matrix](docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md#imported-rts-stratdata-consumers-native-evidence-pending).
+With `bar_core="auto"`, the compiled core uses its existing Unsupported route.
+See the [consumer field matrix](docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md#imported-rts-stratdata-consumers).
 
 ### RTS research compatibility fields
 
 The normal RTS loader resolves named templates, local file bindings and
 clocked Data definitions before invoking the shared engine. See
-[RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md) for exact boundaries and
-native evidence limits.
+[PhotonTest and RealTest-style scripts](docs/PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules)
+for PhotonTest's own rules.
 
 | Field | Type | Omitted behavior | Contract |
 | --- | --- | --- | --- |
@@ -135,15 +132,13 @@ Price levels take optional directional `price_round_step_ge1` /
 `price_round_step_lt1` first, then PriceRound last; final fill prices round after
 slippage. A long limit 10.3 with global step .2 and PriceRound .25 becomes 10.25.
 Explicit strategy rounding overrides the global step for that rounding stage;
-missing historical TickSize is not inferred. See
-[rounding contract](docs/reference/REALTEST_COMPATIBILITY.md#ambiguity-and-per-strategy-rounding).
+missing historical TickSize is not inferred.
 
 Daily/Weekly/Monthly decisions aggregate the physical bars a symbol has in the
 period; a missing first/last bar does not erase a partial period. A ThisClose
 entry requires its execution bar, while close-time rule exits can use the period's
-last observed close. Daily fill-day routing and Weekly target/price-order limits
-are in [missing-bar rules](docs/reference/REALTEST_COMPATIBILITY.md#daily-entries-on-hourly-bars-when-a-symbol-lacks-bars)
-and the imported execution edges below. These rules do not fabricate quotes.
+last observed close. Weekly target/price-order limits
+are in the imported execution edges below. These rules do not fabricate quotes.
 
 These explicit strategy fields are research/backtest support, not live or
 Python-protocol capability promotion. `Compounded: True` without StartPercent
@@ -171,7 +166,7 @@ membership, and `Combined` limits use the existing account-wide group.
 | `MaxNetInv`; `MinNetInv` | `max_net_invested`; `min_net_invested` | Signed net invested-value bounds. |
 | `MaxNewExp`; `MaxNewInv` | `max_new_exposure`; `max_new_invested` | Selected-addition budget per execution bar, by exposure or invested value; reservations count even when unfilled or reduced by `QtyFinal`. |
 | `MinFreeCash` | `min_free_cash` | Minimum free-cash floor; only the documented literal/parameter forms and supported account contexts import. |
-| `MaxSymExp` | `max_symbol_exposure` | Gross logical symbol investment; `Combined: MaxSymExp` uses native gross semantics, including opposing strategy intentions. |
+| `MaxSymExp` | `max_symbol_exposure` | Gross logical symbol investment; `Combined: MaxSymExp` counts gross notional, including opposing strategy intentions. |
 | `MaxCatExp`; `MaxCatInv` | `max_category_exposure`; `max_category_invested` | Gross exposure or invested-value limit for the frozen entry category, including category `0`. |
 
 Static finite values and resolved parameters are supported for these limits;
@@ -190,12 +185,10 @@ caps still skip. Numeric `Reduce: <dollars>` accepts finite non-negative literal
 and resolved parameters; False/0 disables it. Only an entry actually shrunk by a
 capacity cap is checked against the floor, after existing lot/QtyRound rounding,
 using shares × constraint price × point value. Below-floor entries skip; equality
-passes. Entries that fit at full size bypass the floor. True is a $1 floor, as
-in RealTest. Floor semantics have native evidence pending in
-`tests/fixtures/realtest_costs_caps/reduce_floor/`.
+passes. Entries that fit at full size bypass the floor. True is a $1 floor.
 StatsGroup `MaxEntries` remains a separate filled-entry budget. Strategy
 `MaxPerTurn` is a per-turn count: fractional values round half up, zero means
-unlimited, and omission retains the native default of one. General
+unlimited, and omission keeps the default of one. General
 `MinFreeCash` formulas are refused. Benchmark imports currently accept only the
 bounded `MaxInvested` case; other own cap forms, including `MinFreeCash`, are
 refused.
@@ -272,40 +265,33 @@ errors and an example: [RTS_LANGUAGE.md](docs/RTS_LANGUAGE.md#ensembles-photonte
 ### Imported RTS costs and dividend policy
 
 RTS strategy `OpenSlip`, `CloseSlip`, `LimitSlip`, and `StopSlip` are optional
-price-point expressions on the settled fill routes; zero and negative values
+price-point expressions on the supported fill routes; zero and negative values
 are meaningful, and non-finite results become zero. Close-qualified exits use
 generic `Slippage`. `IgnoreDividends` must be a literal Boolean and suppresses
 that strategy's separate dividend cash and trade P/L. `FeesList` is an RTS
 data-file binding for dated account/strategy fees, not an expression field;
-Benchmark-owned fee files are refused. Saved native controls cover the bounded
-routes, while compounded native return reporting for `FeesList` remains an
-explicitly partial-parity boundary. See [the compatibility reference](docs/reference/REALTEST_COMPATIBILITY.md#bounded-costs-and-capacity-ws_caps-2026-10-11).
+Benchmark-owned fee files are refused.
 
 ### Imported account settings
 
 RTS EndOfTestExits and UseAvailableBars map to the existing terminal/available-bar
-options, with Boolean validation. MA(C,5) full/partial startup and terminal trade
-costs are native-confirmed. Daily DaysPerYear supports literal 252/365, explicit
+options, with Boolean validation. Daily DaysPerYear supports literal 252/365, explicit
 AccountType supports Margin, and the four interest settings accept literal zero.
 Nonzero finite positive literals automatically select
 `balances_v1`; they require shared cash, no StartPercent allocation and Compounded
 True on every account strategy. MarginIntPct additionally requires explicit
-AccountType Margin. CashIntPct -1 without RiskFreeRateSym maps to zero from the
-isolated native no-reference-series case. Imported short partial-quantity/aggregate-
-average-price cases remain errors. A Margin account (explicit, or the native default
-when AccountType is omitted) borrows without a cash floor; an authored MinFreeCash there is an import error, since native
-skips (or with Reduce shrinks) the entry that would breach it. Native CashSameDay/
-CashNextDay skip oversized Reduce False orders where Photon clips; both remain errors.
-Bare Cash and literal RiskFreeRate are native parse errors. Explicit zero DaysPerYear
+AccountType Margin. CashIntPct -1 without RiskFreeRateSym maps to zero. Imported short partial-quantity/aggregate-
+average-price cases remain errors. A Margin account (explicit, or the default
+when AccountType is omitted) borrows without a cash floor; an authored MinFreeCash there is an import error.
+CashSameDay and CashNextDay remain errors.
+Bare Cash and literal RiskFreeRate are refused: they are not part of the script language. Explicit zero DaysPerYear
 and explicit hourly DaysPerYear remain errors for statistic-clock reasons; hourly
 imports without DaysPerYear can accrue interest. Daily DaysPerYear 252/365 affects
 statistic annualization only, not the 365.25 interest divisor. Seeded Random remains
-an error. This bounded mapping does not claim complete account-model or native parity.
+an error. This bounded mapping is not a complete account model.
 The existing `balances_v1` option now has the calendar-date behavior described in
 [cost-realism options](docs/reference/DSL_REFERENCE.md#realtest-compat-cost-realism-options-ws3): this changes its
-former per-bar semantics for Photon-native callers too. There is no switch back.
-See [account-setting boundaries](docs/reference/REALTEST_COMPATIBILITY.md#account-setting-settlement-2026-10-04)
-and the final native evidence.
+former per-bar semantics for Photon-authored callers too. There is no switch back.
 
 `RiskFreeRateSym` accepts an imported symbol and extracts its annual-percent `C`
 series before analysis-date filtering, retaining prior rates and removing that
@@ -315,9 +301,7 @@ because it does not supply pre-start history; use complete CSV inputs or Python'
 Group rate observations by calendar date in the run timezone (`timezone`, default
 UTC), taking the last observation as that date's close. Account date D uses the
 latest rate date strictly before D, frozen for all of D. `BarTimes: Start` labels
-keep their calendar dates without availability conversion. The other
-reference-rate rules are documented in the
-[native-evidence-pending reference-rate contract](docs/reference/REALTEST_COMPATIBILITY.md#dated-reference-rate-interest-native-evidence-pending).
+keep their calendar dates without availability conversion.
 
 ### Imported RealTest data inputs
 
@@ -330,11 +314,10 @@ the RTS importer; shared RealTest normalization and Photon-authored MA retain th
 previous route. The legacy helper route was removed on 2026-11-16. Static symbol Extern evaluates imported MA on the source
 symbol's history through the same kernel; a comparison with an unavailable MA is false
 on a source price bar. Nested IsNan predicates remain valid Boolean availability tests.
-Import `CSVDateFmt: MDY/DMY` controls CSV parsing; Import `DateInput` is a native error.
+Import `CSVDateFmt: MDY/DMY` controls CSV parsing; Import `DateInput` is refused.
 Settings DateInput with ISO bounds is ignored; slash-form test bounds remain refused.
-Final native TestSettings probes retain DateInput/DateSym/NumBars but lose their
-authored slash, symbolic or end-only dates. Missing/symbolic bounds and non-Daily
-NumBars remain explicit errors; only the observed literal Daily window is supported.
+Missing/symbolic bounds and non-Daily
+NumBars remain explicit errors; only a literal Daily window is supported.
 
 Imported scoped `#DataValueFile` accepts Daily/intraday numeric fields and `Date,Symbol` or
 `Date,Time,Symbol` CSV headers. A `.parquet` or `.pq` value file with the same long layout
@@ -344,8 +327,8 @@ timezone-aware timestamps are refused. Its fields must be number columns. A date
 value fields; the importer reads it as delisting evidence when the file has a delisting date column. Reading parquet needs pyarrow:
 `pip install 'photontest[parquet]'`. Delisting columns are read from both
 kinds of value file. Separate Time is exact to the minute; subminute values
-are refused to prevent native second-truncation lookahead. Timed values in Date are
-refused too: native `dvf_hourly_combined_timestamp` discards their time. Date-only
+are refused: cutting off the seconds could read ahead (look-ahead). Timed values in Date are
+refused too. Date-only
 records on intraday grids publish at next midnight or the first observed bar of a later
 date, which proves the day complete; a last supplied mid-day bar is insufficient.
 Daily producer grids retain their completed-day keys. Off-calendar and
@@ -354,16 +337,12 @@ Fill is forward only, Pad fills empty physical slots with zero, and Fill wins ov
 Photon-authored Weekly/Monthly value files keep their closing-day keys: Align moves
 in-lifecycle records to the next closing period; imported RTS refuses these clocks.
 Supplied Daily data uses the completed-period broadcast. An unproven terminal session
-keeps the last completed Daily value and its producer lags, instead of the native
+keeps the last completed Daily value and its producer lags, not the
 current full Daily parent. Completed-only parent C/V and existing lagged parent C/MA
 routes remain usable. Unlagged imported supplied-parent MA, including Data aliases,
-retains its incomplete-terminal/native-warmup refusal; see
-parent-consumer evidence.
-The mixed raw/Align gap probes drop the aligned value in both declaration orders and
-separate files containing both declared field names. Their CSV-column/file coupling
-remains unresolved, so those aligned gap reads are refused; raw exact-date reads and
-verified uniform alignment remain supported. See [the compatibility contract](docs/reference/REALTEST_COMPATIBILITY.md#import-and-shared-account-research-workflow)
-and data settlement evidence.
+retains its incomplete-terminal/warmup refusal.
+Aligned gap reads that mix raw and Align fields are refused; raw exact-date reads and
+uniform alignment remain supported.
 
 <a id="imported-rts-execution-edges-batch-f-2026-10-04"></a>
 ### Imported RTS execution edges
@@ -374,68 +353,57 @@ Static QtyRound truncates imported absolute ExitQty/ExitLimitQty/ExitStopQty sha
 before fraction conversion. Zero disables this rounding; omitted QtyRound is one.
 Unscoped Shares in these exit fields refers to the current position; full residual exits
 drain it. Decimal steps scale by their reciprocal before truncation; no tolerance
-is added. Dynamic QtyRound with partial quantities refuses: early-entry native
-controls retain the pre-change step, while late entries after the step becomes one
-exit 12/12/6 for 11.5/11.5/residual requests. The capture/rounding rule remains
-unsettled; the importer names this evidence rather than guessing a frozen step.
+is added. Dynamic QtyRound with partial quantities is refused: the importer does not
+guess which step applies.
 Self Extern(@Self,Shares) and single-strategy Combined(Shares) map to the current
 position; wider scopes require an unavailable aggregate quantity and refuse.
-Photon-native exit fractions stay unchanged.
+Photon-authored exit fractions stay unchanged.
 
-Computed missing boolean values follow RealTest left-to-right short-circuit rules:
+Computed missing boolean values follow left-to-right short-circuit rules:
 `false and missing` is 0, `missing and false` is missing, `true or missing`
 is 1, `missing or true` is missing, and `not missing` is missing. This applies
 to static, scalar and compiled runtime expressions. An unselected right-hand
 assertion is not evaluated. A missing final EntrySetup or ExitRule result fires
 no signal. A missing final SetupSkip or EntrySkip result skips the entry,
-including scheduled-live decisions, as the pinned native skip control confirms. The literal-import
+including scheduled-live decisions. The literal-import
 normalization rules below remain distinct from computed missing values.
 
-Arithmetic, comparisons and `if()` follow the native controls in
-`tests/fixtures/realtest_controls/w3_expr` in every evaluator: any value divided by
+Arithmetic, comparisons and `if()` follow these rules in every evaluator: any value divided by
 zero is 0; a comparison with a missing side is missing, and an infinite side compares
 equal (`==`, `>=`, `<=` true; `!=`, `>`, `<` false); `if()` with a missing condition is
 missing, while any other nonzero condition, infinity included, picks the first branch;
 `abs()` of a missing value is missing. A cross-sectional filter or
 `PositionSum`/`OrderSum` filter reads a missing value as false. Photon-only `//` and
-`%` by zero stay missing. `min()`/`max()` still skip a missing operand: natively they
-propagate missing bar data but skip an undefined `PrevExitStop`/`PrevExitLimit`, and
-the evaluators cannot tell the two apart; Min/Max with an infinite operand is also
-unsettled.
+`%` by zero stay missing. `min()`/`max()` skip a missing operand.
 
 Imported direct IF(NaN,a,b) selects a, not NaN is zero, and leading literal word and/or
-propagate NaN. Symbolic &, |, && and || refuse in RTS; Photon-native formulas keep
+propagate NaN. Symbolic &, |, && and || refuse in RTS; Photon-authored formulas keep
 their syntax and semantics. Strategy and Library text is normalized as PhotonTest source.
 These source rules run in the importer after shared syntax normalization; the shared
 `normalize_expression(source="realtest")` entry point does not apply them. The legacy
 helper route was removed on 2026-11-16.
-Native followups
-settle constant 0/0 as zero, right literal NaN with Boolean 0/1 operands as true,
-and grouped (NaN) and 0/1 as 0/1. Boolean runtime self-difference division, literal-NaN
+Constant 0/0 is zero, right literal NaN with Boolean 0/1 operands is true,
+and grouped (NaN) and 0/1 is 0/1. Boolean runtime self-difference division, literal-NaN
 aliases and bare MA warmup Boolean conditions/aliases refuse where unavailable
-provenance cannot be retained. Native4 nested constants now lower on both engines:
+provenance cannot be retained. Nested constants lower on both engines:
 IF(NaN and 1,a,b) and not (NaN or 1) remain unavailable; grouped
 IF((NaN) and 1,11,22) is 11 and not ((NaN) or 1) is zero. Other nested missing
 conditions still refuse. Finite literal numeric OR selects the operand value
-(5 or 7 is 5), while AND is Boolean (5 and 7 is 1). General runtime numeric
-Boolean behavior remains unproved. Literal numeric OR with RHS NaN outside the
-native 0/1 controls is a clear import error, including folded left operands.
-Static nonfinite score
-controls select +10; direct position-dependent SetupScore refuses and runtime
+(5 or 7 is 5), while AND is Boolean (5 and 7 is 1). Literal numeric OR with RHS NaN
+outside 0/1 operands is a clear import error, including folded left operands.
+Static scores put +10 ahead of NaN, Inf and -10; direct position-dependent SetupScore refuses and runtime
 EntryScore remains on the loop through the existing eligibility gate.
 
 Weekly market NextOpen executes on the first observed bar of the next week under
 both AllowMissingBar values. Weekly ThisClose target reductions use the current
 week's last observed close if its final symbol bar is missing; additions and the
 new side of a reversal require an observed execution bar. Decision fields remain
-at the original decision row. Held controls now support Weekly NextClose rule exits
+at the original decision row. Held positions support Weekly NextClose rule exits
 at the following week's end and explicit ThisClose/NextClose limit/stop exits
 qualified by the current week's last observed close. Zero levels make no order.
 Weekly NextOpen target adjustments use the next week's first observed bar; target
-NextClose remains a clear refusal because native held-position evidence is absent.
-Daily/Weekly close queues retain their own clocks. See
-[compatibility details](docs/reference/REALTEST_COMPATIBILITY.md#execution-edge-settlement-batch-f-2026-10-04)
-and settlement findings.
+NextClose remains a clear refusal.
+Daily/Weekly close queues retain their own clocks.
 
 
 ### Strategy decision clock
@@ -459,8 +427,8 @@ rejects stop/limit fields, `CalendarSym`, intraday input, quarterly/yearly clock
 nested timeframe forms before execution. See
 [`STRATEGY_CLOCKS.md`](docs/reference/STRATEGY_CLOCKS.md) for the alignment and incomplete-period contract.
 
-Imported non-daily RealTest `BarSize` is labeled Photon-native: no native RealTest timing parity is
-claimed without a frozen oracle for the exact case.
+Imported non-daily `BarSize` follows PhotonTest's own timing rules; no match with RealTest
+timing is claimed.
 
 ### Category capacity
 
@@ -492,17 +460,16 @@ This zero-category rule is specific to slot-count `max_same_cat`; imported monet
 > in one strategy, use a **marketable limit** (a limit price that already crosses the open, so it
 > fills at the open) or a **separate market-only strategy** — do not use `NaN` to mean "market".
 >
-> **Exactly 0 is not a price.** An entry stop or limit of exactly 0 is absent (native RealTest):
+> **Exactly 0 is not a price.** An entry stop or limit of exactly 0 is absent:
 > with no other finite leg the entry is a market order sized at the decision close; beside a
 > finite other leg it is ignored. A negative price is a literal order price. An `exit_stop` or `exit_limit`
 > of exactly 0 places no exit order, so `IF(switch, level, 0)` turns a stop or target off.
 >
-> **Stop and limit together are a stop-limit order** (native RealTest): the stop triggers it,
+> **Stop and limit together are a stop-limit order**: the stop triggers it,
 > then it fills only within the limit. Triggered at the open, it fills at the open when the open is
 > within the limit, else at the limit when the bar reaches it, else not at all. Triggered inside
 > the bar, it fills at the stop when the stop is within the limit; with the limit beyond the stop
-> the fill would need the bar's path after the trigger, so there is none (native skips it as
-> ambiguous). A single-price entry (open or close only) fills at that price when both legs accept it.
+> the fill would need the bar's path after the trigger, so there is none. A single-price entry (open or close only) fills at that price when both legs accept it.
 
 ### Working entry orders and limits (reservation contract)
 
@@ -530,10 +497,9 @@ takes no slot and no money and is never retried in that pass. Every placed order
   at their original size and queue position, frees displaced orders' reservations and queues
   new winners. An order of a `ThisClose` or `NextClose` strategy can
   still fill at the close, so it is never dead before it. A Daily order on an Hourly script dies
-  at the session's last hour, so it frees its slot for that hour's `ThisClose` entries (F1b
-  `q1_*_thisclose_vs_unfilled_limit`, `tc_*`).
+  at the session's last hour, so it frees its slot for that hour's `ThisClose` entries.
 - **Pass order.** A bar's ordinary orders (market, price and `NextClose`) rank before its
-  `ThisClose` candidates, as native RealTest places them one pass earlier. Photon exhausts the
+  `ThisClose` candidates. Photon exhausts the
   ordinary cohort's selection turns before the `ThisClose` cohort, preserving strategy-score
   order within each and one running reservation book. Admission and sizing still use the
   existing causal bar context; expiry releases reservations only when the owning bar ends.
@@ -548,11 +514,10 @@ takes no slot and no money and is never retried in that pass. Every placed order
   decided at the close counts the working orders, spill remainders and the `ThisClose` orders
   queued before it in the money caps, each at its order price.
 - **Causality.** No rule reads whether an order will fill later: an order is dead only once its
-  last bar's prices showed no fill. RealTest frees a Daily order on an Hourly script from the
-  start of the day when the whole Daily bar shows it will not fill; Photon keeps the reservation
-  until the order fills or expires (for `ThisClose` entries, until its last hour's close).
-- **Volume remainders** (`volume_overflow="spill"`, Photon only; native RealTest has no partial
-  fills) never expire, so a working remainder is never dead and keeps its reservation.
+  last bar's prices showed no fill. A Daily order on an Hourly script keeps its reservation
+  until it fills or expires (for `ThisClose` entries, until its last hour's close): freeing it
+  earlier would read the rest of the day (look-ahead).
+- **Volume remainders** (`volume_overflow="spill"`, Photon only) never expire, so a working remainder is never dead and keeps its reservation.
 
 ### Variables
 
@@ -574,10 +539,10 @@ takes no slot and no money and is never retried in that pass. Every placed order
 | Unary | `-` `+` | `-RSI(14)` |
 | Grouping | `( )` | `(C > MA(20)) & (ROC(5) > 0)` |
 
-RealTest's case-insensitive infix `MOD` has the same precedence as `*` and `/`,
+The case-insensitive infix `MOD` has the same precedence as `*` and `/`,
 evaluated left to right. It preserves the dividend's sign: `-7 MOD 3` is `-1`,
 `7 MOD -3` is `1`, and `7.5 MOD 2` is `1.5`. The existing `%` operator keeps its
-Python remainder semantics (`-7 % 3` is `2`). Native receipt: `tt_rules/mod`.
+Python remainder semantics (`-7 % 3` is `2`).
 
 ### Lookback offset `[n]`
 
@@ -622,20 +587,17 @@ RSI(2) < 10          // buy extreme dips
 
 ### Imported RTS language subset
 
-Imported RTS supports bounded source constants, native one-based `Symbol` and
+Imported RTS supports bounded source constants, one-based `Symbol` and
 `$SYM`/`$$SYM` literals, static `SymRef`, numeric-terminal `?Symbol` chains and
 callable Library `Arg1`–`Arg9`. Captured Library arguments keep the caller's bar
 and symbol; ordinary field legality still applies after expansion. General
 runtime strings, dynamic symbol selectors and unsupported captures fail by name.
 
-RTS `Month`, `Year` and `Week` use the expression's owning clock; native Week
-values remain unverified. `Range`/`R` means `H-L`, `WAvg` aliases WMA, `PctChg`
+RTS `Month`, `Year` and `Week` use the expression's owning clock. `Range`/`R` means `H-L`, `WAvg` aliases WMA, `PctChg`
 aliases ROC, and `Contracts` uses the existing Shares context. Literal-window
 RTS `Sum` uses physical-bar startup: strict zero prefix or available prefix sums
 according to UseAvailableBars. Runtime/alias counts retain their existing route.
 Ordinary Photon expressions keep their existing bindings and indicator rules.
-See [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#lang1-imported-language-subset-2026-10-11)
-for evidence, refusals and native gaps.
 
 ## Built-in functions
 
@@ -678,7 +640,7 @@ Notes:
 
 ### Imported RTS numeric functions
 
-Native Batch C translations are source-specific; they do not redefine the
+These imported translations are source-specific; they do not redefine the
 Photon-authored functions above. Arbitrary numeric input expressions can be
 prepared in Data/Library and consumed by loop/core strategy fields. Rolling
 controls must be literal integers after parameter substitution; dynamic windows
@@ -692,8 +654,8 @@ and unsupported runtime contexts remain errors.
 | `Select(cond,value,...[,default])`, `Switch(key,key1,value1,...[,default])` | First matching pair; omitted default is NaN. |
 | `InSet(value,...)`, `Item("name")` | Numeric membership or folded constant case-insensitive strings; Item resolves a numeric variable. `Item("Factor{#}",2)` resolves Factor2; dynamic strings are refused. |
 | `NthOfMonth(weekday,n)`, `Days(yyyymmdd,yyyymmdd)` | Calendar weekday occurrence (Monday 1 through Sunday 7; negative ordinal counts from month end); signed calendar days. |
-| `SumSince(cond,value[,count[,nth]])` | Excludes the selected trigger; no match or immediate trigger gives 0. Literal count 0/all history only for nth 1, using a causal running segment sum with linear panel work; positive count and positive nth supported. A NaN after a trigger persists until the next trigger resets the segment. Unbounded nth 2 errors natively. |
-| `Top(value,digits)` | Leading digits of the truncated nonnegative integer; literal positive digits. Negative values and tested Top(1234567890,4/10) error natively and are refused. |
+| `SumSince(cond,value[,count[,nth]])` | Excludes the selected trigger; no match or immediate trigger gives 0. Literal count 0/all history only for nth 1, using a causal running segment sum with linear panel work; positive count and positive nth supported. A NaN after a trigger persists until the next trigger resets the segment. Unbounded nth 2 is refused. |
+| `Top(value,digits)` | Leading digits of the truncated nonnegative integer; literal positive digits. Negative values and Top(1234567890,4/10) are refused. |
 | `DateDay(date)`, `DateMonth(date)` | Numeric YYYYMMDD day/month components. |
 | `Find`, `Length`, `Match`, `ToNum` | Constant strings only, folded to numbers. Find is case-insensitive and 1-based, missing 0; Match supports `?`/`*`; ToNum leading numeric prefix or positive numeric occurrence, no number=0. |
 | `Left/Right/Mid/GetField/Replace/ToLower/ToUpper/Format` | Constant chains must end in a numeric consumer. Mid start 0/1 selects first character; GetField is 1-based. Format supports constant `{#n}`, n=0..12, numeric values. No runtime strings. |
@@ -708,14 +670,11 @@ and unsupported runtime contexts remain errors.
 | `TradeStatAvg/Min/Max/Sum/StdDev(expr[,count[,symbol]])` | Existing trading-context reducers, with imported empty history yielding NaN. Current mapped numeric trade fields only; T.Points is refused. The symbol argument keeps the trades on the symbol with that index (`Symbol`: the evaluating one; truncated; missing reads 0), on the Python loop and Rust (the bar core hands it to the loop). |
 | `T.DateIn`, `T.DateOut` | The trade's entry / exit date as a number yyyymmdd (RealTest guide 11744, 11748), also in a TradeStat item: the bar's date on the calendar `EntryDate` reads (intraday too); NaN before the first closed trade. Before row 44 (2026-12-14) Python read the grid row number and Rust refused them. Data with integer bar dates refuses them. |
 
-Native-error source paths remain refused: Date, DateYear, date-looking ToDate
-and FormatDate; digit-free invalid ToDate text returns 0. Dynamic strings and
-standalone string results are refused. The exact 12 native-error cases are in
-the settlement.
+Date, DateYear, date-looking ToDate and FormatDate remain refused; digit-free
+invalid ToDate text returns 0. Dynamic strings and standalone string results are refused.
 KAMA, AEMA/AESD, RRSI initialization, ICDF, market-calendar Days,
-#OnePerDate/#SlowCalc and Random/RandomSeed remain unreplicated/refused.
-Imported RsiF uses the native stored/inline rules pinned by
-`tests/fixtures/realtest_controls/tt_rules/a_nested` and `a_rsif_price`:
+#OnePerDate/#SlowCalc and Random/RandomSeed remain refused.
+Imported RsiF has separate stored and inline rules:
 stored calls seed from the first finite input and start at its nth value;
 inline calls retain unavailable values until their precision window clears.
 Stored zero-loss RsiF returns 100; inline returns 0. Built-in RSI retains its
@@ -725,14 +684,10 @@ effective strategy fields (including templates), and StatsGroup/Combined
 controls, following bare and callable aliases transitively. Bar-independent
 forms remain accepted. Other supported cross-sectional operators reduce only
 the current date row, including explicitly supplied grouping/filter inputs.
-The unbounded SumSince accumulator preserves all saved native split values
-exactly; general floating-point inputs can differ from a repeated NumPy pairwise
-reduction because additions now follow bar order.
-DateBars uses future observations in the native split cases and stays refused;
-Days with lagged dates has unsupported finite native startup values before
-history exists and is refused. Forward UntilTrue and negative occurrences remain
-refused. See [function settlement](docs/reference/REALTEST_COMPATIBILITY.md#imported-function-catalogue-native-settlement-2026-10-03)
-for bounded evidence, existing Sum startup and This scope.
+The unbounded SumSince accumulator adds in bar order, so floating-point results can
+differ from a repeated NumPy pairwise reduction.
+DateBars is refused: it would read later bars (look-ahead). Days with lagged dates
+is refused. Forward UntilTrue and negative occurrences remain refused.
 
 ### Backtest-only functions
 
@@ -1039,7 +994,7 @@ Supported today as a bounded audited alias set. These names inherit the same fie
 
 | Variable | Description |
 |----------|-------------|
-| `S.Equity` | Alias for `Equity` (RTS import maps a script's `S.Equity` to `OwnEquity` and `Combined(S.Equity)` to `AccountEquity`; see [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#own-and-account-equity-in-formulas)) |
+| `S.Equity` | Alias for `Equity` (RTS import maps a script's `S.Equity` to `OwnEquity` and `Combined(S.Equity)` to `AccountEquity`) |
 | `S.Cash` | Alias for `Cash` |
 | `S.Positions` | Alias for `PosCount` |
 | `S.Pending` | Alias for `PendingCount` |
@@ -1069,7 +1024,7 @@ Supported today as a bounded audited alias set. These names inherit the same fie
 Unsupported on this branch:
 
 - Broader strategy-state aliases beyond the audited subset listed above. Treat the audited subset above as the intended public boundary on this branch.
-- Imported `DaysHeld` and `S.NumPos` are refused because RealTest 2.0.99.22 rejects them at parse time. Photon-authored behavior is unchanged.
+- Imported `DaysHeld` and `S.NumPos` are refused: they are not part of the script language. Photon-authored behavior is unchanged.
 
 Notes:
 
@@ -1079,8 +1034,7 @@ Notes:
 #### Imported RTS runtime-stat subset
 
 Imported RTS also supports this source-specific set in the audited trading fields. These meanings
-do not change Photon-authored aliases. See [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#source-specific-runtime-statistics-and-holding-time-2026-10-04)
-for the native evidence and limits.
+do not change Photon-authored aliases.
 
 | Imported name | Meaning |
 |---|---|
@@ -1091,7 +1045,7 @@ for the native evidence and limits.
 | `S.Entries`, `S.Exits`, `S.Wins`, `S.Losses` | Daily statistic-period counts. `Exits` counts closed pieces; wins and losses classify net P&L. |
 | `S.WinPct`, `S.LossPct`, `S.WinPctAlloc`, `S.LossPctAlloc` | Sums of closed-piece returns classified by net P&L. `WinPct` sums positive fractional returns, not a win rate; loss percentages are positive magnitudes. The `Alloc` forms use allocation at entry. |
 | `S.NetPct`, `S.TWEQ` | Bounded source reads; raw trading-field `NetPct` is zero, while TWEQ is read from the prior completed period. |
-| `S.Compounded` | Imported native reporting flag. Own strategies retain independent flags; StatsGroup/Combined OR their members, excluding Benchmarks from Combined. |
+| `S.Compounded` | Imported reporting flag. Own strategies retain independent flags; StatsGroup/Combined OR their members, excluding Benchmarks from Combined. |
 | `S.FuturesMargin` | Live signed held contracts × entry-frozen per-contract FuturesMargin. Own, Extern, groups, Combined and completed history are supported on Daily/hourly clocks; Combined excludes Benchmarks. |
 | `S.RollCosts` | Authored roll dollars allocated to closed pieces in the completed Daily period. Own, Extern, groups and Combined exclude analytic owners as applicable. Legacy-only supplied roll records contribute zero. |
 | `S.DDPct`, `S.DDDlr`, `S.DDBars`, `S.MaxDDPct`, `S.MaxDDDlr`, `S.MaxDDBars` | Imported statistic/drawdown reads use the prior completed period. The existing Photon-authored drawdown aliases keep their current live-position meaning. |
@@ -1107,21 +1061,15 @@ StatsGroup cap expressions cannot use source RT/calendar names without a strateg
 
 Daily period fields other than `S.Number`, `S.StartEquity`, `S.Exposure`, `S.FuturesMargin`, `S.RollCosts`, and `S.WinAmt` are refused on
 intraday trading data. Intraday WinAmt accumulates only already closed pieces in the current
-completion-date statistic period (native4 Quantity 151 after a 150 profitable close).
+completion-date statistic period.
 Intraday RollCosts totals already closed authored pieces for that Daily period.
 Completed roll formulas exclude exits after their source row, including later exits
 on the same calendar date.
 Imported `S.FreeCash` is explicitly refused for own, Extern, Combined and historical
-forms because its ordinary scoped formula timing has no settled runtime
-mapping. FUT2 settles an internal futures cash-floor/interest view without
-admitting that public field. Final native2 own/Extern/Combined trade-value hooks agree on shared-account
-pre-fill cash, exclude short proceeds and allow negative cash for a leveraged long;
-they do not establish ordinary-field timing, interest ownership or futures collateral.
+forms because its ordinary scoped formula timing has no defined runtime
+mapping.
 `S.RiskFreeRate` runtime exposure remains refused. Dated reference-rate accounting
-is supported under the bounded, native-evidence-pending rules in
-[account-setting settlement](docs/reference/REALTEST_COMPATIBILITY.md#dated-reference-rate-interest-native-evidence-pending).
-The current bounded reads do not claim all account carry, default-allocation, or compounding
-shapes match numerically.
+is supported under the bounded rules in [Imported account settings](docs/reference/DSL_REFERENCE.md#imported-account-settings).
 
 For imported calendar holding recipes, `Days(EntryDate, BarDate)` gives signed calendar days,
 including weekends and holidays; a partial exit retains the original entry date. Midnight labels
@@ -1132,32 +1080,26 @@ transplanted engine predicates. Multi-member StatsGroup WinAmt/Exits are additiv
 Multi-member runtime TWEQ/drawdown history remains refused; Daily report groups instead
 combine member profit before accumulating drawdown. Imported Daily TWEQ is dollar-valued
 when `S.Compounded` is false and a return factor when true, including fixed-start allocation.
-The importer detects native quantity/allocation dependencies through Library calls and
-templates; `Item` preserves the native inference boundary, and inactive syntactic equity
-branches still count. Explicit flags override this inference without rewriting Quantity.
+The importer detects quantity/allocation dependencies through Library calls and
+templates; inactive syntactic equity branches still count. Explicit flags override this inference without rewriting Quantity.
 Drawdown carries its separately proven allocation dependency: an explicit equity-based
 Allocation can use peak-based DD even with a false flag. Fixed allocation with a false flag
 uses start-equity DD; a true flag accumulates time-weighted returns.
-Daily reporting uses calendar CAR/AAR from first fill to test end, with the native default
-six-decimal years intermediate. Fees affect profit/TWEQ; external cash flows do not.
-Owner-fee `DDDlr`/`MaxDDDlr` remains a named refusal because its native fee control disagrees
-with net-equity dollar DD. Intraday results keep their per-bar RealTest accounting; metrics roll
-it up to sessions with each session's intraday high in the drawdown peak, as the intraday testlist
-(native `intraday_reports` controls).
-See [runtime statistics and holding time](docs/reference/REALTEST_COMPATIBILITY.md#source-specific-runtime-statistics-and-holding-time-2026-10-04).
+Daily reporting uses calendar CAR/AAR from first fill to test end, with the years
+rounded to six decimals in between. Fees affect profit/TWEQ; external cash flows do not.
+Owner-fee `DDDlr`/`MaxDDDlr` remains a named refusal. Intraday results keep their per-bar
+accounting; metrics roll it up to sessions with each session's intraday high in the drawdown peak.
 Source-statistic ExitQty/ExitStopQty/ExitLimitQty uses the same AST evaluator as trading rules
 in both engines. Bare [1] WinAmt/WinPct/Exits/Entries/NetPct/TWEQ now
 read the preceding completed daily period through existing records, counts and statistic slots;
 no history arrays are added. Extern/Combined retain scope. Other/deeper and wrapped-expression
 offsets remain clear errors, including DDPct[1]; the Daily compounding support does not add
 drawdown history arrays.
-Saved native TWEQ observations establish six-decimal precision only; Photon retains float64
-accumulation. Native storage/read/output rounding and precision-sensitive sizing remain unverified.
-Entries[1] is supported, but the native ThisClose same-bar reentry recipe retains the existing
+Photon accumulates TWEQ in float64.
+Entries[1] is supported, but ThisClose same-bar reentry keeps the existing
 execution limitation. TestScan outputs are preserved and ignored by a Photon backtest.
 Dependencies on Equity, FreeCash, Alloc, StartEquity and default/noncompounded TWEQ
-produce warnings because minimal native controls export no scan; explicitly compounded
-scoped TWEQ has a successful native scan control. These warnings do not refuse an
+produce warnings. These warnings do not refuse an
 otherwise supported trading field. Trading-field FreeCash remains refused; supported Daily
 default/noncompounded TWEQ is no longer refused. The intraday restriction also covers a declared hourly series
 with only one row per day. Wrapped statistic offsets share the same history restriction.
@@ -1170,9 +1112,8 @@ StartPercent, or its sleeve equity with StartPercent. `AccountEquity` is the liv
 account equity. Own/account formula reads include already processed fills/exits
 and marks at the formula bar; they do not take `allocation_scale`.
 Imported `S.Equity` and `Combined(S.Equity)` map to these names outside Allocation.
-Intraday imported reads are refused because native reads later closes; entry
-setups also cannot read runtime account state. See
-[own/account native evidence](docs/reference/REALTEST_COMPATIBILITY.md#own-and-account-equity-in-formulas).
+Intraday imported reads are refused: they would read later closes (look-ahead). Entry
+setups also cannot read runtime account state.
 
 ### Selector Snapshot Outputs
 
@@ -1266,7 +1207,7 @@ Operate across all symbols on the same bar. Use the `#` prefix.
 | `#rank(expr)` | Cross-sectional rank (1=highest, N=lowest) | `#rank(roc_5)` |
 | `#sum(expr)` | Sum across all symbols | `#sum(C > ma_20)` |
 | `#avg(expr)` | Average across all symbols | `#avg(rsi_14)` |
-| `#count(expr)` | Count of symbols where expr has a value (not NaN), as in RealTest; a false comparison still counts. To count where a condition is true, use `#sum(cond)` | `#count(C)` |
+| `#count(expr)` | Count of symbols where expr has a value (not NaN); a false comparison still counts. To count where a condition is true, use `#sum(cond)` | `#count(C)` |
 | `#median(expr)` | Cross-sectional median value | `#median(C / ma_20)` |
 | `#std(expr)` | Cross-sectional standard deviation | `#std(C - O)` |
 | `#pctrank(expr)` | Cross-sectional percentile rank (0-100, highest = best) | `#pctrank(roc_20)` |
@@ -1298,8 +1239,7 @@ To rank a subset of symbols in imported RTS, give the others NaN:
 ranked 1..n among themselves, on the Python, Numba and Rust cores alike. This is
 an idiom, not a keyword. The fake-score form `#Rank IF(Cond, x, -1)` ranks the
 excluded symbols last instead, so `Rank <= k` can pick excluded symbols when
-fewer than k pass `Cond`. Native RealTest check pending for the NaN form
-(`tests/test_rts_rank_nan_idiom.py`).
+fewer than k pass `Cond`.
 
 Imported `#DenseRank` instead uses 1=highest; imported `#PercentRank` keeps the
 ordinal tie ordering of `#Rank` (highest=100). Imported grouping tags accept
@@ -1307,10 +1247,9 @@ either ordering, for example `#Count #ByCII C` or `#ByCII #Count C`. Supply
 `group/group_code`, `market/market_code`, `econ/economic_sector`, `cii/cii_code`,
 `list_num/listnum`, `industry/indu/gics_industry`, or `sector/sect/gics_sector`
 for their respective tags. Classification IDs retain float64 cache precision
-and compare exactly; absent metadata is a named error. Native positive
-classification/provider and overlapping-list parity remain unproved. Imported
-`#OnePerSym C` (including transitive bare/callable bar references) is a
-native-invalid import error in definitions, effective strategy fields and
+and compare exactly; absent metadata is a named error. Imported
+`#OnePerSym C` (including transitive bare/callable bar references) is an
+import error in definitions, effective strategy fields and
 StatsGroup/Combined controls; use bar-independent expressions. The
 Photon-authored selection forms in the table retain their existing behavior.
 
@@ -1490,10 +1429,10 @@ An ordinary RTS run rounds each fill's commission to cents.
 RTS strategy `FuturesMargin` is a formula in dollars per contract, distinct from
 the maintenance engine option of the same name. Imported Type Fut defaults to
 InfoMargin. The formula uses the completed setup bar and stays frozen while
-held; finite negative collateral is native-valid, and zero retains principal
+held; finite negative collateral is valid, and zero retains principal
 cash rules. `S.FuturesMargin` reads the signed held requirement. Literal/parameter
 MinFreeCash applies joint collateral reservations and candidate fee debits;
-native Reduce enlargement or residual floor breaches refuse.
+Reduce enlargement or residual floor breaches refuse.
 Orders-boundary seeds carry the frozen signed unit in `futures_margin_unit`.
 New adoption of a data/runtime-dependent formula requires that captured unit.
 Historical FuturesMargin offsets accept only finite nonnegative integer literals
@@ -1506,13 +1445,11 @@ path must retain complete transition provenance; missing or conflicting supplied
 money costs refuse. Existing Photon event posting charges cash/net reporting
 once, then allocates the accrual to closed pieces. `T.RollCosts` is the allocated
 cost, and Daily `S.RollCosts` totals those closed pieces. Legacy signed
-`roll_cost` remains distinct; native RollCosts fields are zero on legacy-only
-records. This explicit-evidence path follows documented
-economics with Photon recognition; native CSI/Norgate roll-source/cash timing
-is not established. See [the bounded futures contract](docs/reference/REALTEST_COMPATIBILITY.md#futures-slice-2-2026-10-11).
+`roll_cost` remains distinct; RollCosts fields are zero on legacy-only
+records.
 
-RT-cased aliases over the landed cost-realism surfaces. Each maps onto a snake-case native key;
-the **native snake-case key wins** when both are supplied. Rates are RT **percent/yr** → annual
+RT-cased aliases over the landed cost-realism surfaces. Each maps onto a snake-case engine key;
+the **snake-case engine key wins** when both are supplied. Rates are RT **percent/yr** → annual
 fraction. All default to the OFF/identity value (byte-identical when unset).
 
 | Option | Snake-case target | Default | Description |
@@ -1527,14 +1464,14 @@ fraction. All default to the OFF/identity value (byte-identical when unset).
 | `TickSize` | `tick_size` → `fill_price_round_step` | — | Pure alias of `fill_price_round_step` (fill-price round step) |
 | `RollCostBps` | `roll_cost_bps` | unset (1x) | **Multiplicative scale** on a supplied `futures_roll_cost` matrix (`scale = bps/1e4`; unset = 1x, `0` = no roll cost); it does not activate PC2's separate bounded 3.4.b preparation path |
 
-> Native snake-case balance-rate keys are annual fractions; RealTest named rates are percentages
+> Snake-case balance-rate keys are annual fractions; the RT-cased named rates are percentages
 > per year. `balances_v1` posts at the first bar of each new date, before fills, dividends and
 > cashflows, from prior-close balances. No first-test-date accrual occurs. The year fraction is
 > calendar days since the prior date with bars divided by 365.25, regardless of timeframe or
 > `DaysPerYear`. Free cash subtracts open non-tracker short entry price × remaining shares × point
 > value; cash credit and margin debit apply the rate to positive and negative free cash
 > respectively. Short loan debit and short-proceeds credit both use that entry-price basis. Net
-> interest posts into cash and compounds on later dates. This is the settled `balances_v1`
+> interest posts into cash and compounds on later dates. This is the `balances_v1`
 > behavior; there is no switch to its prior per-bar semantics. Explicit
 > `long_financing_rate_annual` / `short_borrow_rate_annual` with
 > `accrue_financing_interest` retain the separate per-position, per-bar model.
@@ -1776,10 +1713,9 @@ Extern(@combined, expression)
 On mixed Daily/Hourly tests, Combined/StatsGroup `PositionSum` excludes a Daily
 pending limit until its actual intraday fill. A Daily open position continues
 to count toward Combined MaxExposure until its actual ExitLimit/ExitStop fill.
-These are causal boundaries on both engines; native beta confirmation of the
-reported differences remains pending.
+These are causal boundaries on both engines.
 
-`PositionSum` is filled-position state. `SetupSum` and `OrderSum` are ephemeral current-decision collections; carried working orders never enter `OrderSum`. In RealTest's allocation a `SetupSkip`'s `OrderSum` counts the orders accepted earlier in the pass and the candidate's own order, sized before its `SetupSkip`, whenever the candidate's strategy is in the scope (plain or `Combined`); a skipped setup is no order and positions are not orders. `NetExp` in such a `SetupSkip` likewise includes the candidate's order, and under `setupskip_netexp_source="order_only"` (`OrderSum(Side * FillFraction)`) it is the strategy's own orders of the pass plus the candidate's. `EntrySkip` is a distinct post-selection execution gate. A nonzero or non-finite result skips the selected entry without rewriting selection or reallocating its slot. Like `QtyFinal` and every other entry formula, it reads bar data from the same setup row as `EntrySetup`, while runtime state is read when the entry is processed (see `docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md`).
+`PositionSum` is filled-position state. `SetupSum` and `OrderSum` are ephemeral current-decision collections; carried working orders never enter `OrderSum`. Under RealTest selection a `SetupSkip`'s `OrderSum` counts the orders accepted earlier in the pass and the candidate's own order, sized before its `SetupSkip`, whenever the candidate's strategy is in the scope (plain or `Combined`); a skipped setup is no order and positions are not orders. `NetExp` in such a `SetupSkip` likewise includes the candidate's order, and under `setupskip_netexp_source="order_only"` (`OrderSum(Side * FillFraction)`) it is the strategy's own orders of the pass plus the candidate's. `EntrySkip` is a distinct post-selection execution gate. A nonzero or non-finite result skips the selected entry without rewriting selection or reallocating its slot. Like `QtyFinal` and every other entry formula, it reads bar data from the same setup row as `EntrySetup`, while runtime state is read when the entry is processed (see `docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md`).
 
 Static-symbol rolling pairs compose directly, including `Correl(C, Extern(SPY, C), 60)`, `Beta(C, Extern(SPY, C), 60)`, and `Spearman(C, Extern(SPY, C), 60)`. Simple established forms retain their vectorized path; arbitrary pair expressions use the shared rolling kernel.
 
@@ -1796,33 +1732,21 @@ copy. Daily and Weekly decision clocks and fixed-start `Compounded: False` run
 on both engines. Returned strategy results use the existing `is_tracker` flag.
 
 Daily/Weekly Benchmark cost accounting (Commission=2), Percent sizing beside
-ordinary StartPercent sleeves and static MaxInvested are native-confirmed and run
+ordinary StartPercent sleeves and static MaxInvested run
 through existing paths on both engines. Benchmark retains full AccountSize while
 ordinary supported StartPercent/Allocation forms keep their existing bases.
 Explicit StartPercent/Allocation on Benchmark itself, Tracker generation,
 MinFreeCash and other own cap forms remain import errors.
 
-Benchmark Extern offsets remain errors: native inner/outer [1] quantity probes
-omit the first fill, then read current values rather than ordinary prior-close
-history. Benchmark-authored Combined reads (including Library/Data dependencies)
-remain errors: native Combined excludes Benchmark positions while the existing
-Tracker caller includes analytics. `e4_intraday_fixed_quantity` confirms bounded
-ordinary-account isolation beside an active 100-share Benchmark: fixed Consumer
-trades/stats/account summary match the removal baseline. Intraday Benchmark
-execution remains refused for native look-ahead: `e4_intraday_timing_control/future`
-size the Jan7 11:00 NextOpen Consumer fill at3 shares, using BEN entry-bar close30
-available at12:00 under `BarTimes: Start`. Prior close20 gives2; known entry
-open25 gives2.5 with `QtyRound: 0`. Subsequent-bar OHLC40->90 leaves quantities1/3
-unchanged, excluding that later bar but not entry-close leakage. This does not
-establish a universal native timing algorithm or unexercised cash/cap parity.
-No further native rounds are planned; unsettled forms keep explicit errors.
-TestScan is preserved/ignored output metadata; its native S.Equity
-error has a successful S.Positions control.
+Benchmark Extern offsets remain errors. Benchmark-authored Combined reads
+(including Library/Data dependencies) remain errors. Intraday Benchmark
+execution remains refused: it would size from the entry bar's close before
+that close is known (look-ahead). Other unsupported forms keep explicit errors.
+TestScan is preserved/ignored output metadata.
 
 This RTS section does not configure Photon's benchmark beta policy. Imported
 Benchmark definitions do not derive the ordinary account borrowing/cash-floor
-policy. See [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#named-benchmark-definitions-batch-e-2026-10-04)
-for case names and the numeric fixture-recipe boundary.
+policy.
 
 ### RTS fill values, previous exit levels and assertions (LANG45)
 
@@ -1834,11 +1758,10 @@ row for an open exit and the current row for an intraday exit. `ExitNum` is the
 upcoming one-based exit piece. `T.ValueIn` is retained across partial closes;
 `T.ValueOut` belongs to each exit piece. Omitted producers are zero. The unfinished
 producer context reads `T.Reason`, `T.ValueIn` and `T.ValueOut` as zero; other current
-`T.*` producer reads are refused where native controls produced no output.
+`T.*` producer reads are refused.
 
 Executed `T.Reason` codes are market rule 1, limit 2 and stop 3. Photon terminal
-exit kinds retain the named end-test 4/end-data 5 mapping; native forced-end custom
-value evaluation remains unsettled. Latest-event entry reads also observe an
+exit kinds retain the named end-test 4/end-data 5 mapping. Latest-event entry reads also observe an
 explicit EntrySkip as code 10, without inserting it in executed TradeStat history.
 Zero quantity and unfilled limits do not update that latest reason. Other skipped
 CAPS event timing is refused when a latest-event read needs it. Target/pyramid lot
@@ -1858,15 +1781,13 @@ date-level received/paid cash: entry and exit formulas see the current date.
 Own, Extern, Combined and StatsGroup scopes sum
 owner snapshots. Requested Graphs use completed current-date values through the
 existing report capture path; dividend Graphs run that capture loop. MarkToMarket
-False remains an account-equity import refusal. Native rejects `T.Dividends`.
+False remains an account-equity import refusal. `T.Dividends` is refused; use `S.Dividends`.
 
 Imported `Assert(condition[, constant text])` returns the successful numeric
 condition, including values other than 1. False or NaN chooses headless Stop with
 formula/strategy/symbol/date context. Unselected IF branches and unused Library
-assertions remain inert. Dynamic text/string conditions are refused. The native
-interactive Continue dialog is unavailable; no native Data assertion success is
-claimed from its timed-out control. Saved controls and tests are linked from the
-LANG45 report.
+assertions remain inert. Dynamic text/string conditions are refused. There is no
+interactive Continue dialog.
 
 <!-- source: docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md -->
 
@@ -1896,12 +1817,11 @@ uses this same field/context contract. A Library wrapper does not make a runtime
 identifier legal in an otherwise forbidden field. Unsupported captured window or
 item-scope forms refuse explicitly. Imported `Contracts` aliases `Shares` and has
 the same active-position/target-sizing limits; no new runtime state is added.
-Imported `Month`, `Year`, and `Week` resolve on the expression's owning clock;
-native Week values remain unverified. `Range`/`R` aliases `H-L`, `WAvg` aliases
+Imported `Month`, `Year`, and `Week` resolve on the expression's owning clock. `Range`/`R` aliases `H-L`, `WAvg` aliases
 WMA, and `PctChg` aliases ROC. These aliases use ordinary market-series field
-legality and do not grant runtime or active-position access. Native symbol and
+legality and do not grant runtime or active-position access. Symbol and
 calendar constants are prepared expression inputs. See
-[the LANG1 subset](docs/reference/REALTEST_COMPATIBILITY.md#lang1-imported-language-subset-2026-10-11).
+[PhotonTest and RealTest-style scripts](docs/PHOTONTEST_AND_REALTEST.md).
 
 ## Prepared rounding fields
 
@@ -1919,15 +1839,15 @@ Bar data in every entry field (`entry_setup`, `setup_score`, `setup_skip`,
 `strategy_score`) reads the setup row, whether the field compiles to a matrix
 or is evaluated at runtime: the bar before the entry bar for `next_open`,
 `intraday` and `next_close`, the entry bar for `this_close`, and the decision
-row on clocked or carried strategies. This is RealTest's rule that all
-entry-related formulas use EntrySetup's current bar. A resting order keeps the
+row on clocked or carried strategies: all entry-related formulas use
+EntrySetup's current bar. A resting order keeps the
 setup row of the bar that created it. Runtime account and position identifiers
 read their values when the entry is processed. `entry_quantity_expr_timing="fill_bar"`
 is an opt-in that moves only `quantity_expr` to the fill row. A `max_setups`
 formula that reads bar data runs on the runtime path (the compiled core falls
 back to the loop for it).
 
-## Imported RTS StratData Consumers (native evidence pending)
+## Imported RTS StratData Consumers
 
 StratData consumers are exactly `entry_setup`, `setup_score`, `setup_skip`,
 `max_setups`, `quantity_expr`, `exit_rule`, `exit_limit`, `exit_stop`,
@@ -1936,8 +1856,7 @@ Bare item names read the owning strategy; cross-scope reads use fixed
 strategy/Benchmark, StatsGroup or Combined `Extern`.
 
 This is a research loop path; `bar_core="auto"` uses the core's existing
-Unsupported route. Native parsing and timing remain pending. See the [full
-formula and timing contract](docs/reference/REALTEST_COMPATIBILITY.md#stratdata-f2-native-evidence-pending).
+Unsupported route.
 
 ## Runtime Identifier Groups
 
@@ -1950,11 +1869,11 @@ Imported RealTest statistics use source-specific runtime identifiers:
 `RTFuturesMargin`, and `RTRollCosts`.
 Bare source `[1]` forms lower to `RTPrevWinAmt`, `RTPrevWinPct`, `RTPrevExits`,
 `RTPrevEntries`, `RTPrevNetPct`, and `RTPrevTWEQ`. They reuse existing prior daily
-records, counts and completed statistic slots; TWEQ uses the imported native
+records, counts and completed statistic slots; TWEQ uses the imported
 compounding metadata, including the settled dollar-valued default/False scope.
 They are available in allocator and exit fields through the existing runtime
 path. Their daily period, scope, offset and intraday restrictions are described
-in [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md#source-specific-runtime-statistics-and-holding-time-2026-10-04).
+in [PhotonTest and RealTest-style scripts](docs/PHOTONTEST_AND_REALTEST.md).
 Photon-authored aliases keep their existing meanings.
 
 Daily imported `S.Invested`, `S.LongInv`, and `S.ShortInv` alias the corresponding
@@ -1966,7 +1885,7 @@ available. These are imported RTS aliases; they do not change Photon-native
 identifier meanings.
 
 `PrevExitStop` and `PrevExitLimit` expose the held position's last calculated
-exit levels in `exit_*` and `exit_trade_value`. Native beta 2.0.99.22 starts them
+exit levels in `exit_*` and `exit_trade_value`. They start
 undefined; `Max`/`Min` can supply an initial level. Each family commits its rounded
 level once per formula row, retains it on a partial exit, and resets on full close
 or re-entry. Scoped `Extern`, target/pyramid lots and seeded positions refuse
@@ -2018,7 +1937,7 @@ Static `Extern(@Strategy, ...)`, `Extern(@StatsGroup, ...)`, and `Extern(@combin
 | Fill / position state | `bars_held`, `fill_price`, `fill_shares`, `fill_value`, `is_exit`, `side`, `position_shares` | `fillprice`, `fillshares`, `fillvalue`, `isexit`, `positionshares`, `barsheld` | `slippage`, `exit_*`, or `commission` as listed above; `side` is also legal in `quantity_expr`, `qty_final`, `futures_margin`, and `roll_cost`, and `fill_price` is also legal inside `PositionSum(expr)` item scope in audited entry-side runtime fields | Entry-fill `slippage` uses `bars_held = 0`, `position_shares = 0`, `is_exit = 0`, and `fill_price` as the raw entry price. Exit-side contexts use the live active trade snapshot with `is_exit = 1`. |
 | Trailing watermark state | `high_since_entry`, `low_since_entry`, `close_high_since_entry`, `close_low_since_entry` | `highest_since_entry`, `trailing_high`, `trail_high`, `lowest_since_entry`, `trailing_low`, `trail_low` | `slippage`, `exit_*` | Entry-fill `slippage` sees watermark identifiers as `NaN`. Exit-side contexts see the live active-position watermark state. |
 | Exit mark-to-market and drawdown | `StrategyEquity`, `StrategyDrawdown`, `StrategyDrawdownPct`, `StrategyM2M`, `StrategyMAE`, `StrategyMFE`, `StrategyDrawdownDlr`, `StrategyDrawdownBars` | `S.DDPct`, `S.M2M`, `S.MAE`, `S.MFE`, `S.DDDlr`, `S.DDBars` | `exit_*`; `StrategyEquity`, `StrategyDrawdown`, and `StrategyDrawdownPct` also in `strategy_score` | Active-position exit contract, except that `strategy_score` also reads the live per-strategy equity and drawdown. These use the live per-strategy mark-to-market and drawdown snapshot; they are not legal in other `allocator fields` or `entry_*` fields. |
-| Own and account equity | `OwnEquity`, `AccountEquity` | `own_equity`, `account_equity` | `exit_*`, `quantity_expr`, `qty_final`, `strategy_score`, `entry_skip`, `entry_score` | RealTest's `S.Equity` (outside `Allocation`) and `Combined(S.Equity)` in a formula, read live: open positions at the formula bar's close, realized P&L and cash as they stand. `OwnEquity` is the strategy's own equity net of its commission from AccountSize (one account without strategy allocations) or its sleeve start; `AccountEquity` is the account. The RTS import maps the two RealTest forms to them on daily data. |
+| Own and account equity | `OwnEquity`, `AccountEquity` | `own_equity`, `account_equity` | `exit_*`, `quantity_expr`, `qty_final`, `strategy_score`, `entry_skip`, `entry_score` | The imported `S.Equity` (outside `Allocation`) and `Combined(S.Equity)` in a formula, read live: open positions at the formula bar's close, realized P&L and cash as they stand. `OwnEquity` is the strategy's own equity net of its commission from AccountSize (one account without strategy allocations) or its sleeve start; `AccountEquity` is the account. The RTS import maps the two RealTest forms to them on daily data. |
 | Exit trade lifecycle | `t_profit`, `t_bars_held`, `exit_num`, `fill_qty`, `mae`, `mfe` | `tprofit`, `tbarsheld`, `last_trade_profit`, `last_trade_bars_held`, `exitnum`, `fillqty` | `exit_*` | Active-position exit contract only. These are not populated in `slippage` or `allocator fields`. |
 | Exit unrealized trade mark | `unrealized_pnl`, `unrealized_pct` | `unrealizedpnl`, `unrealizedpct` | `exit_*` | Active-position exit contract only. Uses the formula-bar close mark against the formula-visible `fill_price` basis. |
 
@@ -2081,7 +2000,7 @@ These names are imported strategy/StatsGroup controls, not expression fields;
 they do not add runtime identifiers to any row above. Strategy caps use the
 same one-member group admission path as StatsGroup caps. `MaxPositions` and
 `MaxPerTurn` resolve finite values and round fractional counts half up;
-`MaxPerTurn: 0` means unlimited and an omitted value retains the native default
+`MaxPerTurn: 0` means unlimited and an omitted value keeps the default
 of one. `MaxEntries` is a distinct fill-count limit. Exposure and investment
 limits use the RTS percentage scale where applicable. Other supported values
 must be static finite numbers or resolved parameters; unsupported dynamic
@@ -2119,7 +2038,7 @@ statistics read the preceding actual completed source row. The result is total
 position dollars, posted once without another quantity or PointValue scale.
 `RTRollCosts` exposes authored closed-piece costs through imported `S.RollCosts`.
 These fields retain the bounded core eligibility and live refusals documented
-in [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md).
+in [PhotonTest and RealTest-style scripts](docs/PHOTONTEST_AND_REALTEST.md).
 
 ## Notes
 
@@ -2137,8 +2056,8 @@ in [RealTest compatibility](docs/reference/REALTEST_COMPATIBILITY.md).
 
 ## Import selection
 
-`Import.ExcludeIf` remains unsupported. Native terminal-bar evaluation can select
-an entire earlier history from future prices; it is refused before execution.
+`Import.ExcludeIf` remains unsupported: evaluated on the last bar, it would select
+an entire earlier history from future prices, so it is refused before execution.
 Local IncludeList/ExcludeList, Import date bounds, NoWeekends and daily RemoveLatest
 are load-time admission controls. Their CSV support adds no runtime DSL fields.
 
@@ -3156,9 +3075,7 @@ the whole portfolio bar by bar.
 
 This guide is for people and for coding agents. It covers what a script can contain, what each part
 does in PhotonTest, what PhotonTest adds, and what it refuses and why. It is short on purpose. The
-detailed rules, with their evidence, are in
-[REALTEST_COMPATIBILITY.md](docs/reference/REALTEST_COMPATIBILITY.md) and
-[REALTEST_MEASURED_RULES.md](docs/reference/REALTEST_MEASURED_RULES.md). The full
+detailed rules are in [PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md). The full
 formula language (shared with the Python DSL) is in [DSL_REFERENCE.md](docs/reference/DSL_REFERENCE.md).
 For RealTest's own syntax and behavior, see the [RealTest documentation](https://mhptrading.com/docs/).
 
@@ -3196,7 +3113,7 @@ Two rules of thumb:
 | `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. |
 | `photontest rt-audit SCRIPT` | `audit_realtest_script` (`--profile full`) | Reads the script without running it and lists every finding: `first-class`, `translated`, `recipe-required`, `live-rejected`, `unsupported`. It exits with code 2 when anything is `unsupported`. Add `--json` for machine-readable output. |
 | `photontest -check SCRIPT` | `check_script` | Checks the script without data and prints each problem as `FILE:LINE:COL: error: message`. What the Rust core cannot run yet depends on the data, so `-check` does not see it: `-test --core rust_only` stops at the first such reason before it simulates any trading, and a plain `-test` prints the reason on stderr the moment it falls back to the slower Python engine. |
-| `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RealTest, for Test mode. See "Expanding a script" below. |
+| `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RTS, for Test mode. See "Expanding a script" below. |
 
 Over MCP, `--output DIR` is the `output_dir` argument, `--bind SOURCE=LOCAL` is `bindings`
 (`{"SOURCE": "LOCAL"}`) and `--data` is `data`; every path must be inside the server's data roots.
@@ -3210,7 +3127,7 @@ From Python, `photontest.realtest_execution.run_rts(path, mode="test")` does the
 
 ### Expanding a script (PhotonTest)
 
-`photontest expand SCRIPT` prints the plain RealTest script that a run imports. It is the same lowering the run
+`photontest expand SCRIPT` prints the plain RTS script that a run imports. It is the same lowering the run
 uses (`photontest.rts_expand.expand_rts`, from `rts_import.lower_rts_script`), so the expanded script imports to
 the same strategies, Data and StatsGroups and trades exactly the same. Use it to read what a short script does, or
 to hand a script to RealTest.
@@ -3302,17 +3219,17 @@ Strategy: Commented
 | `StatsGroup`, `Combined` | Limits on a group of strategies, or on all of them. See [10](docs/RTS_LANGUAGE.md#10-groups-of-strategies). | Supported for position counts, same-symbol counts and exposure and investment caps. |
 | `Benchmark` | A strategy kept apart from the account, for comparison. | Supported as a named section: `Benchmark: Name`. |
 | `Sessions` | Named trading sessions, for example `9:30 - 16:00`. | Supported. |
-| `StratData` | Formulas over each strategy's results, stored once per bar. | Supported within limits; native RealTest evidence is still pending. |
+| `StratData` | Formulas over each strategy's results, stored once per bar. | Supported within limits. |
 | `Scan` | A scan run by `-scan`. | Supported as an explicit workflow. |
 | `Optimize` | An optimization run by `-optimize`. | Supported as an explicit workflow. |
 | `Orders` | Tomorrow's orders, written by `-orders`. | A file only. Nothing is sent. |
-| `Results`, `Graphs` | Custom result columns. | `-test` computes them for the `S.*` statistics that have a reporting history. On intraday data there is one row per trading session, as RealTest. |
+| `Results`, `Graphs` | Custom result columns. | `-test` computes them for the `S.*` statistics that have a reporting history. On intraday data there is one row per trading session. |
 | `Trades`, `TestScan` | Custom trade columns and test-scan output. | Kept when the script is loaded or audited; `-test` refuses them. |
 | `Charts` | Chart settings. | Ignored. |
 | `TestData` | Formulas for test-level data. | Ignored if no strategy uses it; refused if a strategy trades on it. |
-| `DataValueFile`, `EventList` | Extra values or events from a file. | Numeric value files and daily event lists within limits; see the compatibility reference. |
+| `DataValueFile`, `EventList` | Extra values or events from a file. | Numeric value files and daily event lists within limits; see [PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md). |
 | `TradeList` | Trades read from a file and played back. | Kept for review; not executed as a test. |
-| `WalkForward` | RealTest's continuous walk-forward. | Refused. |
+| `WalkForward` | Continuous walk-forward. | Refused. |
 
 An unknown section name is refused.
 
@@ -3342,7 +3259,7 @@ Strategy: AnyBar
     ExitRule: BarsHeld >= 3
 ```
 
-- `DataSource: CSV` is the only data source. RealTest's own data providers (Norgate, RTD files and
+- `DataSource: CSV` is the only data source. Data providers (Norgate, RTD files and
   so on) are not read.
 - `CSVFile` is one file. `DataPath` is a folder of CSV files, one per symbol.
 - `CSVFields` maps columns by position. `Date`, `Symbol` and `Close` are required. A missing
@@ -3374,8 +3291,7 @@ Strategy: AnyBar
 data. PhotonTest takes the first of: the `--data` option (the `data` argument over MCP), the `PHOTONTEST_DEFAULT_DATA` environment
 variable, the `default_data` setting. The script's own source always wins over the default. A
 `CSVFile` that the script names but that is not on this PC is still an error (bind it with
-`--bind`). Each run records the data it actually used. This is a PhotonTest extension: RealTest
-always reads its own data file.
+`--bind`). Each run records the data it actually used. This is a PhotonTest extension.
 
 **Test dates.** `StartDate` and `EndDate` take a date (`2025-01-31`, `20250131`, `1/31/2025`,
 `31-Jan-2025`) or `Earliest` / `Latest`. `Latest` is the last bar of a local CSV or Parquet source;
@@ -3389,13 +3305,13 @@ Every Settings item is applied, ignored with a note, or refused. An unknown name
 |---|---|---|
 | Applied | `AccountSize`, `BarSize`, `StartDate`, `EndDate`, `DataFile`, `AllowSameName`, `EndOfTestExits`, `UseAvailableBars`, `DateInput` | `BarSize` is the test clock: `Daily` or an intraday size such as `Hourly`. `UseAvailableBars: True` lets an indicator start before it has its full window; omitted means False. |
 | Applied with limits | `DateSym`, `NumBars` | Need a single local Daily source. |
-| Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest. The limits are in the compatibility reference. |
+| Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest, within the limits in [PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md). |
 | Applied | `Funding`, `EMAPrecision`, `Calendar`, `Dividends` (PhotonTest) | PhotonTest extensions. See [11](docs/RTS_LANGUAGE.md#11-what-photontest-adds). |
 | Ignored | Workflow items: `TestName`, `KeepTrades`, `DateDisplay`, `AlwaysImport`, `ReportsFolder`, `ReportContent`, the `Orders...` items, `OrderClerkFolder`, `ExchangeMap`, `HolidayList`, `SkipTestIf`, `SymChangeList`, the `ScanNo...` items | PhotonTest runs no RealTest refresh or follow-up action. |
 | Output files | `SaveTradesAs`, `SaveStatsAs`, `SavePositionsAs`, `SaveTestListAs`, `SaveScanAs`, `TestOutput`, `ResultsFile`, `SaveChartsTo` | Loading or auditing a script ignores them. `-test` writes the first four (Daily data only) and `-scan` writes `SaveScanAs`. `TestOutput` may be `None`, `Trades` or `Stats`. `ResultsFile` and `SaveChartsTo` stop a run. |
 | Used only by `-optimize` | `OptimizeMode`, `OptIterations`, `OptWalkForward` and the other `Opt...` items | Ignored by `-test`. |
 | Refused | `Currency`, `CommCurrency`, `RandomSeed`, `RiskFreeRate`, `StatsIncludeCash` | They change results and have no settled mapping yet. For a rate series use `RiskFreeRateSym`. |
-| Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | RealTest itself rejects these in Settings. Put them in a Strategy or Template. |
+| Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | These are strategy items, not Settings. Put them in a Strategy or Template. |
 | Refused | `StatsRollover`, `LogDetail`, `LogFile`, `SaveHistoryAs`, `SaveStatsInclude`, `ResultsByYear`, `OptNoStats` | Their meaning is not settled. |
 
 ```rts
@@ -3495,7 +3411,7 @@ Strategy: Down
 
 ### Short forms (PhotonTest)
 
-These items are **PhotonTest additions**. Each is shorthand: PhotonTest turns it into the plain RealTest
+These items are **PhotonTest additions**. Each is shorthand: PhotonTest turns it into the plain RTS
 items shown here when it imports the script, so a script with them trades exactly like the long form.
 `photontest -check` names the ones a script uses.
 
@@ -3774,8 +3690,8 @@ Every target, setting, refusal and report line: [the columns and Learn guide](do
 |---|---|---|
 | Numbers | `10`, `0.5`, `-3` | |
 | Arithmetic | `+ - * /` and brackets | |
-| Comparison | `> < >= <= = <> !=` | A single `=` compares, as in RealTest. |
-| Logic | `and`, `or`, `not` | Use the words. `&`, `\|`, `&&` and `\|\|` are refused, as RealTest refuses them. |
+| Comparison | `> < >= <= = <> !=` | A single `=` compares. |
+| Logic | `and`, `or`, `not` | Use the words. `&`, `\|`, `&&` and `\|\|` are refused. |
 | Earlier bars | `C[1]`, `MA(C, 20)[2]` | `[1]` is the bar before this one. |
 | Condition | `IF(cond, a, b)` | |
 
@@ -3810,7 +3726,7 @@ is not listed and you are not sure, run the script: an unknown function stops th
 | Highs and lows | `Highest`, `Lowest`, `HHV`, `LLV`, `Peak`, `Trough` |
 | Windows | `Sum`, `Median`, `Product`, `Rank`, `PercentRank`, `Slope`, `LinReg`, `Correl` |
 | Counting | `Cross(a, b)`, `CountTrue(cond, n)`, `TrueInRow(cond, n)`, `SumSince(cond, x)`, `WhenTrue(cond, x)` |
-| Math | `Abs`, `Max`, `Min`, `Round`, `Sqr` (square root, as in RealTest), `Sqrt`, `Log`, `Exp`, `Sign` |
+| Math | `Abs`, `Max`, `Min`, `Round`, `Sqr` (square root), `Sqrt`, `Log`, `Exp`, `Sign` |
 | Choice | `IF`, `Select`, `Switch`, `InSet`, `NoNan`, `IsNan`, `Rescale` |
 
 Window lengths must be fixed numbers or parameters. A length that changes from bar to bar is
@@ -3839,7 +3755,7 @@ A `#` function compares all symbols on the same bar.
 | `#Rank x` | Rank of x across symbols; 1 is the highest. Tied symbols share their average rank. |
 | `#PercentRank x` | Rank as 0 to 100; 100 is the highest. |
 | `#DenseRank x` | Rank without gaps; 1 is the highest. |
-| `#Avg x`, `#Sum x`, `#Count x`, `#Median x` | Average, total, count and median across symbols. `#Count x` counts the symbols where x has a value, true or false, as RealTest does; `#Sum cond` counts where cond is true. |
+| `#Avg x`, `#Sum x`, `#Count x`, `#Median x` | Average, total, count and median across symbols. `#Count x` counts the symbols where x has a value, true or false; `#Sum cond` counts where cond is true. |
 
 `#OnePerDate` (except around `Extern($SYM, x)`) and `#SlowCalc` are refused. `#ByGroup`, `#BySect`,
 `#ByIndu` and the other `#By...` tags need the matching group column in the data.
@@ -3874,8 +3790,7 @@ Strategy: BestUptrend
 A common older form uses a fake low score instead: `#Rank IF(Cond, x, -1)`. It ranks the excluded symbols after
 the others. The two forms pick the same symbols while at least k symbols pass `Cond`. When fewer than k pass,
 `Rank <= k` with `-1` can also pick excluded symbols, because they rank right after the others; with `NaN` it
-never does. PhotonTest gives the same result on the Python, Numba and Rust cores. Native RealTest check pending:
-it is not yet confirmed that RealTest also leaves a `NaN` symbol unranked.
+never does. PhotonTest gives the same result on the Python, Numba and Rust cores.
 
 ### Extern
 
@@ -3883,8 +3798,8 @@ it is not yet confirmed that RealTest also leaves a `NaN` symbol unranked.
 
 | Form | Meaning |
 |---|---|
-| `Extern($BTCUSDT, x)` | x computed on another symbol at the same time. On a row where BTCUSDT has no bar (a hole in its data, before it lists, after its data ends) the value is `NaN`, whatever x is, as in RealTest: `Extern($BTCUSDT, BarDateTime) = BarDateTime` is true only where BTCUSDT has a bar now. A lag or window in x (`C[3]`, `Sum(V > 0, 3)`) counts BTCUSDT's own bars. |
-| `Extern(~Daily, x)` | x on daily bars, read from a formula on smaller bars. It always sees the last finished day, never the day in progress. `~Weekly` works the same way, and so do RealTest's intraday sizes `~Hourly`, `~4-Hour`, `~30-Minute` (any `~N-Hour` or `~N-Minute` PhotonTest has a clock for: 1, 2, 5, 10, 15, 20, 30 minutes, 1, 4, 8 hours; another size stops with an error). The run accepts this in `EntrySetup`, `SetupScore` and `ExitRule`, and `rt-audit` gives the same answer as the run. |
+| `Extern($BTCUSDT, x)` | x computed on another symbol at the same time. On a row where BTCUSDT has no bar (a hole in its data, before it lists, after its data ends) the value is `NaN`, whatever x is: `Extern($BTCUSDT, BarDateTime) = BarDateTime` is true only where BTCUSDT has a bar now. A lag or window in x (`C[3]`, `Sum(V > 0, 3)`) counts BTCUSDT's own bars. |
+| `Extern(~Daily, x)` | x on daily bars, read from a formula on smaller bars. It always sees the last finished day, never the day in progress. `~Weekly` works the same way, and so do the intraday sizes `~Hourly`, `~4-Hour`, `~30-Minute` (any `~N-Hour` or `~N-Minute` PhotonTest has a clock for: 1, 2, 5, 10, 15, 20, 30 minutes, 1, 4, 8 hours; another size stops with an error). The run accepts this in `EntrySetup`, `SetupScore` and `ExitRule`, and `rt-audit` gives the same answer as the run. |
 | `Extern(@Name, Shares = 0)` | In `EntrySetup`: true when strategy or group `Name` does not hold this symbol. |
 
 ```rts
@@ -4074,15 +3989,15 @@ Settings:
 | `FillPrice` | `Slippage` | The current fill's raw price (entry or exit). |
 | `BarsHeld` | Exits | Bars since entry, counted on the strategy's own bars. |
 
-Strategy statistics such as `S.Equity` are supported only in a bounded set of fields; see the
-compatibility reference. On intraday bars `S.Equity` in a formula is refused (see
+Strategy statistics such as `S.Equity` are supported only in a bounded set of fields; see
+[PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md). On intraday bars `S.Equity` in a formula is refused (see
 [12](docs/RTS_LANGUAGE.md#12-what-photontest-refuses)).
 
 ## 8. Strategy items
 
 Every item in a Strategy or Template is mapped to PhotonTest, kept as a note, or refused. An unknown
-item is refused. "Mapped" means PhotonTest runs it within the limits in the compatibility reference;
-it does not mean every value RealTest accepts.
+item is refused. "Mapped" means PhotonTest runs it within the limits in
+[PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md); values outside those limits are refused.
 
 | Purpose | Items |
 |---|---|
@@ -4149,7 +4064,7 @@ Strategy: Sized
 - A price of exactly 0 is no price.
 - `{TIF: Day}` after a price keeps the order working for the rest of the session. The default is
   one bar (`{TIF: Bar}`).
-- `DaysHeld` is refused: RealTest itself does not accept it. Use `BarsHeld`.
+- `DaysHeld` is refused: it is not part of the script language. Use `BarsHeld`.
 
 ```rts
 Strategy: DipBuyer
@@ -4203,9 +4118,9 @@ Combined:
 
 ## 11. What PhotonTest adds
 
-Each of these is a **PhotonTest addition**: RealTest does not have it. `photontest -check` names the
+Each of these is a **PhotonTest addition**. `photontest -check` names the
 additions a script uses on one line, and `photontest -check --realtest` reports each one as an error.
-That flag finds the known additions only; it does not prove that native RealTest runs the script. The
+That flag finds the known additions only; it says nothing about how any other tool runs the script. The
 table is generated from the registry `photontest/rts_additions.py`.
 
 <!-- generated:rts-additions -->
@@ -4213,12 +4128,12 @@ table is generated from the registry `photontest/rts_additions.py`.
 |---|---|---|---|
 | Default data | behaviour | None: needs the PhotonTest engine | A script with no `Import` and no `DataFile` runs on your default data: `--data`, else the `PHOTONTEST_DEFAULT_DATA` environment variable, else the `default_data` setting. See [more](docs/RTS_LANGUAGE.md#4-where-the-bars-come-from). |
 | Funding | setting | None: needs the PhotonTest engine | Perpetual-futures funding. `Funding: FundingFee` charges the funding rate column of the data on the value of each open position at each funding time. `Funding: <formula>` sets the amount per share, for example `FundingFee * 2` to test higher funding. `Funding: StoreValue(funding, rate_x_mark)` charges a catalog event dataset (rate times settlement mark) on the bar each settlement ends in, and stops when a settlement is unknown. Available rates are charged by default unless a Commission formula already uses a funding item. `Funding: 0` turns automatic funding off. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. RealTest fixes p at 0.005, which is the default. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. The default p is 0.005. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Calendar | setting | None: needs the PhotonTest engine | The exchange calendar, for example `Calendar: NYSE`. Period ends such as `EndOfWeek` then see holidays: with Good Friday off, Thursday ends the week. Engine option `calendar`; giving the option a different value is an error. Without the line, period ends follow Monday to Friday. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Dividends | setting | None: needs the PhotonTest engine | `Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole, as in RealTest. RealTest's `Reduce:` is not the same: it can make an order bigger. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import. It reserves no capital; caps and statistics stay book-relative. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. RealTest checks every cap when the order is placed. Rust core only; live and paper trading refuse it. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. Rust core only; live and paper trading refuse it. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | FillShrink | statsgroup field | None: needs the PhotonTest engine | `FillShrink: 50` beside `MaxFillExp`: a fill that does not fit is cut to the room left instead of refused, never above its order, and still refused when less than 50 percent of it fits. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Using: @Group | statsgroup field | Shorthand: imported as plain RealTest text | `Using: @Dips, Trend` in a StatsGroup lists the members of StatsGroup `Dips` plus `Trend`. The names are filled in at import; only members are copied, not caps or Budget. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Default template | top section | Shorthand: imported as plain RealTest text | `Default: Base` on its own line: every Strategy and Benchmark without `Using:` uses Template `Base`. Lowered at import to `Using: Base`. See [more](docs/RTS_LANGUAGE.md#short-forms-photontest). |
@@ -4228,11 +4143,11 @@ table is generated from the registry `photontest/rts_additions.py`.
 | Ensemble | strategy field | Shorthand: imported as plain RealTest text | `Ensemble: N, Cut` makes one strategy per combination of the listed Parameters' values (`index_dip__N2_Cut10`, ...), each with its `Quantity` divided by the number of copies; a StatsGroup named after the block holds the copies. Data items that read an axis get one copy per value. See [more](docs/RTS_LANGUAGE.md#ensembles-photontest). |
 | Ensemble() | function | Shorthand: imported as plain RealTest text | `Ensemble(10, 15, 20)` inside a strategy item or a Data item it reads: one copy per value, as with `Ensemble:`, without a Parameters line. The same call text is one axis. See [more](docs/RTS_LANGUAGE.md#ensembles-photontest). |
 | Filter | strategy field | Shorthand: imported as plain RealTest text | `Filter: F`, usually in a template, is ANDed into each strategy's EntrySetup: `(F) and (E)`. A strategy's own Filter replaces the template's. See [more](docs/RTS_LANGUAGE.md#short-forms-photontest). |
-| Formula caps | statsgroup field | None: needs the PhotonTest engine | A StatsGroup's `MaxPositions`, `MaxExposure`, `MaxNetExp` or `MinNetExp` may be a formula, evaluated once per bar on the book at the decision close. RealTest caps are numbers only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| Tracker: True | strategy field | None: needs the PhotonTest engine | Runs the strategy as a standalone tracker. RealTest uses `Visible` or `Hidden` to add a tracker; PhotonTest accepts those too. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| EntrySkipEachBar | strategy field | None: needs the PhotonTest engine | `EntrySkipEachBar: True`: a daily strategy's resting entry checks `EntrySkip` on every intraday bar it waits, on the previous bar's close and the intraday clock, and is cancelled when it holds. RealTest checks `EntrySkip` once, on the decision bar. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| Book totals bars back | syntax | None: needs the PhotonTest engine | `Combined(PositionSum(...))[k]` (also `OrderSum` and an item built from them) is the book total at the close `k` bars back. RealTest's guide says `PositionSum(...)[offset]` has no meaningful result. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| StdDev(S.NetPct, n) | function | None: needs the PhotonTest engine | The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last `n` completed bars. Kept as a PhotonTest addition until a native RealTest check settles it. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Formula caps | statsgroup field | None: needs the PhotonTest engine | A StatsGroup's `MaxPositions`, `MaxExposure`, `MaxNetExp` or `MinNetExp` may be a formula, evaluated once per bar on the book at the decision close. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Tracker: True | strategy field | None: needs the PhotonTest engine | Runs the strategy as a standalone tracker. The `Visible` and `Hidden` tracker forms are accepted too. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| EntrySkipEachBar | strategy field | None: needs the PhotonTest engine | `EntrySkipEachBar: True`: a daily strategy's resting entry checks `EntrySkip` on every intraday bar it waits, on the previous bar's close and the intraday clock, and is cancelled when it holds. Without it, `EntrySkip` is checked once, on the decision bar. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Book totals bars back | syntax | None: needs the PhotonTest engine | `Combined(PositionSum(...))[k]` (also `OrderSum` and an item built from them) is the book total at the close `k` bars back. Any other bars-back read of the book is refused. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| StdDev(S.NetPct, n) | function | None: needs the PhotonTest engine | The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last `n` completed bars. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | IsStopLimitFill | function | None: needs the PhotonTest engine | `IsStopLimitFill` in a Commission or Slippage formula is 1 for a stop or limit fill and 0 for a market fill, so one cost item can price both exit kinds. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | StoreValue | function | None: needs the PhotonTest engine | `StoreValue(premium_1h, close)` reads a field of a catalog dataset (the PhotonData client's `datasets()`) on each bar: the latest record published by the bar's close (an event dataset: the sum of the events during the bar), known only at that close, like `C`. A coarser clock reads each completed period (an interval value at its last bar, an event sum); a forming period is refused; live and paper trading refuse it. See [more](docs/RTS_LANGUAGE.md#datasets-photontest). |
 | Column() | function | None: needs the PhotonTest engine | `MomZ: Column("lab.features:momentum_z", lookback = 60)`, as a whole Data item, makes a column from a trusted Python function marked `@pt.column` (offered by an installed package, or its module listed in `PHOTONTEST_TRUSTED_COLUMN_MODULES`). It runs before the bar loop on the test bar size, and formulas read `MomZ` like any other column. `-check` never imports the function. Backtests only. See [more](docs/RTS_LANGUAGE.md#columns-photontest). |
@@ -4263,25 +4178,25 @@ item and the reason.
 
 | Refused | Why | Use instead |
 |---|---|---|
-| `&`, `\|`, `&&`, `\|\|` | RealTest rejects them. | `and`, `or` |
-| `DaysHeld` | RealTest does not recognize it. | `BarsHeld` |
+| `&`, `\|`, `&&`, `\|\|` | Not part of the script language. | `and`, `or` |
+| `DaysHeld` | Not part of the script language. | `BarsHeld` |
 | `DateBars(date)` | It looks at bars after today (look-ahead). | |
 | `FwdRet`, `FwdVol`, `Barrier` outside a `Learn` target | They read later bars (look-ahead). | A [`Learn(target = ...)`](docs/RTS_LANGUAGE.md#learn-photontest) item. |
-| `S.Equity` or `Combined(S.Equity)` in a formula on intraday bars | RealTest reads them from later bars (look-ahead). | Size with `QtyType: Percent`. |
-| `KAMA`, `AEMA`, `AESD`, `ICDF`, `Random` and `RandomSeed` | RealTest's start-up values or random numbers are not reproduced. | Compute the values elsewhere and read them as data. |
-| `#OnePerDate x`, `#SlowCalc` | RealTest's results are not reproduced. | |
-| A window length that changes by bar, or a Library argument used as a window length | No exact reproduction. | A fixed number or a parameter. |
-| A Data item that is only `NaN` | PhotonTest cannot keep RealTest's meaning of a missing value. | |
+| `S.Equity` or `Combined(S.Equity)` in a formula on intraday bars | On intraday bars they would read later bars of the day (look-ahead). | Size with `QtyType: Percent`. |
+| `KAMA`, `AEMA`, `AESD`, `ICDF`, `Random` and `RandomSeed` | Not supported yet. | Compute the values elsewhere and read them as data. |
+| `#OnePerDate x`, `#SlowCalc` | Not supported yet. | |
+| A window length that changes by bar, or a Library argument used as a window length | Not supported. | A fixed number or a parameter. |
+| A Data item that is only `NaN` | Its meaning as a missing value cannot be kept. | |
 | A strategy that trades on `TestData` | TestData is not run. | Move the formula to `Data`. |
 | Unknown sections, settings or strategy items | Nothing should be dropped silently. | |
 | The Settings and strategy items listed as refused in [5](docs/RTS_LANGUAGE.md#5-settings) and [8](docs/RTS_LANGUAGE.md#8-strategy-items) | No settled mapping yet. | |
-| `WalkForward` | Continuous walk-forward state is not reproduced. | `-optimize` |
+| `WalkForward` | Not supported. | `-optimize` |
 | Data providers other than local CSV or Parquet | PhotonTest reads only local files. | Export the bars to CSV. |
 
 PhotonTest also keeps every run causal: a decision never uses a price or value that was not known at
-that moment. Where RealTest would use a later value, PhotonTest refuses or waits for the finished bar.
-The cases are listed under "Deliberate RealTest differences" in the
-[compatibility reference](docs/reference/REALTEST_COMPATIBILITY.md#deliberate-realtest-differences).
+that moment. Where a formula or an order would need a later value, PhotonTest refuses or waits for the
+finished bar. The cases are listed under "PhotonTest's own rules" in
+[PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 
 ```rts
 // expect-error: Boolean operator '&' is refused
@@ -4437,8 +4352,7 @@ a script from someone else.
 
 0. **First run.** `run_quickstart` downloads free daily ETF prices (no key) into `photontest_quickstart/` in the
    first data root, runs the Classic ETF Portfolio sample book on the Rust core, writes an HTML report and returns its numbers,
-   the `script` path and a `run_id`. Read that script, change it and continue with the steps below. Its numbers are
-   past results, not a recommendation.
+   the `script` path and a `run_id`. Read that script, change it and continue with the steps below.
 
 1. **Find data.** `list_datasets` lists data files in the roots. It is paged: `limit` (default
    100) and `offset`; `truncated: true` means there are more. `describe_dataset` gives the symbols
@@ -4638,8 +4552,8 @@ These are recommended defaults for serious strategy work, not hard engine rules.
 The full list is in [`../LIMITATIONS.md`](docs/LIMITATIONS.md). In short:
 
 - A backtest is research. It does not authorise live trading or sending orders to a broker.
-- PhotonTest is not a drop-in RealTest replacement. A matching local result does not prove parity
-  with RealTest; parity claims need a run in native RealTest on the same data.
+- PhotonTest is not a drop-in RealTest replacement. It runs scripts with its own rules and makes no
+  claim that results match any other tool. Do not claim that they do.
 - Some RealTest constructs are refused rather than approximated. The check and the run name them.
 - The bundled demo data is synthetic. It is not market history and says nothing about how a
   strategy would have done.

@@ -1,6 +1,6 @@
 # Sample books
 
-[Starter Book](starter.rts) combines a monthly trend rule across five ETFs with a QQQ dip-buying rule. [Core-satellite](core_satellite.rts) shows a monthly book with three parts and free data for every symbol. [Complete Demo](complete_demo.rts) joins an SPY trend rule and a monthly ETF rotation in one account, with ranking, target weights, volatility sizing and rebalancing. All three are learning examples, not investment advice.
+[Starter Book](starter.rts) combines a monthly trend rule across five ETFs with a QQQ dip-buying rule. [Core-satellite](core_satellite.rts) shows a monthly book with three parts and free data for every symbol. [Complete Demo](complete_demo.rts) joins an SPY trend rule and a monthly ETF rotation in one account, with ranking, target weights, volatility sizing and rebalancing.
 
 ## Run
 

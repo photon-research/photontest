@@ -124,4 +124,4 @@ This cookbook does not make the following families stock DSL support:
 - broad cross-strategy runtime intrinsics beyond the documented `Extern()` subset
 - treating the public `ta.*` namespace as part of the recipe layer or as a substitute for first-class or recipe-backed migrations
 
-See the [RealTest compatibility guide](../../reference/REALTEST_COMPATIBILITY.md) for support by feature.
+See the [PhotonTest and RealTest-style scripts](../../PHOTONTEST_AND_REALTEST.md) for support by feature.

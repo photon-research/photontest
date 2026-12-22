@@ -56,5 +56,3 @@ each rebalance. The results match to the precision shown above.
 
 Both runs used the Rust core. Yahoo Finance can revise past prices and add
 new sessions, so your numbers may differ a little.
-
-Past results, not a recommendation.

@@ -139,10 +139,8 @@ so `engine_options` asks for `selector_mode: "realtest"` whenever the gross cap
 is above 100 %. The two selectors were checked against each other on the same
 book and agreed to the second decimal place on every window.
 
-## Honest framing
+## How the sleeves were picked
 
-This is educational backtest evidence. It is not advice, not a deployment
-decision, and not a claim about live execution. The sleeves were chosen by an
+The sleeves were chosen by an
 author who had already read the shipped examples' published results, so the
-selection is informed, not blind; treat any single sleeve's Sharpe with a
-healthy haircut for that.
+selection is informed, not blind.
