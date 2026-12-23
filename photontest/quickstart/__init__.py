@@ -328,6 +328,8 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
         downloaded = refresh or not path.exists()
         panel = prices.download(path) if downloaded else pd.read_parquet(path)
         note = "adjusted for dividends and splits, downloaded to this computer for your own research"
+        if lost := prices.lost_days_note(panel):
+            note += f". {lost}"
     dates = panel.index.get_level_values("date")
 
     equity, trades, core_path, seconds, exposure = _run(path, {})
@@ -360,6 +362,7 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
         "book_name": BOOK_NAME,
         "made_up": offline,
         "data": {"source": MADE_UP_SOURCE if offline else SOURCE, "path": str(path), "note": note,
+                 "lost": "" if offline else prices.lost_days_note(panel),
                  "downloaded_now": downloaded, "symbols": list(SYMBOLS),
                  "saved_at": f"{datetime.fromtimestamp(path.stat().st_mtime, timezone.utc):%Y-%m-%d %H:%M} UTC",
                  "sha256": _sha256(path), "first": f"{dates.min():%Y-%m-%d}", "last": f"{dates.max():%Y-%m-%d}"},
@@ -406,6 +409,7 @@ def _terminal(summary: dict[str, Any]) -> str:
         f"  Prices   {data['source']}, {len(data['symbols'])} ETFs, {data['first']} to {data['last']}"
         + ("" if summary["made_up"] else " (downloaded now)" if data["downloaded_now"]
            else " (saved earlier; --refresh gets newer bars)"),
+        *([f"           {data['lost']}"] if data["lost"] else []),
         f"  Backtest {summary['period']['first']} to {summary['period']['last']}, {summary['core_path']} core, "
         f"{summary['seconds']:.1f} s, costs included",
         "",

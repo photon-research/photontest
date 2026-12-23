@@ -253,6 +253,9 @@ PhotonTest is not affiliated with RealTest or its maker.
 
 ## Documentation
 
+Two known issues of this version concern Python strategies on bars inside the day and on entries at the close. Both have a way around:
+[known issues](https://github.com/photon-research/photontest/blob/main/CHANGELOG.md#known-issues-in-0105-and-0106-python-only-scripts-are-not-affected).
+
 - [Documentation index](https://github.com/photon-research/photontest/blob/main/docs/CURRENT_DOCUMENT_MAP.md)
 - [Quick start with Python](https://github.com/photon-research/photontest/blob/main/docs/guides/QUICK_START.md)
 - [Examples](https://github.com/photon-research/photontest/blob/main/examples/README.md)

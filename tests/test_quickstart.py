@@ -44,13 +44,29 @@ def test_clean_download_adjusts_prices_and_drops_an_unfinished_last_day():
 @pytest.mark.parametrize("problem", ["gap", "missing_symbol", "too_old"])
 def test_clean_download_refuses_bad_history(problem):
     sessions = pd.bdate_range("2020-01-01", periods=320)
-    raw = _yahoo_frame(sessions, broken=[("QQQ", sessions[100], "Close")] if problem == "gap" else None)
+    raw = _yahoo_frame(sessions, broken=[("QQQ", day, "Close") for day in sessions[100:104]] if problem == "gap" else None)
     if problem == "missing_symbol":
         raw = raw.drop(columns="SHY", level=0)
     if problem == "too_old":
         raw = raw.iloc[:-10]  # the newest ten sessions are missing for every fund
     with pytest.raises(QuickstartDataError):
         clean_download(raw, sessions)
+
+
+def test_clean_download_leaves_out_a_day_yahoo_has_lost(tmp_path):
+    # 22 December 2026: Yahoo's daily list had no bar of that day for any fund, and the first run stopped.
+    sessions = pd.bdate_range("2020-01-01", periods=320)
+    lost, half = sessions[-2], sessions[50]
+    raw = _yahoo_frame(sessions, broken=[("GLD", half, "Close")]).drop(index=lost)
+    panel = clean_download(raw, sessions)
+    dates = panel.index.get_level_values("date").unique()
+    assert set(sessions) - set(dates) == {lost, half} and len(panel) == len(dates) * len(SYMBOLS)
+    panel.to_parquet(tmp_path / "prices.parquet")
+    saved = pd.read_parquet(tmp_path / "prices.parquet")  # a later run reads the saved prices and says it too
+    for frame in (panel, saved):
+        assert demo_data.lost_days_note(frame) == ("Yahoo Finance has no complete prices for 2020-03-11 and 2021-03-22, "
+                                                   "so these days are left out")
+    assert demo_data.lost_days_note(clean_download(_yahoo_frame(sessions), sessions)) == ""
 
 
 def test_download_without_yfinance_says_how_to_install(home, monkeypatch):

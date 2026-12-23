@@ -42,12 +42,13 @@ def completed_sessions(start: str = START, now: pd.Timestamp | None = None) -> p
     return pd.DatetimeIndex(schedule.index[schedule["market_close"] < now])
 
 
-def clean_download(raw: pd.DataFrame, sessions: pd.DatetimeIndex, *, max_trailing: int = 5) -> pd.DataFrame:
+def clean_download(raw: pd.DataFrame, sessions: pd.DatetimeIndex, *, max_trailing: int = 5, max_lost: int = 3) -> pd.DataFrame:
     """Check a yfinance ``group_by="ticker"`` frame and return the (date, symbol) O/H/L/C/V panel.
 
     Every symbol must have a valid bar on every completed NYSE session from the first date all of them traded
     to the last session they all completed. Yahoo leaves the newest close empty for hours after the bell, so up
-    to ``max_trailing`` incomplete sessions at the end are left out; a gap anywhere else is an error.
+    to ``max_trailing`` incomplete sessions at the end are left out. Now and then its list loses a whole day: up to
+    ``max_lost`` such days are left out for every fund and named in ``attrs["lost_days"]``; more is an error.
     O/H/L/C are scaled by Adj Close / Close, so prices include dividends; volume stays as reported.
     """
     present = set(raw.columns.get_level_values(0)) if isinstance(raw.columns, pd.MultiIndex) else set()
@@ -82,10 +83,12 @@ def clean_download(raw: pd.DataFrame, sessions: pd.DatetimeIndex, *, max_trailin
     common = common[:last + 1]
     if len(common) < 300:
         raise QuickstartDataError("Yahoo returned too little shared history (the book needs at least a year)")
-    for symbol, ok in valid.items():
-        bad = ~ok[:last + 1]
-        if bad.any():
-            raise QuickstartDataError(f"{symbol} has a missing or invalid bar on {common[bad][0].date()}")
+    lost = common[~complete[:last + 1]]
+    if len(lost) > max_lost:
+        symbol = next(symbol for symbol, ok in valid.items() if not ok[:last + 1].all())
+        raise QuickstartDataError(f"{len(lost)} days lack a valid bar, the first for {symbol} on "
+                            f"{common[~valid[symbol][:last + 1]][0].date()}")
+    common = common.difference(lost)
     panel = {}
     for symbol, frame in bars.items():
         frame = frame.loc[common]
@@ -96,7 +99,16 @@ def clean_download(raw: pd.DataFrame, sessions: pd.DatetimeIndex, *, max_trailin
     # Four decimals: two downloads minutes apart differ in the last float digits, which can flip a close-to-close
     # tie and move a trade; a cent-and-better price keeps runs on the same data the same.
     out[["O", "H", "L", "C"]] = out[["O", "H", "L", "C"]].round(4)
-    return out[["O", "H", "L", "C", "V"]]
+    out = out[["O", "H", "L", "C", "V"]]
+    out.attrs["lost_days"] = [f"{day:%Y-%m-%d}" for day in lost]
+    return out
+
+
+def lost_days_note(panel: pd.DataFrame) -> str:
+    """In words: the days ``clean_download`` had to leave out; empty when there are none."""
+    days = panel.attrs.get("lost_days") or []
+    return (f"Yahoo Finance has no complete prices for {' and '.join(days)}, so "
+            f"{'this day is' if len(days) == 1 else 'these days are'} left out") if days else ""
 
 
 def download(path: str | Path, *, retries: int = 1) -> pd.DataFrame:

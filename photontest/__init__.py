@@ -3,7 +3,7 @@
 PhotonTest - High-performance backtesting framework with declarative strategies
 """
 
-__version__ = "0.10.5"
+__version__ = "0.10.6"
 
 # Import available modules
 from . import data

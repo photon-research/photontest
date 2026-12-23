@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.6
+
+- `photontest quickstart` and the free starter pack run again on a day Yahoo has lost. On 22 December 2026 Yahoo's list had no
+  bar for any fund, and the first run stopped. Up to three such days are now left out for all nine ETFs, and the summary and
+  the report name them. Nothing else changed.
+
+### Known issues in 0.10.5 and 0.10.6 (Python only; scripts are not affected)
+
+- **Bars inside the day without a declared bar size can see later prices.** A rule that contains `Hour`, `Minute`, `BarDateTime`, `SessionMin`, `SessionBar`, `RelVol` or
+  `SameBarAvg` reads the whole day's bar, so in the morning `C` is already the day's last close. Say what your bars are before the run:
+  `data.attrs.update(timeframe="30m", bar_label="start")` with your own bar size, and `"end"` when a bar carries the time it ends. The fix comes with 0.11.0.
+- **A position bought at the close can leave the same day by a price from before the purchase.** It needs `entry_time="this_close"` with `exit_stop` or `exit_limit` and the
+  default rules. Run it with `{"selector_mode": "realtest", "allocator_mode": "realtest"}` in the options. The fix comes with 0.11.0.
+
 ## 0.10.5
 
 - Rust core: a Quantity formula that reads `AccountEquity` (RealTest's `Combined(S.Equity)`) or `S.M2M`
