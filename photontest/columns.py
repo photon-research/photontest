@@ -11,10 +11,13 @@ This module must stay import-light: live code imports ``SCRIPT_COLUMN_BUILDER``.
 The user function is called as ``fn(bars, **params)``. ``bars`` has lazy ``O``, ``H``, ``L``,
 ``C`` and ``V`` attributes, each a read-only dates x symbols float DataFrame on calendar rows
 (missing bars are NaN), cut at the test end, with only the symbols that have a close by then;
-``bars["Name"]`` reads a declared extra input (a loaded data column) the same way.
+``bars.tf(size, fn)`` reads coarser finished bars (``photontest.bar_clock``);
+``bars["Name"]`` reads a declared extra input (a loaded data column) the same way, or, for a name in the run's
+``series`` option, a dated series that is not a symbol as a pandas Series (``photontest.series``).
 It returns a dict of output name to DataFrame on the same labels (one declared output may be
 returned as a bare DataFrame). Labels are checked and aligned before conversion, rows where the symbol has no
-bar and the first ``warmup`` own bars of each symbol become missing (per output when the warm-up is given per output),
+bar and the first ``warmup`` own bars of each symbol (a weights book: rows) become missing (per output when the warm-up
+is given per output),
 and rows after the test end, the made-up bar of an Orders run and symbols not shown are missing.
 
 All ``Column(...)`` items of one run that name the same function with the same resolved parameters share one
@@ -23,7 +26,9 @@ evaluation and one look-ahead check, which compares every output the run reads.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import difflib
+from functools import lru_cache
 import hashlib
 import importlib
 import importlib.metadata
@@ -61,7 +66,10 @@ AGENT_PACKAGE = "agent_columns"
 #   target:       "module:function" of a @pt.column function
 #   out:          the output name to read, or None when the function declares one output
 #   params:       dict of keyword parameters passed to the function (sorted keys)
-#   causal_check: "on" (default) or "off"
+#   causal_check: "on", "off", or None (default: off in backtests, on in live and paper)
+#   tree:         instead of target, a weights tree spec (photontest.tree._spec: a script's Node sections), or the
+#                 t.book(...) record itself when pt.weights got one built in this process (not JSON: it runs here only,
+#                 so saving it, a script and a live deployment cannot carry it)
 
 _TARGET = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
 _ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
@@ -197,14 +205,25 @@ def column(outputs: Any = None, *, warmup: int | Mapping[str, int] | Callable[..
     return mark
 
 
-def _spec_problems(alias: str, target: Any, out: Any, params: Mapping[str, Any], causal_check: Any) -> list[str]:
+def is_book(value: Any) -> bool:
+    """Whether ``value`` is a ``t.book(...)`` record."""
+    from photontest.tree._book import Book
+
+    return isinstance(value, Book)
+
+
+def _spec_problems(alias: str, target: Any, out: Any, params: Mapping[str, Any], causal_check: Any,
+                   tree: Any = None) -> list[str]:
     where = f"Column '{alias}'"
     problems: list[str] = []
-    if not isinstance(target, str) or not _TARGET.fullmatch(target.strip()):
+    if tree is not None:
+        if not is_book(tree) and (not isinstance(tree, Mapping) or not isinstance(tree.get("nodes"), list)):
+            problems.append(f"{where}: tree must be a tree spec (a mapping with a list of nodes), not {tree!r}")
+    elif not isinstance(target, str) or not _TARGET.fullmatch(target.strip()):
         problems.append(f"{where}: the target must be quoted 'module:function' text, not {target!r}")
     if out is not None and (not isinstance(out, str) or not out.strip()):
         problems.append(f"{where}: out must be a non-empty output name, not {out!r}")
-    if causal_check not in ("on", "off"):
+    if causal_check not in (None, "on", "off"):
         problems.append(f'{where}: causal_check must be "on" or "off", not {causal_check!r}')
     try:
         json.dumps(dict(params), sort_keys=True)
@@ -214,14 +233,77 @@ def _spec_problems(alias: str, target: Any, out: Any, params: Mapping[str, Any],
     return problems
 
 
-def _spec(alias: str, target: str, out: str | None, params: Mapping[str, Any], causal_check: str) -> dict[str, Any]:
+def _spec(alias: str, target: str, out: str | None, params: Mapping[str, Any],
+          causal_check: str | None) -> dict[str, Any]:
     return {"path": SCRIPT_COLUMN_BUILDER,
             "config": {"alias": alias, "target": target.strip(), "out": out,
                        "params": {key: params[key] for key in sorted(params)}, "causal_check": causal_check}}
 
 
+def tree_column_spec(alias: str, tree: Any, out: str, params: Mapping[str, Any] | None = None,
+                     causal_check: str | None = None) -> dict[str, Any]:
+    """A script column spec of a weights book, read at ``out``: ``tree`` is a tree spec (``photontest.tree._spec``) or a
+    ``t.book(...)`` record."""
+    params = dict(params or {})
+    problems = _spec_problems(alias, None, out, params, causal_check, tree) or column_alias_problems(alias)
+    if problems:
+        raise FeatureProviderError("; ".join(problems))
+    return {"path": SCRIPT_COLUMN_BUILDER,
+            "config": {"alias": alias, "out": out,
+                       "tree": tree if is_book(tree) else json.loads(json.dumps(dict(tree))),
+                       "params": {key: params[key] for key in sorted(params)}, "causal_check": causal_check}}
+
+
+def resolve_column_spec(where: str, config: Mapping[str, Any]) -> tuple[Callable[..., Any], ColumnInfo, str]:
+    """A script column spec's function, its marks and its label: the target, or for a tree spec ``tree:`` and a digest
+    of the spec (it keys the live weights log, so two trees of one run stay apart); ``t.book(...)`` for a record."""
+    tree = config.get("tree")
+    if tree is None:
+        target = str(config.get("target") or "").strip()
+        return (*_resolve(where, target), target)
+    from photontest.tree._spec import column_from_spec
+
+    try:
+        fn = column_from_spec(tree)
+    except FeatureProviderError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FeatureProviderError(f"{where}: {type(exc).__name__}: {exc}") from None
+    if is_book(tree):
+        return fn, fn.__photontest_column__, "t.book(...)"
+    digest = hashlib.sha256(json.dumps(tree, sort_keys=True, default=repr).encode()).hexdigest()[:16]
+    return fn, fn.__photontest_column__, f"tree:{digest}"
+
+
+def column_spec_targets(config: Mapping[str, Any]) -> list[str]:
+    """Every ``module:NAME`` a script column spec runs: its target, or each leaf and user block of its tree (and of its
+    script parts' own scripts). Never imports."""
+    tree = config.get("tree")
+    if tree is None:
+        target = str(config.get("target") or "").strip()
+        return [target] if target else []
+    found: list[str] = []
+
+    def blocks(items: Any) -> None:
+        found.extend(str(item.get("block")) for item in items or () if ":" in str(item.get("block") or ""))
+
+    def visit(item: Mapping[str, Any]) -> None:
+        blocks([item.get("combine") or {}, *(item.get("overlays") or ())])
+        for part in item.get("parts") or ():
+            if "script" in part:  # the modules a script part's own Nodes and Columns run
+                found.extend(str(target) for target in part["script"].get("targets") or ())
+            else:
+                visit(part["node"]) if "node" in part else found.append(str(part.get("leaf")))
+
+    if isinstance(tree, Mapping):
+        for item in tree.get("nodes") or ():
+            visit(item)
+        blocks(tree.get("event_overlays"))
+    return list(dict.fromkeys(found))
+
+
 def Column(target: str, out: str | None = None, *, alias: str | None = None,
-           causal_check: str = "on", **params: Any) -> Mapping[str, Any]:
+           causal_check: str | None = None, **params: Any) -> Mapping[str, Any]:
     """Python API: a script column spec to put in ``options["feature_providers"]``.
 
     ``alias`` is the name formulas read; it defaults to ``out``, else the function name. The target
@@ -314,7 +396,7 @@ def parse_column_item(name: str, text: str, static_context: Mapping[str, Any] | 
         target = call.args[0].value
     context = {str(key).casefold(): value for key, value in (static_context or {}).items()}
     out: str | None = None
-    causal_check = "on"
+    causal_check: str | None = None
     params: dict[str, Any] = {}
     seen: set[str] = set()
     for item in call.keywords:
@@ -543,6 +625,10 @@ def _resolve(where: str, target: str) -> tuple[Callable[..., Any], ColumnInfo]:
     fn = getattr(module, attr, None)
     if fn is None:
         raise FeatureProviderError(f"{where}: module '{module_name}' has no function '{attr}'")
+    if is_book(fn):  # the name of a t.book(...) is its column
+        from photontest.tree._spec import column_from_spec
+
+        fn = column_from_spec(fn)
     info = getattr(fn, "__photontest_column__", None)
     if not isinstance(info, ColumnInfo):
         raise FeatureProviderError(f"{where}: {target} is not marked with @pt.column")
@@ -558,9 +644,16 @@ def _resolved_params(fn: Callable[..., Any], params: Mapping[str, Any], where: s
     try:
         bound = signature.bind(None, **params)
     except TypeError as exc:
+        taken = [name for name, item in list(signature.parameters.items())[1:]
+                 if item.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)]
+        wrong = sorted(set(params) - set(taken))
+        if not wrong:
+            raise FeatureProviderError(f"{where}: {target}: {exc}") from None
+        near = [name for item in wrong for name in difflib.get_close_matches(item, taken)]
+        names = list(dict.fromkeys([*near, *taken]))
+        listed = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
         raise FeatureProviderError(
-            f"{where}: {target} does not take these parameters ({', '.join(sorted(params)) or 'none'}): {exc}"
-        ) from None
+            f"{where}: {target} does not take {', '.join(wrong)}; it takes {listed or 'no parameters'}") from None
     bound.apply_defaults()
     resolved: dict[str, Any] = {}
     for position, (pname, value) in enumerate(bound.arguments.items()):
@@ -571,6 +664,8 @@ def _resolved_params(fn: Callable[..., Any], params: Mapping[str, Any], where: s
             resolved.update(value)
         else:
             resolved[pname] = value
+    if resolved.get("weight") == 1 and resolved["weight"] is not True and getattr(fn, "__photontest_tree__", None) is not None:
+        del resolved["weight"]  # a whole book is keyed as one without the parameter, so a live log keeps its key
     return resolved
 
 
@@ -637,12 +732,12 @@ def script_column_provider(config: Mapping[str, Any]) -> Any:
     where = f"Column '{alias}'"
     target, out = cfg.get("target"), cfg.get("out")
     params = dict(cfg.get("params") or {})
-    causal_check = cfg.get("causal_check", "on")
-    problems = _spec_problems(alias, target, out, params, causal_check) or column_alias_problems(alias)
+    causal_check = cfg.get("causal_check")
+    problems = (_spec_problems(alias, target, out, params, causal_check, cfg.get("tree"))
+                or column_alias_problems(alias))
     if problems:
         raise FeatureProviderError("; ".join(problems))
-    target = target.strip()
-    fn, info = _resolve(where, target)
+    fn, info, target = resolve_column_spec(where, cfg)
     if out is None:
         if len(info.outputs) != 1:
             raise FeatureProviderError(f"{where}: {target} declares {len(info.outputs)} outputs "
@@ -665,7 +760,9 @@ def script_column_provider(config: Mapping[str, Any]) -> Any:
                else dict.fromkeys(info.outputs, int(warmup)))
     compute = _column_compute(alias, target, fn, out, info, params, resolved, warmups, causal_check,
                               _pass_identity(fn, info, target, resolved, warmups))
-    return FeatureProviderDefinition(name=alias, outputs=(alias,), compute=compute, live_support="supported",
+    tree = getattr(fn, "__photontest_tree__", None)
+    return FeatureProviderDefinition(name=alias, outputs=(alias,), compute=compute,
+                                     live_support="backtest_only" if tree is not None and tree.times else "supported",
                                      history_bars_required=0)
 
 
@@ -705,6 +802,11 @@ def describe_column(target: str) -> dict[str, Any]:
     return item
 
 
+def _is_column(obj: Any) -> bool:
+    """Whether a module's object is a column: a marked function or a ``t.book(...)``."""
+    return isinstance(getattr(obj, "__photontest_column__", None), ColumnInfo) or is_book(obj)
+
+
 def installed_columns() -> list[dict[str, Any]]:
     """Every trusted column function: the functions offered in the ``photontest.columns`` entry-point group, the
     marked functions of the modules in ``PHOTONTEST_TRUSTED_COLUMN_MODULES`` and of the agent modules
@@ -722,8 +824,7 @@ def installed_columns() -> list[dict[str, Any]]:
         except Exception as exc:
             found.append({"target": value, "error": f"cannot import: {type(exc).__name__}: {exc}"})
             continue
-        targets += [f"{value}:{name}" for name, obj in sorted(vars(module).items())
-                    if isinstance(getattr(obj, "__photontest_column__", None), ColumnInfo)]
+        targets += [f"{value}:{name}" for name, obj in sorted(vars(module).items()) if _is_column(obj)]
     for target in dict.fromkeys(targets):
         try:
             found.append(describe_column(target))
@@ -749,7 +850,7 @@ def agent_columns(name: str | None = None) -> list[dict[str, Any]]:
             found.append({"target": module_name, "agent": True, "error": f"cannot import: {type(exc).__name__}: {exc}"})
             continue
         for attr, obj in sorted(vars(module).items()):
-            if isinstance(getattr(obj, "__photontest_column__", None), ColumnInfo):
+            if _is_column(obj):
                 try:
                     found.append({**describe_column(f"{module_name}:{attr}"), "agent": True})
                 except Exception as exc:
@@ -763,10 +864,10 @@ def full_history_notes(specs: Any) -> list[dict[str, Any]]:
     named: list[str] = []
     for spec in specs:
         config = dict(getattr(spec, "config", None) or {})
-        if getattr(spec, "builder_path", None) != SCRIPT_COLUMN_BUILDER or config.get("causal_check") == "off":
+        if getattr(spec, "builder_path", None) != SCRIPT_COLUMN_BUILDER or config.get("causal_check") != "on":
             continue
         try:
-            _fn, info = _resolve("", str(config.get("target") or "").strip())
+            _fn, info, _label = resolve_column_spec("", config)
         except FeatureProviderError:
             continue
         out = config.get("out") or (info.outputs[0] if len(info.outputs) == 1 else None)
@@ -781,13 +882,71 @@ def full_history_notes(specs: Any) -> list[dict[str, Any]]:
 
 class _Bars:
     """Read-only bars for a column function: ``O``, ``H``, ``L``, ``C``, ``V`` DataFrames (dates x symbols), lazy;
-    ``bars["Name"]`` reads a declared input (or a price field) the same way."""
+    ``bars["Name"]`` reads a declared input (or a price field) the same way; ``bars.has("Name")`` says whether the
+    data loads it (never a read); ``bars.tf(size, fn)`` reads coarser finished bars."""
 
-    __slots__ = ("_load", "_inputs")
+    __slots__ = ("_load", "_inputs", "_has", "_clock", "_daily", "_coarse")
 
-    def __init__(self, load: Callable[[str], Any], inputs: tuple[str, ...] = ()) -> None:
+    def __init__(self, load: Callable[[str], Any], inputs: tuple[str, ...] = (),
+                 has: Callable[[str], bool] | None = None, clock: Callable[[], Any] | None = None,
+                 daily: Callable[[], Mapping[str, Any] | None] | None = None) -> None:
         object.__setattr__(self, "_load", load)
         object.__setattr__(self, "_inputs", tuple(inputs))
+        object.__setattr__(self, "_has", has)
+        object.__setattr__(self, "_clock", clock)
+        object.__setattr__(self, "_daily", daily)
+        object.__setattr__(self, "_coarse", {})
+
+    def has(self, name: str) -> bool:
+        """Whether ``bars[name]`` is a price field or a declared input the data loads."""
+        return name in _BAR_KEYS or (name in self._inputs and (self._has is None or bool(self._has(name))))
+
+    def clock(self) -> Any:
+        """The run's bars on its exchange calendar (``photontest.bar_clock.BarClock``)."""
+        if self._clock is None:
+            raise ValueError("coarser bars and decision times need the bars of a run")
+        return self._clock()
+
+    def tf(self, size: str, fn: Callable[..., Any], /, **params: Any) -> Any:
+        """``fn(bars, **params)`` on the finished ``size`` bars, shown on the run's rows: each row has the value of the
+        last ``size`` bar that was finished when the row's own bar ended (missing before the first one).
+
+        ``size``: ``"5m"``, ``"1h"``, ... or ``"1d"``. ``fn`` gets bars like these with one row per ``size`` bar
+        (``tf`` included, for a rule on 5-minute bars that reads yesterday's close) and returns a table on them, as a
+        leaf does. The bars count from the session's open, the last one ends at the close
+        and an unfinished one is never shown. ``"1d"`` reads the run's daily input (``tf_data: {"1d": ...}``) when it
+        has one, else days built from the run's bars. Needs bars finer than a day and the run options ``calendar`` and
+        ``bar_label``."""
+        import pandas as pd
+
+        from photontest.engine.strategy_clock import _normalize_timeframe_code
+
+        size, rows = _normalize_timeframe_code(size, field_name="bars.tf: the size"), self.C
+        if size not in self._coarse:
+            clock = self.clock()
+            read, last = clock.coarse(size, self._load, self._daily and size == "1d" and self._daily())
+            read = lru_cache(maxsize=None)(read)
+            self._coarse[size] = _Bars(read, self._inputs, self._has, lru_cache(maxsize=1)(
+                lambda: clock.coarser(read("C").index, size)), self._daily), last
+        coarse, last = self._coarse[size]
+        name = f"bars.tf({size!r}, {getattr(fn, '__name__', 'fn')})"
+        shown = np.full(rows.shape, np.nan)
+        known = last >= 0
+        if known.any():  # else no such bar is finished yet: nothing to run ``fn`` on
+            values = _aligned(name, "its function", fn(coarse, **params), coarse.C.index, list(rows.columns))
+            shown[known] = values[last[known]]
+        return pd.DataFrame(shown, index=rows.index, columns=rows.columns, copy=False)
+
+    def _preload(self, names: tuple[str, ...]) -> None:
+        """Load these price fields and declared inputs now, each one the data has (never probed; one that does not
+        load stays for its reader to raise): a forked fold worker then reads loaded frames only
+        (``photontest.tree._pool``)."""
+        for name in names:
+            if (name in _BAR_KEYS or name in self._inputs) and (self._has is None or self._has(name)):
+                try:
+                    self._load(name)
+                except Exception:  # whatever it is, its reader raises it (a serial fold holds only that node)
+                    pass
 
     def __getitem__(self, name: str) -> Any:
         if name not in _BAR_KEYS and name not in self._inputs:
@@ -833,6 +992,28 @@ def _bar_frame(where: str, key: str, matrices: Mapping[str, Any], stop: int, see
         raise _no_volume(where)
     values.flags.writeable = False
     return pd.DataFrame(values, index=index, columns=symbols, copy=False)
+
+
+def _supplied_days(where: str, options: Mapping[str, Any], symbols: list[str]) -> dict[str, Any] | None:
+    """The fields of the run's daily input (``tf_data: {"1d": frame}``) as dates x symbols tables, or None without one."""
+    import pandas as pd
+
+    from photontest.engine.run import _normalize_df_for_cache
+
+    given = (options.get("tf_data") or {}).get("1d")
+    if given is None:
+        return None
+    if not isinstance(given, pd.DataFrame):
+        raise FeatureProviderError(f"{where}: bars.tf(\"1d\", ...) reads tf_data 1d as a loaded (date, symbol) table, "
+                                   f"not {type(given).__name__}")
+    given = _normalize_df_for_cache(given)
+    fields = {}
+    for name in _BAR_KEYS:
+        if name in given.columns:
+            table = given[name].unstack().reindex(columns=symbols).astype(np.float64)
+            table.index = pd.DatetimeIndex(table.index).tz_localize(None).normalize()
+            fields[name] = table
+    return fields
 
 
 def _aligned(where: str, target: str, frame: Any, index: Any, symbols: list[str]) -> np.ndarray:
@@ -886,41 +1067,164 @@ def _function_key(fn: Callable[..., Any]) -> tuple[Any, int]:
     return getattr(fn, "__func__", fn), id(getattr(fn, "__self__", None))
 
 
-def _read_outputs(shared: Any, fn: Callable[..., Any], info: ColumnInfo, out: str,
-                  resolved: Mapping[str, Any]) -> list[str]:
-    """The outputs the look-ahead check compares, in declared order: every output of a weights tree (a part's leak
-    shows in its own node's outputs), else the outputs the run's checked Column items read from this same function
-    with the same resolved parameters (the grouping of the shared evaluation), ``out`` included."""
-    if getattr(fn, "__photontest_tree__", None) is not None:
-        return list(info.outputs)
-    reads = {out}
+def _checks_on(causal_check: str | None, *, live: bool) -> bool:
+    """Whether a Column item's look-ahead check runs: opt-in in backtests (``"on"`` only), on by default in live and
+    paper (anything except explicit ``"off"``). A backtest of a book that reads an ``at: open`` series runs the
+    open-time test alone by default (``compute``)."""
+    return causal_check != "off" if live else causal_check == "on"
+
+
+def _evaluation_items(shared: Any, fn: Callable[..., Any], info: ColumnInfo,
+                      resolved: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """``(out, causal_check)`` of each of the run's Column items that shares this evaluation: the same function with
+    the same resolved parameters."""
+    found = []
     mine = json.dumps(dict(resolved), sort_keys=True, default=repr)
     for spec in (shared or {}).get("provider_specs", ()) if isinstance(shared, dict) else ():
         config = dict(getattr(spec, "config", None) or {})
-        if not is_script_column_spec(spec) or config.get("causal_check", "on") == "off":
+        if not is_script_column_spec(spec):
             continue
-        target = str(config.get("target") or "").strip()
         try:
-            other_fn, _other_info = _resolve("", target)
+            other_fn, _other_info, target = resolve_column_spec("", config)
             other = _resolved_params(other_fn, dict(config.get("params") or {}), "", target)
         except FeatureProviderError:
             continue
         if _function_key(other_fn) == _function_key(fn) and json.dumps(other, sort_keys=True, default=repr) == mine:
-            reads.add(config.get("out") or info.outputs[0])
+            found.append((config.get("out") or info.outputs[0], config.get("causal_check")))
+    return found
+
+
+def _read_outputs(shared: Any, fn: Callable[..., Any], info: ColumnInfo, out: str,
+                  resolved: Mapping[str, Any], *, live: bool = False) -> list[str]:
+    """The outputs the look-ahead check compares, in order: every output of a weights tree, each part before what is
+    built on it (a leak shows first in its own node's outputs), else the outputs the run's checked Column items read
+    from this same function with the same resolved parameters (the grouping of the shared evaluation), ``out``
+    included."""
+    if getattr(fn, "__photontest_tree__", None) is not None:
+        from photontest.tree._book import compare_order
+
+        return compare_order(fn.__photontest_tree__)
+    reads = {out} | {name for name, check in _evaluation_items(shared, fn, info, resolved)
+                     if _checks_on(check, live=live)}
     return [name for name in info.outputs if name in reads]
 
 
+def _kept_outputs(shared: Any, fn: Callable[..., Any], info: ColumnInfo, out: str,
+                  resolved: Mapping[str, Any]) -> tuple[str, ...]:
+    """The outputs a weights book's fold keeps when no full look-ahead check runs on it: the book's own and every output
+    a Column item sharing this evaluation reads (trackers and unchecked items too). The others are dropped once their
+    parent has combined them. The full check's fold keeps them all: it compares every node's outputs, so a leak
+    names its node."""
+    from photontest.tree._book import event_outputs
+
+    reads = {*event_outputs("book", fn.__photontest_tree__.events), out} | {name for name, _check in _evaluation_items(shared, fn, info, resolved)}
+    return tuple(name for name in info.outputs if name in reads)
+
+
+def is_weights_column(config: Mapping[str, Any]) -> bool:
+    """Whether a script column spec's config is a weights book's (False when it does not resolve)."""
+    if config.get("tree") is not None:
+        return True
+    try:
+        fn, _info, _target = resolve_column_spec("", config)
+    except FeatureProviderError:
+        return False
+    return getattr(fn, "__photontest_tree__", None) is not None
+
+
+def weights_column_key(config: Mapping[str, Any]) -> str | None:
+    """The live weights log key of a script column spec's config (its label and resolved parameters, as ``compute``
+    keys its blocks), or None when it is not a weights tree."""
+    fn, _info, target = resolve_column_spec("", config)
+    if getattr(fn, "__photontest_tree__", None) is None:
+        return None
+    resolved = _resolved_params(fn, dict(config.get("params") or {}), "", target)
+    return f"{target}|{json.dumps(dict(resolved), sort_keys=True, default=repr)}"
+
+
 def _check_causal(alias: str, run: Callable[..., Any], inputs: Mapping[str, Any], full: Mapping[str, np.ndarray],
-                  warmups: Mapping[str, int], key: str, full_history: tuple[str, ...]) -> None:
+                  warmups: Mapping[str, int], key: str, full_history: tuple[str, ...],
+                  open_inputs: tuple[str, ...] = (), **tests: Any) -> None:
     """Hand-off to the look-ahead checks, looked up at call time."""
     from photontest import causal_check
 
-    causal_check.check_column(alias, run, inputs, full, warmups, key, full_history=full_history)
+    causal_check.check_column(alias, run, inputs, full, warmups, key, full_history=full_history,
+                              open_inputs=open_inputs, **tests)
+
+
+def _script_leak(exc: BaseException, fn: Callable[..., Any]) -> None:
+    """Put in front of a weights book's look-ahead failure (in place) which part fails: a script part, a node or an
+    event overlay. The check compares the parts before what is built on them
+    (``photontest.tree._book.compare_order``), so the output that failed belongs to the first one."""
+    from photontest.tree._book import Part, Script, _label, _walk, event_outputs, weighted_sum
+
+    output = (getattr(exc, "cell", None) or {}).get("output")
+    tree = getattr(fn, "__photontest_tree__", None)
+    if tree is None or not output:
+        return
+    item = next((item for item in _walk(tree.nodes) if output in event_outputs(item.name)), None)
+    if item is None:  # the book's own output
+        more = "Every node passes the look-ahead check; an event overlay fails it"
+        parts = [_label(part) for part in tree.event_overlays]
+    elif isinstance(item, Script):
+        more = (f"The script {Path(item.path).name} reads data after the date it decides on; a script part's orders "
+                "must use only data up to its decision")
+        parts = []
+    else:
+        more = f"The first part that fails the look-ahead check is node {item.name!r}"
+        parts = [f"leaf {_label(child)}" for child in item.children if isinstance(child, Part)]
+        parts += [_label(part) for part in (item.combine, *item.overlays) if part.fn is not weighted_sum]
+    if parts:
+        more += f" ({', '.join(parts)})"
+    exc.args = (f"{more}. {exc.args[0] if exc.args else exc}", *exc.args[1:])
+
+
+def _moved_days(clock: Any, rows: Any, close: Any) -> Any:
+    """Per session and symbol, how far a look-ahead rerun moved the session's last close (1: not at all)."""
+    inside = clock.window >= 0
+    moved = rows[inside] / close.loc[rows.index[inside]]
+    return moved.groupby(clock.days[clock.session[clock.window[inside]]]).last()
+
+
+def _loaded(matrices: Mapping[str, Any], key: str) -> bool:
+    """Whether a declared input is loaded, without counting as a read on the Rust glue's guarded view."""
+    check = getattr(matrices, "loaded", None)
+    return bool(check(key)) if callable(check) else key in matrices
+
+
+def target_reads(strategies: Any, options: Mapping[str, Any] | None) -> dict[str, set[str]]:
+    """Each trading target owner's (``position_mode="target"``, not a tracker) names its target formulas read
+    (``target_events`` and ``quantity_expr``), lower-cased, through the run's Library (``options["library"]``) and
+    the strategy's vars. Strategies may be given as dictionaries, as the engine accepts them."""
+    from photontest.dsl_field_contract import target_event_formulas
+    from photontest.engine.run import coerce_strategies
+    from photontest.realtest_execution import _expression_identifiers
+    from photontest.vars_substitute import apply_strategy_vars
+
+    listed, _ = coerce_strategies(strategies)
+    library = {str(key).lower(): str(value) for key, value in dict((options or {}).get("library") or {}).items()}
+    found: dict[str, set[str]] = {}
+    for strategy in apply_strategy_vars([item for item in listed
+                                         if str(getattr(item, "position_mode", "orders")) == "target"
+                                         and not getattr(item, "is_tracker", False)]):
+        names: set[str] = set()
+        todo = [text for _, text in target_event_formulas(strategy)]
+        if getattr(strategy, "target_events", None) is None and isinstance(getattr(strategy, "quantity_expr", None), str):
+            todo.append(strategy.quantity_expr)
+        while todo:
+            for identifier in _expression_identifiers(str(todo.pop()))[0]:
+                name = str(identifier).strip().lower()
+                if name not in names:
+                    names.add(name)
+                    if name in library:
+                        todo.append(library[name])
+        found[str(strategy.name)] = names
+    return found
 
 
 def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, info: ColumnInfo,
                     params: Mapping[str, Any], resolved: Mapping[str, Any], warmups: Mapping[str, int],
-                    causal_check: str, identity: bytes) -> Callable[..., Any]:
+                    causal_check: str | None, identity: bytes) -> Callable[..., Any]:
     """The provider's ``compute(cache, matrices, context)``. It reads only ``cache.all_dates``,
     ``cache.symbols``, ``matrices[k]`` for the price fields and inputs it needs and ``context["options"]``,
     which keeps it valid on the Rust glue's restricted views.
@@ -933,34 +1237,48 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, i
     ``identity`` keys a remembered look-ahead pass (``_pass_identity``); empty means never remembered."""
     where = f"Column '{alias}'"
     single = len(info.outputs) == 1
+    is_tree = getattr(fn, "__photontest_tree__", None) is not None
 
-    def evaluate(load: Callable[[str], Any], index: Any, symbols: list[str]) -> dict[str, np.ndarray]:
+    def evaluate(load: Callable[[str], Any], index: Any, symbols: list[str],
+                 has: Callable[[str], bool], settings: Any, clock: Callable[[], Any],
+                 daily: Callable[[], Mapping[str, Any] | None]) -> Mapping[str, np.ndarray]:
+        from photontest.tree._book import FOLD, Lazy
+
+        token = FOLD.set(settings)
         try:
-            result = fn(_Bars(load, info.inputs), **params)
+            result = fn(_Bars(load, info.inputs, has, clock, daily), **params)
         except FeatureProviderError:
             raise
         except Exception as exc:
             raise FeatureProviderError(f"{where} ({target}) failed: {type(exc).__name__}: {exc}") from exc
+        finally:
+            FOLD.reset(token)
         if isinstance(result, Mapping):
             if out not in result:
                 raise FeatureProviderError(f"{where}: {target} returned no output '{out}' (it returned "
                                            f"{', '.join(map(str, result)) or 'nothing'})")
-            frames = {name: result[name] for name in info.outputs if name in result}
+            frames = result
         elif not single:
             raise FeatureProviderError(f"{where}: {target} declares several outputs, so it must return a dict of "
                                        "output name to DataFrame")
         else:
             frames = {out: result}
         # Missing on every row without the symbol's own bar (before its first bar and in a gap: no decision there)
-        # and for each output's first `warmup` own bars.
+        # and for each output's first `warmup` own bars. A weights book counts rows: its leaves have applied their own
+        # warm-ups per symbol, and what comes after them (overlays, the hedge) starts with the book, not with a symbol.
         has_bar = np.isfinite(load("C").to_numpy())
-        own_bars = np.cumsum(has_bar, axis=0)
-        values = {}
-        for name, frame in frames.items():
-            array = _aligned(where, target, frame, index, symbols)
-            array[(own_bars <= warmups[name]) | ~has_bar] = np.nan
-            values[name] = array
-        return values
+        bars_so_far = np.arange(1, len(has_bar) + 1)[:, None] if is_tree else np.cumsum(has_bar, axis=0)
+
+        def cleaned(name: str, frame: Any = None) -> np.ndarray:
+            array = _aligned(where, target, frames[name] if frame is None else frame, index, symbols)
+            array[(bars_so_far <= warmups[name]) | ~has_bar] = np.nan
+            return array
+
+        live = settings.live
+        if live is not None and live.continuing is not None:  # the continuing book, by the book's own rule
+            live.continuing = cleaned("book_open", live.continuing)
+        names = [name for name in info.outputs if name in frames]
+        return Lazy(names, cleaned) if is_tree else {name: cleaned(name) for name in names}  # a tree's fit the bars
 
     def compute(cache: Any, matrices: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, np.ndarray]:
         import pandas as pd
@@ -988,51 +1306,197 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, i
             if name in made:
                 raise FeatureProviderError(f"{where}: input {name!r} is made by a feature provider in this run; "
                                            "inputs must be columns of the loaded data")
+        from photontest.causal_check import TESTS
+        from photontest.series import align, compose, read_series, series_specs
+        from photontest.tree import _live
+        from photontest.tree._book import FoldSettings, Lazy
+        from photontest.tree._times import Plan
+
+        try:
+            configured = series_specs(options)
+        except ValueError as exc:
+            raise FeatureProviderError(f"{where}: {exc}") from None
+        series_names = [name for name in info.inputs if name in configured]
+        for name in series_names:
+            if _loaded(matrices, name):
+                raise FeatureProviderError(f"{where}: input {name!r} is both a data column and a series; rename one")
+            if configured[name]["at"] == "open" and not is_tree:
+                raise FeatureProviderError(
+                    f"{where}: series {name!r} is known before the open (at: open), so only a weights book's open "
+                    "targets may read it; a column's values count as known at the close")
         memo = (_function_key(fn), json.dumps(dict(resolved), sort_keys=True, default=repr), stop)
         entry = shared.get(memo) if isinstance(shared, dict) else None
+        # A live step of a weights book (the live cycle sets ``weights_log``, maybe empty; absent in backtests and
+        # activation) follows the live rules (``photontest.tree._live``). Its look-ahead check is their quick cut test
+        # and the daily full check's failure (run option ``_weights_check``, {column key: why}, never logged); the
+        # daily check itself (``_weights_full_check``, ``photontest_live.weights_check``) runs the full check on the
+        # live inputs and raises a failure.
+        logged = options.get("weights_log") if is_tree else None
+
+        def clock_of(rows: Any) -> Callable[[], Any]:
+            """The clock of these rows, made when a function asks for coarser bars or decision times."""
+            from photontest.bar_clock import BarClock
+
+            return lru_cache(maxsize=1)(lambda: BarClock.of(rows, options))
+
+        full_check = logged is not None and bool(options.get("_weights_full_check"))
+        live = ((context or {}).get("engine_mode") == "live"
+                or bool(options.get("_live_step"))
+                or full_check)
+        column_key = f"{target}|{memo[1]}"
+        blocks = [block for block in logged or () if block.get("key") == column_key]
         if entry is None:
             inputs: dict[str, Any] = {}
+            # Each series input: its own rows before the first bar here, its one value per bar row in ``inputs`` (a
+            # one-column frame, cut and changed with the bars by the look-ahead checks). A live weights step that
+            # cannot read a series leaves it not loaded: the nodes reading it hold. Another live step (a plain
+            # column) reads it as having no values: its readers see missing values, series_value_stale says why.
+            series_rows: dict[str, Any] = {}
+            series_read: dict[str, Any] = {}  # the file's rows, for the short-history test
+            capture = orders_mode._ACTIVE.get()
+            if series_names and index.normalize().has_duplicates:
+                # A value dated d is known at d's close (or before its open), not on d's intraday bars.
+                raise FeatureProviderError(f"{where}: series inputs ({', '.join(series_names)}) need daily bars; "
+                                           "these bars have several rows per day")
+            for name in series_names:
+                event_facts = (options.get("series_seen") or {}).get(name)
+                # a replay of an event that could not read the file reads it as that event did: unreadable
+                unreadable = event_facts.get("error") if isinstance(event_facts, Mapping) and logged is None else None
+                try:
+                    if unreadable is not None:
+                        raise ValueError(unreadable)
+                    read = read_series(name, configured[name])
+                except ValueError as exc:
+                    if logged is not None:
+                        continue
+                    if options.get("series_asof") is None:
+                        raise FeatureProviderError(f"{where}: {exc}") from None
+                    unreadable = str(exc)[:300]
+                    read = read_series(name, {"values": pd.Series([], index=pd.DatetimeIndex([]), dtype=float)})
+                pre, bar, facts = align(read, configured[name], dates, stop, options.get("series_asof"),
+                                        event_facts, options.get("calendar"))
+                if unreadable is not None and facts is not None:
+                    facts = {**facts, "error": unreadable}
+                series_rows[name], series_read[name] = pre, read
+                inputs[name] = pd.DataFrame(bar, index=index, columns=[name])
+                # an open-time series is the next open's input: a close step does not report it
+                if facts is not None and capture is not None and not (
+                        configured[name]["at"] == "open" and options.get("close_decision_bar") is not None):
+                    capture.series[name] = facts
 
             def load(key: str) -> Any:
+                if key in series_rows:
+                    return compose(key, series_rows[key], inputs[key].to_numpy(), index)
                 if key not in inputs:
                     inputs[key] = _bar_frame(where, key, matrices, stop, seen, index, names)
                 return inputs[key]
 
-            entry = {"full": evaluate(load, index, names), "load": load, "inputs": inputs, "checked": False}
+            entry = {"load": load, "inputs": inputs, "checked": (), "failure": None, "hold": None,
+                     "series": series_rows, "series_read": series_read,
+                     "has": lambda key: key in series_rows or _loaded(matrices, key),
+                     "clock": clock_of(index),
+                     "daily": lru_cache(maxsize=1)(lambda: _supplied_days(where, options, names))}
+            if logged is not None:
+                entry["hold"] = _live.Hold(held=_live.newest_rows(blocks), has=entry["has"])
+            compared = (logged is None or full_check) and any(_checks_on(check, live=live) for check in (
+                causal_check, *(item for _name, item in _evaluation_items(shared, fn, info, resolved))))
+            entry["outputs"] = _kept_outputs(shared, fn, info, out, resolved) if is_tree else info.outputs
+            entry["settings"] = FoldSettings(live=entry["hold"], workers=int(options.get("fold_workers") or 1),
+                                             keep=None if compared or not is_tree else frozenset(entry["outputs"]),
+                                             calendar=options.get("calendar") or None)
+            try:
+                entry["full"] = evaluate(load, index, names, entry["has"], entry["settings"], entry["clock"],
+                                         entry["daily"])
+            except Exception as exc:
+                if logged is None:
+                    raise
+                entry["full"], entry["failure"] = None, str(exc)[:300]  # recoverable in live (weights_fold_failed)
             if isinstance(shared, dict):
                 shared[memo] = entry
         full = entry["full"]
-        if out not in full:
+        if full is not None and out not in full:
             raise FeatureProviderError(f"{where}: {target} returned no output '{out}' (it returned "
                                        f"{', '.join(full) or 'nothing'})")
-        if causal_check != "off" and not entry["checked"]:
-            for key in ("O", "H", "L", "C") + info.inputs:
-                entry["load"](key)
+        if full_check and full is None:
+            raise FeatureProviderError(f"{where}: the fold failed, so it was not checked: {entry['failure']}")
+        open_series = tuple(name for name in entry["series"] if configured[name]["at"] == "open")
+        tests = (TESTS if _checks_on(causal_check, live=live) else
+                 ("open_time",) if causal_check is None and open_series else ())
+        if set(tests) - set(entry["checked"]) and full is not None and (logged is None or full_check):
+            hold, series_rows = entry["hold"], entry["series"]
+            for key in ("O", "H", "L", "C") + tuple(key for key in info.inputs if entry["has"](key)):
+                entry["load"](key)  # a missing input is not loaded: a held node's, or a script part's optional one
             checked = {key: entry["inputs"][key] for key in (*_BAR_KEYS, *info.inputs) if key in entry["inputs"]}
 
-            def run(subset: Mapping[str, Any]) -> dict[str, np.ndarray]:
+            def run(subset: Mapping[str, Any]) -> Mapping[str, np.ndarray]:
                 rows = subset["C"]
                 shown = np.isfinite(rows.to_numpy(dtype=np.float64)).any(axis=0)
 
                 def load_subset(key: str) -> Any:
                     if key not in subset:
                         raise _no_volume(where) if key == "V" else FeatureProviderError(f"{where}: no {key} bars")
+                    if key in series_rows:
+                        # A series keeps its whole history before the first bar shown: the short-history test
+                        # shortens the bars only, as live loads only recent bars but reads the whole series file
+                        # (its own rows before that bar, as live sees them).
+                        pre, start = series_rows[key], (index.get_loc(rows.index[0]) if len(rows.index) else 0)
+                        if start:
+                            pre = align(entry["series_read"][key], configured[key], index[start:], 1,
+                                        options.get("series_asof"), None, options.get("calendar"))[0]
+                        return compose(key, pre, subset[key].to_numpy(), pd.DatetimeIndex(rows.index))
                     return subset[key].loc[:, shown]
 
-                got = evaluate(load_subset, pd.DatetimeIndex(rows.index),
-                               [str(label) for label in rows.columns[shown]])
-                values = {}
-                for name, part in got.items():
-                    values[name] = np.full(rows.shape, np.nan, dtype=np.float64)
-                    values[name][:, shown] = part
-                return values
+                # the nodes the full run held, held again without running; a new failure stays a check failure
+                clock = clock_of(pd.DatetimeIndex(rows.index))
 
-            reads = [name for name in _read_outputs(shared, fn, info, out, resolved) if name in full]
-            key = _check_key(identity + "\0".join(reads).encode(), checked, index, names) if identity else ""
-            _check_causal(alias, run, checked, {name: full[name] for name in reads},
-                          {name: warmups[name] for name in reads}, key,
-                          tuple(name for name in info.full_history if name in reads))
-            entry["checked"] = True
+                def daily() -> Any:
+                    """The supplied days, each moved as its own bars were: a rule that reads a day early shows."""
+                    given = entry["daily"]()
+                    moved = None if given is None else _moved_days(clock(), rows, checked["C"])
+                    return given and {key: (table * moved.reindex(table.index).fillna(1.0)).loc[:, shown]
+                                      for key, table in given.items()}
+
+                got = evaluate(load_subset, pd.DatetimeIndex(rows.index), [str(label) for label in rows.columns[shown]],
+                               subset.__contains__,
+                               replace(entry["settings"], rerun=True, live=None if hold is None else hold.again()),
+                               clock, daily)
+
+                def widened(name: str) -> np.ndarray:
+                    values = np.full(rows.shape, np.nan, dtype=np.float64)
+                    values[:, shown] = got[name]
+                    return values
+
+                return Lazy(got, widened)
+
+            reads = [name for name in _read_outputs(shared, fn, info, out, resolved, live=live) if name in full]
+            # no remembered pass while a node is held (its held row is not in the key)
+            own_rows = b"".join(f"{name}|{configured[name]['at']}|".encode() + pre.index.asi8.tobytes()
+                                + pre.to_numpy(dtype=float).tobytes() for name, pre in series_rows.items())
+            # what else a function may read, whether it did or not: a leaf worker's reads are not seen here
+            own_rows += repr([options.get(name) for name in ("timeframe", "calendar", "bar_label", "timezone")]).encode()
+            days = entry["daily"]() if isinstance((options.get("tf_data") or {}).get("1d"), pd.DataFrame) else None
+            own_rows += b"".join(table.index.asi8.tobytes() + table.to_numpy().tobytes() for table in (days or {}).values())
+            key = (_check_key(identity + "\0".join(reads).encode() + own_rows, checked, index, names)
+                   if identity and not (hold and hold.failed) else "")
+            times = fn.__photontest_tree__.times if is_tree else ()
+            at = {"decisions": Plan(times, entry["clock"](), entry["load"]("C")).testable()} if times else {}
+            try:
+                _check_causal(alias, run, checked, Lazy(reads, full.__getitem__),
+                              {name: warmups[name] for name in reads}, key,
+                              tuple(name for name in info.full_history if name in reads),
+                              open_series, tests=tests, **at)
+            except Exception as exc:
+                _script_leak(exc, fn)
+                raise
+            entry["checked"] = tests
+        if logged is not None:
+            if "given" not in entry:
+                event = "close" if options.get("close_decision_bar") is not None else "open"
+                entry["given"], entry["block"] = _live.step_outputs(
+                    alias, column_key, event, entry, blocks, index, names, entry["outputs"],
+                    (options.get("_weights_check") or {}).get(column_key), check=not full_check)
+            _live.export_block(entry["block"], alias, blocks, index)
+            full = entry["given"]
         values = np.full(close.shape, np.nan, dtype=np.float64)
         values[:stop, seen] = full[out]
         return {alias: values}

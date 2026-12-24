@@ -1,8 +1,7 @@
 """MCP tools that see and steer the open Desk windows (plan 5.2), through the Desk bridge."""
-import json
 from urllib.error import HTTPError
 
-from photontest_mcp.desk_bridge import DeskBridge
+from photontest_mcp.desk_bridge import DeskBridge, refusal
 from photontest_mcp.script_tools import script_path
 
 DEFINITIONS = [
@@ -17,7 +16,9 @@ DEFINITIONS = [
          'path': {'type': 'string', 'description': 'An .rts script inside the configured data roots'},
          'line': {'type': 'integer', 'minimum': 1}, 'col': {'type': 'integer', 'minimum': 1},
          'run_id': {'type': 'string'},
-         'tab': {'type': 'string', 'description': 'Results tab, e.g. overview, trades, periods, monthly'}}}},
+         'tab': {'type': 'string', 'description': 'Results tab or view: overview, trades, refused, strategies, symbols, breakdown, '
+                                                  'correlation, rebalance (weights), alone, periods (years, months, falls), exposure, '
+                                                  'robustness, signal, sweep, analysis (Monte Carlo), walkforward, runs, journal'}}}},
     {'name': 'view_run',
      'description': "A PNG of a completed run's charts (equity and drawdown), drawn by an open Desk window. "
                     'Returns the PNG path. Needs Desk open in a browser.',
@@ -52,10 +53,5 @@ def desk_tool(name, args, roots):
             return bridge.request('POST', '/api/agent/view_run',
                                   {'run_id': str(args['run_id']), 'timeout_s': timeout_s}, timeout=timeout_s + 10)
     except HTTPError as exc:
-        # Desk's own explanation ("No Desk window is open", "Run not found") is the useful part.
-        try:
-            detail = json.load(exc).get('detail')
-        except ValueError:
-            detail = None
-        raise RuntimeError(f'Desk refused {name}: {detail or exc}') from exc
+        raise refusal(name, exc) from exc
     raise ValueError(f'Unknown tool: {name}')

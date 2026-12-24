@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { fixed } from "@/utils/metricFormat";
 import DataTable, { tableXlsxSheet, type DataColumn } from "@/components/common/DataTable";
 import type { WFWindow } from "@/types/analysis";
 import { downloadCsv } from "@/utils/csv";
@@ -10,7 +11,7 @@ interface Props {
 
 function fmtPct(v: number): string {
   const sign = v >= 0 ? "+" : "";
-  return `${sign}${(v * 100).toFixed(1)}%`;
+  return `${sign}${fixed(v * 100, 1)}%`;
 }
 
 function fmtConfig(config: Record<string, number | string>): string {
@@ -46,7 +47,7 @@ function signedColumn(
 }
 
 function windowColumns(hasIs: boolean, hasBestConfig: boolean): DataColumn<WFWindow>[] {
-  const ratio = (v: number) => v.toFixed(2);
+  const ratio = (v: number) => fixed(v, 2);
   const red = () => "text-red-400";
   const cols: (DataColumn<WFWindow> | false)[] = [
     { key: "n", label: "#", align: "left", value: (w) => w.window_number, text: (w) => String(w.window_number), numFmt: "0" },
@@ -64,8 +65,8 @@ function windowColumns(hasIs: boolean, hasBestConfig: boolean): DataColumn<WFWin
     ),
     hasIs && signedColumn("is_sharpe", "Sharpe IS", (w) => w.is_sharpe, ratio, "0.00"),
     signedColumn("oos_sharpe", hasIs ? "Sharpe OOS" : "Sharpe", (w) => w.oos_sharpe, ratio, "0.00"),
-    hasIs && signedColumn("is_max_dd", "MaxDD IS", (w) => w.is_max_dd, fmtPct, "0.0%", red),
-    signedColumn("oos_max_dd", hasIs ? "MaxDD OOS" : "MaxDD", (w) => w.oos_max_dd, fmtPct, "0.0%", red),
+    hasIs && signedColumn("is_max_dd", "Worst fall IS", (w) => w.is_max_dd, fmtPct, "0.0%", red),
+    signedColumn("oos_max_dd", hasIs ? "Worst fall OOS" : "Worst fall", (w) => w.oos_max_dd, fmtPct, "0.0%", red),
     {
       key: "trades",
       label: "Trades",
@@ -97,7 +98,9 @@ function windowColumns(hasIs: boolean, hasBestConfig: boolean): DataColumn<WFWin
       ),
     },
   ];
-  return cols.filter((c): c is DataColumn<WFWindow> => c !== false);
+  return cols.filter((c): c is DataColumn<WFWindow> => c !== false)
+    // A saved table keeps the names it always had.
+    .map((c) => ({ ...c, fileLabel: c.label.replace("Worst fall", "MaxDD") }));
 }
 
 export default function WFWindowsTable({ windows }: Props) {

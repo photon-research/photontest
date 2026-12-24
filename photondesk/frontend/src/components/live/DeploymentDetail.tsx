@@ -18,15 +18,14 @@ import OperatorActionDialog, { type OperatorAction } from "./OperatorActionDialo
 import LiveStatusPanel from "./LiveStatusPanel";
 import FaultTablePanel from "./FaultTablePanel";
 import ReconciliationPanel from "./ReconciliationPanel";
-import PaperResultsPanel from "./PaperResultsPanel";
+import TodayPanel from "./TodayPanel";
 import AuditLogPanel from "./AuditLogPanel";
 import AccountStatePanel from "./AccountStatePanel";
-import SleevePnlPanel from "./SleevePnlPanel";
 import HeldOrdersPanel from "./HeldOrdersPanel";
-import { LevelBadge, errorText, fmtTime } from "./liveFormat";
+import { LevelBadge, errorText, fmtTime, isBusy } from "./liveFormat";
 import { AlertTriangle } from "lucide-react";
 
-const TABS = ["Status", "Faults", "Reconciliation", "Paper results", "Account", "Sleeves", "Audit log"] as const;
+const TABS = ["Today", "Status", "Faults", "Reconciliation", "Account", "Audit log"] as const;
 type Tab = (typeof TABS)[number];
 
 interface Props {
@@ -46,6 +45,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   const [detail, setDetail] = useState<DeploymentDetailType | null>(null);
   const [runs, setRuns] = useState<LiveRunSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -57,7 +57,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   const requestedTab = useLiveStore((s) => s.requestedTab);
   const clearRequestedTab = useLiveStore((s) => s.clearRequestedTab);
   const linkedTab = (TABS as readonly string[]).includes(requestedTab ?? "") ? (requestedTab as Tab) : null;
-  const [tab, setTabState] = useState<Tab>(() => linkedTab ?? "Status");
+  const [tab, setTabState] = useState<Tab>(() => linkedTab ?? "Today");
   const [auditKey, setAuditKey] = useState(0);
 
   const enableDeployment = useLiveStore((s) => s.enableDeployment);
@@ -84,9 +84,11 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         .then((snap) => {
           setDetail(snap.deployment);
           setError(null);
+          setBusy(null);
         })
         .catch((err: unknown) => {
-          setError(errorText(err));
+          if (isBusy(err)) setBusy(errorText(err));
+          else setError(errorText(err));
         });
 
       api.listDeploymentRuns(deploymentId, 10).then(setRuns).catch(() => {});
@@ -96,7 +98,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           setOperatorError(null);
         })
         .catch((reason: unknown) => {
-          setOperatorError(errorText(reason));
+          if (!isBusy(reason)) setOperatorError(errorText(reason));
         });
       api.getLiveState(deploymentId)
         .then((state) => {
@@ -130,13 +132,15 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   }
 
   if (!detail) {
-    return <div className="text-tiny text-slate-500 p-4">Loading...</div>;
+    return <div className="text-tiny text-slate-500 p-4">{busy ?? "Loading..."}</div>;
   }
 
   const isLive = detail.mode === "live";
+  const isScript = /\.rts$/i.test(detail.portfolio_ref);
 
   return (
     <div className="h-full overflow-y-auto p-3 space-y-4">
+      {busy && !error && <div role="status" className="text-mini text-slate-300">{busy} You see the last data.</div>}
       {error && (
         <div role="status" className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-mini text-amber-200">
           Live view refresh failed; showing the last good data: {error}
@@ -180,6 +184,9 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         <div className="text-mini text-slate-500 mt-0.5">
           {detail.portfolio_ref} · {detail.broker_ref} · {detail.account_ref}
         </div>
+        {isScript && detail.state === "disabled" && (
+          <div className="mt-1 text-mini text-slate-200">Nothing trades until you start it with Enable.</div>
+        )}
         <div className="mt-2 flex items-start gap-2 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-mini text-amber-100">
           <AlertTriangle size={13} className="mt-0.5 flex-shrink-0 text-amber-300" aria-hidden="true" />
           <div>
@@ -195,6 +202,8 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
 
       <TabBar tabs={TABS} value={tab} onChange={setTab} ariaLabel="Deployment views" idPrefix="live-deployment" className="border-b border-slate-800" />
       <div id={tabPanelId("live-deployment")} role="tabpanel" className="space-y-4">
+        {tab === "Today" && <TodayPanel deploymentId={deploymentId} active={detail.state === "active"} liveState={liveState}
+          linkedDay={linkedTab === "Today" ? accountStateDate : null} />}
         {(tab === "Status" || tab === "Faults") && liveStateError && (
           <div className="rounded border border-red-500/30 bg-red-500/10 p-2 text-mini text-red-200">
             Live state unavailable: {liveStateError}
@@ -203,8 +212,6 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         {tab === "Status" && (liveState ? <LiveStatusPanel state={liveState} /> : !liveStateError && <div className="text-mini text-slate-500">Loading live state...</div>)}
         {tab === "Faults" && <FaultTablePanel activeFaults={liveState?.faults ?? []} />}
         {tab === "Reconciliation" && <ReconciliationPanel deploymentId={deploymentId} />}
-        {tab === "Paper results" && <PaperResultsPanel deploymentId={deploymentId} />}
-        {tab === "Sleeves" && <SleevePnlPanel deploymentId={deploymentId} pollIntervalMs={pollIntervalMs} />}
         {tab === "Audit log" && <AuditLogPanel deploymentId={deploymentId} refreshKey={auditKey} />}
         {tab === "Account" && (
           <>
@@ -219,7 +226,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         {/* Equity Chart */}
         <section>
           <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Equity</h3>
-          <EquityChart deploymentId={deploymentId} pollIntervalMs={pollIntervalMs} />
+          <EquityChart deploymentId={deploymentId} />
         </section>
 
         {/* Broker-truth operator view: a separate fresh read, not part of the snapshot */}
@@ -295,9 +302,10 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         action={action}
         target={`${detail.name} · ${detail.broker_ref} / ${detail.account_ref}`}
         live={isLive}
-        onConfirm={async (chosen, reason) => {
-          const run = { halt: haltDeployment, enable: enableDeployment, disable: disableDeployment }[chosen];
-          await run(deploymentId, reason || undefined);
+        scriptId={isScript ? deploymentId : undefined}
+        onConfirm={async (chosen, reason, fingerprint) => {
+          if (chosen === "enable") await enableDeployment(deploymentId, reason || undefined, fingerprint);
+          else await { halt: haltDeployment, disable: disableDeployment }[chosen](deploymentId, reason || undefined);
           setAuditKey((k) => k + 1);
           fetchAll.current();
         }}

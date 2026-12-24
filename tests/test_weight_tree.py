@@ -2,6 +2,7 @@
 (computed once, per-output warm-ups, full_history, inputs, the look-ahead checks)."""
 from __future__ import annotations
 
+import json
 import math
 from types import SimpleNamespace
 
@@ -98,7 +99,7 @@ def test_a_close_to_close_holding_is_kept_across_both_auctions():
     _assert(out["book_close"], "X", [0.5] * 4)
     assert out["book_open"]["X"].isna().all()  # NaN at the open: hold through it, no re-sizing
     _assert(out["book_close"], "Y", [0.0] * 4)  # not in the book: flat at the close
-    assert out["book_open"]["Y"].isna().all()
+    _assert(out["book_open"], "Y", [0.0] * 4)  # and an explicit zero at the open (a missed closing exit retries)
 
 
 def test_overnight_and_day_slots_net_into_one_open_target():
@@ -124,7 +125,8 @@ def test_zero_net_turnover_at_the_open_gives_no_open_targets():
         t.node("gap", t.leaf(_const({"X": 0.3})), slot="day"),
     )
     _assert(out["book_close"], "X", [0.3] * 4)
-    assert out["book_open"].isna().all().all()
+    assert out["book_open"]["X"].isna().all()
+    assert (out["book_open"].drop(columns="X") == 0.0).all().all()  # flat elsewhere: an explicit zero, no hold
 
 
 def test_missing_value_precedence():
@@ -139,10 +141,11 @@ def test_missing_value_precedence():
         assert np.isnan(out[name]["X"].iloc[2]), name
     _assert(out["book_close"], "X", [0.5, 0.5, np.nan, 0.5])
     _assert(out["book_open"], "X", [0.7, 0.7, np.nan, 0.7])
-    # 2. a leaf's NaN counts as 0 (flatten): Y closes at 0 and opens at 0 on row 1
-    # 3. ... and an open equal to the close is NaN (hold)
+    # 2. a leaf's NaN counts as 0 (flatten): Y closes at 0 and opens at 0 on row 1 (a zero stays an explicit zero)
+    # 3. ... and a non-zero open equal to the close is NaN (hold)
     _assert(out["book_close"], "Y", [0.0, 0.0, 0.0, 0.0])
-    _assert(out["book_open"], "Y", [0.2, np.nan, 0.2, 0.2])
+    _assert(out["book_open"], "Y", [0.2, 0.0, 0.2, 0.2])
+    _assert(out["book_open"], "X", [0.7, 0.7, np.nan, 0.7])
 
 
 # --- node overlays ---------------------------------------------------------------------------------------------------
@@ -289,6 +292,20 @@ def _warmup_tree():
     return t.column(t.book(core, event_overlays=[t.hedge("H", lookback=3)]))
 
 
+def test_a_leaf_takes_its_column_marks_where_an_argument_is_left_out():
+    """The same function reads the same way in ``t.leaf`` and in a script's ``Leaf(...)``."""
+    @columns.column("w", warmup=lambda lookback=60: lookback, inputs=("Earn",), full_history=True)
+    def marked(bars, lookback=60):
+        return bars.C * 0.0
+
+    part = t.leaf(marked, lookback=150)
+    assert part.bars_needed({"lookback": 150}) == 150 and part.inputs == ("Earn",) and part.full_history
+    own = t.leaf(marked, warmup=5, inputs=(), full_history=False)
+    assert own.bars_needed({}) == 5 and own.inputs == () and not own.full_history
+    with pytest.raises(ValueError, match="declares 2 outputs"):
+        t.leaf(fx.two_means)
+
+
 def test_warmups_are_summed_along_paths_per_output():
     fn = _warmup_tree()
     # fast: leaf 5 + an overlay of warm-up 0 (+1 return lag) = 6; slow: leaf 20 + vol_target 10 (+1) = 31;
@@ -314,7 +331,8 @@ def test_parameters_reach_the_leaves_and_overlays_by_node_name():
     import inspect
     assert list(inspect.signature(fn).parameters) == [
         "bars", "trend__lookback", "trend__vol_target__lookback", "trend__vol_target__max_scale",
-        "trend__vol_target__target", "interval_cap__day", "interval_cap__margin", "interval_cap__overnight"]
+        "trend__vol_target__target", "interval_cap__day", "interval_cap__margin", "interval_cap__overnight",
+        "interval_cap__separate", "weight"]
     fn(_bars(FLAT))
     fn(_bars(FLAT), trend__lookback=7)
     assert seen == [3, 7]
@@ -337,7 +355,7 @@ def test_the_tree_refuses_bad_structures():
         t.book(t.node("loose", leaf))
     with pytest.raises(ValueError, match="used twice"):
         t.book(t.node("a", leaf, slot="day"), t.node("a", leaf, slot="day"))
-    for bad in ("book", "a__b", "_a", "1a"):
+    for bad in ("book", "a___b", "a__", "_a", "1a"):  # a__b is a nested weights script's node (<part>__<node>)
         with pytest.raises(ValueError, match="node name"):
             t.book(t.node(bad, leaf, slot="day"))
     with pytest.raises(ValueError, match="slot must be one of"):
@@ -375,73 +393,91 @@ def _compute(specs, cache, mats):
 def test_one_tree_is_computed_once_per_input_set_for_all_its_outputs():
     cache, mats = _panel()
     fx.CALLS.clear()
-    out = _compute([Column(f"{FIXTURES}:COUNTED", out=name, alias=f"T_{name}")
+    _compute([Column(f"{FIXTURES}:COUNTED", out=name, alias=f"Default_{name}")
+              for name in ("book_open", "book_close", "trend_close")], cache, mats)
+    assert len(fx.CALLS) == 1  # backtest default: no look-ahead reruns
+    fx.CALLS.clear()
+    out = _compute([Column(f"{FIXTURES}:COUNTED", out=name, alias=f"T_{name}", causal_check="on")
                     for name in ("book_open", "book_close", "trend_close")], cache, mats)
     # one full run, then one rerun per altered history: 3 cuts, the future change and the short history
     assert len(fx.CALLS) == 6
     assert set(out) == {"T_book_open", "T_book_close", "T_trend_close"}
     np.testing.assert_array_equal(out["T_book_close"], out["T_trend_close"])
     assert np.isnan(out["T_book_close"][:10]).all() and np.isfinite(out["T_book_close"][10:]).all()
-    assert np.isnan(out["T_book_open"]).all()  # close to close only: held through every open
+    held = out["T_book_close"] != 0  # close to close only: held through every open, a zero stays explicit
+    flat = ~held & np.isfinite(out["T_book_close"])
+    assert np.isnan(out["T_book_open"][held]).all() and (out["T_book_open"][flat] == 0).all()
     fx.CALLS.clear()
-    _compute([Column(f"{FIXTURES}:COUNTED", out=name, alias=f"Again_{name}")
+    _compute([Column(f"{FIXTURES}:COUNTED", out=name, alias=f"Again_{name}", causal_check="on")
               for name in ("book_open", "book_close", "trend_close")], cache, mats)
     assert len(fx.CALLS) == 1  # the check pass is remembered (the tree's identity covers its leaves)
     fx.CALLS.clear()
-    _compute([Column(f"{FIXTURES}:COUNTED", out="book_close", alias="Fewer")], cache, mats)
+    _compute([Column(f"{FIXTURES}:COUNTED", out="book_close", alias="Fewer", causal_check="on")], cache, mats)
     assert len(fx.CALLS) == 1  # a tree's check compares all its outputs, so the same pass holds
 
 
 def test_a_planted_shift_in_a_leaf_is_caught():
     cache, mats = _panel()
     with pytest.raises(CausalCheckError, match="cut test"):
-        _compute([Column(f"{FIXTURES}:PEEK", out="book_close", alias="P")], cache, mats)
+        _compute([Column(f"{FIXTURES}:PEEK", out="book_close", alias="P", causal_check="on")], cache, mats)
+
+
+def test_a_leak_on_the_days_a_part_trades_only_is_caught():
+    """Weights taken at month ends from a leaf that reads the next close, and shares held in between."""
+    cache, mats = _panel()
+    with pytest.raises(CausalCheckError, match="node 'monthly'.*cut test"):
+        _compute([Column(f"{FIXTURES}:MONTHLY_PEEK", out="book_close", alias="M", causal_check="on")], cache, mats)
 
 
 def test_a_day_weight_reading_the_open_it_trades_at_is_caught():
     cache, mats = _panel()
     with pytest.raises(CausalCheckError, match="cut test") as info:
-        _compute([Column(f"{FIXTURES}:OPEN_LEAK", out="book_open", alias="G")], cache, mats)
+        _compute([Column(f"{FIXTURES}:OPEN_LEAK", out="book_open", alias="G", causal_check="on")], cache, mats)
     assert info.value.cell["output"] in {"book_open", "gap_open"}
 
 
 def test_full_history_keeps_an_old_peak_and_the_short_history_check_still_catches_a_bad_part_beside_it():
     cache, mats = _panel()
-    out = _compute([Column(f"{FIXTURES}:BRAKE", out="book_close", alias="B")], cache, mats)
+    out = _compute([Column(f"{FIXTURES}:BRAKE", out="book_close", alias="B", causal_check="on")], cache, mats)
     assert np.isnan(out["B"][:11]).all() and np.isfinite(out["B"][11:]).all()  # warm-up 10 + 0 (+1 return lag)
     # only book_close is read, but a tree's check compares every output: the bad node's own output is caught
     with pytest.raises(CausalCheckError, match="short-history") as info:
-        _compute([Column(f"{FIXTURES}:BRAKE_BESIDE_BAD", out="book_close", alias="Bad")], cache, mats)
-    assert info.value.cell["output"] == "bad_close"
+        _compute([Column(f"{FIXTURES}:BRAKE_BESIDE_BAD", out="book_close", alias="Bad", causal_check="on")],
+                 cache, mats)
+    assert info.value.cell["output"] in ("bad_open", "bad_close")  # its explicit zeros at the open differ first
     with pytest.raises(CausalCheckError, match="short-history"):
-        _compute([Column(f"{FIXTURES}:UNDECLARED_PEAK", out="book_close", alias="U")], cache, mats)
+        _compute([Column(f"{FIXTURES}:UNDECLARED_PEAK", out="book_close", alias="U", causal_check="on")], cache, mats)
 
 
 def test_the_check_compares_only_the_outputs_the_run_reads():
     cache, mats = _panel()
-    out = _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M")], cache, mats)  # peek unread: passes
+    out = _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M", causal_check="on")],
+                   cache, mats)  # peek unread: passes
     assert np.isfinite(out["M"][3:]).all()
     causal_check._PASSED.clear()
     with pytest.raises(CausalCheckError, match="output 'peek'"):
-        _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M"),
+        _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M", causal_check="on"),
                   Column(f"{FIXTURES}:mean_and_peek", out="peek", alias="P", causal_check="on")], cache, mats)
-    # an item with the check off does not add its output to the checked ones
-    _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M"),
+    # an item with the check off (or default) does not add its output to the checked ones
+    _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M", causal_check="on"),
               Column(f"{FIXTURES}:mean_and_peek", out="peek", alias="P", causal_check="off")], cache, mats)
+    causal_check._PASSED.clear()
+    _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M", causal_check="on"),
+              Column(f"{FIXTURES}:mean_and_peek", out="peek", alias="P")], cache, mats)
 
 
 def test_a_function_under_two_names_is_checked_as_one():
     cache, mats = _panel()
     with pytest.raises(CausalCheckError, match="output 'peek'"):
-        _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M"),
-                  Column(f"{FIXTURES}:same_mean_and_peek", out="peek", alias="P")], cache, mats)
+        _compute([Column(f"{FIXTURES}:mean_and_peek", out="mean", alias="M", causal_check="on"),
+                  Column(f"{FIXTURES}:same_mean_and_peek", out="peek", alias="P", causal_check="on")], cache, mats)
 
 
 def test_two_bound_methods_of_one_instance_are_checked_as_one_function():
     cache, mats = _panel()
     with pytest.raises(CausalCheckError, match="output 'peek'"):
-        _compute([Column(f"{FIXTURES}:bound_a", out="mean", alias="M"),
-                  Column(f"{FIXTURES}:bound_b", out="peek", alias="P")], cache, mats)
+        _compute([Column(f"{FIXTURES}:bound_a", out="mean", alias="M", causal_check="on"),
+                  Column(f"{FIXTURES}:bound_b", out="peek", alias="P", causal_check="on")], cache, mats)
 
 
 def test_an_input_made_by_another_provider_is_refused():
@@ -452,22 +488,30 @@ def test_an_input_made_by_another_provider_is_refused():
 
 
 def test_full_history_outputs_are_named_in_the_run_notes():
-    specs = normalize_feature_provider_specs({"feature_providers": [
+    default_specs = normalize_feature_provider_specs({"feature_providers": [
         Column(f"{FIXTURES}:BRAKE", out="book_close", alias="B"),
-        Column(f"{FIXTURES}:SAMPLE", out="book_close", alias="S"),
         Column(f"{FIXTURES}:above_first_close", alias="Above")]})
+    assert full_history_notes(default_specs) == []  # default off: no check skipped
+    column = Column(f"{FIXTURES}:above_first_close", alias="Above")
+    audit = normalize_feature_provider_specs({"feature_providers": [column], "learn_audit": {}})
+    assert "'Above'" in full_history_notes(audit)[0]["message"]
+    assert column["config"]["causal_check"] is None  # an audit must not turn checks on for later backtests
+    specs = normalize_feature_provider_specs({"feature_providers": [
+        Column(f"{FIXTURES}:BRAKE", out="book_close", alias="B", causal_check="on"),
+        Column(f"{FIXTURES}:SAMPLE", out="book_close", alias="S", causal_check="on"),
+        Column(f"{FIXTURES}:above_first_close", alias="Above", causal_check="on")]})
     (note,) = full_history_notes(specs)
     assert "'B'" in note["message"] and "'Above'" in note["message"] and "'S'" not in note["message"]
     cache, mats = _panel()
-    _compute([Column(f"{FIXTURES}:above_first_close", alias="Above")], cache, mats)  # declared: passes
+    _compute([Column(f"{FIXTURES}:above_first_close", alias="Above", causal_check="on")], cache, mats)  # passes
 
 
 def test_declared_inputs_are_read_checked_and_required():
     cache, mats = _panel(earn=True)
-    out = _compute([Column(f"{FIXTURES}:EARNINGS", out="book_close", alias="E")], cache, mats)
+    out = _compute([Column(f"{FIXTURES}:EARNINGS", out="book_close", alias="E", causal_check="on")], cache, mats)
     np.testing.assert_allclose(out["E"], (mats["Earn"] > 0) / 3.0)
     with pytest.raises(CausalCheckError, match="cut test"):  # inputs are cut and changed like prices
-        _compute([Column(f"{FIXTURES}:next_earn", alias="N")], cache, mats)
+        _compute([Column(f"{FIXTURES}:next_earn", alias="N", causal_check="on")], cache, mats)
     with pytest.raises(FeatureProviderError, match="not a declared input"):
         _compute([Column(f"{FIXTURES}:undeclared_input", alias="U", causal_check="off")], cache, mats)
     del mats["Earn"]
@@ -498,6 +542,246 @@ def test_tree_parameters_reach_the_leaves_through_column():
 
 def test_the_sample_book_passes_its_checks():
     cache, mats = _panel()
-    out = _compute([Column(f"{FIXTURES}:SAMPLE", out=name, alias=f"S_{name}")
+    out = _compute([Column(f"{FIXTURES}:SAMPLE", out=name, alias=f"S_{name}", causal_check="on")
                     for name in ("book_open", "book_close", "trend_close", "swing_open")], cache, mats)
     assert np.isfinite(out["S_book_close"][30:]).all()
+
+
+# --- live: the continuing book, the per-node hold, the logged rows (stage 2) -----------------------------------------
+
+
+def _failing(name):
+    def part(*args, **kwargs):
+        raise RuntimeError(f"{name} failed")
+    part.__name__ = name
+    return part
+
+
+def _live(held=None, force=None, has=lambda name: True):
+    from photontest.tree._live import Hold
+
+    return Hold(held=held or {}, has=has, force=force)
+
+
+def test_the_continuing_book_is_the_event_overlays_on_the_close_to_close_slot_alone_in_a_live_full_run_only():
+    # hold 0.8 X (close_to_close), night 0.6 Y (overnight); cap 1.0 overnight: the book scales by 1/1.4, the
+    # continuing book alone needs 0.8, so it keeps 0.8. Backtests and look-ahead reruns do not make it: the event
+    # overlays run once there.
+    from photontest.tree._book import FOLD, FoldSettings
+
+    calls = []
+
+    def counted(slots, bars):
+        calls.append(1)
+        return dict(slots)
+
+    tree = t.book(t.node("hold", t.leaf(_const({"X": 0.8})), slot="close_to_close"),
+                  t.node("night", t.leaf(_const({"Y": 0.6})), slot="overnight"),
+                  event_overlays=[t.overlay(counted), t.interval_cap(overnight=1.0, day=1.0)])
+    for live, made in ((None, False), (_live(force=frozenset()), False), (_live(), True)):
+        calls.clear()
+        token = FOLD.set(FoldSettings(live=live))
+        try:
+            out = t.column(tree)(_bars(FLAT))
+        finally:
+            FOLD.reset(token)
+        _assert(out["book_close"], "X", [0.8 / 1.4] * 4)
+        assert "book_continuing" not in out and len(calls) == 1 + made
+        assert live is None or (live.continuing is not None) is made
+    _assert(live.continuing, "X", [0.8] * 4)
+    _assert(live.continuing, "Y", [0.0] * 4)
+
+
+def test_a_failed_parent_overlay_holds_only_the_parent_and_its_child_still_computes():
+    from photontest.tree._book import FOLD, FoldSettings, _fold as fold
+
+    tree = t.book(t.node("parent", t.node("child", t.leaf(_const({"X": 0.5}))), slot="close_to_close",
+                         overlays=[t.overlay(_failing("brake"))]),
+                  t.node("other", t.leaf(_const({"Y": 0.2})), slot="close_to_close"))
+    live = _live(held={"parent": (["X", "Y"], [0.3, None])})
+    token = FOLD.set(FoldSettings(live=live))
+    try:
+        out = fold(tree, _bars(FLAT), {})
+    finally:
+        FOLD.reset(token)
+    assert set(live.failed) == {"parent"} and "brake failed" in live.failed["parent"]
+    _assert(out["child_close"], "X", [0.5] * 4)  # the child computed
+    _assert(out["book_close"], "X", [0.3] * 4)  # the parent's held row on every row
+    _assert(out["book_close"], "Y", [0.2] * 4)  # the sibling computed
+    with pytest.raises(RuntimeError, match="brake failed"):  # no hold outside a live step: it raises as always
+        fold(tree, _bars(FLAT), {})
+
+
+def test_a_held_node_is_not_run_in_a_rerun_and_a_new_failure_there_raises():
+    from photontest.tree._book import FOLD, FoldSettings, _fold as fold
+
+    tree = t.book(t.node("a", t.leaf(_failing("leaf_a")), slot="close_to_close"),
+                  t.node("b", t.leaf(_failing("leaf_b")), slot="day"))
+    token = FOLD.set(FoldSettings(live=_live(force=frozenset({"a"}))))
+    try:
+        with pytest.raises(RuntimeError, match="leaf_b failed"):
+            fold(tree, _bars(FLAT), {})
+    finally:
+        FOLD.reset(token)
+
+
+def test_an_infinite_weight_is_an_error_of_its_part_and_holds_the_node_in_live():
+    """It became a zero target, which closed the holding. Inside a leaf's warm-up it is not used, so it is no error;
+    a missing weight still counts as 0."""
+    from photontest.tree._book import FOLD, FoldSettings, _fold as fold
+
+    spike = _const({"X": [0.5, np.inf, 0.5, 0.5], "Y": [np.nan, 0.1, 0.1, 0.1]})
+    tree = t.book(t.node("a", t.leaf(spike), slot="close_to_close"))
+    with pytest.raises(ValueError, match="of node 'a': an infinite weight for X on 2026-01-06"):
+        fold(tree, _bars(FLAT), {})
+    live = _live(held={"a": (["X", "Y"], [0.3, 0.0])})
+    token = FOLD.set(FoldSettings(live=live))
+    try:
+        out = fold(tree, _bars(FLAT), {})
+    finally:
+        FOLD.reset(token)
+    assert "infinite weight" in live.failed["a"]
+    _assert(out["book_close"], "X", [0.3] * 4)
+    late = fold(t.book(t.node("a", t.leaf(spike, warmup=2), slot="close_to_close")), _bars(FLAT), {})
+    _assert(late["book_close"], "X", [0.0, 0.0, 0.5, 0.5])
+    blown = t.overlay(lambda weights, returns, bars: weights / 0.0, name="blown")
+    with pytest.raises(ValueError, match="overlay 'blown' of node 'a': an infinite weight for X"):
+        fold(t.book(t.node("a", t.leaf(_const({"X": 0.5})), slot="day", overlays=[blown])), _bars(FLAT), {})
+
+
+def test_a_missing_input_holds_its_node_without_reading_it():
+    from photontest.tree._book import FOLD, FoldSettings, _fold as fold
+
+    read = []
+
+    def leaf(bars):
+        read.append(1)
+        return bars["Earn"]
+
+    tree = t.book(t.node("e", t.leaf(leaf, inputs="Earn"), slot="close_to_close"))
+    live = _live(has=lambda name: False)
+    token = FOLD.set(FoldSettings(live=live))
+    try:
+        out = fold(tree, _bars(FLAT), {})
+    finally:
+        FOLD.reset(token)
+    assert read == [] and "'Earn' is not loaded" in live.failed["e"]
+    _assert(out["book_close"], "X", [0.0] * 4)  # never good: adds nothing
+
+
+def test_logged_rows_replace_the_traded_targets_and_a_failed_fold_gives_the_continuing_book():
+    from photontest.tree._live import _weights_given
+
+    index, names = DATES, ["X", "Y"]
+    outputs = ("book_open", "book_close")
+    full = {name: np.full((4, 2), 0.5) for name in outputs}
+    blocks = [
+        {"key": "k", "event": "close", "row": DATES[2].isoformat(), "symbols": ["Y", "X"], "book": [0.1, 0.2],
+         "continuing": [0.0, 0.2], "nodes": {}, "reduce_only": False},
+        {"key": "k", "event": "close", "row": DATES[3].isoformat(), "symbols": ["X"], "book": [0.4],
+         "continuing": [0.3], "nodes": {}, "reduce_only": False},
+    ]
+    hold = _live()
+    hold.continuing = np.full((4, 2), 0.5)
+    given, block = _weights_given("k", "open", full, None, hold, blocks, outputs, index, names)
+    np.testing.assert_allclose(given["book_close"][2], [0.2, 0.1])
+    np.testing.assert_allclose(given["book_close"][3], [0.4, np.nan])  # Y was not in the block: no decision
+    np.testing.assert_allclose(given["book_open"][3], [0.5, 0.5])  # the open of the last row is new
+    assert block["event"] == "open" and block["book"] == [0.5, 0.5] and not block["reduce_only"]
+    given, block = _weights_given("k", "open", None, "boom", hold, blocks, outputs, index, names)
+    np.testing.assert_allclose(given["book_open"][3], [0.3, np.nan])  # the newest continuing book
+    np.testing.assert_allclose(given["book_close"][3], [0.4, np.nan])  # the traded close target stays
+    assert np.isnan(given["book_open"][1]).all()  # nothing else is known
+    assert block["reduce_only"] and block["failed"] == "boom" and block["continuing"] == [0.3, None]
+    given, block = _weights_given("k", "close", None, "boom", hold, [], outputs, index, names)
+    assert np.isnan(given["book_close"]).all() and block["reduce_only"]  # nothing logged yet: no decision
+    # The fold's open is missing on row 2 ("equal to the fold's close", 0.5): against the traded close (X 0.2,
+    # Y 0.1) it is 0.5, so it trades; where the traded close is 0.5 it is held.
+    full["book_open"][2] = np.nan
+    blocks[0]["book"] = [0.1, 0.5]
+    given, _ = _weights_given("k", "open", full, None, hold, blocks, outputs, index, names)
+    np.testing.assert_allclose(given["book_open"][2], [np.nan, 0.5])
+
+
+def test_a_held_row_starts_at_each_symbols_first_bar_so_the_check_sees_no_false_leak():
+    """Live: node ``held`` fails and holds its logged row (AAA 0.5, NEW 0.5); NEW is listed on row 110. The held row
+    counts from each symbol's first bar, as a computed node's row does, so the gross cap's scale before row 110 does
+    not count NEW, and the look-ahead check (whose cut reruns do not know NEW yet) passes: the fold does not fail."""
+    cache, mats = _panel(symbols=("AAA", "BBB", "NEW"))
+    for key in ("O", "H", "L", "C"):
+        mats[key][:110, 2] = np.nan
+    target = f"{FIXTURES}:HELD_LATE"
+    resolved = columns._resolved_params(columns._resolve("", target)[0], {}, "", target)
+    block = {"key": f"{target}|{json.dumps(dict(resolved), sort_keys=True, default=repr)}", "event": "open",
+             "row": "2000-01-03T00:00:00",
+             "symbols": ["AAA", "BBB", "NEW"], "book": [None] * 3, "continuing": [None] * 3,
+             "nodes": {"held": [0.5, 0.0, 0.5]}, "reduce_only": False}
+    loaded = load_feature_providers(normalize_feature_provider_specs({"feature_providers": [
+        Column(f"{FIXTURES}:HELD_LATE", out="book_close", alias="HeldLate")]}), engine_mode="backtest")
+    out = compute_feature_providers(loaded, cache, mats, engine_mode="backtest", options={"weights_log": [block]})[0]
+    np.testing.assert_allclose(out["HeldLate"][100], [0.5 / 1.1, 0.6 / 1.1, np.nan], rtol=1e-6)  # NEW not listed yet
+    np.testing.assert_allclose(out["HeldLate"][115], [0.5 / 1.6, 0.6 / 1.6, 0.5 / 1.6], rtol=1e-6)
+
+
+def test_a_symbol_listed_late_waits_for_its_leaf_only_not_for_the_books_longest_warmup():
+    """The book's warm-up (leaf 5 + hedge 61) counts rows of the panel. A symbol listed on row 100 trades once its leaf
+    knows it; before, the book left it out until it had 66 own bars, while the hedge and the caps counted it."""
+    cache, mats = _panel(n=200, symbols=("AAA", "BBB", "CCC", "NEW"))
+    for key in ("O", "H", "L", "C"):
+        mats[key][:100, 3] = np.nan
+    specs = [Column(f"{FIXTURES}:SHORT_LEAF_HEDGED", out=name, alias=name, causal_check="on")
+             for name in ("book_close", "rev_close")]
+    out = _compute(specs, cache, mats)
+    assert np.isnan(out["book_close"][:66]).all() and np.isfinite(out["book_close"][66, :3]).all()
+    assert np.isnan(out["book_close"][:100, 3]).all() and (out["book_close"][100:105, 3] == 0).all()
+    np.testing.assert_allclose(out["book_close"][105:, 3], out["rev_close"][105:, 3])
+    assert (out["book_close"][105:125, 3] != 0).any()
+
+
+@pytest.mark.parametrize("book", ["LATE_REFERENCE", "LATE_HEDGE"])
+def test_a_reference_symbol_listed_after_a_cut_date_passes_the_look_ahead_check(book):
+    """NEW, the hedge and gate symbol, lists on row 170 of 200: in the check's run cut in the middle it is not known
+    yet, so the blocks do what they do on those rows of the full run (no hedge, scale 1). A symbol the data never has
+    is still refused by name."""
+    cache, mats = _panel(n=200, symbols=("AAA", "BBB", "CCC", "NEW"))
+    for key in ("O", "H", "L", "C"):
+        mats[key][:170, 3] = np.nan
+    specs = [Column(f"{FIXTURES}:{book}", out=name, alias=name, causal_check="on")
+             for name in ("book_open", "book_close")]
+    out = _compute(specs, cache, mats)
+    assert (np.nan_to_num(out["book_close"][185:, 3]) != 0).any()  # hedged once known
+    cache.symbols[3] = "OTHER"
+    with pytest.raises(FeatureProviderError, match="no prices for 'NEW'"):
+        _compute(specs, cache, mats)
+
+
+def test_a_logged_row_of_this_event_keeps_its_target_and_flag_and_a_zero_open_stays():
+    from photontest.tree._live import _weights_given
+
+    index, names, hold = DATES, ["X", "Y"], _live()
+    hold.continuing = np.full((4, 2), 0.5)
+    outputs = ("book_open", "book_close")
+    full = {name: np.full((4, 2), 0.5) for name in outputs}
+    # A replayed open whose row is logged healthy: a fold failing now adds no flag, the logged target stands; a
+    # logged flag stays on a healthy replay.
+    opened = [{"key": "k", "event": "open", "row": DATES[3].isoformat(), "symbols": ["X", "Y"], "book": [0.2, None],
+               "continuing": [0.1, 0.0], "nodes": {}, "reduce_only": False}]
+    given, block = _weights_given("k", "open", None, "boom", hold, opened, outputs, index, names)
+    assert not block["reduce_only"] and block["failed"] == "boom"
+    np.testing.assert_allclose(given["book_open"][3], [0.2, np.nan])
+    opened[0]["reduce_only"] = True
+    assert _weights_given("k", "open", full, None, hold, opened, outputs, index, names)[1]["reduce_only"]
+    # A second close of one session on the same row: the earlier close's targets stand for every symbol (a new signal
+    # waits for the next open), and its flag with them.
+    closed = [{"key": "k", "event": "close", "row": DATES[3].isoformat(), "symbols": ["X", "Y"], "book": [0.2, 0.3],
+               "continuing": [0.1, 0.0], "nodes": {}, "reduce_only": True}]
+    given, block = _weights_given("k", "close", full, None, hold, closed, outputs, index, names)
+    np.testing.assert_allclose(given["book_close"][3], [0.2, 0.3])
+    assert block["book"] == [0.2, 0.3] and block["reduce_only"]
+    # An open of zero against a traded close of zero stays an explicit zero (a missed closing exit is retried); a
+    # non-zero open equal to the traded close holds.
+    full["book_open"][2] = [0.0, np.nan]
+    traded = [{"key": "k", "event": "close", "row": DATES[2].isoformat(), "symbols": ["X", "Y"], "book": [0.0, 0.5],
+               "continuing": [0.0, 0.0], "nodes": {}, "reduce_only": False}]
+    given, _ = _weights_given("k", "open", full, None, hold, traded, outputs, index, names)
+    np.testing.assert_allclose(given["book_open"][2], [0.0, np.nan])

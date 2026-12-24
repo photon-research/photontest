@@ -64,7 +64,8 @@ private repository with PhotonTest and PhotonLive Pro together; its own guide co
 photontest-agent --help
 
 # MCP server (stdio, recommended)
-photontest-mcp --permissions write_safe
+photontest-mcp --profile rts                    # the .rts script tools: start here
+photontest-mcp --permissions write_safe         # every tool
 
 # HTTP mode is authenticated for every write-capable tier
 PHOTONTEST_MCP_TOKEN="$PHOTONTEST_MCP_TOKEN" photontest-mcp --http --port 8766 --permissions write_safe

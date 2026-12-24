@@ -35,6 +35,8 @@ export interface RunSummary {
   optimization_id?: string | null;
   /** "agent" for a run an external agent submitted. */
   source_kind?: string | null;
+  /** The run shows days its script has set aside. */
+  shows_days_set_aside?: boolean;
 }
 
 export interface RunListItem {
@@ -76,10 +78,26 @@ export interface RunListPage {
 export interface EquitySeries {
   dates: string[];
   curves: Record<string, number[]>;
-  drawdowns?: Record<string, number[]>;
+  /** What the saved series leaves out of a very large run, in words. */
+  note?: string;
+  /** A large intraday run: one value a day, for exposure the day's average. */
+  daily_values?: boolean;
   /** Exposure per bar as fractions of equity: "Combined" (gross), "Combined_net"
    *  (long - short) and "Strategy: X [alloc]" (gross); absent on older runs. */
   exposure?: Record<string, (number | null)[]> | null;
+  /** Each own curve's return per bar, on the money its percentages are of, as every other output has it (null: not
+   *  available); a deposit is no return. A benchmark has only its prices. */
+  returns?: Record<string, (number | null)[]>;
+  /** The curves whose returns add up instead of compounding. */
+  added?: string[];
+  /** The account's own percentages are of the allocation of its only strategy. */
+  of_allocation?: boolean;
+  /** Money was paid in or taken out. */
+  cash_flows?: boolean;
+  /** Script runs: when the first trade opened. */
+  realtest_accounting?: { realtest_first_entry_date?: string | null };
+  /** Per strategy curve what its percentages are of. Absent on older runs. */
+  strategy_percent?: Record<string, { percent_base?: "account" | "allocation" }>;
   /** Intraday runs: the session (trading day) of each bar, e.g. 20250104. */
   session_labels?: (number | string)[] | null;
   timeframe?: string;
@@ -116,17 +134,17 @@ export interface TradeRecord {
   pnl: number;
   pnl_pct: number;
   bars_held: number;
-  // L3 per-trade depth. Optional: present on real runs (the engine emits mae_pnl/
-  // mfe_pnl as fractions of the entry value; run_manager turns them into dollars,
-  // surfaces quantity + derives r_multiple), absent on older/synthetic runs: the
-  // UI renders a dash when missing.
   /** Quantity held (= |shares|). */
   quantity?: number;
-  /** Maximum Adverse Excursion in dollar PnL (deepest unrealized loss, ≤ 0). */
-  mae_pnl?: number;
-  /** Maximum Favorable Excursion in dollar PnL (best unrealized gain, ≥ 0). */
-  mfe_pnl?: number;
-  /** Reward-to-risk: realized pnl / |mae_pnl| (both dollars). null when there is no adverse MAE. */
+  /** Costs paid, in money: commission, and fills worse than their price. */
+  commission?: number;
+  slippage_cost?: number;
+  /** What closed it, in words. */
+  closed_by?: string;
+  /** The worst and best point of its profit from entry to exit, in money; only when the run recorded them. */
+  worst_point?: number | null;
+  best_point?: number | null;
+  /** Profit over the worst point. null without a worst point below zero. */
   r_multiple?: number | null;
 }
 
@@ -142,6 +160,8 @@ export interface OhlcBar {
 export interface RunBars {
   symbol: string;
   bars: OhlcBar[];
+  /** Set when the price file changed after the run. */
+  note?: string | null;
 }
 
 // X25: one-click signal probe (entry-signal match-rate before a full backtest).
@@ -169,8 +189,10 @@ export interface TradeExplanation {
   strategy: string;
   symbol: string;
   date: string;
-  decision: "filled" | "scheduled_not_filled" | "rejected" | "no_signal";
+  /** "already_held": a stored trade holds the symbol that day; "not_recorded": a script run keeps no reason. */
+  decision: "filled" | "scheduled_not_filled" | "rejected" | "no_signal" | "already_held" | "not_recorded";
   reason: string | null;
+  note?: string | null;
   signal_date: string | null;
   allocation_date: string | null;
   score: number | null;
@@ -184,6 +206,9 @@ export interface TradeExplanation {
   entry_limit: number | null;
   fill: { outcome: string; filled_shares?: number | null; exec_price?: number | null } | null;
   blockers: Record<string, unknown>;
+  /** The rules as the script writes them; the trade with its costs. */
+  entry_rule?: string | null;
+  trade?: TradeRecord | null;
   exit: { exit_rule: string | null; exit_stop: string | null; exit_limit: string | null; exit_price: number | null };
 }
 
@@ -252,6 +277,8 @@ export interface RunResult {
   trades: TradeRecord[] | null;
   entry_signal_matches?: number | null;
   target?: TargetResult | null;
+  /** The account's closed trades: the best five's share of all winning trades' profit, and the costs paid (null: not known). */
+  trade_facts?: { best_five_share: number | null; costs_paid: number | null } | null;
   duration_ms: number | null;
   created_at: string;
   logs: RunLogEntry[] | null;
@@ -278,6 +305,8 @@ export interface RunResult {
   kind?: RunKind | null;
   /** RTS runs: the run_rts tables, the files the script wrote, warnings. */
   rts?: RtsRunData | null;
+  /** The run shows days its script has set aside. */
+  shows_days_set_aside?: boolean;
 }
 
 /** An authored-RTS operation; a session's plain Run is a "backtest". */
@@ -287,6 +316,8 @@ export type RunKind = "backtest" | RtsRunKind;
 export interface RtsTable {
   columns: string[];
   rows: (string | number | boolean | null)[][];
+  /** The size of a table whose rows are asked for apart (a Test's stats history). */
+  row_count?: number;
 }
 
 export interface RtsRunData {
@@ -294,12 +325,21 @@ export interface RtsRunData {
   tables: Record<string, RtsTable>;
   files: { name: string; size: number }[];
   warnings: string[];
+  engine_options?: Record<string, unknown> | null;
+  /** Whether the script or its options set an execution cost; absent on older runs. */
+  has_costs?: boolean | null;
+  /** How often this script was tried, as one sentence. */
+  tries?: { text: string; about?: string | null } | null;
   /** Paths the script wrote outside the run (listed, not stored). */
   external_paths?: string[];
+  /** Optimize: the ranked tests; `percentages` says what they are of when that is not the account. */
+  optimize?: { percentages?: string } | null;
   /** Orders: the native text order list. */
   orders_text?: string;
   /** The data the run read (run_rts data_used); origin "script" or "default (...)". */
   data_used?: RtsDataUsed | null;
+  /** Files the run read in place of paths the script names. */
+  bindings?: Record<string, string> | null;
   /** Test: total Settings Funding cash flow (negative = paid); null when funding is off. */
   funding?: number | null;
   /** Test: the engine's exceptional metric states (an RTS run has no receipt). */

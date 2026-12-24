@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import type { StrategyLines } from "@/utils/strategyLines";
 
 /** L6 — UI density. `comfortable` keeps the original type scale; `compact`
  * shrinks every label ~1px (via the `[data-density]` CSS scale in index.css). */
@@ -40,6 +41,9 @@ interface SettingsState {
    */
   loopRuns: number;
   setLoopRuns: (value: number) => void;
+  /** How the overview chart draws the strategies beside the account. */
+  strategyLines: StrategyLines;
+  setStrategyLines: (value: StrategyLines) => void;
 }
 
 export const LOOP_RUNS_MIN = 1;
@@ -60,6 +64,8 @@ export const useSettingsStore = create<SettingsState>()(
       loopRuns: 3,
       setLoopRuns: (value) =>
         set({ loopRuns: Math.min(LOOP_RUNS_MAX, Math.max(LOOP_RUNS_MIN, Math.round(value) || 3)) }),
+      strategyLines: "money",
+      setStrategyLines: (value) => set({ strategyLines: value }),
     }),
     {
       name: "photondesk-settings",

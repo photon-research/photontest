@@ -182,13 +182,17 @@ class ExprTransformer(Transformer):
             return Offset(var, off)
         return var
 
-    def static_symbol(self, name: str) -> String:
-        return String(name[1:])
+    def static_symbol(self, name: str) -> Variable:
+        return Variable(str(name), _span(name))  # $SPY: a name of its own, which has a value beside Symbol (tf_resolve)
 
     def offset(self, n: Expr) -> Expr:
         return n
 
     def func_call(self, name: str, *args: Expr) -> FuncCall:
+        if args and isinstance(args[0], Variable) and args[0].name.startswith("$") and name.lower() == "extern":
+            args = (String(args[0].name[1:]), *args[1:])
+        elif name.lower() == "inset":
+            args = _symbols_beside_symbol(args)
         return FuncCall(normalize_func(name), tuple(args), _span(name))
 
     def func_with_offset(self, fc: FuncCall, off: Expr | None = None) -> Expr:
@@ -236,7 +240,7 @@ class ExprTransformer(Transformer):
         if len(exprs) == 1:
             return exprs[0]
         if len(exprs) == 2:
-            return Compare(ops[0], exprs[0], exprs[1])
+            return Compare(ops[0], *_symbols_beside_symbol(tuple(exprs)))
         # Chained: a < b < c → (a < b) & (b < c)
         pairs = []
         for i in range(len(ops)):
@@ -280,6 +284,13 @@ class ExprTransformer(Transformer):
         if right is None:
             return left
         return FuncCall("pow", (left, right))
+
+
+def _symbols_beside_symbol(parts: tuple[Expr, ...]) -> tuple[Expr, ...]:
+    """``Symbol == "SPY"`` names the symbol as ``$SPY`` does: the text beside ``Symbol`` becomes that name."""
+    if not any(isinstance(part, Variable) and part.name == "symbol" for part in parts):
+        return parts
+    return tuple(Variable("$" + part.value) if isinstance(part, String) else part for part in parts)
 
 
 # Singleton transformer

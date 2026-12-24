@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, replace, field, fields
 from functools import lru_cache
 from typing import get_args
 from datetime import date, datetime
+from difflib import get_close_matches
 from pathlib import Path
 import ast
 import hashlib
@@ -94,6 +95,8 @@ class RTSStrategy:
     is_benchmark: bool = False
     #: The copy of an ``Ensemble`` block this strategy is (B26), else None.
     ensemble: Any = None
+    #: The factor of its StatsGroup ``Budget``, for the Nodes it reads (``rts_nodes.node_specs``); None without one.
+    budget: float | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +160,12 @@ class RTSScript:
     columns: dict[str, str] = field(default_factory=dict)
     #: ``Name: Learn(...)`` Data items (``photontest.learn``) as authored, by name; kept like ``columns``.
     learns: dict[str, str] = field(default_factory=dict)
+    #: ``Node:`` sections (PhotonTest, ``photontest.rts_nodes``): Node name -> its fields, in script order.
+    nodes: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: The Node columns the strategies' TargetNextOpen / TargetThisClose read: alias -> (Node, "open" or "close").
+    node_reads: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: The file each Node section is written in (a Script part's path is relative to it).
+    node_files: dict[str, str] = field(default_factory=dict)
 
 
 _RX_TOP_SECTION = re.compile(r"^\s*([A-Za-z_]\w*)\s*:\s*(.*?)\s*$")
@@ -176,6 +185,7 @@ _KNOWN_TOP_SECTIONS = {
     "graphs",
     "import",
     "library",
+    "node",
     "notes",
     "optimize",
     "offsets",
@@ -217,6 +227,9 @@ _MEANINGFUL_BRACE = re.compile(
     r'''\s*(?:TIF\s*:[^{}]+|(?=[^{}]*["#^$%|~?*!/])(?:"[^"\r\n]*"|//|[#^$%|~?*!\d.+\-\s])+)\s*''',
     re.I,
 )
+# Inside a Node section a brace that opens a mapping with quoted keys is a block value (``{"SPY": 0.5}``; for a
+# nested mapping, up to its first closing brace), not a RealTest comment.
+_NODE_MAPPING_BRACE = re.compile(r'''\s*"[^"\r\n]*"\s*:[^}]*''')
 
 
 # Native built-in variable/function names, including currently unsupported forms.
@@ -267,8 +280,14 @@ def _strip_comments(text: str, *, notes_sections: bool = False) -> str:
     comment: str | None = None
     notes = False
     parameters_section = False
+    node_section = False
     i = 0
     while i < len(text):
+        if (i == 0 or text[i - 1] == "\n") and comment is None and quote is None:
+            end = text.find("\n", i)
+            line = text[i:len(text) if end < 0 else end]
+            if _is_section_header(line):
+                node_section = _RX_TOP_SECTION.match(line).group(1).casefold() == "node"
         if notes_sections and (i == 0 or text[i - 1] == "\n") and comment is None and quote is None:
             end = text.find("\n", i)
             end = len(text) if end < 0 else end
@@ -321,6 +340,7 @@ def _strip_comments(text: str, *, notes_sections: bool = False) -> str:
         elif char == "{":
             end = text.find("}", i + 1)
             if end >= 0 and (_MEANINGFUL_BRACE.fullmatch(text[i + 1:end]) or
+                             node_section and _NODE_MAPPING_BRACE.fullmatch(text[i + 1:end]) or
                              parameters_section and text[i + 1:end].strip().casefold() == 'x'):
                 out.extend(text[i:end + 1])
                 i = end + 1
@@ -438,21 +458,28 @@ def _validate_csv_import_metadata(
     instructions.
     """
     data_source = _ci_get(import_block, "DataSource")
-    if data_source is not None:
-        normalized_source = str(data_source).strip()
-        if normalized_source.casefold() != "csv":
-            notes.append(_source_note(
-                "error",
-                "_portfolio.import.DataSource",
-                "Only DataSource: CSV is executable through the fixture-bound local CSV loader; external providers and source selectors require an explicit mapping",
-                normalized_source,
-            ))
+    normalized_source = str(data_source or "CSV").strip()
+    yahoo = normalized_source.casefold() == "yahoo"
+    if not yahoo and normalized_source.casefold() != "csv":
+        notes.append(_source_note(
+            "error",
+            "_portfolio.import.DataSource",
+            f"DataSource: {normalized_source} is not available. Use DataSource: Yahoo with an IncludeList (free daily "
+            "prices), or DataSource: CSV with your own file",
+            normalized_source,
+        ))
+    adjustment = _ci_get(import_block, "Adjustment")
+    if adjustment is not None and not (yahoo and adjustment.strip().casefold() == "totalreturn"):
+        notes.append(_source_note(
+            "error", "_portfolio.import.Adjustment",
+            "Yahoo prices here always include dividends (Adjustment: TotalReturn); change or remove this line" if yahoo
+            else "Adjustment needs DataSource: Yahoo; a CSV file is read with the prices it holds", adjustment))
 
     csv_fields = _ci_get(import_block, "CSVFields")
     csv_file = _ci_get(import_block, "CSVFile")
     if csv_file is not None and csv_file.strip().startswith(('"', "'")):
         notes.append(_source_note("error", "_portfolio.import.CSVFile",
-            "CSVFile quotes are literal in native RealTest and do not identify the unquoted local file", csv_file))
+            "CSVFile quotes are part of the name and do not identify the unquoted local file", csv_file))
     if csv_fields is not None and csv_fields.strip().casefold() != "auto":
         fields = _split_csv_values(csv_fields, preserve_empty=True)
         folded = [field.casefold() for field in fields if field]
@@ -512,7 +539,8 @@ def _validate_csv_import_metadata(
                 f"{name} must be one of " + ", ".join(sorted(allowed)), value))
     for name in ("NoWeekends", "RemoveLatest"):
         value = _ci_get(import_block, name)
-        if value is not None and _parse_literal_bool_or_none(value) is None:
+        if (value is not None and _parse_literal_bool_or_none(value) is None
+                and not (yahoo and name == "RemoveLatest" and value.strip().casefold() == "partial")):
             notes.append(_source_note("error", f"_portfolio.import.{name}",
                 f"{name} must be True or False", value))
 
@@ -689,6 +717,7 @@ for _label, _normalized in _BOUNDED_CAP_ELEMENTS:
 REALTEST_UNLIMITED_POSITIONS = 2_147_483_647
 
 _SUPPORTED_IMPORT_SETTINGS = {
+    "adjustment",
     "datafile",
     "datasource",
     "csvfields",
@@ -736,6 +765,12 @@ def _is_section_header(line: str, *, section: str | None = None) -> bool:
     key = m.group(1).casefold()
     if key == "offsets" and re.sub(r"\s*//.*$", "", m.group(2)).strip():
         return False  # the Offsets header has no value; "Offsets: 2" is an item, such as a Parameters name
+    if key == "node":  # PhotonTest: only a column-zero "Node: <name>" is a header (with Node fields after it, the
+        # source composition's _node_fields_follow); any other Node line is an item
+        from photontest.rts_nodes import _NAME
+
+        name = re.sub(r"\s*//.*$", "", re.sub(r"\{[^}]*\}", " ", m.group(2))).strip()  # a {comment} is no part of it
+        return _leading_whitespace_width(line) == 0 and bool(_NAME.fullmatch(name))
     if _leading_whitespace_width(line) == 0:
         return True
     if section == "benchmark" and key == "strategy":
@@ -751,6 +786,22 @@ def _is_section_header(line: str, *, section: str | None = None) -> bool:
     if m.group(2).strip() and key not in named_headers:
         return False
     return True
+
+
+def _node_fields_follow(lines: list[str], start_idx: int) -> bool:
+    """Whether the indented lines from ``start_idx`` (up to the next column-zero line) hold a Node field: a column-zero
+    ``Node: <name>`` starts a Node section only then; otherwise it is an item named Node."""
+    from photontest.rts_nodes import FIELDS
+
+    for line in lines[start_idx:]:
+        if not line.strip():
+            continue
+        if _leading_whitespace_width(line) == 0:
+            return False
+        item = _RX_KEYVAL.match(line)
+        if item and item.group(1).strip().casefold() in FIELDS:
+            return True
+    return False
 
 
 def _read_block_items(lines: list[str], start_idx: int, *, section: str | None = None) -> tuple[list[tuple[str, str]], int]:
@@ -948,7 +999,7 @@ def _parse_source_model(lines: list[str], *, mode: str = "test",
                 if raw_key_l == "dateinput":
                     notes.append(_source_note(
                         "error", f"_portfolio.import.{raw_key}",
-                        "Native RealTest rejects DateInput in Import: unrecognized import definition item; CSVDateFmt controls CSV dates",
+                        "DateInput is not an Import item: unrecognized import definition item; CSVDateFmt controls CSV dates",
                         raw_value,
                     ))
                     continue
@@ -1006,7 +1057,7 @@ def _parse_source_model(lines: list[str], *, mode: str = "test",
                     continue
                 if raw_key_l == "excludeif":
                     notes.append(_source_note("error", "_portfolio.import.ExcludeIf",
-                        "ExcludeIf is refused: native terminal-bar evaluation selects earlier history using future prices (look-ahead)", raw_value))
+                        "ExcludeIf is refused: evaluated on the last bar, it would select earlier history using future prices (look-ahead)", raw_value))
                     continue
                 if raw_key_l not in _SUPPORTED_IMPORT_SETTINGS:
                     notes.append(
@@ -1537,6 +1588,11 @@ def _compose_rts_source(text: str, *, source_path: Path | None, mode: str,
                 line = '    ' + match.group(1) + ': 0'
                 composed = True
                 header = False
+            if header and key == "node" and not _node_fields_follow(lines, line_number):
+                # A column-zero item named Node (RealTest allows any indentation): it stays an item of the section
+                # above, normalized to the indented form every later reader takes as an item.
+                line = "    " + line
+                header = False
             if header:
                 section = key
             item = _RX_KEYVAL.match(line)
@@ -1668,17 +1724,20 @@ def _validate_user_item_names(lines: list[str], *, mode: str = "test") -> list[C
         if (previous_section != section
             and not {previous_section, section} <= {"data", "library", "parameters"}
             and not {previous_section, section} <= {"graphs", "results"}
-            # Native 2.0.99.30 resolves a TestScan and a Graphs/Results item of one name per section
+            # RealTest resolves a TestScan and a Graphs/Results item of one name per section
             # (futures_econ/name_reuse); reporting resolves its aliases per section.
             and not {previous_section, section} <= {"testscan", "graphs", "results"}
-            # Native 2.0.99.30b accepts a TestScan column named like a Data item (tt_rules/a_nested).
+            # RealTest accepts a TestScan column named like a Data item (tt_rules/a_nested).
             and not ("testscan" in {previous_section, section}
                      and {previous_section, section} - {"testscan"} <= {"data", "library", "parameters"})):
             notes.append(_source_note("error", f"_portfolio.{section}.{name}",
                 "User-defined names cannot be reused in a different section type", name))
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name) or len(name) > 80 or name.casefold() in _RTS_RESERVED_ITEM_NAMES:
+        if name.casefold() in _RTS_RESERVED_ITEM_NAMES:
             notes.append(_source_note("error", f"_portfolio.{section}.{name}",
-                "RealTest user item name must use letters, digits, dots and underscores, begin with a letter/underscore, be at most 80 characters and not be a built-in variable/function name", name))
+                f"{name} is the name of a built-in variable or function; choose another name, such as My{name}", name))
+        elif not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name) or len(name) > 80:
+            notes.append(_source_note("error", f"_portfolio.{section}.{name}",
+                "RealTest user item name must use letters, digits, dots and underscores, begin with a letter/underscore and be at most 80 characters", name))
     return notes
 
 
@@ -1707,12 +1766,22 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             source_notes.append(_source_note("warning", "_portfolio.source", message, line.strip()))
             warnings.warn(f"{identity or 'RTS script'}: {message}", stacklevel=2)
             break
+    section, written = None, [line for line in _strip_comments(effective_source).splitlines() if line.strip()]
+    for line, following in zip(written, written[1:]):  # "Stratgy: Dip" with items under it, read as an item of its own
+        header = _RX_KEYVAL.match(line)
+        if _is_section_header(line, section=section):
+            section = header.group(1).casefold()
+        elif (section not in {None, "notes"} and header and not line[0].isspace() and following[0].isspace()
+              and _RX_KEYVAL.match(following) and not _is_section_header(following, section=section)):
+            near = get_close_matches(header.group(1).casefold(), _KNOWN_TOP_SECTIONS, n=1)
+            source_notes.append(_source_note("error", "_portfolio.source", f"Unknown section {header.group(1)!r}." + (
+                f" Did you mean {near[0].capitalize()}?" if near else ""), line.strip()))
     if has_bom:
         # An encoding mark, not script text (Include files already read as utf-8-sig). Native handling is not
         # measured: the service strips or rejects the bytes before RealTest sees them.
         source_notes.append(_source_note(
             "warning", "_portfolio.source",
-            "File-start UTF-8 BOM ignored as an encoding mark; native RealTest handling is not measured",
+            "File-start UTF-8 BOM ignored as an encoding mark",
             "\ufeff",
         ))
 
@@ -1731,6 +1800,8 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
     default_template: str | None = None
     offset_items: list[tuple[str, str]] | None = None
     other_items: list[tuple[str, str, str]] = []  # Settings and report sections, for the Ensemble reader checks
+    nodes: dict[str, dict[str, str]] = {}
+    node_files: dict[str, str] = {}
 
     def origin_file(index: int) -> str:
         return source_origins[index][0] if index < len(source_origins) else ""
@@ -1831,6 +1902,13 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
                     "error", "_portfolio.offsets", "A script can have only one Offsets section", rest))
             else:
                 offset_items = items
+            i = j
+            continue
+        if key.lower() == "node":
+            from photontest.rts_nodes import read_node_section
+
+            items, j = _read_block_items(lines, i + 1, section="node")
+            read_node_section(m.group(2).strip(), items, origin_file(i), nodes, node_files, source_notes)
             i = j
             continue
         if key.lower() == "template":
@@ -1970,6 +2048,12 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             other_items.extend((key.lower(), name, value) for name, value in items
                                if name.casefold() not in {item.casefold() for item in _PATH_FIELDS})
 
+    node_reads: dict[str, tuple[str, str]] = {}
+    if nodes:
+        from photontest.rts_nodes import rewrite_node_reads
+
+        blocks = [strategy.fields for strategy in strategies] + [item.fields for item in templates] + [template]
+        node_reads = rewrite_node_reads(nodes, blocks, (*data, *library, *parameters), source_notes)
     columns, learns, data = _script_columns(data, library, parameters, templates, strategies, stats_groups,
                                             other_items, source_model.strat_data, source_notes)
     strategies = _apply_default_template(strategies, templates, default_template, source_notes)
@@ -1999,6 +2083,9 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
         offsets=offsets,
         columns=columns,
         learns=learns,
+        nodes=nodes,
+        node_reads=node_reads,
+        node_files=node_files,
     )
 
 
@@ -2307,6 +2394,10 @@ def _resolve_effective_strategies(
         merged = RTSStrategy(name=strategy.name, fields=_overlay_fields(effective, local),
                              is_benchmark=strategy.is_benchmark, ensemble=strategy.ensemble)
         if lower:
+            if _ci_get(merged.fields, "Weights") is not None:
+                from photontest.rts_nodes import lower_weights
+
+                merged = lower_weights(merged, script.nodes, notes)
             merged = _split_ensemble_quantity(_lower_effective_shorthand(merged, notes), notes, refused_blocks)
         resolved.append(merged)
     return resolved
@@ -2963,14 +3054,17 @@ def _apply_group_budgets(
     groups: list[RTSStatsGroup],
     static_numeric_context: dict[str, Any],
     notes: list[ConfigNote],
+    node_reads: Mapping[str, Any],
 ) -> list[RTSStrategy]:
     """StatsGroup ``Budget: B`` (B1, a PhotonTest extension): scale each member's sizing rule to B percent.
 
     Each member's template-merged ``Quantity`` text ``q`` becomes ``(q) * (B / 100)`` under its authored key, so
     the result equals the hand-scaled script. The rule keeps its QtyType, compounding basis, rounding and caps;
-    nothing reserves a shared capital pool. ``B`` is a number or the name of a static value (a Parameters name),
-    kept as authored so a sweep over the parameter still works. Members whose size Budget cannot scale with one
-    factor are refused. Without a Budget the input list is returned unchanged.
+    nothing reserves a shared capital pool. Both event targets of a weights strategy scale the same way; those that
+    read a Node (``node_reads``) through the book's ``weight``, as in Python (``rts_nodes.node_specs``). ``B`` is a
+    number or the name of a static value (a Parameters name), kept as authored so a sweep over the parameter still
+    works. Members whose size Budget cannot scale with one factor are refused. Without a Budget the input list is
+    returned unchanged.
     """
     budgeted = [group for group in groups if group.budget_raw is not None]
     if not budgeted:
@@ -3008,7 +3102,8 @@ def _apply_group_budgets(
         total += value
         notes.append(_cn("info", "_portfolio", f"statsgroup.{group.name}.Budget",
                          f"StatsGroup '{group.name}' Budget is a PhotonTest extension, not RealTest: each member's "
-                         f"Quantity is multiplied by {text} / 100; caps and statistics are unchanged",
+                         f"Quantity (a weights strategy's targets) is multiplied by {text} / 100; caps and "
+                         "statistics are unchanged",
                          f"Budget: {group.budget_raw}"))
         for member in group.members:
             index = index_by_name.get(member.casefold())
@@ -3022,14 +3117,17 @@ def _apply_group_budgets(
                 continue
             owners[source.name.casefold()] = group.name
             fields = source.fields
+            targets = [key for key in fields if key.casefold() in {"targetnextopen", "targetthisclose"}]
             problems = ["is a Benchmark, which trades its own account"] if source.is_benchmark else []
-            problems.extend(_single_factor_sizing_problems(fields, "Budget"))
+            problems.extend(_single_factor_sizing_problems({**fields, "Quantity": "0"} if targets else fields, "Budget"))
             if problems:
                 for problem in problems:
                     refuse(f"member '{source.name}' {problem}")
                 continue
-            key = next(key for key in fields if key.casefold() == "quantity")
-            out[index] = replace(source, fields={**fields, key: f"({str(fields[key]).strip()}) * ({text} / 100)"})
+            scaled = {key: f"({str(fields[key]).strip()}) * ({text} / 100)"
+                      for key in targets or [key for key in fields if key.casefold() == "quantity"]
+                      if str(fields[key]).strip() and fields[key] not in node_reads}
+            out[index] = replace(source, fields={**fields, **scaled}, budget=value / 100)
     if total > 100:
         notes.append(_cn("warning", "_portfolio", "statsgroup.Budget",
                          f"StatsGroup Budgets add up to {total:g} percent of the book, above 100: the book is leveraged",
@@ -3378,7 +3476,8 @@ def _lowered_rts(script: RTSScript, effective_strategies: list[RTSStrategy], sta
                  notes: list[ConfigNote], *, mode: str) -> RTSLowered:
     """The last lowering step, shared by ``import_rts`` and ``lower_rts_script``: Budget on the merged strategies."""
     groups = script.stats_groups if mode in {"test", "optimize"} else []
-    return RTSLowered(_apply_group_budgets(effective_strategies, groups, static_numeric_context, notes),
+    return RTSLowered(_apply_group_budgets(effective_strategies, groups, static_numeric_context, notes,
+                                           script.node_reads),
                       list(script.data_items), list(script.stats_groups))
 
 
@@ -3441,8 +3540,8 @@ def _refuse_rts_boolean_symbols(text: str) -> None:
         symbol = re.search(r"[&|]+", value)
         if symbol is not None:
             raise ValueError(
-                f"RealTest Boolean operator {symbol.group(0)!r} is refused: "
-                "native RealTest rejects symbolic and/or; use the words 'and' or 'or'"
+                f"Boolean operator {symbol.group(0)!r} is refused: "
+                "the script language has no symbolic and/or; use the words 'and' or 'or'"
             )
         return value
     _preserve_quoted_literals(text, check)
@@ -3622,8 +3721,8 @@ def _normalize_rts_nan_literals(text: str) -> str:
             if node.op in {"&", "|"} and is_literal_nan(node.right):
                 if node.op == "|" and isinstance(left, Number) and left.value not in {0., 1.}:
                     raise ValueError(
-                        "RealTest numeric/NaN OR is not settled: native RHS-NaN "
-                        "controls cover Boolean 0/1 operands only"
+                        "Numeric OR with a missing right side is not supported: "
+                        "only Boolean 0/1 operands are"
                     )
                 right = Number(1.0)
             if node.op == "|" and isinstance(left, Number) and isinstance(right, Number):
@@ -4078,6 +4177,50 @@ def _resolve_static_numeric_context(
     return context
 
 
+def _finer_import(script: RTSScript, test_clock: str | None) -> bool:
+    """The Import's bars are smaller than the test's. An ``Offsets`` script folds them into the test's bars itself."""
+    size = script.source_model.import_settings.bar_size
+    if test_clock is None or script.offsets is not None or size is None or not str(size).strip():
+        return False
+    try:
+        return _bar_minutes(_normalize_rts_execution_timeframe(size)) < _bar_minutes(test_clock)
+    except ValueError:
+        return False  # reported with the Import
+
+
+def _read_import_size(script: RTSScript, rts_path: Path, test_clock: str | None, notes: list[ConfigNote],
+                      holdout_start: str | None) -> tuple[RTSScript, str | None]:
+    """An Import of bars inside the day without BarSize, as if the script wrote the size its times have; and that size."""
+    from photontest.realtest_execution import CsvImportRefusal, import_bar_size
+
+    model = script.source_model
+    if len(model.import_sources) != 1 or str(_ci_get(model.import_sources[0], "BarSize") or "").strip():
+        return script, None
+    source = _resolve_csv_import_paths(model, rts_path, []).import_sources[0]
+    path = _ci_get(source, "CSVFile") or next(iter(_ci_get(source, "DataPath") or []), None)
+    if str(_ci_get(source, "DataSource") or "CSV").casefold() != "csv" or not path or Path(path).suffix.casefold() == ".parquet":
+        return script, None
+    recipe = {**{key.casefold(): value for key, value in source.items()},
+              "dateinput": _ci_get(model.execution_settings.raw_fields, "DateInput") or "MDY"}
+    try:
+        size = import_bar_size(Path(path), recipe, test_clock, holdout_start=holdout_start)
+    except CsvImportRefusal as exc:
+        notes.append(_source_note("error", "_portfolio.import.BarSize", str(exc), str(path)))
+        return script, None
+    if size is None or (test_clock is not None and _bar_minutes(size) > _bar_minutes(test_clock)):
+        return script, None
+    if size != test_clock:
+        model = replace(model, import_sources=[{**model.import_sources[0], "BarSize": size}],
+                        import_settings=replace(model.import_settings, bar_size=size))
+    return replace(script, source_model=model), size
+
+
+def _bar_minutes(timeframe: str) -> int:
+    from photontest.engine.strategy_clock import _INTRADAY_TIMEFRAME_MINUTES
+
+    return _INTRADAY_TIMEFRAME_MINUTES.get(timeframe, 1440)
+
+
 def _normalize_data_bar_size(raw: Any | None) -> str:
     """Normalize one authored Data clock to the canonical timeframe code."""
     from photontest.engine.strategy_clock import normalize_decision_timeframe
@@ -4243,7 +4386,7 @@ def _convert_data_definitions(
         if is_value_file:
             if item_bar_size in {"1w", "1mo"}:
                 notes.append(_cn("error", "_portfolio", f"data.{key}",
-                                 "Native RealTest: #DataValueFile can only be used for Daily or intraday BarSize items", value))
+                                 "#DataValueFile can only be used for Daily or intraday BarSize items", value))
             if current_value_file is None:
                 notes.append(_cn("error", "_portfolio", f"data.{key}",
                                  "DataValueFile item requires a preceding file declaration", value))
@@ -4433,14 +4576,14 @@ RTS_SETTINGS_POLICY: dict[str, tuple[str, str]] = {
     **dict.fromkeys((
         # MarkToMarket: native receipt tests/fixtures/realtest_ws_lang/runtime45/investment_raw_false/native/parse.
         "Ambiguity", "QtyRound", "Compounded", "PriceRound", "MarkToMarket",
-    ), ("error", "native RealTest 2.0.99.22 rejects this strategy element in Settings: unrecognized setting name; place it in a Strategy or Template")),
+    ), ("error", "this is a strategy element, not a Settings item: unrecognized setting name; place it in a Strategy or Template")),
     **dict.fromkeys((
         "StatsRollover", "LogDetail", "LogFile", "SaveHistoryAs", "SaveStatsInclude",
         "ResultsByYear", "OptNoStats",
-    ), ("error", "native acceptance and meaning are unsettled; no execution mapping is claimed")),
-    "RandomSeed": ("error", "native seeded Random sequences are repeatable but the RNG and draw order have not been reproduced"),
-    "RiskFreeRate": ("error", "native RealTest 2.0.99.22 rejects this setting: unrecognized setting name (g_days_literal_rfr); use the distinct RiskFreeRateSym series setting"),
-    "RiskFreeRateSym": ("applied", "imported data-only rate series with causal prior-close balance interest; native evidence pending"),
+    ), ("error", "not supported yet; no execution mapping is claimed")),
+    "RandomSeed": ("error", "random numbers in scripts are not supported yet"),
+    "RiskFreeRate": ("error", "unrecognized setting name; use the distinct RiskFreeRateSym series setting"),
+    "RiskFreeRateSym": ("applied", "imported data-only rate series with causal prior-close balance interest"),
     "Funding": ("applied", "PhotonTest extension, not RealTest: perpetual funding a long pays per share at each bar"),
     "Prices": ("applied", "PhotonTest extension, not RealTest: the bars' O H L C come from a catalog price dataset (for example mark_1h); V and the other columns stay"),
     "MinOrder": ("applied", "PhotonTest extension, not RealTest: MinOrder: specs refuses an entry below the exchange minimum (specs min_qty, market_min_qty, min_notional); exits are never blocked"),
@@ -4708,7 +4851,7 @@ def _map_rts_execution_settings(
         elif cfg.get("engine_options", {}).get("timeframe", "1d") != "1d":
             notes.append(_source_note(
                 "error", "_portfolio.settings.DaysPerYear",
-                "RealTest DaysPerYear is mapped only for Daily tests; native hourly S.BPY uses daily statistics while Photon annualizes its strategy clock",
+                "DaysPerYear is mapped only for Daily tests; on intraday tests PhotonTest annualizes its strategy clock",
                 str(raw_days),
             ))
         else:
@@ -4717,20 +4860,22 @@ def _map_rts_execution_settings(
     raw_account = _ci_get(settings.raw_fields, "AccountType")
     if raw_account is not None:
         account = str(raw_account).strip().casefold()
-        if account == "cash":
+        if account not in ("cash", "margin"):
             notes.append(_source_note(
                 "error", "_portfolio.settings.AccountType",
-                "Native RealTest 2.0.99.22 rejects AccountType Cash: unrecognized setting value (g_cash_bare); use a proven account variant",
-                str(raw_account),
-            ))
-        elif account != "margin":
-            notes.append(_source_note(
-                "error", "_portfolio.settings.AccountType",
-                "RealTest AccountType imports only as Margin; native CashSameDay/CashNextDay skip oversized Reduce False entries (g_account_cashsameday_leverage/g_account_cashnextday_leverage) while Photon clips, and CashNextDay also delays sale proceeds; these cash-account models are not mapped",
+                "AccountType imports only as Margin or Cash; the CashSameDay/CashNextDay cash-account models are not "
+                "supported yet",
                 str(raw_account),
             ))
         else:
-            cfg.setdefault("engine_options", {})["account_type"] = "margin"
+            cfg.setdefault("engine_options", {})["account_type"] = account
+            if account == "cash":
+                notes.append(_source_note(
+                    "info", "_portfolio.settings.AccountType",
+                    "AccountType Cash is a PhotonTest extension, not RealTest: no borrowing. A buy that costs more than "
+                    "the account's cash is cut to what the cash pays for, and dropped when that is nothing",
+                    str(raw_account),
+                ))
 
     rate_symbol = _ci_get(settings.raw_fields, "RiskFreeRateSym")
     if rate_symbol is not None:
@@ -4990,9 +5135,9 @@ def _native_parse_refusal_notes(script: RTSScript, *, mode: str = "test") -> lis
     return [
         _source_note(
             "error", path,
-            (f"RealTest native parse error: numeric underscores are not allowed in {identifier!r}; "
+            (f"parse error: numeric underscores are not allowed in {identifier!r}; "
              "refusing imported RTS execution" if "_" in identifier else
-             f"RealTest 2.0.99.22 native parse error: {identifier} is an unrecognized syntax element; "
+             f"parse error: {identifier} is an unrecognized syntax element; "
              "refusing imported RTS execution"), expression,
         )
         for path, expression in roots
@@ -5070,15 +5215,12 @@ def _native_statistic_refusal_notes(script: RTSScript) -> list[ConfigNote]:
                 # Native scan runs fail on these reads; backtests do not evaluate
                 # TestScan, so a warning keeps ordinary imports usable.
                 notes.append(_source_note('warning', path,
-                    f'RealTest 2.0.99.22 native TestScan {label} control produces no scan.csv '
-                    '(d_control_scan_*; ordinary date control succeeds); Photon does not run '
-                    'TestScan, so the backtest is unaffected', expression))
+                    f'TestScan {label} reads a statistic a scan does not have; '
+                    'PhotonTest does not run TestScan, so the backtest is unaffected', expression))
             elif not scan and stat == 's.freecash':
                 notes.append(_source_note('error', path,
-                    'RealTest S.FreeCash is refused: native g_freecash_own/extern/combined and long/short '
-                    'trade-value hooks read shared cash before each fill, with short proceeds excluded; '
-                    'ordinary-field timing, interest ownership, historical state and futures collateral '
-                    'have no settled end-to-end runtime mapping', expression))
+                    'S.FreeCash in a trading formula is refused: its timing, interest ownership, '
+                    'historical state and futures collateral are not supported yet', expression))
     return notes
 
 
@@ -5402,7 +5544,7 @@ def _convert_strategy(
             notes.append(_cn(
                 "warning", rts.name, "Tracker",
                 "Tracker: True is a Photon extension for a standalone tracker; "
-                "native RealTest uses Visible or Hidden to create an additional tracker",
+                "Tracker: Visible or Hidden creates an additional tracker",
                 str(tracker_raw),
             ))
         elif tracker_value in {"hidden", "visible"}:
@@ -5428,7 +5570,7 @@ def _convert_strategy(
             notes.append(_cn(
                 "warning", rts.name, "EntrySkipEachBar",
                 "EntrySkipEachBar is a Photon extension: EntrySkip runs on the test clock at every bar a resting "
-                "entry waits, on the previous bar's close; RealTest checks EntrySkip once",
+                "entry waits, on the previous bar's close; without it EntrySkip is checked once",
                 str(each_bar_raw),
             ))
         elif each_bar_value not in {"false", "0"}:
@@ -5573,7 +5715,7 @@ def _convert_strategy(
             continue
         if src == "ExitTime" and str(raw).strip().casefold() == "intraday":
             # A market ExitRule exit has no intraday price: native exits it at the next open
-            # (control wave_v/exit_time_intraday, RealTest 2.0.99.30).
+            # (control wave_v/exit_time_intraday).
             out[dst] = "next_open"
             notes.append(_cn("info", rts.name, "ExitTime",
                              "ExitTime: Intraday exits an ExitRule at the next open, as RealTest", str(raw)))
@@ -5599,7 +5741,7 @@ def _convert_strategy(
                     "info",
                     rts.name,
                     "bar_size",
-                    "Non-daily BarSize uses Photon-native completed-period timing; native RealTest parity is unverified",
+                    "Non-daily BarSize uses Photon-native completed-period timing",
                     str(strategy_bar_size),
                 ))
         except ValueError as exc:
@@ -5745,8 +5887,8 @@ def _convert_strategy(
             notes.append(_cn(
                 "error", rts.name, src,
                 "Scoped Shares outside the current/sole strategy requires aggregate "
-                "position quantities unavailable in the exit context; native "
-                "partial_scoped_* confirms only self and single-strategy scopes", str(raw),
+                "position quantities unavailable in the exit context; only self and "
+                "single-strategy scopes are supported", str(raw),
             ))
         # In an exit quantity Shares is the open position, rather than the
         # entry-fill context used by the generic Shares runtime alias.
@@ -5758,10 +5900,8 @@ def _convert_strategy(
         if round_step is None:
             notes.append(_cn(
                 "error", rts.name, src,
-                "Partial exit quantities with dynamic QtyRound are not imported: native "
-                "partial_dynamic_* retains the pre-change step, while native "
-                "partial_late_entry_thisclose/nextopen exits 12/12/6 shares after "
-                "the step changes to 1; the capture/rounding rule remains unsettled "
+                "Partial exit quantities with dynamic QtyRound are not imported: "
+                "the rounding step to use when it changes is not supported "
                 "and cannot be mapped to the existing static truncation path", str(raw),
             ))
         elif round_step > 0 and not (
@@ -5803,6 +5943,10 @@ def _convert_strategy(
             out.pop("side", None)
             out.pop("max_positions", None)
             out.pop("max_setups", None)
+            if (events or _ci_get(merged, "Weights") is not None) and _ci_get(merged, "MaxPerTurn") is None:
+                # a weights book holds its targets: no RealTest turn limit on new symbols per event (the Python
+                # sleeve has none either), unless MaxPerTurn is written
+                out.pop("max_per_turn", None)
             if events:
                 # TargetNextOpen / TargetThisClose (PhotonTest extension): target_events replace Quantity and timing
                 for field in ("TargetNextOpen", "TargetThisClose"):
@@ -6018,7 +6162,7 @@ def _convert_strategy(
                     rts.name,
                     "bar_size",
                     "Non-daily BarSize is Photon-native market-order support only; "
-                    "stop/limit semantics require a new native RealTest oracle",
+                    "stop/limit orders on this clock are not supported",
                     ", ".join(blocked_clock_fields),
                 )
             )
@@ -6516,7 +6660,7 @@ def _resolve_csv_import_paths(source_model, rts_path, notes):
     ordered_lists = []
     for authored in source_model.import_sources:
         source = dict(authored)
-        if not re.fullmatch(r'CSV(?:\s*\{\s*"[^"{}]+"\s*\})?',
+        if not re.fullmatch(r'(?:CSV|Yahoo)(?:\s*\{\s*"[^"{}]+"\s*\})?',
                             str(_ci_get(source, "DataSource") or "CSV"), re.I):
             sources.append(source)
             continue
@@ -6951,6 +7095,32 @@ def _lower_stock_data_bindings(script):
     return script, bindings
 
 
+def _map_yahoo_source(source_model, cfg, notes) -> bool:
+    """Map ``DataSource: Yahoo`` with its IncludeList to the Yahoo provider; nothing is downloaded here."""
+    from photontest.data import yahoo_folder
+    from photontest.realtest_execution import _is_yahoo, read_csv_symbol_lists
+
+    sources = source_model.import_sources
+    if len(sources) != 1 or not _is_yahoo({key.casefold(): value for key, value in sources[0].items()}):
+        return False
+    try:
+        includes, excludes, _ = read_csv_symbol_lists(sources[0])
+    except (ValueError, OSError):
+        return True  # _resolve_csv_import_paths reported the list
+    symbols = [symbol for key, symbol in (includes or {}).items() if key not in excludes]
+    if not symbols:
+        notes.append(_source_note("error", "_portfolio.import.DataSource",
+                                  "DataSource: Yahoo needs an IncludeList, for example IncludeList: SPY, QQQ", "Yahoo"))
+        return True
+    _check_csv_datafile_consistency(source_model, "", notes)
+    cfg["data_source"] = "yfinance:" + ",".join(symbols)
+    cfg.setdefault("engine_options", {})["bar_label"] = "end"
+    notes.append(_source_note(
+        "info", "_portfolio.import.DataSource",
+        f"Using Yahoo Finance daily prices, adjusted for splits and dividends, saved in {yahoo_folder()}", "Yahoo"))
+    return True
+
+
 def _map_single_csv_source(source_model, rts_path, cfg, notes) -> bool:
     """Map one local CSV input; RTD SaveAs is an output name, not a second input."""
     sources = source_model.import_sources
@@ -7066,14 +7236,26 @@ def _map_local_test_window(source_model, cfg, notes, *, read_bars=True, provider
                 f"{name} requires literal StartDate and EndDate; service rewrites left other date-selection shapes unsettled",
                 value,
             ))
+    from photontest.data import yahoo_symbols
+
+    yahoo = bool(yahoo_symbols(cfg.get("data_source")))
     path = Path(str(cfg.get("data_source") or ""))
     local_recipe = None
-    if path.is_dir() or path.suffix.lower() == ".csv":
+    if yahoo:
+        local_recipe = next(iter(source_model.import_sources), None)
+        sizes = {"import": _ci_get(local_recipe or {}, "BarSize"), "settings": source_model.execution_settings.bar_size}
+        for section, size in sizes.items():
+            if _normalize_data_bar_size(size or "Daily") != "1d":  # before any price is read, so before any download
+                notes.append(_source_note("error", f"_portfolio.{section}.BarSize", "Yahoo Finance gives daily prices only: use "
+                                          "BarSize: Daily, or a file with intraday prices", str(size)))
+                return
+    elif path.is_dir() or path.suffix.lower() == ".csv":
         local_recipe = next((source for source in source_model.import_sources
                              if any(Path(str(value).strip('"')).resolve() == path.resolve()
                                     for key, raw in source.items() if key.casefold() in {"csvfile", "datapath"}
                                     for value in (raw if isinstance(raw, list) else [raw]))), None)
-    if (not path.is_file() and not (path.is_dir() and local_recipe)) or (path.is_file() and path.suffix.lower() not in {".csv", ".parquet"}):
+    if not local_recipe if yahoo else (not path.is_file() and not (path.is_dir() and local_recipe)) or (
+            path.is_file() and path.suffix.lower() not in {".csv", ".parquet"}):
         if provider_default and start is not None:
             # Like local sources, load preceding history but trade only in the Settings window.
             opts = cfg.setdefault("engine_options", {})
@@ -7116,7 +7298,7 @@ def _map_local_test_window(source_model, cfg, notes, *, read_bars=True, provider
         return
     import pandas as pd
     try:
-        if local_recipe is not None and (path.is_dir() or path.suffix.lower() == ".csv"):
+        if local_recipe is not None and (yahoo or path.is_dir() or path.suffix.lower() == ".csv"):
             from photontest.realtest_execution import load_ohlcv_csv
             recipe = {key.casefold(): value for key, value in local_recipe.items()}
             recipe["dateinput"] = _ci_get(fields, "DateInput") or "MDY"
@@ -7133,9 +7315,14 @@ def _map_local_test_window(source_model, cfg, notes, *, read_bars=True, provider
             dates, symbols = _source_dates_symbols(path, str(date_format or "").strip().upper(), holdout_start)
         if dates.empty or dates.isna().any():
             raise ValueError("no valid source dates")
-    except (KeyError, ValueError, OSError) as exc:
-        notes.append(_source_note("error", "_portfolio.settings.StartDate",
-                                 f"Cannot retain local test-window history: {exc}", str(path)))
+    except (KeyError, ValueError, OSError, ImportError) as exc:
+        if yahoo:
+            notes.append(_source_note("error", "_portfolio.import.IncludeList", str(exc), str(path)))
+            return
+        from photontest.realtest_execution import CsvImportRefusal
+        notes.append(_source_note("error", "_portfolio.import.CSVFile", str(exc), str(path)) if isinstance(exc, CsvImportRefusal)
+                     else _source_note("error", "_portfolio.settings.StartDate",
+                                       f"Cannot retain local test-window history: {exc}", str(path)))
         return
     if holdout_start is not None:
         # Sealed bars must not move anything before them: EndDate: Latest, NumBars and the ?StartDate and ?EndDate
@@ -7281,7 +7468,7 @@ def rts_expression_sources(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
     """Every executable formula of an imported config: (owner, field, text).
 
     Every strategy field with an expression contract, StatsGroup (and per-strategy cap)
-    MaxEntries, Library items, Data item formulas and Learn features; owner and field form
+    MaxEntries, Library items, Data item formulas, Learn features and the Scan section; owner and field form
     the note path that locates the item in the script.
     """
     from photontest.dsl_field_contract import FIELD_CONTRACTS, target_event_formulas
@@ -7305,6 +7492,9 @@ def rts_expression_sources(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
     out.extend(("_portfolio.data", spec.get("alias"), feature)
                for spec in (cfg.get("engine_options") or {}).get("learn") or ()
                for feature in spec.get("features") or ())
+    scan = cfg.get("scan") or {}
+    out.extend(("_portfolio.scan", str(name), text)
+               for name, text in (*(scan.get("columns") or ()), ("Filter", scan.get("filter"))))
     # A quoted-string item ('label') is a value, not a formula (_string_data_notes reports its use).
     quoted = re.compile(r"""\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*""")
     return [(owner, field_name, value) for owner, field_name, value in out
@@ -7393,10 +7583,7 @@ def _store_value_clock_notes(cfg: dict[str, Any], *, parent: bool = False) -> li
     source = options.get("flexdata_timeframe")
     if source and str(source) != test:
         notes.append(_cn("error", "_portfolio", "settings.BarSize", test_clock_problem(source, test), test))
-    scan = cfg.get("scan") or {}
-    scan_sources = [("_portfolio.scan", str(name), text) for name, text in scan.get("columns") or ()]
-    scan_sources += [("_portfolio.scan", "Filter", scan["filter"])] if scan.get("filter") else []
-    for owner, field_name, text in rts_expression_sources(cfg) + scan_sources:
+    for owner, field_name, text in rts_expression_sources(cfg):
         for node in walk(tree(text)) if tree(text) is not None else ():
             if not isinstance(node, FuncCall) or node.name.casefold() not in _CLOCK_WRAPPERS:
                 continue
@@ -7423,6 +7610,23 @@ def _store_value_clock_notes(cfg: dict[str, Any], *, parent: bool = False) -> li
                              "only completed periods there: use a lag of 1 or more", text))
             break
     return notes
+
+
+_PERIOD_ENDS = re.compile(r"\b(EndOf(?:Week|Month|Quarter|Year)|TradingDaysLeftInMonth)\b", re.I)
+
+
+def _period_end_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
+    """One warning when a daily script reads period ends without an exchange calendar (``bar_context``)."""
+    options = cfg.get("engine_options") or {}
+    if (options.get("calendar") or options.get("flexdata_market") == "crypto"
+            or str(options.get("flexdata_timeframe") or options.get("timeframe") or "1d") != "1d"):
+        return []
+    for owner, field_name, value in rts_expression_sources(cfg):
+        if match := _PERIOD_ENDS.search(value):
+            return [_cn("warning", owner, field_name,
+                        f"{match[1]} counts Monday to Friday, so a period that ends on a market holiday is missed. "
+                        "Add Calendar: NYSE to Settings", value)]
+    return []
 
 
 def _engine_static_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
@@ -7468,8 +7672,8 @@ def _string_data_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
         formulas += [value for strategy in cfg.get("strategies") or [] for value in strategy.values()]
         if any(isinstance(text, str) and pattern.search(text) for text in formulas):
             out.append(_cn("error", "_portfolio", f"library.{name}",
-                "RealTest string Data item is used: its native value is not the symbol (\"$AAA\" "
-                "reads 4, and Symbol = a \"$BBB\" item never matches); write Symbol = $SYM instead",
+                "A string Data item is used: its value is not the symbol, so Symbol = such an item "
+                "never matches; write Symbol = $SYM instead",
                 library[name]))
         else:
             library.pop(name)
@@ -7589,7 +7793,7 @@ def _runtime_form_notes(cfg: dict[str, Any], static_context: dict[str, Any]) -> 
                 out.append(_cn("error", owner, field_name,
                     f"RealTest {node.name[3:]} needs a literal or static count, or min(BarNum, n) "
                     f"for PercentRank and MA: {ast_to_string(node)} varies by bar in another way "
-                    "(native evaluates the count per bar; e.g. Max(2, Min(BarNum, n)) is n/a on bar 1)",
+                    "(a count that changes per bar is not supported here)",
                     value))
                 break
     return out
@@ -7838,6 +8042,8 @@ def _apply_default_data(spec, source_model, cfg, notes) -> None:
         for key, option in (("universe", "flexdata_universe"), ("market", "flexdata_market")):
             if spec.get(key):
                 opts[option] = spec[key]
+    elif spec["kind"] == "yahoo":
+        cfg["data_source"] = "yfinance:" + ",".join(spec["symbols"])
     else:
         path = Path(str(spec["path"])).expanduser().resolve()
         if not path.exists():
@@ -7872,6 +8078,8 @@ def _rts_data_step(script, p, cfg, notes, *, data_definitions, stock_bindings, a
     are then marked ``source="rts_data"``. Uses ``default_data`` only when the script
     authors no source.
     """
+    from photontest.data import yahoo_symbols
+
     known = {id(note) for note in notes}
     import_sources_before_selection = script.source_model.import_sources
     script = replace(script, source_model=_select_import_output(
@@ -7898,7 +8106,8 @@ def _rts_data_step(script, p, cfg, notes, *, data_definitions, stock_bindings, a
         _map_value_file_delistings(data_definitions, cfg, notes)
     csv_sources_mapped = _map_csv_parent_child_sources(script.source_model, p, cfg, notes, read_bars=read_bars)
     if not csv_sources_mapped:
-        csv_sources_mapped = _map_single_csv_source(script.source_model, p, cfg, notes)
+        csv_sources_mapped = (_map_yahoo_source(script.source_model, cfg, notes)
+                              or _map_single_csv_source(script.source_model, p, cfg, notes))
     before_settings = {id(note) for note in notes}
     _map_rts_execution_settings(script.source_model, p, cfg, notes, csv_sources_mapped=csv_sources_mapped, mode=mode)
     # Settings policy notes are about the script (DataFile stays a data path).
@@ -7912,8 +8121,13 @@ def _rts_data_step(script, p, cfg, notes, *, data_definitions, stock_bindings, a
             notes.append(_source_note("error", "_portfolio.import.SymInfoFile",
                 "Non-unit PriceMult requires CSV admission; the Parquet loader does not apply it", ""))
     _map_local_test_window(script.source_model, cfg, notes, read_bars=read_bars, provider_default=(
-        default_data is not None and default_data["kind"] == "flexdata"
+        default_data is not None and default_data["kind"] in {"flexdata", "yahoo"}
         and not rts_authors_data_source(script.source_model)), holdout_start=holdout_start)
+    if yahoo_symbols(cfg.get("data_source")) and _parse_bool_or_none(
+            _ci_get(script.source_model.execution_settings.raw_fields, "Dividends")):
+        notes.append(_source_note(
+            "error", "_portfolio.settings.Dividends",
+            "Yahoo prices already include dividends, so Dividends: True would pay them twice; remove this line", "True"))
     if stock_bindings.get("lists"):
         stock_bindings["ordered_include_lists"] = [
             asdict(item) for item in script.source_model.ordered_include_lists]
@@ -8072,13 +8286,15 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                mode: str = "test", _script: RTSScript | None = None,
                parameter_overrides: Mapping[str, int | float] | None = None,
                read_bars: bool = True,
+               read_times: bool | None = None,
                default_data: Mapping[str, Any] | None = None,
                _account_size: float | None = None,
                holdout_start: str | None = None) -> tuple[dict[str, Any], list[ConfigNote]]:
     """Convert .rts file into a raw portfolio dict + conversion notes.
 
     ``read_bars=False`` is the data-free check: the same static step, and a data
-    step that never reads bars (see ``_rts_data_step``). ``default_data`` (from
+    step that never reads bars (see ``_rts_data_step``). ``read_times`` (as ``read_bars`` when None) reads the times of
+    an Import file whose BarSize is not written, to learn its bar size. ``default_data`` (from
     ``rts_check.resolve_default_data``) is used only when the script authors no
     data source. ``_account_size`` (an offset child's ``AccountSize * Weight``,
     ``photontest.rts_offsets``) replaces the script's ``AccountSize`` before any
@@ -8126,9 +8342,8 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             if str(value).strip().strip("() ").casefold() == "nan":
                 notes.append(_cn(
                     "error", "_portfolio", f"{namespace}.{name}",
-                    "RealTest NaN aliases are unavailable values in native "
-                    "nan_follow_alias_literal_*; the existing library evaluator "
-                    "does not retain that provenance", str(value),
+                    "NaN aliases are unavailable values; the library evaluator "
+                    "does not keep that meaning", str(value),
                 ))
     # A bare MA alias used as a condition has native unavailable startup rows,
     # unlike a comparison on that alias. The strategy evaluators cannot retain
@@ -8203,7 +8418,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             if blocked:
                 notes.append(_cn("error", owner, field_name,
                     "RealTest bare warmup alias or runtime alias Boolean condition is unsupported: "
-                    "native nan_follow_alias_* propagates unavailable rows; "
+                    "it would propagate unavailable rows; "
                     "use an explicit comparison to define the condition", str(value)))
     date_context_note = _authored_date_context_note(effective_script)
     if date_context_note is not None:
@@ -8235,7 +8450,13 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
     for definition in (data_definitions or {}).values():
         if isinstance(definition.get("expression"), str):
             definition["expression"] = _fold_static_if(definition["expression"], static_numeric_context)
+    effective_strategies = _lowered_rts(script, effective_strategies, static_numeric_context, notes,
+                                        mode=mode).strategies
     column_specs = _column_specs(script, static_numeric_context, notes)
+    if script.nodes:
+        from photontest.rts_nodes import node_specs
+
+        column_specs = [*column_specs, *node_specs(script, static_numeric_context, effective_strategies, notes)]
     late_reads = {kind: _column_reads(roots, library)
                   for kind, roots in (("Column", script.columns), ("Learn", script.learns)) if roots}
     for kind, reads in late_reads.items():
@@ -8256,8 +8477,8 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                          f"{'compute columns' if kind == 'Column' else 'fit Learn models'}; run the script with -test",
                          text) for kind, items in (("Column", script.columns), ("Learn", script.learns))
                      for name, text in items.items())
-    effective_strategies = _lowered_rts(script, effective_strategies, static_numeric_context, notes,
-                                        mode=mode).strategies
+        notes.extend(_source_note("error", f"_portfolio.node.{name}", f"Node '{name}' is not available in -scan: scans "
+                                  "do not compute columns; run the script with -test", name) for name in script.nodes)
     benchmark_names = {source.name.casefold() for source in effective_strategies if source.is_benchmark}
     if benchmark_names:
         # e2_extern_{equity,positions}_{inner_lag,outer_lag}: [1] drops the
@@ -8331,12 +8552,20 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
     except ValueError:
         intraday_data = False  # the Settings BarSize error is reported with the settings
         test_clock = None
+    read_size = None
+    if read_bars if read_times is None else read_times:
+        script, read_size = _read_import_size(script, Path(path).resolve(), test_clock, notes, holdout_start)
+    finer_data, on_test_bars = _finer_import(script, test_clock), False
     for source in effective_strategies:
         converted = _convert_strategy(
             source, static_numeric_context, notes,
             combined_shares_is_current=len(effective_strategies) == 1, library=script.library,
-            data_names=(*script.data, *data_definitions, *script.columns, *script.learns),
+            data_names=(*script.data, *data_definitions, *script.columns, *script.learns, *script.node_reads),
         )
+        if finer_data and converted.get("decision_timeframe") is None and converted.get("bar_size") is None:
+            # BarSize is the test clock: on finer data a strategy without its own decides on the test's bars.
+            converted["decision_timeframe"] = test_clock
+            on_test_bars = True
         if test_clock is not None and converted.get("decision_timeframe"):
             from photontest.engine.strategy_clock import validate_timeframe_hierarchy
             try:  # the run's own rule (source_clock.py): the strategy clock is derived from the test bars
@@ -8388,7 +8617,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                 notes.append(_cn("error", source.name, "CashInOut", str(exc), str(cash_formula)))
             if intraday_data:
                 notes.append(_cn("error", source.name, "CashInOut",
-                                 "CashInOut on intraday bars is not settled (native evaluates it once per day)",
+                                 "CashInOut on intraday bars is not supported",
                                  str(cash_formula)))
         if source.is_benchmark:
             if cash_formula is not None and str(cash_formula).strip():
@@ -8406,7 +8635,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             converted["is_tracker"] = True
             if intraday_data:
                 notes.append(_cn("error", source.name, "Benchmark",
-                                 "Intraday Benchmark execution is not imported: native RealTest sizes from the entry-bar close, which is not known when the order fills (look-ahead; evidence e4_intraday_timing_control/future, see REALTEST_COMPATIBILITY.md)",
+                                 "Intraday Benchmark execution is not imported: it would size from the entry-bar close, which is not known when the order fills (look-ahead; see docs/PHOTONTEST_AND_REALTEST.md)",
                                  str(script.source_model.execution_settings.bar_size)))
             for key, value in converted.items():
                 if reads_combined(value):
@@ -8454,7 +8683,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                     notes.append(_cn(
                         "error", source.name, field,
                         "S.Equity and Combined(S.Equity) in a formula on intraday bars are not "
-                        "imported: RealTest reads them from later bars than the order's "
+                        "imported: they would read later bars than the order's "
                         "(look-ahead); Photon's OwnEquity and AccountEquity read the formula bar",
                         value,
                     ))
@@ -8478,7 +8707,9 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
         strategies.append(tracker)
         cap_sources.append(replace(source, name=tracker_name))
     if not strategies and mode in {"test", "optimize"}:
-        raise ValueError("No Strategy blocks found in RTS file")
+        raise ValueError("This script has a Scan section and no Strategy: run it with -scan" if script.source_model.workflows.scan_fields else
+                         next((note.message for note in notes if note.message.startswith("Unknown section")),
+                              "No Strategy blocks found in RTS file"))
 
     stats_groups = _resolve_stats_group_members(
         script.stats_groups if mode in {"test", "optimize"} else [],
@@ -8486,8 +8717,14 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
         notes,
     )
     formula_names = frozenset(str(name).casefold() for name in {**script.parameters, **script.data, **script.library,
-                                                                 **script.columns, **script.learns})
+                                                                 **script.columns, **script.learns,
+                                                                 **script.node_reads})
     stats_groups = _convert_stats_groups(stats_groups, notes, static_numeric_context, formula_names)
+    if read_size is not None:
+        from photontest.timeframe import how_often, size_words
+        who = "the strategy decides" if len(effective_strategies) == 1 else "strategies without a BarSize decide"
+        notes.append(_source_note("info", "_portfolio.import.BarSize", f"Read as {size_words(read_size)} bars" + (
+            f"; {who} {how_often(test_clock)}." if on_test_bars else "."), read_size))
     strategy_cap_groups = _convert_strategy_cap_groups(
         cap_sources,
         static_numeric_context,
@@ -8701,7 +8938,8 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                 str(strategy.get("quantity_expr", strategy.get("quantity", 0.0))),
                 static_numeric_context,
             )
-            signed_target = strategy.get("position_mode") == "target" and (
+            # Weights of a Node are taken alike whatever its slot: a daily one has no Quantity to judge here
+            signed_target = strategy.get("position_mode") == "target" and _ci_get(source.fields, "Weights") is None and (
                 target_quantity is None or not math.isfinite(target_quantity)
                 or target_quantity < 0.0
             )
@@ -8748,7 +8986,8 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
         cfg["engine_options"]["learn"] = learn_specs
         primaries = _learn_primaries(
             script, learn_specs, static_numeric_context,
-            (*script.data, *(data_definitions or {}), *script.columns, *script.learns), notes, cfg["strategies"],
+            (*script.data, *(data_definitions or {}), *script.columns, *script.learns, *script.node_reads), notes,
+            cfg["strategies"],
             {"library": library, "data_definitions": data_definitions or {}, "learn": learn_specs,
              "timeframe": test_clock or "1d", "entry_order_days": cfg["engine_options"].get("entry_order_days")})
         if primaries:
@@ -8819,6 +9058,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
     notes.extend(_engine_static_notes(cfg))
     notes.extend(_string_data_notes(cfg))
     notes.extend(_setup_skip_candidate_notes(cfg))
+    notes.extend(_period_end_notes(cfg))
     notes.extend(_runtime_form_notes(cfg, static_numeric_context))
     _rts_formula_context(cfg, script, static_numeric_context)
     # Preserve the authored strategy elements as migration provenance. This is
@@ -8904,4 +9144,8 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
         from photontest.data_sources.datasets import FUNDING_TIMEFRAME_SOURCES
         notes.append(_cn("error", "_portfolio", "settings.Funding", FUNDING_TIMEFRAME_SOURCES,
                          _ci_get(script.source_model.execution_settings.raw_fields, "Funding")))
+    if script.nodes:
+        from photontest.rts_nodes import slot_notes
+
+        notes.extend(slot_notes(cfg))
     return cfg, notes

@@ -80,7 +80,7 @@ PORTFOLIO_CONFIG = {
 if __name__ == "__main__":
     from examples.strategy_library._common import ensure_repo_root_on_path, load_yfinance_data, print_named_results
     ensure_repo_root_on_path()
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
     
     print("Loading data...")
     data = load_yfinance_data(DEFAULT_SYMBOLS, start="2015-01-01", end="2024-01-01")
@@ -89,7 +89,7 @@ if __name__ == "__main__":
     strategies = create_strategies()
     print(f"Running {len(strategies)} strategies...")
     
-    results = run_backtest_advanced_fast(
+    results = run_backtest(
         strategies, data,
         initial_capital=100000,
         options={"allocator_mode": "fast", "shared_cash": True, "return_portfolio": True}

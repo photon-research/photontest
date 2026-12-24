@@ -17,6 +17,7 @@ const FAULTS = JSON.parse(fs.readFileSync(path.join(FIXTURES, "live_fault_table.
 const REPORT_DIR = path.join(FIXTURES, "live_reports");
 const REPORTS = fs.readdirSync(REPORT_DIR).filter((name) => /^\d{4}-\d{2}-\d{2}\.api\.json$/.test(name)).sort()
   .map((name) => JSON.parse(fs.readFileSync(path.join(REPORT_DIR, name), "utf8")));
+const DAYS = JSON.parse(fs.readFileSync(path.join(FIXTURES, "live_days.json"), "utf8"));
 const PAPER = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, "paper-results.api.json"), "utf8"));
 const DEP = "dep-demo";
 // AccountState fixtures (schema 1) the backend proxy test passes through unchanged.
@@ -80,7 +81,7 @@ async function stubDaemon(page: Page) {
     }
     if (p === "/status") return json(route, { available: true, kill_switch_active: false, deployment_count: 1, active_deployment_count: 1, alert_count: 0, daemon_url: "stub" });
     if (p === "/deployments") return json(route, [deployment()]);
-    if (p === `/deployments/${DEP}/snapshot`) return json(route, { deployment: deployment(), equity: [], positions: [] });
+    if (p === `/deployments/${DEP}/snapshot`) return json(route, { deployment: deployment(), positions: [] });
     if (p === `/deployments/${DEP}/live-state`) return json(route, liveState());
     if (p === `/deployments/${DEP}/operator-workspace`) {
       return json(route, { schema_version: "v1", deployment: deployment(), execution_state: { state: state.state },
@@ -106,6 +107,9 @@ async function stubDaemon(page: Page) {
     if (p === `/deployments/${DEP}/paper-results`) {
       return json(route, PAPER);
     }
+    if (p === `/deployments/${DEP}/days`) return json(route, DAYS.index);
+    const one = /^\/deployments\/[^/]+\/days\/(.+)$/.exec(p);
+    if (one) return json(route, DAYS.days[one[1]] ?? { detail: "No result for this day yet." }, DAYS.days[one[1]] ? 200 : 404);
     if (p.startsWith("/deployments/") || p === "/alerts") return json(route, []);
     return json(route, { detail: `unstubbed ${p}` }, 404);
   });
@@ -127,7 +131,19 @@ test.describe("Live operator screens", () => {
     await liveEntry.click();
     await page.getByText("Crypto daily (Binance Demo)").first().click();
 
+    // Today: the newest day, then one that asks for action, with the trade behind it.
+    const today = page.getByRole("region", { name: "Today" });
+    await expect(today.getByText(DAYS.days["2026-12-16"].sentence)).toBeVisible();
+    await today.getByLabel("Day").selectOption("2026-12-14");
+    await expect(today.getByText("Act", { exact: true })).toBeVisible();
+    await today.getByRole("grid", { name: "Strategies" }).getByText(/first/).click();
+    await expect(today.getByRole("grid", { name: "Trades of first" }).getByRole("row", { name: /AAA/ })).toBeVisible();
+    await today.getByText("Details", { exact: true }).click();
+    await expect(today.getByText("0.6 EUR; 0.3 USD")).toBeVisible();
+    await expect(today.getByRole("grid", { name: "Daily reports" }).getByRole("row")).toHaveCount(PAPER.days.length + 1);
+
     // Status: identity pin, peak-loss limit, protection per symbol.
+    await page.getByRole("tab", { name: "Status" }).click();
     await expect(page.getByText("0.10.0:demo-build")).toBeVisible();
     await expect(page.getByText("Peak-loss limit (25.00% below peak)")).toBeVisible();
     const protection = page.getByRole("grid", { name: "Protection per symbol" });
@@ -154,10 +170,6 @@ test.describe("Live operator screens", () => {
     await expect(page.getByRole("grid", { name: "Ordered sensitivities" })).toBeVisible();
     await expect(page.getByText(/Coverage: NOT_PROVEN/)).toBeVisible();
     await expect(page.getByText(/Daily returns unavailable: no day-start equity/)).toBeVisible();
-    await page.getByRole("tab", { name: "Paper results" }).click();
-    await expect(page.getByText(PAPER.returns_unavailable)).toBeVisible();
-    await expect(page.getByText("0.6 EUR; 0.3 USD")).toBeVisible();
-    await expect(page.getByRole("grid", { name: "Paper results by day" }).getByRole("row")).toHaveCount(PAPER.days.length + 1);
 
     // Halt: confirmation with reason, then state and audit log follow.
     await page.getByRole("button", { name: "Halt", exact: true }).click();

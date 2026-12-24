@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { Star, Pencil, RefreshCw, Folder, CornerLeftUp } from "lucide-react";
 import type { SidebarMode } from "./ActivityBar";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -16,6 +17,8 @@ import DefaultDataSection from "@/components/settings/DefaultDataSection";
 import { NEW_RTS_EVENT } from "@/templates/rtsTemplate";
 import NewPortfolioMenu from "./NewPortfolioMenu";
 import LibraryPanel from "@/components/library/LibraryPanel";
+import { getDefaultRoot } from "@/api/library";
+import { errorText, filesIn, openLibraryFile, type LibraryFile } from "@/utils/libraryFiles";
 import { UNTITLED_SCRIPT } from "@/constants/words";
 
 function relativeTime(iso: string): string {
@@ -45,6 +48,52 @@ interface Props {
   onCreateBlank: () => Promise<void> | void;
   onCreateFromTemplate: (templateId: string) => Promise<void> | void;
   onDuplicateCurrent: () => Promise<void> | void;
+}
+
+/** Files in the scripts folder that no listed script was opened from: one click opens one. */
+function ScriptsFolder({ sessions, search, onOpenSession }: {
+  sessions: SessionSummary[];
+  search: string;
+  onOpenSession: (sessionId: string, name: string) => void;
+}) {
+  const [files, setFiles] = useState<LibraryFile[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  // Read again when a script opens or closes, and when the user comes back from another program.
+  useEffect(() => {
+    const load = () => {
+      getDefaultRoot()
+        .then(({ root }) => (root ? filesIn(root) : []))
+        .then(setFiles)
+        .catch(() => setFiles([]));
+    };
+    load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [sessions]);
+  const opened = new Set(sessions.map((s) => s.origin_path));
+  const shown = files.filter((f) => !opened.has(f.fullPath) && f.path.toLowerCase().includes(search.toLowerCase()));
+  if (shown.length === 0) return null;
+  return (
+    <div className="mt-2 border-t border-slate-800 pt-2" data-testid="scripts-folder">
+      <h3 className="px-2 pb-1 text-mini text-slate-500" title={shown[0].root.path}>In your scripts folder</h3>
+      {error && <p role="alert" className="px-2 pb-1 text-mini text-red-400 break-words">{error}</p>}
+      {shown.map((f) => (
+        <button
+          key={f.fullPath}
+          type="button"
+          title={f.fullPath}
+          onClick={() => {
+            setError(null);
+            openLibraryFile(f.root, f.path, onOpenSession)
+              .catch((err) => setError(`Could not open ${f.path}: ${errorText(err)}`));
+          }}
+          className="block w-full truncate rounded px-2 py-1 text-left text-tiny text-slate-400 hover:bg-slate-800 cursor-pointer"
+        >
+          {f.path}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function SessionsPanel({
@@ -96,7 +145,7 @@ function SessionsPanel({
     ? [
         currentDataSource ? `Data: ${currentDataSource}` : "Data source unavailable",
         currentSession.run_count > 0 ? `#${currentSession.run_count}` : "No runs yet",
-        currentSession.last_sharpe != null ? `S: ${currentSession.last_sharpe.toFixed(2)}` : null,
+        currentSession.last_sharpe != null ? `S: ${fixed(currentSession.last_sharpe, 2)}` : null,
       ]
         .filter(Boolean)
         .join(" · ")
@@ -187,7 +236,7 @@ function SessionsPanel({
         <div className="flex-1" />
         {currentSession && (
           <span className="text-micro text-slate-500 truncate max-w-[90px]" title={currentTitle}>
-            {currentSession.last_sharpe != null ? `S:${currentSession.last_sharpe.toFixed(2)}` : ""}
+            {currentSession.last_sharpe != null ? `S:${fixed(currentSession.last_sharpe, 2)}` : ""}
           </span>
         )}
       </div>
@@ -246,7 +295,7 @@ function SessionsPanel({
             const isActive = s.id === activeSessionId;
             const metaLine = [
               s.run_count > 0 ? `#${s.run_count}` : null,
-              s.last_sharpe != null ? `S: ${s.last_sharpe.toFixed(2)}` : null,
+              s.last_sharpe != null ? `S: ${fixed(s.last_sharpe, 2)}` : null,
               relativeTime(s.updated_at),
             ]
               .filter(Boolean)
@@ -374,6 +423,7 @@ function SessionsPanel({
             );
           })
         )}
+        {!loading && <ScriptsFolder sessions={sessions} search={search} onOpenSession={onOpenSession} />}
       </div>
       <div className="p-2 border-t border-slate-700">
         {selectMode && (

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import pickle
 import subprocess
 import sys
 import time
@@ -99,6 +100,19 @@ def load_live_core() -> None:
                 logging.getLogger(__name__).warning(
                     "live core warm-up: %s fell back to %s", label, path or "loop")
         _LIVE_CORE_LOADED = True
+
+
+def is_prepared() -> bool:
+    """Whether numba's cache holds this version's bar kernel for this computer's CPU. True also when numba cannot say."""
+    try:
+        from photontest.engine.core.kernel import run_bars
+
+        magic = run_bars.targetctx.codegen().magic_tuple()
+        return any(key[1] == magic for key in run_bars._cache._cache_file._load_index())
+    except (ImportError, AttributeError, TypeError, ValueError, LookupError, OSError, EOFError, pickle.UnpicklingError):
+        # numba's own internals or a damaged cache file: without them nothing is promised
+        logging.getLogger(__name__).debug("cannot read numba's cache index", exc_info=True)
+        return True
 
 
 def _selector(mode: str) -> tuple[Any, ...]:

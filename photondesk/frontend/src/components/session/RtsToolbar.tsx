@@ -1,22 +1,27 @@
 // Toolbar of an authored-RTS session: the script runs as written, as a Test
-// (the main button), or from the "More" menu as an Optimize, a Scan or
-// tomorrow's Orders. Each saves the text first.
+// (the main button), an Optimize, a Scan or tomorrow's Orders. Each saves the text first.
 // A script opened from a file also shows whether the file is saved (Ctrl+S).
+// What is used now and then (history, run on save, engine options) is behind "...".
 
-import { History, PanelTopClose, PanelTopOpen, Play, Save } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { Ellipsis, History, PanelLeftClose, PanelLeftOpen, Play, Save } from "lucide-react";
+import { useClickOutside } from "@/hooks/useClickOutside";
 import SourceStatusBadge from "./SourceStatusBadge";
 import type { RtsRunKind } from "@/types/run";
-import type { RunRecordOptions } from "@/api/runs";
 import type { RtsSaveState } from "./useRtsFile";
 import EngineOptionsPopover from "./EngineOptionsPopover";
-import MenuButton from "@/components/common/MenuButton";
 
 const TEST_TITLE = "Run the script's strategies (RealTest Test). Ctrl+Enter";
-const MORE: { kind: RtsRunKind; label: string; title: string }[] = [
+const OTHER_RUNS: { kind: RtsRunKind; label: string; title: string }[] = [
   { kind: "rts_optimize", label: "Optimize", title: "Run the script's Optimize settings (RealTest Optimize)" },
   { kind: "rts_scan", label: "Scan", title: "Run the script's Scan section (RealTest Scan)" },
   { kind: "rts_orders", label: "Orders", title: "Write tomorrow's order list and basket (RealTest Orders)" },
 ];
+
+const REPORTS = [
+  { view: "robustness", label: "Robustness", title: "Questions about the newest Test" },
+  { view: "signal", label: "Signal", title: "What prices did after a formula of the script" },
+] as const;
 
 export const SAVE_STATE: Record<RtsSaveState, { label: string; style: string; title: string }> = {
   saved: { label: "Saved", style: "bg-emerald-800 text-white", title: "The file on disk matches the editor" },
@@ -27,12 +32,21 @@ export const SAVE_STATE: Record<RtsSaveState, { label: string; style: string; ti
 };
 
 interface Props {
+  /** The script's name, in front of its path. */
+  title?: ReactNode;
   originPath?: string | null;
   saving: boolean;
   running: boolean;
   onRun: (kind: RtsRunKind) => void;
+  /** Open a report of the script's newest Test; null while there is none. */
+  onReport: ((view: "robustness" | "signal") => void) | null;
+  /** The script has a Scan section. */
+  hasScan: boolean;
+  /** The script has a SetupScore or an EntrySetup. */
+  hasSignal: boolean;
   onToggleFocus?: () => void;
-  editorCollapsed?: boolean;
+  /** What the toggle shows next. */
+  toggleLabel?: string;
   /** Set for a script opened from a file: the file's save state. */
   fileSaveState?: RtsSaveState;
   fileSaveError?: string | null;
@@ -41,45 +55,35 @@ interface Props {
   onSave?: () => void;
   runOnSave?: boolean;
   onRunOnSaveChange?: (on: boolean) => void;
-  /** What the next Test also records (P&L breakdown, refused entries). */
-  recordOptions?: RunRecordOptions;
-  onRecordOptionsChange?: (options: RunRecordOptions) => void;
   /** Open the file's script history (versions, compare, restore). */
   onHistory?: () => void;
   engineOptions?: Record<string, unknown>;
   onEngineOptionChange?: (key: string, value: unknown) => void;
   /** The script names no data and no default data is set: runs wait for it. */
   needsData?: boolean;
+  /** Paper trade the tested script; `paperWaits` says what is missing first. */
+  onPaper?: () => void;
+  paperWaits?: string | null;
   /** Open the default-data setting. */
   onSetData?: () => void;
 }
 
-const RECORD: { key: keyof RunRecordOptions; label: string; title: string; testId: string }[] = [
-  {
-    key: "include_pnl_attribution",
-    label: "P&L breakdown",
-    title: "The next Test also records P&L by long/short, StatsGroup and strategy (Breakdown tab). The run is slower.",
-    testId: "rts-record-pnl",
-  },
-  {
-    key: "include_refused_entries",
-    label: "Refused entries",
-    title: "The next Test also records the entries the caps refused (used by Alone and missed). The run is slower.",
-    testId: "rts-record-refused",
-  },
-];
+const BUTTON = "px-2 py-1 text-tiny font-medium rounded border border-slate-700 bg-slate-800 text-slate-300 hover:text-white cursor-pointer disabled:cursor-not-allowed disabled:text-slate-500";
 
 export default function RtsToolbar({
-  originPath, saving, running, onRun, onToggleFocus, editorCollapsed = false,
+  title, originPath, saving, running, onRun, onReport, hasScan, hasSignal, onToggleFocus, toggleLabel = "Hide editor",
   fileSaveState, fileSaveError, encoding, onSave, runOnSave = false, onRunOnSaveChange,
-  recordOptions, onRecordOptionsChange, onHistory,
-  engineOptions, onEngineOptionChange, needsData = false, onSetData,
+  onHistory,
+  engineOptions, onEngineOptionChange, needsData = false, onSetData, onPaper, paperWaits,
 }: Props) {
   const state = fileSaveState ? SAVE_STATE[fileSaveState] : null;
+  const [more, setMore] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useClickOutside(moreRef, () => setMore(false));
   return (
-    <div className="flex items-center gap-2 px-3 py-1 border-b border-slate-700 bg-slate-900/50">
-      <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-mini font-medium text-slate-300">RTS</span>
-      <span className="text-mini text-slate-500 truncate min-w-0" title={originPath ?? undefined}>{originPath}</span>
+    <div className="flex flex-wrap items-center gap-2 px-3 py-1 border-b border-slate-700 bg-slate-900/50">
+      {title}
+      <span className="text-mini text-slate-500 truncate min-w-0 max-w-32 flex-1" title={originPath ?? undefined}>{originPath}</span>
       {encoding === "cp1252" && (
         <span className="text-micro text-slate-500 border border-slate-700 rounded px-1" title="The file is Windows-1252 (ANSI); it is saved the same way">
           ANSI
@@ -109,54 +113,15 @@ export default function RtsToolbar({
           Save
         </button>
       )}
-      {onRunOnSaveChange && (
-        <label className="inline-flex items-center gap-1 text-mini text-slate-400 cursor-pointer select-none" title="Run a Test each time the file is saved">
-          <input
-            type="checkbox"
-            checked={runOnSave}
-            onChange={(e) => onRunOnSaveChange(e.target.checked)}
-            data-testid="rts-run-on-save"
-            className="accent-indigo-500"
-          />
-          Run on save
-        </label>
-      )}
-      {onRecordOptionsChange && RECORD.map(({ key, label, title, testId }) => (
-        <label key={key} className="inline-flex items-center gap-1 text-mini text-slate-400 cursor-pointer select-none" title={title}>
-          <input
-            type="checkbox"
-            checked={!!recordOptions?.[key]}
-            onChange={(e) => onRecordOptionsChange({ ...recordOptions, [key]: e.target.checked })}
-            data-testid={testId}
-            className="accent-indigo-500"
-          />
-          {label}
-        </label>
-      ))}
-      {onHistory && (
-        <button
-          type="button"
-          onClick={onHistory}
-          title="Every saved version of this file: compare, restore, tag"
-          data-testid="rts-history"
-          className="px-2 py-0.5 text-mini font-medium rounded cursor-pointer inline-flex items-center gap-1 bg-slate-800 text-slate-300 hover:text-white border border-slate-700"
-        >
-          <History size={11} />
-          History
-        </button>
-      )}
-      {engineOptions && onEngineOptionChange && (
-        <EngineOptionsPopover engineOptions={engineOptions} onChange={onEngineOptionChange} />
-      )}
       {onToggleFocus && (
         <button
           type="button"
           onClick={onToggleFocus}
-          aria-pressed={editorCollapsed}
-          className="px-2 py-0.5 text-mini font-medium rounded cursor-pointer inline-flex items-center gap-1 bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700"
+          title={`${toggleLabel} (Ctrl+E)`}
+          className="px-2 py-0.5 text-mini font-medium rounded cursor-pointer inline-flex items-center gap-1 whitespace-nowrap bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700"
         >
-          {editorCollapsed ? <PanelTopOpen size={11} /> : <PanelTopClose size={11} />}
-          {editorCollapsed ? "Show editor" : "Hide editor"}
+          {toggleLabel === "Hide editor" ? <PanelLeftClose size={11} /> : <PanelLeftOpen size={11} />}
+          {toggleLabel}
         </button>
       )}
       <div className="flex-1" />
@@ -171,14 +136,36 @@ export default function RtsToolbar({
           No data: set default data
         </button>
       )}
-      <MenuButton
-        label="More"
-        title={needsData ? "Set default data or add an Import / DataFile first" : "Optimize, Scan or write tomorrow's Orders"}
-        disabled={running || needsData}
-        testId="rts-run-more"
-        className="px-2 py-1 text-tiny font-medium rounded border border-slate-700 bg-slate-800 text-slate-300 hover:text-white cursor-pointer disabled:cursor-not-allowed disabled:text-slate-500"
-        items={MORE.map(({ kind, label, title }) => ({ label, title, testId: `rts-run-${kind.slice(4)}`, onSelect: () => onRun(kind) }))}
-      />
+      {OTHER_RUNS.filter(({ kind }) => hasScan || kind !== "rts_scan").map(({ kind, label, title }) => (
+        <button
+          key={kind}
+          type="button"
+          onClick={() => onRun(kind)}
+          disabled={running || needsData}
+          title={needsData ? "Set default data or add an Import / DataFile first" : title}
+          data-testid={`rts-run-${kind.slice(4)}`}
+          className={BUTTON}
+        >
+          {label}
+        </button>
+      ))}
+      {onPaper && (
+        <button
+          type="button"
+          onClick={onPaper}
+          disabled={running || !!paperWaits}
+          title={paperWaits ?? "Prepare this tested script for a paper account. Nothing trades until you start it."}
+          data-testid="rts-paper"
+          className={BUTTON}
+        >
+          Paper trade this
+        </button>
+      )}
+      {REPORTS.filter(({ view }) => hasSignal || view !== "signal").map(({ view, label, title }) => (
+        <button key={view} type="button" onClick={() => onReport?.(view)} disabled={!onReport} data-testid={`rts-${view}`} className={BUTTON} title={onReport ? title : "Run a Test first"}>
+          {label}
+        </button>
+      ))}
       <button
         type="button"
         onClick={() => onRun("rts_test")}
@@ -192,6 +179,33 @@ export default function RtsToolbar({
         <Play size={11} />
         Test
       </button>
+      <div ref={moreRef} className="relative" onKeyDown={(e) => { if (e.key === "Escape") setMore(false); }}>
+        <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} aria-label="More" title="History, run on save, engine options" data-testid="rts-more" className={BUTTON}>
+          <Ellipsis size={14} aria-hidden="true" />
+        </button>
+        {more && (
+          <div className="absolute right-0 top-full z-50 mt-1 flex w-max flex-col items-start gap-2 rounded border border-slate-700 bg-slate-900 p-3 text-mini text-slate-300 shadow-xl">
+            {onHistory && (
+              <button type="button" onClick={() => { setMore(false); onHistory(); }} title="Every saved version of this file: compare, restore, tag" data-testid="rts-history"
+                className="inline-flex items-center gap-1 cursor-pointer hover:text-white">
+                <History size={11} aria-hidden="true" />
+                History
+              </button>
+            )}
+            {onRunOnSaveChange && (
+              <label className="inline-flex items-center gap-1 cursor-pointer select-none" title="Run a Test each time the file is saved">
+                <input type="checkbox" checked={runOnSave} onChange={(e) => onRunOnSaveChange(e.target.checked)} data-testid="rts-run-on-save" className="accent-indigo-500" />
+                Run on save
+              </label>
+            )}
+            {engineOptions && onEngineOptionChange && (
+              <div className="flex items-center gap-2">
+                Engine options <EngineOptionsPopover engineOptions={engineOptions} onChange={onEngineOptionChange} />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

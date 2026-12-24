@@ -1,0 +1,35 @@
+// First strategy. Ctrl+S saves the file, Ctrl+Enter runs a Test. Optimize tries the Parameters' other values,
+// Scan lists the symbols in an uptrend.
+// It runs on a small synthetic daily dataset next to this file
+// (demo_data/demo_daily.csv: SPY, QQQ, IWM shapes, not real prices).
+// For a real book on real prices, run `photontest quickstart` in a terminal. It downloads free
+// daily ETF prices into this folder; then open classic_etf_portfolio.rts from the Scripts folder.
+// Point DataFile at your own CSV or Parquet file, or delete the line to use
+// your default data (Settings, Default data).
+
+Settings:
+    DataFile: demo_data/demo_daily.csv
+    AccountSize: 100000
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Parameters:
+    FastLen: 5, 8, 12
+    SlowLen: 20, 30, 40
+
+Data:
+    Fast: MA(C, FastLen)
+    Slow: MA(C, SlowLen)
+
+Strategy: TrendLong
+    Side: Long
+    EntrySetup: Fast > Slow
+    ExitRule: Fast < Slow
+    QtyType: Percent
+    Quantity: 20
+    MaxPositions: 5
+
+Scan:
+    Filter: Fast > Slow
+    Lead: Fast / Slow - 1

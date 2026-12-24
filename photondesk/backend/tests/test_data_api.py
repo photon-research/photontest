@@ -604,3 +604,40 @@ async def test_catalog_multiple_roots_lists_roots(data_dir, tmp_path_factory, mo
             assert found["total"] == 3
     finally:
         data_route_module._catalog = None
+
+
+@pytest.mark.asyncio
+async def test_get_prices_saves_them_and_names_an_unknown_symbol(client, tmp_path, monkeypatch):
+    import pandas as pd
+    import photontest.data as data_module
+
+    def download(symbol):
+        if symbol == "NOPE":
+            raise LookupError(f"Yahoo Finance has no prices for {symbol}.")
+        index = pd.DatetimeIndex(["2024-01-02", "2024-01-03"], name="date")
+        return pd.DataFrame({c: [10.0, 11.0] for c in "OHLCV"}, index=index)
+
+    folder = tmp_path / "yahoo"
+    monkeypatch.setattr(data_module, "yahoo_folder", lambda: folder)
+    monkeypatch.setattr(data_module, "_download_yahoo", download)
+    got = await client.post("/api/data/yahoo", json={"symbols": ["spy", " QQQ", "SPY", ""]})
+    assert got.json() == {"symbols": ["SPY", "QQQ"], "start": "2024-01-02", "end": "2024-01-03", "folder": str(folder),
+                          "behind": {"SPY": "2024-01-03", "QQQ": "2024-01-03"}}  # neither has the last finished day
+    assert sorted(p.name for p in folder.iterdir()) == ["QQQ_1d.parquet", "SPY_1d.parquet"]
+    refused = await client.post("/api/data/yahoo", json={"symbols": ["SPY", "NOPE"]})
+    assert refused.status_code == 422 and "no prices for NOPE" in refused.json()["detail"]
+    assert (await client.post("/api/data/yahoo", json={"symbols": [" "]})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_get_prices_names_a_symbol_that_is_a_day_behind(client, tmp_path, monkeypatch):
+    import pandas as pd
+    import photontest.data as data_module
+
+    days = pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04"], name="date")
+    monkeypatch.setattr(data_module, "yahoo_folder", lambda: tmp_path / "yahoo")
+    monkeypatch.setattr(data_module, "_utc_now", lambda: pd.Timestamp("2024-01-05 02:00", tz="UTC"))
+    monkeypatch.setattr(data_module, "_download_yahoo", lambda symbol: pd.DataFrame(
+        {c: 10.0 for c in "OHLCV"}, index=days[:2] if symbol == "QQQ" else days))
+    got = (await client.post("/api/data/yahoo", json={"symbols": ["SPY", "QQQ"]})).json()
+    assert got["end"] == "2024-01-04" and got["behind"] == {"QQQ": "2024-01-03"}

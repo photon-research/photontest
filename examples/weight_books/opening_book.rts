@@ -1,0 +1,23 @@
+// opening_book.rts: the book of opening_book.py as a script. It trades during the day, at the clock times of its Slot.
+// Guide: docs/guides/WEIGHT_BOOKS.md ("A part that trades during the day"); reference: docs/RTS_LANGUAGE.md (Decision
+// times). First: python opening_book.py (it writes the made-up bars), and trust the module of the leaves:
+//   export PHOTONTEST_TRUSTED_COLUMN_MODULES=opening_book PYTHONPATH=$PWD/examples/weight_books
+
+Import:
+    CSVFile: opening_demo.csv
+    BarSize: 5m
+    BarTimes: Start             // a bar's time is its start: the 09:30 bar ends at 09:35
+    SaveAs: opening_demo.rtd
+
+Settings:
+    DataFile: opening_demo.rtd
+    BarSize: 5m
+    Calendar: XNYS              // the exchange, whose clock and half days the times follow
+    AccountSize: 1000000
+
+Node: Opening
+    Slot: Times("09:35", "every 15m 09:45-11:15", flat = "11:20")
+    Parts: Leaf("opening_book:against_the_gap", size = 0.15), Leaf("opening_book:quarter_trend", lookback = 8)
+
+Strategy: Core
+    Weights: Opening

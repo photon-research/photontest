@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { closeReturns, dailyCloses, rollingCorrelation, rollingEquityStats, rollingTradeStats, shiftMonths, tradePct, windowAnchors } from "../rolling";
+import { dailyCloses, rollingCorrelation, rollingEquityStats, rollingTradeStats, shiftMonths, tradePct, windowAnchors } from "../rolling";
+import { steps } from "../returns";
 import type { TradeRecord } from "@/types/run";
 
 const days = (start: string, n: number) =>
@@ -53,11 +54,19 @@ describe("rolling", () => {
     expect(r.sharpe[10]).toBeNull();
   });
 
+  it("adds up for a run that does not compound", () => {
+    const d = days("2023-01-01", 200);
+    const r = rollingEquityStats({ days: d, values: d.map((_, i) => 300 + (i % 2 ? 10 : 0) + i) }, 3, 252, true);
+    expect(r.maxDD[150]).toBeCloseTo(-9, 9);
+    const span = 150 - windowAnchors(d, 3)[150];
+    expect(r.cagr[150]).toBeCloseTo((span * 365.25) / span, 0);
+  });
+
   it("gives correlation 1 for the same series and -1 for its mirror", () => {
     const d = days("2023-01-01", 200);
-    const a = closeReturns(d.map((_, i) => 100 + Math.sin(i) + i * 0.1));
+    const a = steps(d.map((_, i) => 100 + Math.sin(i) + i * 0.1));
     expect(rollingCorrelation(d, a, a, 3)[150]).toBeCloseTo(1, 9);
-    expect(rollingCorrelation(d, a, a.map((x) => -x), 3)[150]).toBeCloseTo(-1, 9);
+    expect(rollingCorrelation(d, a, a.map((x) => -x!), 3)[150]).toBeCloseTo(-1, 9);
   });
 
   it("rolls trade expectancy, profit factor and win rate over the last N trades", () => {

@@ -13,6 +13,8 @@ DATA_DIR = _expand_path(os.environ.get("PHOTONDESK_DATA_DIR", str(DEFAULT_DATA_D
 DB_PATH = _expand_path(
     os.environ.get("PHOTONDESK_DB_PATH", str(DATA_DIR / "photondesk.db"))
 )
+# Not in the hidden data folder: Ubuntu's own Firefox may not read a page there.
+START_PAGE = (DATA_DIR if "PHOTONDESK_DATA_DIR" in os.environ else Path.home() / "PhotonTest") / "start.html"
 HOST = "127.0.0.1"
 PORT = 3200
 

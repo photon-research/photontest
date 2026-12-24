@@ -147,7 +147,7 @@ def run_example():
     for strategy in portfolio.strategies:
         print(f"  - {strategy.name}: {strategy.entry_setup}")
     print("Native recipe: run add_liquidity_rank(panel), then pass that enriched panel")
-    print("with this strategy to run_backtest_advanced_fast. Do not freeze today's top-N.")
+    print("with this strategy to run_backtest. Do not freeze today's top-N.")
     print("Configuration only: venue fees, spread, funding and full historical universe")
     print("are required before reporting perpetual-futures performance.")
 

@@ -1,5 +1,7 @@
 """RTS engine selection travels through API, MCP, worker and CLI request shapes."""
 
+import importlib
+
 import pytest
 
 
@@ -34,7 +36,7 @@ def test_rts_cli_passes_selected_core(monkeypatch, capsys):
     def run_rts(*args, **kwargs):
         seen.update(kwargs)
         return SimpleNamespace(mode="test", artifact_paths={}, tables={}, data_used=None,
-                               results=[], optimization=None)
+                               results=[], optimization=None, spy=None)
     monkeypatch.setattr(execution, "run_rts", run_rts)
     assert _rts_workflow_main("test", ["script.rts", "--core", "rust"]) == 0
     assert seen["engine_options"] == {"core": "rust"}
@@ -200,7 +202,7 @@ async def test_script_sweep_persists_actual_core_metadata(monkeypatch):
         return {"variants": []}
     monkeypatch.setattr("photontest.rts_variants.execute_plan", execute_plan)
     monkeypatch.setattr(service_module, "_publish_sweep_event", lambda *_args: None)
-    monkeypatch.setattr("photontest.app_services.domain.models.ResultModel", ResultModel)
+    monkeypatch.setattr(importlib.import_module("photontest.app_services.domain.models"), "ResultModel", ResultModel)
 
     plan = {"jobs": [{"variant_id": "1", "execution_text": "text", "engine_options": {"core": "rust"}}]}
     service = service_module.ScriptSweepService(SweepStore(), RunStore(), RunManager())

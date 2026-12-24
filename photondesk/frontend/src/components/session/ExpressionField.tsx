@@ -130,7 +130,7 @@ export default function ExpressionField({
       doc: value,
       extensions: [
         // A search panel is inappropriate for a single-line field and can disrupt its blur semantics.
-        editorBasics({ search: multiline }),
+        editorBasics({ search: multiline, label: "Rule" }),
         actionsCompartment.of(buildActions()),
         keymap.of(defaultKeymap),
         themeCompartment.of(editorTheme(theme)),

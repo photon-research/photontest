@@ -4,22 +4,21 @@ import type { EquitySeries, TradeRecord } from "@/types/run";
 import { extractRelayoutRange } from "@/utils/normalize";
 import { isBenchmark } from "@/utils/benchmarkStats";
 import { downsampleXY } from "@/utils/downsample";
+import { earned, falls as fallsOf, growth, type Earned } from "@/utils/returns";
+import { percentBaseLabel, saysPercentBase } from "@/utils/strategyStats";
+import { riskScale, scaled, STRATEGY_LINES, STRATEGY_LINES_LABEL, type StrategyLines } from "@/utils/strategyLines";
 import { useThemeStore } from "@/stores/themeStore";
 import { buildChartLayout, tokensFor, type Theme } from "@/constants/tokens";
 import ChartPanel from "@/components/common/ChartPanel";
 import { Segmented } from "@/components/compare/WorkbenchCharts";
 import { wideTable } from "@/utils/chartData";
-import { paletteFor } from "@/constants/seriesPalette";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { distinctRunColors, useCompareStore } from "@/stores/compareStore";
+import { useStrategyColors } from "@/hooks/useStrategyColors";
 import {
   ALL_PERIOD,
-  curveOpening,
   day,
   primaryCurveKey,
   resolveWindow,
-  windowDrawdown,
-  windowValues,
   type ResultWindow,
 } from "@/utils/resultPeriod";
 
@@ -27,17 +26,28 @@ const STRATEGY_PREFIX = /^Strategy:\s*/;
 
 /** A sleeve curve ("Strategy: X") gives its strategy name; other curves give null. */
 function sleeveName(curve: string): string | null {
-  return STRATEGY_PREFIX.test(curve) ? legendLabel(curve.replace(STRATEGY_PREFIX, "")) : null;
+  return STRATEGY_PREFIX.test(curve) ? fileLabel(curve.replace(STRATEGY_PREFIX, "")) : null;
 }
 
 /**
  * FF6(b): curve keys can carry a verbose internal suffix (e.g. "Momentum [alloc]")
  * that is noise in the legend. Trim a trailing bracketed tag so the legend shows
  * the clean strategy name. Benchmark detection still keys off the raw curve name,
- * so only the *displayed* label is shortened.
+ * so only the *displayed* label is shortened. A saved file keeps this name.
  */
-function legendLabel(name: string): string {
+function fileLabel(name: string): string {
   return name.replace(/\s*\[[^\]]*\]\s*$/, "").trim() || name;
+}
+
+/** The name on screen: a strategy by its name alone, and the account. */
+const legendLabel = (curve: string) =>
+  sleeveName(curve) ?? (curve === "Combined" || curve === "Portfolio" ? "Account" : fileLabel(curve));
+
+/** A run in which no strategy ever held anything shows the account alone, not the share each one got. */
+function withoutIdle(series: EquitySeries | null): EquitySeries | null {
+  const sleeves = Object.entries(series?.curves ?? {}).filter(([name]) => sleeveName(name) !== null);
+  if (!series || sleeves.length === 0 || sleeves.some(([, values]) => values.some((v) => v !== values[0]))) return series;
+  return { ...series, curves: Object.fromEntries(Object.entries(series.curves).filter(([name]) => sleeveName(name) === null)) };
 }
 
 /** The curve names sit above the chart; a saved picture carries them itself. */
@@ -59,13 +69,20 @@ const X_AXIS = {
   showspikes: true, spikemode: "across" as const, spikesnap: "cursor" as const, spikethickness: 1, spikedash: "dot" as const,
 };
 
-function equityLayoutFor(theme: Theme, log: boolean, rebased: string | null) {
+function equityLayoutFor(theme: Theme, log: boolean, rebased: string | null, flat: boolean, lines: StrategyLines) {
+  const title = [
+    ...(rebased ? [`Growth of 100 from ${rebased}`] : []),
+    // A saved picture has to say it too.
+    ...(lines === "risk" ? ["Strategies at the same risk"] : []),
+  ].join("<br>");
   return buildChartLayout(theme, {
     margin: { l: 55, r: 20, t: 15, b: 35 },
     xaxis: X_AXIS,
     yaxis: {
       gridwidth: 1, showgrid: true, zeroline: false, fixedrange: true, type: log ? ("log" as const) : ("linear" as const),
-      ...(rebased ? { title: { text: `Growth of 100 from ${rebased}`, font: { size: 10 } } } : {}),
+      // A line that never moves has no range of its own: the axis would show thousandths.
+      ...(flat ? { rangemode: "tozero" as const } : {}),
+      ...(title ? { title: { text: title, font: { size: 10 } } } : {}),
     },
     dragmode: "zoom" as const,
     hovermode: "x" as const,
@@ -109,6 +126,8 @@ const money = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits
 const signedPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 
 interface Props {
+  /** The portfolio of the run, whose strategies keep their colours. */
+  script: string;
   equitySeries: EquitySeries | null;
   trades?: TradeRecord[];
   showTrades?: boolean;
@@ -118,7 +137,7 @@ interface Props {
    *  so the parent can open that trade (e.g. switch to the Trades tab + select). */
   onSelectTrade?: (tradeIndex: number) => void;
   /** G2: the pinned baseline run's account curve, drawn dashed behind this run. */
-  baseline?: { name: string; dates: string[]; values: number[] } | null;
+  baseline?: { name: string; dates: string[]; values: number[]; earned: Earned } | null;
   /** G3: the results period. Only its bars are drawn; a part of the run is
    *  rebased to 100 at its opening value. Defaults to the whole run. */
   window?: ResultWindow | null;
@@ -131,8 +150,9 @@ interface Props {
 }
 
 export default function EquityCurve({
-  equitySeries, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall,
+  script, equitySeries: series, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall,
 }: Props) {
+  const equitySeries = useMemo(() => withoutIdle(series), [series]);
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
   const [log, setLog] = useState(false);
@@ -140,8 +160,6 @@ export default function EquityCurve({
   const [hoverState, setHover] = useState<{ idx: number; source: "equity" | "dd"; dates: string[] } | null>(null);
   // Curves switched off in the legend row, by curve name.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
-  const palette = paletteFor(useSettingsStore((s) => s.colorBlindSafe));
-  const strategyColors = useCompareStore((s) => s.strategyColors);
 
   const win = useMemo(
     () => windowProp ?? resolveWindow(ALL_PERIOD, equitySeries),
@@ -155,44 +173,64 @@ export default function EquityCurve({
     [equitySeries, win],
   );
 
-  // Sleeves get the colours the Strategies tab gives them: their name slots,
-  // kept apart from each other and from the portfolio line (text colour). The
-  // drawdown panel reuses the same colours.
   const sleeveNames = useMemo(
     () => Object.keys(equitySeries?.curves ?? {}).map(sleeveName).filter((n): n is string => n !== null),
     [equitySeries],
   );
-  useEffect(() => {
-    if (sleeveNames.length > 0) useCompareStore.getState().assignStrategyColors(sleeveNames);
-  }, [sleeveNames]);
-  const sleeveColors = useMemo(
-    () => distinctRunColors(strategyColors, sleeveNames, palette, [tokens.text, tokens.chartBg]),
-    [strategyColors, sleeveNames, palette, tokens],
-  );
+  const sleeveColor = useStrategyColors(script, sleeveNames);
+  const savedLines = useSettingsStore((s) => s.strategyLines);
+  const setLines = useSettingsStore((s) => s.setStrategyLines);
+  // The choice is there when strategies can be compared with each other and with the account.
+  const canScale = sleeveNames.length > 1 && primaryKey !== null && sleeveName(primaryKey) === null;
+  const lines: StrategyLines = canScale ? savedLines : "money";
   const curveColor = useCallback(
     (curve: string) => {
       const sleeve = sleeveName(curve);
-      return sleeve ? sleeveColors.get(sleeve) ?? tokens.text : tokens.text;
+      return sleeve ? sleeveColor(sleeve) : tokens.text;
     },
-    [sleeveColors, tokens],
+    [sleeveColor, tokens],
   );
 
+  /** What each strategy's returns are multiplied by, by curve name; empty unless every one is drawn at the same risk. */
+  const scales = useMemo(() => {
+    if (lines !== "risk" || !equitySeries || !win || primaryKey === null) return new Map<string, number>();
+    const account = earned(equitySeries, primaryKey);
+    return new Map(Object.keys(equitySeries.curves).filter((name) => sleeveName(name) !== null)
+      .map((name) => [name, riskScale(earned(equitySeries, name), account, win.i0, win.i1)]));
+  }, [lines, equitySeries, win, primaryKey]);
+  /** The name on screen, with the scale of a strategy whose returns are scaled. */
+  const label = useCallback((name: string) => {
+    const by = scales.get(name);
+    return by === undefined ? legendLabel(name) : `${legendLabel(name)} ×${by.toFixed(1)}`;
+  }, [scales]);
+
+  /** The account's growth of 100 inside the window. */
+  const own = useMemo(
+    () => (equitySeries && win && primaryKey !== null ? growth(earned(equitySeries, primaryKey), win.i0, win.i1) : []),
+    [equitySeries, win, primaryKey],
+  );
   /** Every curve's values inside the window (rebased for a part of the run). */
   const shown = useMemo(() => {
     if (!equitySeries || !win || primaryKey === null) return [] as { name: string; values: (number | null)[] }[];
-    return Object.entries(equitySeries.curves).map(([name, values]) => {
-      let opening = curveOpening(values, win, name === primaryKey);
-      if (opening === null) {
-        // No value before the period: the line starts level with the run's own, or
-        // at the money it was bought with when it is bought inside the period.
-        const first = values.findIndex((v, i) => i >= win.i0 && i <= win.i1 && v !== null);
-        const own = equitySeries.curves[primaryKey][first];
-        const bought = values.findIndex((v) => v !== null) === first && values[first] !== own;
-        if (first >= 0 && own) opening = bought ? values[first] : (values[first]! * win.opening) / own;
+    return Object.entries(equitySeries.curves).map(([name, money]: [string, (number | null)[]]) => {
+      const by = scales.get(name);
+      if (by !== undefined) {
+        // Every strategy starts at the account's own first value.
+        const from = rebase ? 100 : equitySeries.curves[primaryKey][win.i0] ?? 100;
+        const line = scaled(earned(equitySeries, name), by);
+        return { name, values: growth(line, win.i0, win.i1).map((v) => (v === null ? null : (v * from) / 100)) };
       }
-      return { name, values: windowValues(values, win, rebase ? opening : undefined) };
+      if (!rebase) return { name, values: money.slice(win.i0, win.i1 + 1) };
+      const line = earned(equitySeries, name);
+      const first = money.findIndex((v, i) => i >= win.i0 && i <= win.i1 && v !== null);
+      if (first < 0 || money[Math.max(win.i0 - 1, 0)] !== null) return { name, values: growth(line, win.i0, win.i1) };
+      // No value before the period: the line starts level with the run's own, or
+      // at 100 when it is bought inside the period.
+      const bought = money.findIndex((v) => v !== null) === first && money[first] !== equitySeries.curves[primaryKey][first];
+      const level = bought ? 100 : own[first - win.i0] ?? 100;
+      return { name, values: [...Array<null>(first - win.i0).fill(null), ...growth(line, first, win.i1, level)] };
     });
-  }, [equitySeries, win, primaryKey, rebase]);
+  }, [equitySeries, win, primaryKey, rebase, own, scales]);
 
   const equityTraces = useMemo(
     () => shown.map(({ name, values }) => {
@@ -202,14 +240,16 @@ export default function EquityCurve({
         y,
         type: "scatter" as const,
         mode: "lines" as const,
-        name: legendLabel(name),
+        name: label(name),
         visible: !hidden.has(name),
         line: isBenchmark(name)
           ? { width: 1.5, dash: "dash" as const, color: tokens.benchmark }
-          : { width: 1.5, color: curveColor(name) },
+          : { width: name === primaryKey && canScale ? 2.5 : 1.5, color: curveColor(name) },
+        // The account stands out from its strategies: thicker, and above them.
+        ...(name === primaryKey && canScale ? { zorder: 1 } : {}),
       };
     }),
-    [shown, winDates, tokens, curveColor, hidden],
+    [shown, winDates, tokens, curveColor, hidden, label, primaryKey, canScale],
   );
 
   const baselineTraces = useMemo(() => {
@@ -217,9 +257,7 @@ export default function EquityCurve({
     // The baseline's own bars inside the window's dates, rebased like this run.
     const keep = baseline.dates.map((d, i) => [d, i] as const).filter(([d]) => day(d) >= win.start && day(d) <= win.end);
     if (keep.length === 0) return [];
-    const firstIdx = keep[0][1];
-    const opening = firstIdx > 0 ? baseline.values[firstIdx - 1] : baseline.values[0];
-    const values = keep.map(([, i]) => baseline.values[i] * (rebase && opening ? 100 / opening : 1));
+    const values = rebase ? growth(baseline.earned, keep[0][1], keep[keep.length - 1][1]) : keep.map(([, i]) => baseline.values[i]);
     const { x, y } = downsampleXY(keep.map(([d]) => d), values);
     return [{
       x,
@@ -235,11 +273,11 @@ export default function EquityCurve({
 
   const drawdowns = useMemo(() => {
     if (!equitySeries || !win) return [] as { name: string; dd: (number | null)[] }[];
-    return Object.entries(equitySeries.curves).map(([name, values]) => ({
-      name,
-      dd: windowDrawdown(values, win, curveOpening(values, win, name === primaryKey)),
-    }));
-  }, [equitySeries, win, primaryKey]);
+    return Object.keys(equitySeries.curves).map((name) => {
+      const line = scaled(earned(equitySeries, name), scales.get(name) ?? 1);
+      return { name, dd: fallsOf(growth(line, win.i0, win.i1), line.added) };
+    });
+  }, [equitySeries, win, scales]);
 
   const drawdownTraces = useMemo(() => {
     const own = drawdowns.filter(({ name }) => !isBenchmark(name));
@@ -254,7 +292,7 @@ export default function EquityCurve({
         y,
         type: "scatter" as const,
         mode: "lines" as const,
-        name: legendLabel(name),
+        name: label(name),
         visible: !hidden.has(name),
         fill: filled ? ("tozeroy" as const) : undefined,
         fillcolor: filled ? `${color}26` : undefined,
@@ -263,16 +301,16 @@ export default function EquityCurve({
           : { color, width: 1 },
       };
     });
-  }, [drawdowns, winDates, tokens, curveColor, hidden]);
+  }, [drawdowns, winDates, tokens, curveColor, hidden, label]);
 
   const legend = useMemo(
     () => [
       ...shown.map(({ name }) => ({
-        name, label: legendLabel(name), dashed: isBenchmark(name), color: isBenchmark(name) ? tokens.benchmark : curveColor(name),
+        name, label: label(name), dashed: isBenchmark(name), color: isBenchmark(name) ? tokens.benchmark : curveColor(name),
       })),
       ...(baseline && baselineTraces.length ? [{ name: baseline.name, label: baseline.name, dashed: true, color: tokens.exit }] : []),
     ],
-    [shown, baseline, baselineTraces, tokens, curveColor],
+    [shown, baseline, baselineTraces, tokens, curveColor, label],
   );
   const toggleCurve = (name: string) =>
     setHidden((current) => {
@@ -282,8 +320,8 @@ export default function EquityCurve({
     });
 
   const equityLayout = useMemo(
-    () => equityLayoutFor(theme, log, rebase && win ? win.start : null),
-    [theme, log, rebase, win],
+    () => equityLayoutFor(theme, log, rebase && win ? win.start : null, shown.every(({ values }) => values.every((v) => v === shown[0].values[0])), lines),
+    [theme, log, rebase, win, shown, lines],
   );
   const ddLayout = useMemo(() => drawdownLayoutFor(theme), [theme]);
 
@@ -333,7 +371,7 @@ export default function EquityCurve({
       if (inside(xi)) {
         exitX.push(dates[xi]);
         exitY.push(values[xi - win.i0]);
-        exitText.push(`${t.symbol} ${t.pnl >= 0 ? "+" : ""}${t.pnl.toFixed(0)} (${(t.pnl_pct * 100).toFixed(1)}%)`);
+        exitText.push(`${t.symbol} ${t.pnl >= 0 ? "+" : ""}${money(t.pnl)} (${(t.pnl_pct * 100).toFixed(1)}%)`);
         exitIndex.push(i);
         exitColors.push(t.pnl >= 0 ? tokens.positive : tokens.negative);
       }
@@ -433,21 +471,25 @@ export default function EquityCurve({
     return {
       date: winDates[idx],
       equity: money(value),
-      change: win.opening ? signedPct((value / win.opening - 1) * 100) : "—",
+      change: typeof own[idx] === "number" ? signedPct(own[idx] - 100) : "—",
       dd: dd === undefined || dd === null ? "—" : `${dd.toFixed(2)}%`,
     };
-  }, [equitySeries, win, primaryKey, hoverIdx, winDates, drawdowns]);
+  }, [equitySeries, win, primaryKey, hoverIdx, winDates, drawdowns, own]);
 
   const equityData = useMemo(
     () => [...baselineTraces, ...equityTraces, ...tradeTraces],
     [baselineTraces, equityTraces, tradeTraces],
   );
 
-  // CSV export: the full-resolution curves as drawn.
+  // CSV export: the full-resolution curves as drawn, which the column says when a strategy's is not what it had.
+  const fileName = (name: string) => {
+    const by = scales.get(name);
+    return by === undefined ? fileLabel(name) : `${fileLabel(name)} (same risk, x${by.toFixed(2)})`;
+  };
   const equityCsv = () =>
-    wideTable("date", shown.map(({ name, values }) => ({ name: legendLabel(name), x: winDates, y: values })));
+    wideTable("date", shown.map(({ name, values }) => ({ name: fileName(name), x: winDates, y: values })));
   const drawdownData = () =>
-    wideTable("date", drawdowns.map(({ name, dd }) => ({ name: legendLabel(name), x: winDates, y: dd })));
+    wideTable("date", drawdowns.map(({ name, dd }) => ({ name: fileName(name), x: winDates, y: dd })));
 
   if (!equitySeries) {
     return (
@@ -468,11 +510,28 @@ export default function EquityCurve({
           onChange={(v) => setLog(v === "log")}
           label={(v) => (v === "lin" ? "Lin" : "Log")}
         />
+        {canScale && (
+          <span
+            className="inline-flex items-center gap-1.5"
+            title={"How the strategies are drawn beside the account. Only the picture changes, no result does.\n"
+              + "As traded: the money each one really had.\n"
+              + "Same risk: each one from the account's start, its returns multiplied (10 times at most) until it moves as much as the account."}
+          >
+            Strategies
+            <Segmented
+              ariaLabel="Strategy lines"
+              options={STRATEGY_LINES}
+              value={lines}
+              onChange={setLines}
+              label={(v) => STRATEGY_LINES_LABEL[v]}
+            />
+          </span>
+        )}
         {readout && (
           <span className="font-mono tabular-nums">
             <span className="text-slate-300" data-readout="date">{day(readout.date)}</span>
             {" · equity "}<span className="text-slate-200" data-readout="equity">{readout.equity}</span>
-            {" · "}<span data-readout="change">{readout.change}</span>
+            {" · "}<span data-readout="change">{readout.change}{equitySeries.of_allocation ? " of its allocation" : ""}</span>
             {` since ${rebase && win ? "the period start" : "the start"}`}
             {" · drawdown "}<span className="text-negative" data-readout="drawdown">{readout.dd}</span>
           </span>
@@ -487,11 +546,11 @@ export default function EquityCurve({
             aria-pressed={!hidden.has(name)}
             title={hidden.has(name) ? "Show this curve" : "Hide this curve"}
             onClick={() => toggleCurve(name)}
-            className={`flex items-center gap-1.5 cursor-pointer ${hidden.has(name) ? "text-slate-500 line-through" : "text-slate-300 hover:text-slate-100"}`}
+            className={`flex items-center gap-1.5 cursor-pointer ${name === primaryKey && canScale ? "font-semibold " : ""}${hidden.has(name) ? "text-slate-500 line-through" : "text-slate-300 hover:text-slate-100"}`}
           >
             <span
               aria-hidden="true"
-              className={`w-4 border-t-2 ${hidden.has(name) ? "opacity-40" : ""}`}
+              className={`w-4 ${name === primaryKey && canScale ? "border-t-4" : "border-t-2"} ${hidden.has(name) ? "opacity-40" : ""}`}
               style={{ borderColor: color, borderTopStyle: dashed ? "dashed" : "solid" }}
             />
             {label}
@@ -521,6 +580,7 @@ export default function EquityCurve({
       {/* Drawdown chart */}
       {showDrawdown && drawdownTraces.length > 0 && (
         <ChartPanel filename="drawdown" data={drawdownData} enlarge={false}>
+        {equitySeries && saysPercentBase(equitySeries) && <div className="px-3 text-mini text-slate-500" data-testid="drawdown-base">{percentBaseLabel(equitySeries)}</div>}
         <div
           data-chart-box
           className="h-[120px]"

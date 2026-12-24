@@ -26,13 +26,13 @@ vi.mock("@/stores/runCache", () => ({
   getRunCached: vi.fn(async (_s: string, id: string) => ({ id, session_id: "s1", run_number: 2 })),
 }));
 const overviewProps = vi.fn();
+vi.mock("@/components/results/StatCards", () => ({ KeyStrip: () => <div data-testid="key-strip" /> }));
 vi.mock("@/components/results/OverviewTab", () => ({
   default: (props: { run: { id: string } }) => { overviewProps(props); return <div>overview of {props.run.id}</div>; },
 }));
-vi.mock("@/components/results/MonthlyTab", () => ({
-  default: ({ window: win, heatmap }: { window?: { opening: number } | null; heatmap?: boolean }) => (
-    <div><p>monthly from {win?.opening}</p><p data-testid="monthly-tab" data-heatmap={String(heatmap)} /></div>
-  ),
+vi.mock("@/components/results/ExposureChart", () => ({ default: () => <p data-testid="exposure-chart" /> }));
+vi.mock("@/components/results/ReturnSpread", () => ({
+  default: () => <p data-testid="return-spread" />,
 }));
 const getRunBenchmark = vi.hoisted(() => vi.fn());
 vi.mock("@/api/compare", async (original) => ({ ...(await original<typeof import("@/api/compare")>()), getRunBenchmark }));
@@ -69,15 +69,6 @@ describe("PhoneShell", () => {
     window.dispatchEvent(new CustomEvent("photondesk:open-session", { detail: { sessionId: "s1", runId: "r1" } }));
     await waitFor(() => expect(screen.getByTestId("phone-tab-results").getAttribute("aria-current")).toBe("page"));
     expect(await screen.findByText("overview of r1")).toBeTruthy();
-  });
-
-  it("measures the run from its starting money, not from its first close", async () => {
-    vi.mocked(getRunCached).mockResolvedValueOnce({
-      id: "r2", metrics: { "Initial Capital": 100 }, equity_series: { dates: ["2024-01-02", "2024-01-31"], curves: { Combined: [90, 99] } },
-    } as never);
-    render(<PhoneShell sessions={sessions} loading={false} activeSessionId={null} onSelectSession={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Trend/ }));
-    expect(await screen.findByText("monthly from 100")).toBeTruthy();
   });
 
   it("picks the workspace above the script list (G4)", () => {
@@ -145,7 +136,7 @@ describe("PhoneShell results: period and benchmark", () => {
   beforeEach(() => {
     overviewProps.mockClear();
     clearBenchmarks();
-    useBenchmarkStore.setState({ symbol: undefined });
+    useBenchmarkStore.setState({ choices: {} });
     useResultsViewStore.setState({ pending: null });
     getRunBenchmark.mockReset();
     getRunBenchmark.mockImplementation(async (id: string, symbol: string, request: object | null) => answer(id, symbol, request));
@@ -156,7 +147,7 @@ describe("PhoneShell results: period and benchmark", () => {
   it("opens a link's period, keeps it in the link and through another section", async () => {
     open("/?session=s1&run=r2&tab=overview&period=1y");
     await screen.findByText("overview of r2");
-    expect(overview().window).toMatchObject({ label: "1Y", i0: 2, i1: 4, opening: 102 });
+    expect(overview().window).toMatchObject({ label: "1Y", i0: 2, i1: 4 });
     expect(query().get("period")).toBe("1y");
     fireEvent.click(screen.getByTestId("phone-tab-files"));
     fireEvent.click(screen.getByTestId("phone-tab-results"));
@@ -168,7 +159,7 @@ describe("PhoneShell results: period and benchmark", () => {
   it("the buttons and a tapped fall set the period, and the way back clears it", async () => {
     open("/?session=s1&run=r2");
     await screen.findByText("overview of r2");
-    expect(overview().window).toMatchObject({ full: true, opening: 100 });
+    expect(overview().window).toMatchObject({ full: true });
     tap("YTD");
     expect(overview().window.label).toBe("YTD");
     expect(query().get("period")).toBe("ytd");
@@ -186,7 +177,8 @@ describe("PhoneShell results: period and benchmark", () => {
     await screen.findByText("overview of r2");
     expect(overview().onOpenTrade).toBeUndefined();
     expect(overview().onSelectSymbol).toBeUndefined();
-    expect(screen.getByTestId("monthly-tab").getAttribute("data-heatmap")).toBe("false");
+    expect(screen.getByTestId("return-spread")).toBeTruthy();
+    expect(screen.getByTestId("exposure-chart")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Monthly" })).toBeNull();
   });
 
@@ -199,7 +191,7 @@ describe("PhoneShell results: period and benchmark", () => {
     pickRun("r2");
     await screen.findByText("overview of r2");
     expect(overview().window).toMatchObject({ i0: 1, i1: 2 });
-    expect(query().get("period")).toBe("2023-01-01..2023-12-31");
+    await waitFor(() => expect(query().get("period")).toBe("2023-01-01..2023-12-31"));
   });
 
   it("draws nothing of the old run while another loads, and a late run never replaces the picked one", async () => {
@@ -257,7 +249,7 @@ describe("PhoneShell results: period and benchmark", () => {
   it("a period's numbers come from its own answer, the curve from the whole run, and late answers stay out", async () => {
     const asked = held<object>();
     getRunBenchmark.mockImplementation((id: string, _symbol: string, request: { start: string } | null) => asked.ask(`${id} ${request?.start ?? "all"}`));
-    useBenchmarkStore.setState({ symbol: "SPY" });
+    useBenchmarkStore.setState({ choices: { s1: "SPY" } });
     open("/?session=s1&run=r2");
     await screen.findByText("overview of r2");
     await asked.arrive("r2 all", answer("r2", "SPY", null));
@@ -284,7 +276,7 @@ describe("PhoneShell results: period and benchmark", () => {
     await screen.findByText("overview of r2");
     expect(overview().window).toBeNull();
     expect(screen.queryByTestId("period-bar")).toBeNull();
-    expect(screen.queryByTestId("monthly-tab")).toBeNull();
+    expect(screen.queryByTestId("return-spread")).toBeNull();
   });
 
   it("a wider window opens what the phone shows now, not the link it came from", async () => {

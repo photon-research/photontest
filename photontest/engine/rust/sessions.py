@@ -64,20 +64,12 @@ def _timeframe_extern_sizes(strategies, options) -> list[str]:
 def prepare(frame, strategies, options):
     """Resolve authored clock windows once, using the shared source normalization."""
     from photontest.engine.rust.lower import canonical_clock, strategy_clock
-    from photontest.engine.rust.spec import BAR_MS, INTRADAY
-    from photontest.engine.source_clock import has_expression_clock_bindings, resolve_scheduled_clocks
+    from photontest.engine.rust.spec import _NEW_BAR_SIZES, BAR_MS, INTRADAY
+    from photontest.engine.source_clock import _source_timeframe, has_expression_clock_bindings, resolve_scheduled_clocks
 
     if options.get("session_boundary_time"):
         from photontest.bar_context import parse_session_boundary_minutes
-        from photontest.timeframe import make_timeframe_config, validate_time_index_shape
         parse_session_boundary_minutes(options["session_boundary_time"])
-        config = make_timeframe_config(timeframe=options.get("timeframe", "1d"),
-                                       market=options.get("market", "equity"),
-                                       bars_per_session=options.get("bars_per_session"))
-        validate_time_index_shape(frame, config, mode=options.get("time_index_guard", "warn"),
-                                  session_boundary_time=options["session_boundary_time"],
-                                  calendar=options.get("calendar") or None,
-                                  bar_label=options.get("bar_label") or (getattr(frame, "attrs", None) or {}).get("bar_label"))
     definitions = options.get("data_definitions") or {}
     timeframe = canonical_clock(options.get("timeframe") or "1d")
     named = bool(options.get("sessions") or any(getattr(st, "session", None) for st in strategies))
@@ -95,9 +87,32 @@ def prepare(frame, strategies, options):
         raise RustUnsupported("supplied timeframe sources without a named Session are not supported yet")
     # A coarser strategy clock on an intraday test puts the Python engine on its scheduled clock context, whose
     # first-observed bar context also supplies the calendar reads (bar-end time); use the same context.
-    mixed_clock = (timeframe in INTRADAY
-                   and any(canonical_clock(strategy_clock(st)) not in ("", timeframe)
-                           for st in strategies if strategy_clock(st)))
+    # The data's bars are finer than the test's (1-minute bars under an hourly or a Daily test): a row is no test bar, so
+    # every strategy runs on the plan [PY] builds (normalize_existing_clock_path), or the run is refused by name. The
+    # core never counts its own rows there.
+    clocks = [canonical_clock(strategy_clock(st)) for st in strategies if strategy_clock(st)]
+    try:
+        source, _ = _source_timeframe(frame, options, required=False)
+    except ValueError:
+        if clocks:
+            raise
+        source = None  # only a clock needs the size: without one a row is a bar, whatever its size is called ("custom")
+    finer_source = source in INTRADAY and BAR_MS[source] < BAR_MS.get(timeframe, BAR_MS["1d"])
+    if finer_source:
+        # The core's calendar is in UTC days of whole test bars, so it cannot tile these sizes from smaller bars.
+        planned = timeframe not in _NEW_BAR_SIZES
+        if timeframe not in INTRADAY and (clocks or has_expression_clock_bindings(strategies, options)):
+            # A Daily test has such a plan for named Sessions and for a declared session boundary only.
+            planned = boundary_clock or all([getattr(st, "session", None) for st in strategies]
+                                            + [item.get("session") for item in definitions.values() if isinstance(item, dict)])
+        dates = pd.DatetimeIndex(frame.index.levels[0])
+        if not planned and len(dates.normalize().unique()) < len(dates):
+            from photontest.engine.rust.dispatch import RustUnsupported
+            from photontest.timeframe import size_words
+            resolve_scheduled_clocks(frame, options=options, strategies=strategies)  # bars that no engine can read: its own words
+            raise RustUnsupported(f"this script tests {size_words(timeframe)} bars on {size_words(source)} data, which the fast "
+                                  "engine cannot do yet")
+    mixed_clock = timeframe in INTRADAY and bool(clocks) and (finer_source or any(clock not in ("", timeframe) for clock in clocks))
     if timeframe == "1d" and not named and not boundary_clock and not producer:
         legacy = _legacy_daily_clocks(frame, strategies, options, definitions)
         if legacy is not None:
@@ -127,9 +142,10 @@ def prepare(frame, strategies, options):
     # Session's.
     native = set()
     if timeframe in INTRADAY:
-        from photontest.engine.source_clock import NEXT_SESSION_COMPLETION
+        from photontest.engine.source_clock import NEXT_SESSION_COMPLETION, _windows_around_breaks
         days_from_plan = (producer or bool(context.metadata.calendar)
-                          or NEXT_SESSION_COMPLETION in context.metadata.provenance)
+                          or NEXT_SESSION_COMPLETION in context.metadata.provenance
+                          or finer_source)  # clock.rs counts rows of the test's bar size
         if not days_from_plan:
             from photontest.bar_context import compute_session_ids
             # [PY]'s session of each bar (source_clock._first_observed_windows, local dates and local midnight)
@@ -139,7 +155,10 @@ def prepare(frame, strategies, options):
             days_from_plan = bool(
                 (instants.tz is not None and np.any(instants.tz_localize(None) != utc))
                 or np.any(compute_session_ids(instants, context.metadata.session_boundary_time)
-                          != utc.strftime("%Y%m%d").astype(np.int32).to_numpy()))
+                          != utc.strftime("%Y%m%d").astype(np.int32).to_numpy())
+                # clock.rs takes a lunch break for missing bars
+                or any(len(windows) > 1 for windows in _windows_around_breaks(
+                    context.source_starts, context.source_ends, context.trading_windows)))
         native = {"1w", "1mo"} | ({"1d"} if days_from_plan else set())
         # Data clocks, and with Daily days from [PY]'s plan any Daily read (Data or a timeframe Extern), read the
         # same native clocks.
@@ -165,7 +184,7 @@ def prepare(frame, strategies, options):
         # period without a row (a NaN bar; lookbacks across it read NaN). Beside a coarser strategy clock the
         # test-clock strategies then run that plan too, as a native clock.
         if (len(context.test_plan.scheduled_period_starts) != len(context.source_starts)
-                and any(key[1] != base for key in keys[:len(strategies)])):
+                and (finer_source or any(key[1] != base for key in keys[:len(strategies)]))):
             native.add(base)
     if not context.metadata.calendar:
         from photontest.engine.expression_preparation import _reject_observed_forecasts
@@ -771,7 +790,8 @@ def calendar_columns(program, data, options, sessions):
                                          timeframe=options.get("timeframe"), market=options.get("market", "equity"),
                                          bars_per_session=options.get("bars_per_session"),
                                          calendar=options.get("calendar") or None,
-                                         bar_label=options.get("bar_label"))
+                                         bar_label=options.get("bar_label"),
+                                         timezone=options.get("timezone") or sessions.frame.attrs.get("timezone"))
         # [PY]'s unscheduled producer stamps each period with its closing day (expression_preparation)
         base["BarDateTime"] = _bar_datetime(dates)
         from photontest.bar_context import refuse_unplaceable_calendar_reads

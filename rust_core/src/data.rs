@@ -3,6 +3,7 @@
 //! daily/weekly/named bars hold compact owned or shared slices.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::own::STALE_CLOSE_BITS;
 
 pub const DAY_MS: i64 = 86_400_000;
@@ -200,6 +201,10 @@ pub struct Bars<'a> {
     pub l: FloatBuf<'a>,
     pub c: FloatBuf<'a>,
     pub v: FloatBuf<'a>,
+    /// Event holdings: while the run's dry-run row (a grid row) is set, this symbol's bar on that row reads
+    /// as the synthetic Orders bar after the row before it: O = H = L = C = the previous close, V = the previous
+    /// volume (NaN when the symbol has no previous bar). `(dry row, the symbol's first grid row)`.
+    pub dry: Option<(Arc<AtomicUsize>, usize)>,
 }
 
 impl<'a> Bars<'a> {
@@ -207,16 +212,38 @@ impl<'a> Bars<'a> {
     pub fn len(&self) -> usize { self.t.len() }
     #[inline(always)]
     pub fn is_empty(&self) -> bool { self.t.is_empty() }
+    /// On the dry-run row: Some(the previous bar), or Some(usize::MAX) when there is none.
     #[inline(always)]
-    pub fn o(&self, i: usize) -> f64 { self.o.at(i) }
+    fn synthetic(&self, i: usize) -> Option<usize> {
+        match &self.dry {
+            Some((row, first)) if i + first == row.load(Ordering::Relaxed) => Some(i.checked_sub(1).unwrap_or(usize::MAX)),
+            _ => None,
+        }
+    }
     #[inline(always)]
-    pub fn h(&self, i: usize) -> f64 { self.h.at(i) }
+    fn price(&self, buf: &FloatBuf<'a>, i: usize) -> f64 {
+        match self.synthetic(i) {
+            None => buf.at(i),
+            Some(usize::MAX) => f64::NAN,
+            Some(prev) => self.c.at(prev),
+        }
+    }
     #[inline(always)]
-    pub fn l(&self, i: usize) -> f64 { self.l.at(i) }
+    pub fn o(&self, i: usize) -> f64 { self.price(&self.o, i) }
     #[inline(always)]
-    pub fn c(&self, i: usize) -> f64 { self.c.at(i) }
+    pub fn h(&self, i: usize) -> f64 { self.price(&self.h, i) }
     #[inline(always)]
-    pub fn v(&self, i: usize) -> f64 { self.v.at(i) }
+    pub fn l(&self, i: usize) -> f64 { self.price(&self.l, i) }
+    #[inline(always)]
+    pub fn c(&self, i: usize) -> f64 { self.price(&self.c, i) }
+    #[inline(always)]
+    pub fn v(&self, i: usize) -> f64 {
+        match self.synthetic(i) {
+            None => self.v.at(i),
+            Some(usize::MAX) => f64::NAN,
+            Some(prev) => self.v.at(prev),
+        }
+    }
 
     #[inline]
     pub fn missing_ohlc(&self, i: usize) -> bool {
@@ -237,7 +264,7 @@ impl<'a> Bars<'a> {
     }
 
     pub fn from_vecs(t: Vec<i64>, o: Vec<f64>, h: Vec<f64>, l: Vec<f64>, c: Vec<f64>, v: Vec<f64>) -> Self {
-        Bars { t: t.into(), o: o.into(), h: h.into(), l: l.into(), c: c.into(), v: v.into() }
+        Bars { t: t.into(), o: o.into(), h: h.into(), l: l.into(), c: c.into(), v: v.into(), dry: None }
     }
 }
 
@@ -346,6 +373,12 @@ impl<'a> Symbol<'a> {
         self.execution.as_ref().unwrap_or(&self.base)
     }
 
+    /// Event holdings: this symbol's base and execution bars read the run's dry-run row as synthetic.
+    pub fn set_dry(&mut self, row: &Arc<AtomicUsize>) {
+        self.base.dry = Some((row.clone(), self.first_row));
+        if let Some(bars) = self.execution.as_mut() { bars.dry = Some((row.clone(), self.first_row)); }
+    }
+
     #[inline]
     pub fn malformed_at(&self, i: usize) -> bool {
         self.execution.as_ref().is_some_and(|prices| prices.c(i).is_nan() && !self.base.missing_ohlc(i))
@@ -378,6 +411,7 @@ impl<'a> Symbol<'a> {
                 l: FloatBuf::Owned64(l),
                 c: FloatBuf::Owned64(c),
                 v: self.base.v.clone(),
+                dry: self.base.dry.clone(),
             });
         } else {
             self.execution = None;

@@ -24,7 +24,7 @@ test.describe("Navigation & Settings", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 
-  test("theme round-trip dark -> light -> dark", async ({ page, desk }) => {
+  test("theme round-trip dark -> light -> paper -> dark", async ({ page, desk }) => {
     await desk.goto();
     await desk.switchSidebar("settings");
 
@@ -35,8 +35,11 @@ test.describe("Navigation & Settings", () => {
     await page.getByRole("button", { name: /Dark|Light/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-    // Toggle back to dark
-    await page.getByRole("button", { name: /Dark|Light/ }).click();
+    await page.getByRole("button", { name: "Light", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "paper");
+
+    // And back to dark
+    await page.getByRole("button", { name: "Paper", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   });
 
@@ -143,7 +146,7 @@ test.describe("Navigation & Settings", () => {
 
     // Switch to data
     await desk.switchSidebar("data");
-    await expect(page.getByRole("heading", { name: "Data" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Data", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Scripts" })).not.toBeVisible();
 
     // Switch to settings
@@ -152,7 +155,7 @@ test.describe("Navigation & Settings", () => {
       page.getByRole("heading", { name: "Settings" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Data" }),
+      page.getByRole("heading", { name: "Data", exact: true }),
     ).not.toBeVisible();
 
     // Switch back to sessions

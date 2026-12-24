@@ -188,6 +188,16 @@ def test_feature_library_and_closure():
         "__learn_feature__0_0", "__learn_feature__0_1", "IBS", "Rng", "a", "b"}
 
 
+@pytest.mark.parametrize("core", ["python", "rust_only"])
+def test_learn_audit_checks_columns_before_reusing_features(core):
+    from photontest.causal_check import CausalCheckError
+
+    column = pt.Column("tests.columns_fixtures:peek_next_close", alias="Tomorrow")
+    with pytest.raises(CausalCheckError, match="Tomorrow"):
+        _run([_strategy()], _panel().frame(), {"core": core, "learn": [_learn(["Tomorrow"])],
+                                              "learn_audit": {}, "feature_providers": [column]})
+
+
 # ---------------------------------------------------------------- without Learn
 
 

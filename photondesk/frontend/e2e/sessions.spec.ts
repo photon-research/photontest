@@ -35,12 +35,9 @@ test.describe("Session Lifecycle", () => {
     // Right-click to open context menu
     await item.click({ button: "right" });
     // Click Delete in context menu (this opens ConfirmDialog, not a browser confirm)
-    await page.locator("button", { hasText: "Delete" }).first().click();
-    // ConfirmDialog should appear with title "Delete Portfolio"
-    await expect(page.locator("text=Delete Portfolio")).toBeVisible();
-    // Click the red confirm "Delete" button inside the dialog
-    // The dialog has two buttons: Cancel and Delete. Target the danger-styled confirm button.
-    await page.locator(".bg-red-500", { hasText: "Delete" }).click();
+    await page.getByTestId("context-menu").getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete script" });
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
     // Session should be removed from the sidebar
     await expect(item).not.toBeVisible();
   });
@@ -85,7 +82,7 @@ test.describe("Session Lifecycle", () => {
     // Both sessions should be visible
     await expect(page.locator("[data-session-id]")).toHaveCount(2);
     // Type in search box
-    await page.fill('input[placeholder="Search portfolios..."]', "Apple");
+    await page.fill('input[placeholder="Search scripts..."]', "Apple");
     await page.waitForTimeout(300);
     const visible = page.locator("[data-session-id]");
     await expect(visible).toHaveCount(1);
@@ -128,7 +125,7 @@ test.describe("Session Lifecycle", () => {
     await desk.switchWorkspace(2);
     await expect(page.getByTestId("workspace-button-2")).toHaveClass(/bg-indigo-500/);
     await expect(page.locator(".flexlayout__tab_button_content", { hasText: "Welcome" }).first()).toBeVisible();
-    await expect(page.getByText("No sessions yet")).toBeVisible();
+    await expect(page.getByText("No scripts yet")).toBeVisible();
     await expect(page.getByRole("button", { name: "+ New", exact: true })).toBeVisible();
   });
 });

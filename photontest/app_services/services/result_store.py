@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from typing import Iterator, Optional
 from ..domain.models import RunSpec, RunRecord, RunStatus, ResultModel
 from ..domain.annotations import Annotation, AnnotationType, ResearchSession
+from photontest.utils.atomic_io import owner_only
+
 from .io_utils import atomic_write_text
 
 SCHEMA_VERSION = 4  # Run-creation idempotency
@@ -123,6 +125,9 @@ class ResultStore:
         try:
             self.artifacts_dir = self.data_dir / "artifacts"
             self.artifacts_dir.mkdir(exist_ok=True)
+            self.db_path.touch()
+            for private in (self.artifacts_dir, *self.data_dir.glob(f"{self.db_path.name}*")):
+                owner_only(private)
             self._init_db()
         except Exception:
             if backup_path is not None:

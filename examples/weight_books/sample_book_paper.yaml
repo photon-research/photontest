@@ -1,0 +1,54 @@
+# sample_book_paper.yaml: the sample weights book on a PhotonOMS paper account (PhotonLive Pro).
+# Guide: docs/guides/WEIGHT_BOOKS.md, "Trade it live or on paper"; config reference: photontest_live/README.md.
+# -----------------------------------------------------------------------
+# A teaching example on paper only, not a recommended strategy. Before you start:
+#   - put sample_book.py where the daemon can import it (the portfolio and its book) and trust it:
+#       export PYTHONPATH=/absolute/path/to/examples/weight_books PHOTONTEST_TRUSTED_COLUMN_MODULES=sample_book
+#   - set ALPACA_API_KEY, ALPACA_API_SECRET and PHOTONTEST_LIVE_API_TOKEN in the environment, never in this file;
+#   - write the panel file and the forming contract's point-in-time file (paths below) with your own data job;
+#   - replace every /absolute/path and the account number.
+# Start:   photontest-live start --config sample_book_paper.yaml
+# Enable:  photontest-live enable <deployment_id> --yes
+# -----------------------------------------------------------------------
+# Why each setting: a weights sleeve trades at the open and at the close, so it needs the close route: the Rust
+# core, auction orders (PhotonOMS equities), the pre_open and pre_close triggers with pre_close_minutes 13, the
+# panel provider with an Alpaca forming bar and its contract, and the RealTest selector. Activation refuses any
+# other combination by name.
+
+daemon:
+  host: "127.0.0.1"
+  port: 8765
+  data_dir: "~/.local/share/photontest_live_weight_book"
+  scheduler_enabled: true
+
+brokers:
+  paper:
+    type: photonoms
+    paper: true
+    account:
+      broker: alpaca
+      alpaca: {key_env: ALPACA_API_KEY, secret_env: ALPACA_API_SECRET, paper: true, account: "PA0000000"}
+
+deployments:
+  - name: sample_weight_book
+    portfolio_path: "sample_book:paper_book"   # the sleeve (pt.weights) with its columns, from sample_book.py
+    broker: {ref: paper}
+    mode: paper
+    schedule: {venue: NYSE, triggers: [pre_open, pre_close], pre_close_minutes: 13}
+    execution:
+      position_mode: one_way
+      marketdata:
+        provider: panel
+        path: /absolute/path/to/panel.parquet
+        forming: alpaca
+        forming_contract:
+          pit_path: /absolute/path/to/pit.parquet
+          pit_columns: []
+    portfolio_options:
+      core: rust
+      selector_mode: realtest
+      calendar: XNYS             # rebalance dates follow the exchange's holidays; name it in the backtest too
+      data_start: "2018-01-01"
+      # The book's columns and parameters are not listed here: paper_book returns them with the sleeve.
+      # A book written as Node sections: print CORE = t.from_rts("sample_book.rts", "Core") once, write it into
+      # sample_book.py as a constant (the daemon never reads the .rts file) and return pt.weights("Core", CORE).

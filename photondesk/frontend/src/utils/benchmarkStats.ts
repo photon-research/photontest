@@ -54,27 +54,6 @@ export const VERDICT_CLASS: Record<BenchmarkVerdict, string> = {
   same: "text-slate-500",
 };
 
-/**
- * How the run compares, sized so a reader can weigh it: the gap ("+2.14%"), or for the worst drop how many times
- * smaller or larger it is ("4.8x smaller"), with the verdict that colours it.
- */
-export function benchmarkEdge(
-  key: string,
-  value: unknown,
-  benchmark: unknown,
-  meta: { polarity: MetricPolarity; format: (v: number) => string },
-): { text: string; verdict: BenchmarkVerdict } | null {
-  const verdict = benchmarkVerdict(value, benchmark, meta);
-  if (verdict === null || verdict === "same") return verdict && { text: "same", verdict };
-  const own = value as number;
-  const other = benchmark as number;
-  if (key === "MaxDD" && own !== 0 && other !== 0) {
-    const times = Math.abs(other) / Math.abs(own);
-    return { text: times >= 1 ? `${times.toFixed(1)}x smaller` : `${(1 / times).toFixed(1)}x larger`, verdict };
-  }
-  return { text: `${own > other ? "+" : "-"}${meta.format(Math.abs(own - other))}`, verdict };
-}
-
 /** The run's value against the benchmark's; "same" when both read the same on screen. */
 export function benchmarkVerdict(
   value: unknown,

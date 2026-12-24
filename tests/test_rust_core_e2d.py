@@ -16,10 +16,9 @@ import pytest
 from photontest.advanced_strategy import AdvancedStrategy
 from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
+from photontest.engine.rust.compare import compare_results
 from tests.depth import DEEP
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
-from tests.rust_core_reference import python_close_rule_plus_one
 from tests.test_rust_core_real_eod_row import _both, _items
 
 pytest.importorskip("photon_rust_core")
@@ -156,11 +155,12 @@ def test_allow_missing_bar_sizes_at_the_source_close():
     assert trade["entry_date"] == 8 and trade["shares"] == pytest.approx(100_000 * 0.01 / 56.5)
 
 
-def test_allow_missing_bar_without_entry_time_does_not_carry():
+def test_allow_missing_bar_carries_without_a_written_entry_time_too():
     st = AdvancedStrategy(name="x", side="long", entry_setup="C == 56.5", exit_rule="BarsHeld >= 1",
                           qty_type="percent", quantity=0.01, max_positions=1, symbols=["B"], allow_missing_bar=True)
     reference, _ = _exact([st], _gap_frame(), {**BASE, "commission_fixed": 0.0, "slippage_bps": 0.0})
-    assert not _items(reference)[0]["trades"]
+    trade, = _items(reference)[0]["trades"]
+    assert trade["entry_date"] == 8 and trade["shares"] == pytest.approx(100_000 * 0.01 / 56.5)
 
 
 def _case(seed, variant):
@@ -242,29 +242,21 @@ def _case(seed, variant):
                                            (886, "exit+entry+tracker+setups+sskip+mpt+money+days+sbx")])
 def test_found_mismatches_stay_fixed(seed, variant):
     strategies, frame, options = _case(seed, variant)
-    if (seed, variant) in CASE3_EXIT:
-        _, candidate = _exact(strategies, frame, options, python=python_close_rule_plus_one(strategies))
-        name, symbol, entry, exit_ = CASE3_EXIT[seed, variant]
+    if (seed, variant) in CLOSE_EXIT:
+        _, candidate = _exact(strategies, frame, options)
+        name, symbol, entry, exit_ = CLOSE_EXIT[seed, variant]
         trade = next(t for row in _items(candidate) if row["strategy_name"] == name for t in row["trades"]
                      if t["symbol"] == symbol and t["entry_timestamp"] == pd.Timestamp(entry))
         assert trade["exit_timestamp"] == pd.Timestamp(exit_)
-    elif (seed, variant) in CASE5_BARS:
-        name, symbol, entry, bars = CASE5_BARS[seed, variant]
-        _exact(strategies, frame, options, rust_only=[ExpectedDifference(
-            candidate_values={"bars_held": bars}, strategy=name, symbol=symbol, entry_timestamp=pd.Timestamp(entry))])
     else:
         _exact(strategies, frame, options)
 
 
-# Rust-only hand values (KNOWN_BUGS Daily-Intraday-1). Case 3: a Daily NextClose rule `BarsHeld >= k` on hourly
-# bars is read during the day's last row, which counts the closes held before it, so the exit closes a day after
-# [PY]'s; [PY] runs the rule as k + 1 for the strict compare. 158: s2's S01 long from the 1/10 open has held 1/10,
-# 1/11, 1/12, 1/15, 1/16 and 1/17 on 1/18's last row (`BarsHeld >= 6`); 256: s3's S01 long from the 1/17 open has
-# held 1/17, 1/18, 1/19 and 1/22 on 1/23 (`BarsHeld >= 4`; its exit stop fills on that last bar first). Case 5: s0's
-# S02 long holds the 2/12 and 2/13 closes before S02's data ends ([PY] counts every later decision day too).
-CASE3_EXIT = {(158, "exit"): ("s2", "S01", "2024-01-10 09:00", "2024-01-18 16:00"),
+# Hand values of a Daily NextClose rule `BarsHeld >= k` on hourly bars. 158: s2's S01 long from the 1/10 open leaves on 1/18, the sixth
+# day after it (`BarsHeld >= 6`); 256: s3's S01 long from the 1/17 open on 1/23, the fourth (`BarsHeld >= 4`; its exit stop fills on
+# that last bar first).
+CLOSE_EXIT = {(158, "exit"): ("s2", "S01", "2024-01-10 09:00", "2024-01-18 16:00"),
               (256, "exit"): ("s3", "S01", "2024-01-17 09:00", "2024-01-23 16:00")}
-CASE5_BARS = {(24, "plain"): ("s0", "S02", "2024-02-12 09:00", 2)}
 
 
 def test_generated_sequential_books():

@@ -20,7 +20,7 @@ from photontest.app_services.domain.portfolio_config import PortfolioConfig, Str
 from photontest.app_services.services.run_resolution import resolve_run_identity
 from photontest.app_services.services.result_store import ResultStore
 from photontest.data_sources.flexdata_capability import probe_flexdata_capability
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest.engine_advanced_fast import run_backtest
 from photontest.result_helpers import summary as render_summary
 
 INSTALLED_EXTRAS = ["data", "research", "gui"]
@@ -70,7 +70,7 @@ def _run_one(
     options = {"engine": "photon", "timeframe": timeframe, "core": "rust"}  # Python only if the Rust core is missing
     if intraday:
         options["bars_per_session"] = 12
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         strategy, data, initial_capital=initial_capital, options=options
     )
     metrics = calculate_metrics_safe(result, initial_capital=initial_capital)

@@ -10,8 +10,14 @@ Validates that every example file in examples/dsl_strategies/pts/:
 from __future__ import annotations
 
 from pathlib import Path
+
+import numpy as np
+import pandas as pd
 import pytest
 
+from photontest.app_services.adapters.photontest_adapter import build_advanced_strategies_from_config
+from photontest.app_services.domain.portfolio_config import PortfolioConfig
+from photontest.engine.run import run_backtest
 from photontest.pts_parser import parse_pts, parse_pts_file
 from photontest.pts_writer import write_pts
 from photontest.config_schema import validate_portfolio_dict, has_errors
@@ -23,6 +29,26 @@ PTS_FILES = sorted(EXAMPLES_DIR.glob("*.pts"))
 @pytest.fixture(params=PTS_FILES, ids=[f.stem for f in PTS_FILES])
 def pts_file(request: pytest.FixtureRequest) -> Path:
     return request.param
+
+
+def _run(cfg: dict, symbols: list[str], core: str) -> list[dict]:
+    """The trades of a file's strategies with its own settings, on made-up daily bars."""
+    days = pd.bdate_range("2020-01-01", periods=700)
+    moves = np.random.default_rng(4).normal(0.0004, 0.015, (len(days), len(symbols)))
+    close = 100.0 * np.exp(np.cumsum(moves, axis=0)).ravel()
+    frame = pd.DataFrame({"O": close, "H": close * 1.005, "L": close * 0.995, "C": close, "V": 1e6},
+                         index=pd.MultiIndex.from_product([days, symbols], names=["date", "symbol"]))
+    options = {**cfg["engine_options"], "library": cfg.get("library", {}), "parameters": cfg.get("parameters", {}),
+               "core": core, "liquidate_on_end": True}
+    results = run_backtest(build_advanced_strategies_from_config(PortfolioConfig.from_dict(cfg)), frame,
+                           cfg.get("initial_capital", 100_000.0), options)
+    results = results if isinstance(results, list) else [results]
+    return [trade for result in results if result["name"] != "PORTFOLIO" for trade in result["trades"]]
+
+
+def test_order_state_and_caps_trades_up_to_its_limits() -> None:
+    cfg, _ = parse_pts_file(EXAMPLES_DIR / "order_state_and_caps.pts")
+    assert len(_run(cfg, ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"], "python")) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +305,13 @@ class TestRealisticEquityPortfolio:
         assert eo["entry_fee_rate"] == pytest.approx(0.0005)
         assert eo["exit_fee_rate"] == pytest.approx(0.0005)
         assert eo["commission_fixed"] == pytest.approx(1.0)
-        assert eo["fee_model"] == "price_impact"
+        assert eo["fee_model"] == "commission"
+
+    @pytest.mark.parametrize("core", ["python", "rust_only"])
+    def test_it_trades_and_charges_its_fees(self, core: str) -> None:
+        trades = _run(self.cfg, sorted(self.cfg["data_source"].partition(":")[2].split(",")), core)
+        assert {trade["side"] for trade in trades} == {"long", "short"} and len(trades) > 50
+        assert min(trade["entry_commission"] for trade in trades) > 1.0  # 1.00 and 0.05% of the value, on each side
 
     def test_ambiguity(self) -> None:
         assert self.cfg["engine_options"]["ambiguity_mode"] == "stop"
@@ -289,8 +321,8 @@ class TestRealisticEquityPortfolio:
 
     def test_exposure_limits(self) -> None:
         eo = self.cfg["engine_options"]
-        assert eo["max_net_exposure"] == pytest.approx(1.2)
-        assert eo["max_gross_exposure"] == pytest.approx(1.8)
+        assert eo["max_net_exposure"] == 600_000
+        assert eo["max_gross_exposure"] == 900_000
         assert eo["allow_opposite_same_sym"] is True
 
     def test_max_same_symbol(self) -> None:

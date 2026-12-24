@@ -13,8 +13,7 @@ import pytest
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
+from photontest.engine.rust.compare import compare_results
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -68,13 +67,12 @@ def _first_entry(rows, symbol="CCC"):
     return min(stamps) if stamps else None
 
 
-def _strict(build, frame, options, base=OPTIONS, rust_only=()):
+def _strict(build, frame, options, base=OPTIONS):
     options = {**base, **options}
     reference = _rows(run_backtest(build(), frame, 100_000., dict(options)))
     candidate = _rows(run_backtest(build(), frame, 100_000., {**options, "core": "rust"}))
     assert all(row["core_path"] == "rust" for row in candidate), candidate[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     assert [row.get("build_warning_details", []) for row in candidate] == [
         row.get("build_warning_details", []) for row in reference]
@@ -156,23 +154,12 @@ def _daily_next_open(entry_time, exit_rule="BarsHeld >= 1"):
 @pytest.mark.parametrize("wednesday_hours", [{16}, {15, 16}, {12, 16}], ids=["decision_row", "before_it", "earlier"])
 @pytest.mark.parametrize("entry_time", ["next_open", None])
 def test_daily_next_open_fill_holds_its_days_bar(wednesday_hours, entry_time):
-    # Tuesday's decision fills BBB at its first Wednesday bar. Filled on Wednesday's decision (last) row, the
-    # position held BBB's Wednesday Daily bar from its open, as a fill at an earlier Wednesday bar does: [PY]
-    # _entry_bars_held seeds BarsHeld 1 there, so BarsHeld >= 1 exits at Thursday's open in every shape.
-    # The trade's Bars is read during its exit row as well (RUST_CORE_SEMANTICS 4.3 "Read during a row"): 1, the
-    # Wednesday close, in every shape on Rust; [PY] reports 0 for the decision-row fill though its rule read 1.
-    rust_only = [_bbb_bars(1)] if wednesday_hours == {16} else []
-    reference = _strict(_daily_next_open(entry_time), _rth_frame(wednesday_hours), {}, RTH, rust_only=rust_only)
+    # Tuesday's decision fills BBB at its first Wednesday bar, whatever hour that is: BarsHeld >= 1 exits at Thursday's open.
+    reference = _strict(_daily_next_open(entry_time), _rth_frame(wednesday_hours), {}, RTH)
     trade = next(t for row in reference for t in row["trades"] if row["strategy_name"] == "d" and t["symbol"] == "BBB")
-    assert pd.Timestamp(trade["exit_timestamp"]).day == 9
-
-
-def _bbb_bars(bars):
-    # Rust-only hand value: BBB's Wednesday 16:00 (decision-row) fill held that close and each later one
-    return ExpectedDifference(candidate_values={"bars_held": bars}, predicate=lambda piece: (
-        piece["strategy"] == "d" and piece["symbol"] == "BBB" and piece["entry_date"] == 20))
+    assert (pd.Timestamp(trade["exit_timestamp"]).day, trade["bars_held"]) == (9, 1)
 
 
 def test_daily_next_open_fill_on_the_decision_row_reads_bars_held_in_later_exits():
-    # `BarsHeld >= 2` exits at Friday's open on both cores; the trade's Bars is 2 (Wednesday, Thursday) on Rust
-    _strict(_daily_next_open("next_open", "BarsHeld >= 2"), _rth_frame({16}), {}, RTH, rust_only=[_bbb_bars(2)])
+    # `BarsHeld >= 2` exits at Friday's open
+    _strict(_daily_next_open("next_open", "BarsHeld >= 2"), _rth_frame({16}), {}, RTH)

@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import DataTable, { numFmtForUnit, tableMatrix, tableXlsxSheet, type DataColumn } from "@/components/common/DataTable";
+import DataTable, { tableMatrix, tableXlsxSheet, type DataColumn } from "@/components/common/DataTable";
 import ColumnChooser from "@/components/compare/ColumnChooser";
 import PeriodControl, { defaultSplitDate, periodWindow } from "@/components/compare/PeriodControl";
 import PinButton from "@/components/compare/PinButton";
@@ -18,26 +18,29 @@ import StrategyEquityChart, { type BookSeries, type StrategySeries } from "./Str
 import { postStats } from "@/api/compare";
 import { getRunCached } from "@/stores/runCache";
 import {
-  distinctRunColors,
   getScope,
   STRATEGY_EQUITY_MODES,
-  strategyColor,
   useCompareStore,
   withPinnedFirst,
   type StrategyEquityMode,
 } from "@/stores/compareStore";
-import { paletteFor } from "@/constants/seriesPalette";
 import { tokensFor } from "@/constants/tokens";
 import { useThemeStore } from "@/stores/themeStore";
-import { useSettingsStore } from "@/stores/settingsStore";
+import { useStrategyColors } from "@/hooks/useStrategyColors";
+import { metricColumn } from "@/utils/metricColumn";
 import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
+import { LEFTOVER_CASH_LABEL, percentBaseLabel, saysPercentBase } from "@/utils/strategyStats";
+import { earned } from "@/utils/returns";
 import { downloadCsv } from "@/utils/csv";
 import { downloadXlsx } from "@/utils/xlsx";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import type { RunResult } from "@/types/run";
 import type { RunPeriods, StatsPeriod, StatsRow, StrategyExposure } from "@/types/compare";
 
-const BOOK = "Portfolio";
+const BOOK = "Account";
+/** The account's name in saved tables, as it always was. */
+const BOOK_IN_FILES = "Portfolio";
+const rowName = (row: StrategyRow): string => row.strategy ?? (row.isBook ? BOOK : LEFTOVER_CASH_LABEL);
 const BOOK_COLOR = "#cbd5e1";
 
 export const strategyCurveKey = (name: string): string => `Strategy: ${name} [alloc]`;
@@ -83,7 +86,7 @@ export function toStrategyRows(
     const run = runs.find((r) => r.runId === row.run_id);
     const isBook = !!row.is_portfolio;
     return {
-      key: `${row.run_id}:${isBook ? "__book" : row.strategy}:${row.period}`,
+      key: `${row.run_id}:${isBook ? "__book" : row.strategy ?? "__cash"}:${row.period}`,
       runId: row.run_id,
       runLabel: run?.label ?? row.run_id,
       strategy: isBook ? null : (row.strategy ?? null),
@@ -129,7 +132,7 @@ export function labelInWindow(label: string, w: { start: string; end: string }):
 }
 
 /** The bars of `[start, end]` (by date part) plus the bar before them (the opening value). */
-function clipToWindow(dates: string[], values: number[], w: { start: string; end: string }): { dates: string[]; values: number[] } {
+function clipToWindow<T>(dates: string[], values: T[], w: { start: string; end: string }): { dates: string[]; values: T[] } {
   let i0 = 0;
   while (i0 < dates.length && dates[i0].slice(0, 10) < w.start) i0 += 1;
   let i1 = dates.length - 1;
@@ -150,15 +153,12 @@ export default function StrategyView({
   fixedWindow,
 }: Props) {
   const registry = useMetricRegistry();
-  const colorBlindSafe = useSettingsStore((s) => s.colorBlindSafe);
-  const palette = paletteFor(colorBlindSafe);
   const columns = useCompareStore((s) => s.strategyColumns);
   const storePeriod = useCompareStore((s) => s.period);
   const followsResults = fixedWindow !== undefined;
   const period: StatsPeriod = followsResults ? (fixedWindow ? "custom" : "full") : storePeriod;
   const periodFreq = useCompareStore((s) => s.periodFreq);
   const equityMode = useCompareStore((s) => s.strategyEquityMode);
-  const strategyColors = useCompareStore((s) => s.strategyColors);
   const sidePanel = useCompareStore((s) => s.sidePanel);
   const scopeSplit = useCompareStore((s) => getScope(s, scopeKey).splitDate);
   const customStart = useCompareStore((s) => getScope(s, scopeKey).customStart ?? null);
@@ -202,7 +202,7 @@ export default function StrategyView({
     ? { ready: true, split_date: null, start: fixedWindow?.start ?? null, end: fixedWindow?.end ?? null, shade: null }
     : periodWindow(period, splitDate, customStart, customEnd);
   const clip = useCallback(
-    (dates: string[], values: number[]) => (fixedWindow ? clipToWindow(dates, values, fixedWindow) : { dates, values }),
+    <T,>(dates: string[], values: T[]) => (fixedWindow ? clipToWindow(dates, values, fixedWindow) : { dates, values }),
     [fixedWindow?.start, fixedWindow?.end], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
@@ -264,21 +264,11 @@ export default function StrategyView({
     return names;
   }, [stats, completedIds, results]);
 
-  useEffect(() => { store().assignStrategyColors(strategyNames); }, [strategyNames.join("\u0000")]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Strategies shown together get distinct colours, apart from the dashed
-  // portfolio line and from the chart background (the Overview equity chart uses the same rule).
-  const { text: portfolioColor, chartBg } = tokensFor(useThemeStore((s) => s.theme));
-  const sleeveColors = useMemo(
-    () => distinctRunColors(strategyColors, strategyNames, palette, [portfolioColor, chartBg]),
-    [strategyColors, strategyNames, palette, portfolioColor, chartBg],
-  );
+  // One script's own slots; strategies of several scripts share a list of their own.
+  const sleeveColor = useStrategyColors([...new Set(runs.map((r) => r.sessionId))].sort().join("|"), strategyNames);
   const colorFor = useCallback(
-    (strategy: string, run: StrategyRunRef | undefined) =>
-      !single && strategyFilter && run
-        ? run.color
-        : sleeveColors.get(strategy) ?? strategyColor(strategyColors, strategy, palette),
-    [single, strategyFilter, sleeveColors, strategyColors, palette],
+    (strategy: string, run: StrategyRunRef | undefined) => (!single && strategyFilter && run ? run.color : sleeveColor(strategy)),
+    [single, strategyFilter, sleeveColor],
   );
 
   const allRows = useMemo(
@@ -286,10 +276,14 @@ export default function StrategyView({
     [stats, runs, colorFor],
   );
   const bodyRows = useMemo(
-    () => allRows.filter((r) => !r.isBook && (!strategyFilter || r.strategy === strategyFilter)),
+    () => allRows.filter((r) => r.strategy !== null && (!strategyFilter || r.strategy === strategyFilter)),
     [allRows, strategyFilter],
   );
-  const bookRows = useMemo(() => allRows.filter((r) => r.isBook), [allRows]);
+  // Under the strategies: money no strategy owns (when there is any), then the whole book.
+  const bookRows = useMemo(
+    () => [...allRows.filter((r) => r.strategy === null && !r.isBook), ...allRows.filter((r) => r.isBook)],
+    [allRows],
+  );
   const visibleRows = useMemo(() => [...bodyRows, ...bookRows], [bodyRows, bookRows]);
 
   // Keep the focused strategy when the period changes (row keys include the period).
@@ -324,11 +318,17 @@ export default function StrategyView({
         key: "_strategy",
         label: "Strategy",
         align: "left",
-        text: (row) => row.strategy ?? BOOK,
+        text: rowName,
+        fileText: (row) => (row.isBook ? BOOK_IN_FILES : rowName(row)),
         render: (row) => (
           <span className={`inline-flex items-center gap-1.5 ${row.strategy && isHidden(row.runId, row.strategy) ? "opacity-40" : ""}`}>
-            {!row.isBook && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: row.color }} />}
-            <span className={row.isBook ? "text-slate-100" : "text-slate-200"}>{row.strategy ?? BOOK}</span>
+            {row.strategy && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: row.color }} />}
+            <span
+              className={row.isBook ? "text-slate-100" : "text-slate-200"}
+              title={row.strategy || row.isBook ? undefined : "Idle cash, interest and costs of the account that belong to no strategy"}
+            >
+              {rowName(row)}
+            </span>
           </span>
         ),
       },
@@ -352,18 +352,9 @@ export default function StrategyView({
     }
     if (period === "year") out.push({ key: "_period", label: "Year", align: "left", text: (row) => row.period });
     for (const key of withPinnedFirst(columns, pinnedMetric)) {
-      const meta = metricMeta(registry, key);
-      const fmt = (v: number | null) => (v === null ? "—" : v === Infinity ? "∞" : v === -Infinity ? "-∞" : meta.format(v));
-      out.push({
-        key,
-        label: meta.label,
-        title: meta.description,
-        headerExtra: <PinButton metricKey={key} label={meta.label} pinned={key === pinnedMetric} />,
-        numFmt: meta.unit ? numFmtForUnit(meta.unit) : undefined,
-        value: (row) => cellValue(row, key),
-        polarity: meta.polarity,
-        text: (row) => fmt(cellValue(row, key)),
-      });
+      out.push(metricColumn(registry, key, (row) => cellValue(row, key), {
+        headerExtra: <PinButton metricKey={key} label={metricMeta(registry, key).label} pinned={key === pinnedMetric} />,
+      }));
     }
     out.push({
       key: "_contribution",
@@ -423,6 +414,9 @@ export default function StrategyView({
         const focused = focusedRow?.runId === ref.runId && focusedRow?.strategy === name;
         const eq = clip(es.dates, equity);
         const ex = values ? clip(exposure!.dates, values) : null;
+        const own = earned(es, strategyCurveKey(name));
+        const returns = clip(es.dates, own.returns).values;
+        if (eq.dates[0] !== es.dates[0]) returns[0] = 0;  // the bar before the period is where it starts from
         out.push({
           key: seriesKey(ref.runId, name),
           label: single ? name : `${name} · ${ref.label}`,
@@ -430,6 +424,7 @@ export default function StrategyView({
           focused,
           dates: eq.dates,
           equity: eq.values,
+          earned: { ...own, returns },
           exposure: ex ? { dates: ex.dates, values: ex.values } : undefined,
         });
       }
@@ -437,21 +432,36 @@ export default function StrategyView({
     return out;
   }, [runs, results, exposures, strategyNames, strategyFilter, hidden, focusedRow, single, colorFor, clip]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // What the percentages are of, once per distinct answer (an older run says so).
+  const percentNotes = useMemo(() => {
+    const notes = new Map<string, string[]>();
+    for (const ref of runs) {
+      const es = results.get(ref.runId)?.equity_series;
+      if (!es || !saysPercentBase(es)) continue;
+      const note = percentBaseLabel(es);
+      notes.set(note, [...(notes.get(note) ?? []), ref.label]);
+    }
+    return [...notes].map(([note, labels]) => (single ? note : `${labels.join(", ")}: ${note}`));
+  }, [runs, results, single]);
+
   const bookSeries: BookSeries[] = useMemo(() => {
     if (!single) return [];
     const es = results.get(runs[0]?.runId ?? "")?.equity_series;
     const equity = es?.curves.Combined ?? es?.curves.Portfolio;
     if (!es || !equity) return [];
     const eq = clip(es.dates, equity);
-    return [{ label: BOOK, dates: eq.dates, equity: eq.values }];
+    return [{ label: BOOK, fileLabel: BOOK_IN_FILES, dates: eq.dates, equity: eq.values }];
   }, [single, results, runs, clip]);
 
+  const itemName = (row: StrategyRow, book: string) =>
+    `${row.strategy ?? book}${single ? "" : ` · ${row.runLabel}`}${period === "year" ? ` ${row.period}` : ""}`;
   const analysisItems: AnalysisItem[] = useMemo(
     () => visibleRows
-      .filter((row) => !(row.strategy && isHidden(row.runId, row.strategy)))
+      .filter((row) => row.isBook || (row.strategy !== null && !isHidden(row.runId, row.strategy)))
       .map((row) => ({
         key: row.key,
-        label: `${row.strategy ?? BOOK}${single ? "" : ` · ${row.runLabel}`}${period === "year" ? ` ${row.period}` : ""}`,
+        label: itemName(row, BOOK),
+        fileLabel: itemName(row, BOOK_IN_FILES),
         color: row.color,
         focused: row.key === focusedKey,
         metrics: row.metrics,
@@ -610,10 +620,13 @@ export default function StrategyView({
             onRowDoubleClick={(row) => { if (row.strategy) onOpenStrategy?.(row.strategy); }}
             emptyText={runs.length === 0 ? (emptyHint ?? "Select runs to compare") : statsLoading ? "Loading statistics…" : "No completed runs selected"}
           />
+          {percentNotes.length > 0 && <p className="px-3 py-1 text-mini text-slate-500 border-t border-slate-800" data-testid="percent-base">{percentNotes.join(" · ")}</p>}
           {single && <p className="px-3 py-1 text-mini text-slate-500 border-t border-slate-800">Click a strategy to see its stats and trades below; double-click opens the Trades tab.</p>}
         </section>
 
-        <div className={`grid grid-cols-1 gap-3 ${sidePanel.open ? "xl:grid-cols-[3fr_2fr]" : ""}`}>
+        {/* One below the other where the page is too narrow for both. */}
+        <div className="@container">
+        <div className={`grid grid-cols-1 gap-3 ${sidePanel.open ? "@4xl:grid-cols-[3fr_2fr]" : ""}`}>
           <div className="h-[360px]">
             <StrategyEquityChart
               series={chartSeries}
@@ -642,6 +655,7 @@ export default function StrategyView({
               />
             </div>
           )}
+        </div>
         </div>
 
         {children}

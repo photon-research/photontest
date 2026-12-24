@@ -361,9 +361,9 @@ def test_sqrt_impact_orders_export_matches_python(entry_time):
     assert trades and any(t["entry_price"] != t["raw_entry_price"] for t in trades)
 
 
-def test_quantity_reading_account_equity_and_strategy_m2m_keeps_the_orders_seed_refusal():
-    """Backtests run these Quantity reads on Rust; Orders mode refuses every Quantity that reads the book ([PY]
-    entry_was_reduced sizes the order again after its fill), these too."""
+def test_quantity_reading_account_equity_and_strategy_m2m_runs_in_orders_mode():
+    """Backtests run these Quantity reads on Rust, and so do Orders runs (live steps): [PY] sizes the order again
+    after its fill only for the trade's `reduced` label, which no order or position reads."""
     frame, dates = _frame(periods=6)
     frame["enter_held"] = 0.
     frame.loc[(dates[0], "A"), "enter_held"] = 1.
@@ -372,8 +372,7 @@ def test_quantity_reading_account_equity_and_strategy_m2m_keeps_the_orders_seed_
     strategy = _strategy(qty_type="shares", quantity_expr="AccountEquity / 1000 + S.M2M / 2")
     order, = _orders([strategy], frame, core="python").orders.itertuples(index=False)
     assert order.symbol == "B" and order.quantity > 600.  # 100 A held at 100, marked at 112: S.M2M = 1200
-    with pytest.raises(RustFallbackRefused, match="entry_was_reduced with a Quantity that reads position"):
-        _orders([strategy], frame, core="rust_only")
+    _compare_export(_orders([strategy], frame, core="python"), _orders([strategy], frame, core="rust_only"))
 
 
 def test_prepricing_children_of_unfilled_entries_refuses():
@@ -510,18 +509,17 @@ def test_equity_adjustment_follows_corrected_exit_and_its_costs(side, transactio
         assert result["pnl_attribution"]["external_flows"][-2] == pytest.approx(110_000. - expected_before_flow)
 
 
-@pytest.mark.parametrize("form", ["stop-limit", "target exit", "needs its fill price"])
+@pytest.mark.parametrize("form", ["target exit", "needs its fill price"])
 def test_fill_corrections_refuse_unsupported_event(form):
     """A target owner steps on Rust since owner 563; its exit beyond the model needs its fill price, as on Python.
-    A deferred exit fill (W5 #2) runs on Rust since 563 (tests/test_rust_close_inputs.py)."""
+    A deferred exit fill (W5 #2) runs on Rust since 563 (tests/test_rust_close_inputs.py). A stop-limit entry's fill
+    steps on Rust since W2-4 (a core with ``supports_orders_stop_limit_fills``; both cores in
+    tests/test_live_stop_limit_entries_w2.py)."""
     frame, dates = _frame(symbols=("A",))
     strategy = _strategy()
-    if form == "stop-limit":
-        fill = _fill("hold", "A", dates[-1], "entry", "buy", "stop_limit", 0.)
-    else:
-        if form == "target exit":
-            strategy = _strategy(position_mode="target", entry_setup="", exit_rule="", quantity_expr="2")
-        fill = _fill("hold", "A", dates[-1], "exit", "sell", "market", 1.)
+    if form == "target exit":
+        strategy = _strategy(position_mode="target", entry_setup="", exit_rule="", quantity_expr="2")
+    fill = _fill("hold", "A", dates[-1], "exit", "sell", "market", 1.)
     with pytest.raises(RustFallbackRefused, match="needs its fill price" if form == "target exit" else form):
         _orders([strategy], frame, core="rust_only", fill_corrections=[fill])
 
@@ -643,3 +641,26 @@ def test_a_broker_exit_the_model_prices_below_zero_fails_loudly(core):
     with pytest.raises(Exception, match="could not be applied"):
         _orders([strategy], frame, core=core,
                 fill_corrections=[_fill("hold", "A", dates[-1], "exit", "sell", "stop", 3., 90.)])
+
+
+def test_this_close_stop_limit_broker_fill_the_close_missed_books_as_the_limit():
+    """A realtest ThisClose stop-limit entry whose close misses both legs (H 101, C 100 below the 102 stop) but whose
+    Orders step has a physical "stop_limit" broker fill of 4 at 102.25 books kind "limit", 4 shares at 102.25 ([PY]
+    _resolve_stop_limit books kind_="limit"; without the physical fill nothing books). Rust's close deferred path does
+    the same (engine.rs "a broker fill the bar cannot place executed as the limit"), but Rust Orders mode still refuses
+    close-time price entries by name (spec.py "price entries under the sequential selector or in Orders mode"): when
+    that refusal goes, this case must run on both cores and agree."""
+    frame, dates = _frame(symbols=("A",))
+    frame["enter_held"] = 0.
+    frame.loc[(dates[-2], "A"), "enter_held"] = 1.
+    strategy = _strategy(entry_time="this_close", entry_stop="102", entry_limit="103", quantity=10.,
+                         exit_rule="last_real > 0", exit_time="this_close")
+    booked = []
+    for physical in (4., 0.):
+        fill = _fill("hold", "A", dates[-2], "entry", "buy", "stop_limit", 4., 102.25, physical_quantity=physical)
+        run = _orders([strategy], frame, core="python", fill_corrections=[fill])
+        booked.append([(trade["entry_kind"], trade["shares"], trade["entry_price"])
+                       for trade in result_items(run.result)[0]["trades"]])
+    assert booked == [[("limit", 4., 102.25)], []]
+    with pytest.raises(RustFallbackRefused, match="ThisClose price entries under the sequential selector or in Orders"):
+        _orders([strategy], frame, core="rust_only", fill_corrections=[fill])

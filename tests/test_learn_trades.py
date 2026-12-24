@@ -218,6 +218,18 @@ def test_a_strategy_dict_primary_and_a_missing_primary(monkeypatch):
         _run([_other()], frame, {"core": "python", "learn": [_won("Missing")]})
 
 
+def test_audit_checks_columns_used_only_by_the_trade_primary(monkeypatch):
+    from photontest.causal_check import CausalCheckError
+    from photontest.columns import TRUSTED_COLUMN_MODULES_ENV
+
+    monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, "tests.columns_fixtures")
+    primary = _base(entry_setup="Tomorrow > C")
+    column = pt.Column("tests.columns_fixtures:peek_next_close", alias="Tomorrow")
+    first = {"strategies": {"Base": primary}, "options": {"feature_providers": [column]}}
+    with pytest.raises(CausalCheckError, match="Tomorrow"):
+        _run([_other()], _panel().frame(), {"learn": [_won()], "learn_audit": {}, "learn_first_pass": first})
+
+
 def test_the_first_pass_options_drop_learn_reads_and_outputs():
     options = {"learn": [{"alias": "Won"}], "learn_audit": {}, "phase_timing_path": "/tmp/x", "_learn_core": "rust",
                "_warning_sink": print, "start_date": "2020-01-01", "core": "rust", "commission_rate": 0.001,

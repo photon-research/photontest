@@ -9,7 +9,6 @@ const RUN = {
   equity_series: {
     dates: ["2024-01-02", "2024-01-03"],
     curves: { Combined: [100, 110], "Benchmark: QQQ": [100, 120], BENCHMARK_old: [100, 90] },
-    drawdowns: { Combined: [0, 0], "benchmark: qqq": [0, 0] },
   },
   trades: [], duration_ms: 1, created_at: "", logs: [],
   receipt: { id: "keep" },
@@ -30,7 +29,6 @@ describe("shownRun", () => {
     const before = JSON.stringify(RUN);
     const shown = shownRun(RUN, "SPY", PICKED);
     expect(shown.equity_series?.curves).toEqual({ Combined: [100, 110], "Benchmark: SPY": [null, 105] });
-    expect(shown.equity_series?.drawdowns).toEqual({ Combined: [0, 0] });
     expect(shown.metrics).toEqual({ CAGR: 0.1 });
     expect(shown.rts?.metric_states).toEqual({ ProfitFactor: { status: "positive_infinity" } });
     expect(shown.benchmark_metrics).toBeNull();

@@ -18,20 +18,17 @@ photondesk
 After you change the frontend, rebuild it with `python -m scripts.build_photondesk_assets` (needs Node.js 20.19+
 or 22.12+ and npm); the build is deterministic.
 
-If you installed from a [beta release folder](../docs/guides/BETA_INSTALL.md),
-activate the same environment and run these commands from that folder:
-
-```bash
-python -m pip install "$(ls photontest-*.whl)[gui]"
-photondesk
-```
-
 A fresh PhotonDesk opens the Classic ETF Portfolio from `photontest quickstart` when it has saved its prices
 (run `photontest quickstart` first). Without them it opens a starter script on a small synthetic dataset.
 
 The launcher starts one same-origin loopback server on an available port,
 protects API and WebSocket traffic with an ephemeral launch capability, and opens
-the browser. The beta wheel includes the production React assets. Node.js is
+the browser. It opens a private page, `~/PhotonTest/start.html` (in the data folder when `PHOTONDESK_DATA_DIR` is
+set), which only you can read. The page signs the browser in with a code that works once; from then on the address or a
+bookmark opens PhotonDesk in that browser, until PhotonDesk is started again. The address alone, in a browser that is not signed in, asks
+for the code. On a server without a browser, start `photondesk --no-browser --port 3200`, forward that port
+(`ssh -L 3200:127.0.0.1:3200 server`), open `http://127.0.0.1:3200` on your computer and enter the start code: the first
+line of the file that `photondesk` names (`head -1 ~/PhotonTest/start.html`). The installed package includes the production React assets. Node.js is
 only needed to build them from source.
 
 For frontend development, install Node.js 20.19+ or 22.12+ and npm. From the
@@ -49,10 +46,11 @@ The `photondesk` command is the supported product launcher; for source developme
 use only `python -m scripts.photondesk_dev`. Direct Uvicorn and Vite launches are
 unsupported, and the backend omits all live routes without a launcher capability.
 The live screens are part of PhotonLive Pro, a separate paid product with a free trial:
-without it the backend has no live routes and the Live button stays hidden.
+without it the backend has no live routes and the Live button stays hidden. With it the button is always there; while the
+server does not answer, the Live view says so and has a Retry.
 Both supported launchers create the ephemeral local
 capability used for API and WebSocket access. The installed same-origin launcher
-delivers it through an HttpOnly cookie; the development launcher injects it at
+delivers it through an HttpOnly cookie, to a browser that has the start code; the development launcher injects it at
 the Vite proxy. Neither path exposes the capability to browser JavaScript or
 accepts a separate browser bearer token. `PHOTONTEST_LIVE_API_TOKEN`, when
 configured, remains an internal PhotonDesk-to-live-daemon credential and never
@@ -74,46 +72,78 @@ Edit strategy  -->  Run backtest  -->  Inspect results  -->  Iterate
 - **4 workspaces** — Virtual desktops for parallel research themes (Alt+1..4).
 - **Optional embedded copilot** — With `PHOTONDESK_EMBEDDED_AGENT=on` and valid shared LLM settings, one docked panel explains the active session. It is read-only; use the native controls or external MCP/`AgentSession` for work.
 - **Run comparison** — Overlay equity curves + background-gradient stats table across experiments.
-- **Data explorer** — Browse datasets, preview rows, run quality checks.
+- **Library** — Your scripts folder (`~/PhotonTest/scripts`), other folders you add, and example scripts that run as they are.
+  An example opens as your own copy. Files in the scripts folder also show under the open scripts.
+- **Data explorer** — Type symbols and press Get for free daily prices, browse datasets, preview rows, see what looks wrong in the prices.
 - **RealTest audit** — Pre-execution support-class findings for pasted RealTest source.
-- **Command palette** — Ctrl+K for quick navigation and actions.
+- **Command palette** — Ctrl+K for quick navigation and actions, and **Open file** for a script on disk.
 
 ### Reading a run
 
-- **Overview** is the one page with everything: key numbers, equity with its falls, exposure, monthly returns, closed-trade
-  P&L by symbol and closed-trade returns, then the full tables. The other tabs go deeper. The phone shows the same page.
+- **The script is on the left, its results on the right.** Drag the bar between them; the width is remembered in this
+  browser. Ctrl+E hides or shows the editor. In a window under 1050 pixels one of the two shows, and Ctrl+E switches.
+- **The key numbers** stand once, above the tabs, for the period you chose: per year (CAGR), worst fall (MaxDD), Sharpe, profit
+  factor, trades, winners (PctWins) and the account. Beside a number stands its change against the baseline or the run
+  before, below it the benchmark's value.
+- **Six tabs**, the same for every run. Some hold several views, named in a second row; each tab remembers the view you left.
+
+  | Tab | What it answers | Views |
+  |---|---|---|
+  | Overview | Is it good? | the equity with its falls, average exposure, monthly returns, closed-trade P&L by symbol, closed-trade returns, the full tables; a script's own `Results:` columns and `Graphs:` come first |
+  | Trades | What did it do? | Closed trades; Refused entries (scripts) |
+  | Strategies | Who made the money? | All, By symbol, Breakdown, Correlation, Weights (weights books), Alone (scripts). It opens on By symbol with one strategy and on Weights for a weights book |
+  | Periods | When does it work? | Years, months and falls, with the exit reasons, the spread of returns and the moving windows below; Exposure |
+  | Robustness | How much can change it? | This result: the answers about a script's run, then Try your own values, Monte Carlo and Walk-forward (portfolios that are no script); Signal (scripts) |
+  | Runs | Is it better than before? | Compare; Journal |
+
+  A link keeps the name of its view (`tab=breakdown`). Links to the old tabs open the same view in its new place:
+  `monthly`, `charts` and `rolling` in Periods, `rebalance` as Weights, `analysis` in Robustness. The phone shows Overview.
+- **Robustness** (button above a script) asks questions about the shown Test: the best five trades taken away, its days
+  in another order, the market, the same holdings some days later, how much money fits, higher costs, another day of the month
+  (a script that names EndOfMonth or EndOfWeek), and nearby settings. It runs the script some 50 more times on its own data,
+  shows each answer when it is ready, and keeps them with the run. Cancel keeps the answers there are.
+- **Signal** (button above a script) shows what prices did after a formula of the script was high, or after its condition
+  was true. Pick a SetupScore, an EntrySetup or an item of Data or Library.
+- **The line under the key numbers** says how often the script was tried on this computer, which days are set aside, the best
+  five trades' share of all winning trades' profit, and the costs paid. **Set aside the last 12 months** leaves those days
+  out of every later Test, Optimize and report of the script; **Open them** shows them once more, with a reason that is
+  recorded. A run that shows such days says "Already viewed" and has an eye in Runs.
+- **To record more on the next Test**, tick the box where its answer is shown: P&L breakdown on Breakdown, refused entries on
+  Trades, Refused entries, best and worst point (MAE and MFE) on Trades. **...** beside Test holds the script's history, run on
+  save and the engine options.
 - **Enlarge**: the button beside a chart's export button fills the window with that chart. Escape or the button goes back.
-- **Benchmark** (Overview and Monthly): pick SPY, QQQ, DIA, IWM or type a symbol after the run; it does not run again.
+- **Benchmark** (key numbers, Overview and Periods): SPY shows by itself when the run's own data hold it. Pick
+  None, QQQ, DIA, IWM or type a symbol; the run does not run again, and each script remembers its choice.
   The symbol is bought once, at its first close on or after the run's first trade day (the first day for runs that are
   not scripts), and held. The line starts at that purchase.
-  - Prices come only from the run's own parquet data file or from PhotonData's files on this machine, whichever covers
-    more of the run. Nothing is downloaded, and a CSV data file is not read for this. The run's file is passed over when it
-    lists dividends or splits for the symbol separately, because its prices alone are no fair buy and hold.
+  - Prices come only from the run's own data file (parquet, or CSV up to 100 MB with year-first dates) or from
+    PhotonData's files on this machine, whichever covers more of the run. Nothing is downloaded. The run's file is passed
+    over when it lists dividends or splits for the symbol separately, because its prices alone are no fair buy and hold.
   - Daily closes are matched to the run by day, so inside a day the line can be ahead of the clock. It is a drawn
     comparison, not a trading signal.
   - There are no numbers when the prices do not cover the period (they start later, end earlier or have a hole of more
     than 7 days), or when the script uses its own `Allocation` rule. The screen says why.
-  - An intraday script Test shows no benchmark Max DD and MAR: its own drawdown counts peaks inside the day, which daily
+  - An intraday script Test shows no benchmark worst fall and MAR: its own drawdown counts peaks inside the day, which daily
     closes do not have.
   - A script run with deposits or withdrawals shows no benchmark net profit and total return: the benchmark gets no deposit.
   - Exports and shared links keep the benchmark saved with the run, not the one picked here.
 - **Falls**: the equity chart shades the three deepest falls from peak to recovery. Click one, or a row of the falls
   table, to show only that period. The **Falls** button turns the shading off.
   On a touch screen a swipe on a chart scrolls the page, so dates are picked with the period buttons or a tap on a fall.
-- **Monthly**: the average row takes each month over the months shown, and the year over full years only. For a script
+- **Monthly returns**: the average row takes each month over the months shown, and the year over full years only. For a script
   the averages start with the first full month after its first trade, so the wait before it is no 0% month. With a
   benchmark, Difference is the run minus the benchmark, in points. It needs both, so a month without benchmark prices has
   none, and a script run with deposits or withdrawals shows none at all.
-- **Closed-trade P&L by symbol**: winner and loser bars, the same sums as the Symbols tab. They are before funding and leave
+- **Closed-trade P&L by symbol**: winner and loser bars, the same sums as Strategies, By symbol. They are before funding and leave
   out open positions, so they need not add up to the net profit. Click a bar for that symbol's trades (not on the
   phone).
 - **Closed-trade returns**: how many trades made or lost how much, in percent of the entry value. A partial exit counts as a
   trade. A script Test closes open positions on its last day unless the script turns that off.
-- **Explanations**: click, tap or press Enter on the label of a card or stats row.
+- **Explanations**: click, tap or press Enter on the label of a key number or stats row.
 - **Script tables**: long decimals are rounded on screen; hover for the full value. Orders tables keep every digit.
-- **Run details**: the line under the run header shows the run id, and where they were saved the PhotonTest version, core
-  and script hash. **Copy** takes them in full. **Run note** in the header saves a note with the run (not on the
-  phone).
+- **Details**, in the line above the key numbers, opens everything else about the run: the other runs of the portfolio, the
+  script, data, core, version and script hash (**Copy** takes them in full), the run's files, its log and the notes. It stays
+  open in this browser until you close it. The phone page has no Details.
 
 ## Architecture Overview
 

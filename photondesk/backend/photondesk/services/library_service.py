@@ -20,33 +20,6 @@ def default_scripts_dir() -> Path:
 # With them (`photontest quickstart` saved them in this folder) the first run opens the Classic ETF Portfolio instead.
 STARTER_SCRIPT = "first_strategy.rts"
 STARTER_DATA = "demo_data/demo_daily.csv"
-STARTER_TEXT = f"""// First strategy. Ctrl+S saves the file, Ctrl+Enter runs a Test.
-// It runs on a small synthetic daily dataset next to this file
-// ({STARTER_DATA}: SPY, QQQ, IWM shapes, not real prices).
-// For a real book on real prices, run `photontest quickstart` in a terminal. It downloads free
-// daily ETF prices into this folder; then open classic_etf_portfolio.rts from the Scripts folder.
-// Point DataFile at your own CSV or Parquet file, or delete the line to use
-// your default data (Settings, Default data).
-
-Settings:
-    DataFile: {STARTER_DATA}
-    AccountSize: 100000
-    StartDate: Earliest
-    EndDate: Latest
-    BarSize: Daily
-
-Data:
-    Fast: MA(C, 5)
-    Slow: MA(C, 20)
-
-Strategy: TrendLong
-    Side: Long
-    EntrySetup: Fast > Slow
-    ExitRule: Fast < Slow
-    QtyType: Percent
-    Quantity: 20
-    MaxPositions: 5
-"""
 
 
 class LibraryService:
@@ -69,79 +42,86 @@ class LibraryService:
             return Path(env).resolve()
         p = Path(__file__).resolve()
         for parent in p.parents:
-            candidate = parent / "examples" / folder
-            if candidate.is_dir():
-                return candidate
+            for candidate in (parent / "examples" / folder, parent / "photontest" / "examples" / folder):
+                if candidate.is_dir():  # a source checkout, else the scripts the installed package ships
+                    return candidate
         return Path("examples", folder).resolve()
 
     def list_roots(self) -> list[dict]:
-        builtins = [
-            {
-                "id": root_id,
-                "label": label,
-                "path": str(path),
-                "builtin": True,
-                "accessible": path.is_dir(),
-            }
+        """The user's scripts folder first (once it exists), then their other folders, then the examples."""
+        default = self.default_root()["path"]
+        rows = self._conn.execute("SELECT id, label, path FROM library_roots").fetchall()
+        return [self._root(*row) for row in sorted(rows, key=lambda row: row["path"] != default)] + [
+            self._root(root_id, label, str(path), builtin=True)
             for root_id, label, path in (
                 (self._builtin_rts_id, self.BUILTIN_RTS_LABEL, self._builtin_rts_path),
                 (self._builtin_id, self.BUILTIN_LABEL, self._builtin_path),
             )
+            if path.is_dir()
         ]
-        rows = self._conn.execute("SELECT id, label, path, builtin, created_at FROM library_roots").fetchall()
-        user_roots = [
-            {
-                "id": r["id"],
-                "label": r["label"],
-                "path": r["path"],
-                "builtin": bool(r["builtin"]),
-                "accessible": Path(r["path"]).is_dir(),
-            }
-            for r in rows
-        ]
-        return builtins + user_roots
+
+    @staticmethod
+    def _root(root_id: str, label: str, path: str, builtin: bool = False) -> dict:
+        return {"id": root_id, "label": label, "path": path, "builtin": builtin, "accessible": Path(path).is_dir()}
 
     def add_root(self, path: str, label: str) -> dict:
+        """Add a library folder; one already there is returned as it is."""
         resolved = Path(path).expanduser().resolve()
         if not resolved.is_dir():
             raise ValueError(f"'{path}' is not a valid directory")
-        root_id = str(uuid.uuid4())
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            "INSERT INTO library_roots (id, label, path, builtin, created_at) VALUES (?, ?, ?, 0, ?)",
-            (root_id, label, str(resolved), now),
-        )
-        self._conn.commit()
-        return {"id": root_id, "label": label, "path": str(resolved), "builtin": False, "accessible": True}
+        if self._root_at(resolved) is None:
+            self._conn.execute(
+                "INSERT INTO library_roots (id, label, path, builtin, created_at) VALUES (?, ?, ?, 0, ?) "
+                "ON CONFLICT(path) DO NOTHING",  # added by another call since the look above
+                (str(uuid.uuid4()), label, str(resolved), datetime.now(timezone.utc).isoformat()),
+            )
+            self._conn.commit()
+        return self._root_at(resolved)
 
-    def default_root(self, create: bool = False) -> dict:
-        """The default scripts folder and its library root (made, and the folder created, when ``create``)."""
-        path = default_scripts_dir().resolve()
+    def _root_at(self, path: Path) -> dict | None:
         row = self._conn.execute(
             "SELECT id, label, path FROM library_roots WHERE path = ?", (str(path),)
         ).fetchone()
-        if row is None and create:
+        return self._root(*row) if row else None
+
+    def default_root(self, create: bool = False) -> dict:
+        """The default scripts folder ({path, root}); root is null until the folder exists (``create`` makes it)."""
+        path = default_scripts_dir().resolve()
+        if create:
             path.mkdir(parents=True, exist_ok=True)
-            return {"path": str(path), "root": self.add_root(str(path), self.DEFAULT_ROOT_LABEL)}
-        root = None if row is None else {
-            "id": row["id"], "label": row["label"], "path": row["path"], "builtin": False,
-            "accessible": path.is_dir(),
-        }
-        if root is not None and create:
-            path.mkdir(parents=True, exist_ok=True)
-            root["accessible"] = True
-        return {"path": str(path), "root": root}
+        return {"path": str(path), "root": self.add_root(str(path), self.DEFAULT_ROOT_LABEL) if path.is_dir() else None}
 
     def starter_script(self) -> dict:
         """The first-run script in the default scripts folder: the Classic ETF Portfolio when `photontest quickstart`
-        has saved its prices there, else the synthetic starter (each written when missing)."""
+        has saved its prices there, else the synthetic starter (each written when missing). `run_on_open` when it is
+        still the shipped example, so Desk runs it once on its first start: a copy the user edited is never run."""
         from photontest import quickstart as demo
 
-        root = self.default_root(create=True)["root"]
-        folder = Path(root["path"])
-        if (folder / demo.DATA_FILE).is_file():
-            copy = demo.install_user_copy(folder)  # never replaces a copy the user (or the quickstart) already has
-            return self._starter(root["id"], copy, demo.SCRIPT.read_text(encoding="utf-8"))
+        has_prices = (default_scripts_dir() / demo.DATA_FILE).is_file()
+        example = demo.SCRIPT if has_prices else demo.SCRIPT.with_name(STARTER_SCRIPT)
+        loaded = self._open_example_copy(example)
+        text, _ = read_rts_file(example)
+        return {**loaded, "run_on_open": loaded["source_text"] == text}
+
+    @staticmethod
+    def _quickstart_scripts() -> dict[str, Path]:
+        """The first-run scripts, listed with the RTS examples."""
+        from photontest import quickstart as demo
+
+        return {path.name: path for path in (demo.SCRIPT.with_name(STARTER_SCRIPT), demo.SCRIPT)}
+
+    @staticmethod
+    def _write_quickstart_prices(folder: Path, script_name: str) -> None:
+        """The prices a first-run script reads, when they are not in ``folder`` yet: synthetic, or from Yahoo Finance."""
+        from photontest import quickstart as demo
+
+        if script_name != STARTER_SCRIPT:
+            if not (folder / demo.DATA_FILE).is_file():
+                try:
+                    demo.data.download(folder / demo.DATA_FILE)
+                except demo.QuickstartDataError as exc:
+                    raise ValueError(f"Its prices could not be downloaded. Try again later. {exc}") from exc
+            return
         data = folder / STARTER_DATA
         if not data.exists():
             from photontest.data_sources.public_demo import daily_demo
@@ -152,18 +132,6 @@ class LibraryService:
             data.parent.mkdir(parents=True, exist_ok=True)
             frame[["Date", "Symbol", "Open", "High", "Low", "Close", "Volume"]].to_csv(
                 data, index=False, float_format="%.4f", date_format="%Y-%m-%d")
-        script = folder / STARTER_SCRIPT
-        if not script.exists():
-            with script.open("x", encoding="utf-8", newline="") as handle:
-                handle.write(STARTER_TEXT)
-        return self._starter(root["id"], script, STARTER_TEXT)
-
-    def _starter(self, root_id: str, script: Path, shipped_text: str) -> dict:
-        """The starter loaded; `run_on_open` when it is still the shipped example, so Desk runs it once on its first
-        start. A copy the user edited is never run without them."""
-        loaded = self.load(root_id, script.name)
-        same = script.read_bytes().replace(b"\r\n", b"\n") == shipped_text.encode("utf-8").replace(b"\r\n", b"\n")
-        return {**loaded, "run_on_open": same}
 
     def remove_root(self, root_id: str) -> None:
         if root_id in (self._builtin_id, self._builtin_rts_id):
@@ -196,7 +164,10 @@ class LibraryService:
         root_path = self._get_root_path(root_id)
         if not root_path.is_dir():
             raise ValueError(f"Root directory not found: {root_path}")
-        return self._scan_dir(root_path, root_path)
+        tree = self._scan_dir(root_path, root_path)
+        if root_id == self._builtin_rts_id:
+            tree["children"] = [self._scan_file(p, p.parent) for p in self._quickstart_scripts().values()] + tree["children"]
+        return tree
 
     def _scan_dir(self, dir_path: Path, root_path: Path) -> dict:
         dirs, files = [], []
@@ -266,6 +237,8 @@ class LibraryService:
 
     def load(self, root_id: str, rel_path: str) -> dict:
         root_path = self._get_root_path(root_id)
+        if root_id == self._builtin_rts_id and rel_path in self._quickstart_scripts():
+            return self._open_example_copy(self._quickstart_scripts()[rel_path])
         file_path = (root_path / rel_path).resolve()
         if not file_path.is_relative_to(root_path):
             raise ValueError(f"Path '{rel_path}' is outside root directory")
@@ -292,11 +265,14 @@ class LibraryService:
 
     def _open_example_copy(self, example: Path) -> dict:
         """A built-in RTS example opens as the user's own copy (examples/ in the default
-        scripts folder), so edits never write into the installed examples. An earlier
-        copy is kept as it is."""
+        scripts folder; the first-run scripts in the folder itself, beside their prices),
+        so edits never write into the installed examples. An earlier copy is kept as it is."""
         root = self.default_root(create=True)["root"]
-        rel = Path("examples") / example.name
-        copy = Path(root["path"]) / rel
+        folder, rel = Path(root["path"]), Path("examples") / example.name
+        if example in self._quickstart_scripts().values():
+            rel = Path(example.name)
+            self._write_quickstart_prices(folder, example.name)
+        copy = folder / rel
         if not copy.exists():
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(example.read_bytes())

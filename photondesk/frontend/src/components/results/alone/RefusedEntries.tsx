@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
+import RecordBox from "../RecordBox";
 import { cachedRefusedEntries } from "@/components/compare/runDataCache";
 import type { RefusedEntriesPage, RefusedEntry } from "@/types/compare";
 import type { SessionDateOf } from "@/utils/sessionDate";
@@ -54,8 +55,9 @@ export default function RefusedEntries({ runId, sessionDateOf }: { runId: string
   if (!page || page.run_id !== runId) return null;
   if (page.total === null) {
     return (
-      <div className="text-mini text-slate-500" data-testid="refused-entries-off">
-        This run did not record refused entries. Tick "Refused entries" above the script and run Test to see them here.
+      <div className="flex flex-wrap items-center gap-2 text-mini text-slate-500" data-testid="refused-entries-off">
+        This run did not record refused entries.
+        <RecordBox what="include_refused_entries" hint />
       </div>
     );
   }
@@ -70,6 +72,7 @@ export default function RefusedEntries({ runId, sessionDateOf }: { runId: string
           <span className="text-slate-500 font-normal"> (entries a limit turned away in this run, in the order they happened)</span>
         </div>
         <div className="flex-1" />
+        <RecordBox what="include_refused_entries" />
         {total > REFUSED_PAGE_SIZE && (
           <div className="flex items-center gap-2" role="group" aria-label="Refused entries pages">
             <span className="text-mini text-slate-400" data-testid="refused-entries-range">

@@ -1,11 +1,14 @@
 """Analytics calculations for results analysis."""
 from __future__ import annotations
 
-from datetime import datetime
+from calendar import month_abbr
+import json
+from typing import Any, Optional
 
 import numpy as np
 
 from ..domain.models import ResultModel
+from photontest.metrics.calculator import MetricsCalculator, bar_table, stored_row, total_return
 
 
 def account_trades(trades: list[dict]) -> list[dict]:
@@ -94,77 +97,20 @@ def calculate_trade_statistics(trades: list[dict]) -> dict:
         "max_consecutive_losses": max_consec_losses,
     }
 
-def calculate_daily_returns(result: ResultModel) -> tuple[list[str], list[float]]:
-    """Calculate daily returns from equity curve.
+def result_series(result: ResultModel) -> dict[str, Any]:
+    """The curves of a stored run and how its percentages are measured, as PhotonDesk keeps them."""
+    return {"dates": result.equity_dates, "curves": result.equity_curves,
+            "realtest_accounting": result.realtest_accounting, "strategy_percent": result.strategy_percent}
 
-    Intraday curves are reduced to each day's last mark first; when the first day
-    has several bars, its first mark is the base of that day's return.
-    """
-    curve = result.equity_curves.get("Combined", [])
-    days = [str(d)[:10] for d in result.equity_dates]
-    equity, dates = [], []
-    for day, value in zip(days, curve):
-        if dates and dates[-1] == day:
-            equity[-1] = value
-        else:
-            equity.append(value)
-            dates.append(day)
-    if len(days) > 1 and len(curve) > 1 and days[0] == days[1]:
-        equity.insert(0, curve[0])
-        dates.insert(0, days[0])
-    
-    if len(equity) < 2:
-        return [], []
-    
-    returns = []
-    ret_dates = []
-    for i in range(1, len(equity)):
-        if equity[i-1] != 0:
-            ret = (equity[i] / equity[i-1]) - 1
-        else:
-            ret = 0
-        returns.append(ret)
-        ret_dates.append(dates[i])
-    
-    return ret_dates, returns
 
 def calculate_monthly_returns(result: ResultModel) -> dict[str, dict[str, float]]:
-    """Calculate monthly returns as {year: {month: return}}.
-    
-    Returns a nested dict for easy heatmap rendering.
-    """
-    dates, returns = calculate_daily_returns(result)
-    if not returns:
-        return {}
-    
-    # Group returns by year-month
-    monthly_rets = {}
-    for date_str, ret in zip(dates, returns):
-        try:
-            dt = datetime.strptime(date_str, "%Y-%m-%d")
-            year = str(dt.year)
-            month = dt.strftime("%b")  # Jan, Feb, etc.
-            
-            if year not in monthly_rets:
-                monthly_rets[year] = {}
-            if month not in monthly_rets[year]:
-                monthly_rets[year][month] = []
-            monthly_rets[year][month].append(ret)
-        except (ValueError, TypeError):
-            continue
-    
-    # Convert daily returns to monthly returns (compounded)
-    result_dict = {}
-    for year, months in monthly_rets.items():
-        result_dict[year] = {}
-        for month, rets in months.items():
-            # Compound daily returns: prod(1 + r) - 1
-            compound = 1.0
-            for r in rets:
-                compound *= (1 + r)
-            result_dict[year][month] = compound - 1
-    
-    return result_dict
+    """The account's monthly returns as {year: {month: return}}, on the money its percentages are of."""
+    row = stored_row(result_series(result))
+    returns = bar_table(row)["return"]
+    out: dict[str, dict[str, float]] = {}
+    for (year, month), part in returns.groupby([returns.index.year, returns.index.month]):
+        out.setdefault(str(year), {})[month_abbr[month]] = total_return(part, row.get("realtest_compounded") is not False)
+    return out
 
 def calculate_symbol_performance(trades: list[dict]) -> list[dict]:
     """Calculate performance metrics per symbol.
@@ -208,3 +154,36 @@ def calculate_symbol_performance(trades: list[dict]) -> list[dict]:
     # Sort by total P&L descending
     results.sort(key=lambda x: x["total_pnl"], reverse=True)
     return results
+
+
+def stored_returns(series: dict, strategies: Any = ()) -> np.ndarray:
+    """The account's growth from bar to bar, on the money its percentages are of; a deposit or a withdrawal is neither a
+    gain nor a loss. ``strategies`` are the run's strategies."""
+    if not series.get("realtest_accounting") and any(s.get("owner_cash_in_out") for s in strategies or []):
+        raise ValueError("this run has deposits or withdrawals and no saved returns without them, so this analysis "
+                         "would count them as gains or losses. A Monte Carlo can shuffle its trades instead")
+    account = MetricsCalculator({**stored_row(series), "bar_dates": None})
+    growth = account.growth
+    if account.compounded:
+        return np.nan_to_num(account.returns[len(account.returns) - len(growth) + 1:])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.nan_to_num(growth[1:] / growth[:-1] - 1.0, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def result_returns(result: ResultModel) -> np.ndarray:
+    """``stored_returns`` of a stored run."""
+    config = json.loads((result.resolved_portfolio or {}).get("canonical_json") or "{}")
+    return stored_returns(result_series(result), config.get("strategies"))
+
+
+def account_curves(result: ResultModel) -> tuple[list[float], list[float]]:
+    """The account without its deposits and withdrawals, twice: by its profits in dollars, and by its returns."""
+    equity = list(result.equity_curves.get("Combined", []))
+    if len(equity) < 2:
+        return equity, equity
+    profit = (result.realtest_accounting or {}).get("realtest_period_profit")
+    returns = result_returns(result)
+    if profit is None:
+        return equity, equity
+    dollars = equity[0] + np.r_[0.0, np.cumsum(np.asarray(profit, dtype=float)[1:])]
+    return dollars.tolist(), (equity[0] * np.cumprod(np.r_[1.0, 1.0 + returns])).tolist()

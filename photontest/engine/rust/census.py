@@ -11,37 +11,35 @@ import json
 import sys
 import time
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from photontest.engine.rust.lower import lower
+from photontest.engine.rust.lower import Program, lower
 from photontest.engine.rust.normalize import normalize
 
 DEFAULT_ROOTS = ("tests/fixtures",)
 SUPPORTED_OPS: frozenset[str] = frozenset()  # grows with the Rust core (phase 2 onward)
 
 
-def _script_inputs(path: Path) -> tuple[list[Any], dict[str, Any]]:
-    from photontest.realtest_execution import _strategy_from_dict
-    from photontest.rts_import import import_rts
+def lower_config(config: Mapping[str, Any], input_fields: tuple[str, ...] = ()) -> Program:
+    """The lowered formulas of an imported script's strategies, without data."""
+    from photontest.realtest_execution import _engine_options, _strategy_from_dict
 
-    cfg, _notes = import_rts(path)
-    parameters = cfg.get("parameters") if isinstance(cfg.get("parameters"), dict) else {}
-    strategies = [_strategy_from_dict(s, parameters=parameters) for s in cfg.get("strategies", []) if isinstance(s, dict)]
-    from photontest.realtest_execution import _engine_options
-
-    return strategies, _engine_options(cfg, {})
+    norm = normalize([_strategy_from_dict(item, parameters=config.get("parameters") or {})
+                      for item in config["strategies"]], _engine_options(config, {}))
+    return lower(norm.strategies, norm.library, norm.options.get("data_definitions"), norm.options.get("parameters"),
+                 str(norm.options.get("timeframe") or "1d"), options=norm.options, input_fields=input_fields)
 
 
 def census_script(path: Path) -> dict[str, Any]:
+    from photontest.rts_import import import_rts
+
     try:
-        strategies, options = _script_inputs(path)
-        if not strategies:
+        config, _notes = import_rts(path)
+        if not config.get("strategies"):
             return {"path": str(path), "status": "no_strategies"}
-        norm = normalize(strategies, options)
-        program = lower(norm.strategies, norm.library, norm.options.get("data_definitions"),
-                        norm.options.get("parameters"), str(norm.options.get("timeframe") or "1d"),
-                        options=norm.options)
+        program = lower_config(config)
     except Exception as exc:  # the Python engine refuses or errors on it too; counted, not fatal
         return {"path": str(path), "status": "front_end_error", "error": f"{type(exc).__name__}: {exc}"[:300]}
     missing = sorted(op for op in program.ops if op not in SUPPORTED_OPS)

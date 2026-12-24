@@ -179,9 +179,10 @@ pub fn inset(a: &[f64]) -> f64 {
     a[1..].iter().any(|&v| v == a[0]) as i32 as f64
 }
 
-/// compiler.py rewrites Clamp(x, lo, hi) to min(max(x, lo), hi), whose min/max skip a missing operand.
+/// compiler.py rewrites Clamp(x, lo, hi) to rt_min(rt_max(x, lo), hi): a missing operand gives missing (a
+/// target formula then holds), never a bound.
 pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
-    crate::eval::fold_skip(crate::eval::fold_skip(crate::eval::fold_skip(f64::NAN, x, true), lo, true), hi, false)
+    crate::eval::fold_propagate(crate::eval::fold_propagate(x, lo, true), hi, false)
 }
 
 #[derive(Debug, Clone, PartialEq)]

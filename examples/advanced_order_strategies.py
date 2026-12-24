@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from photontest import AdvancedStrategy, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, run_backtest
 
 
 def _strategy(name, *, side="long", **orders):
@@ -64,7 +64,7 @@ def build_demo_data(*, falling=False):
 
 def run_advanced_order_test(strategy, *, falling=False):
     """Fail unless the intended entry and protective exit actually fill."""
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         strategy, build_demo_data(falling=falling), initial_capital=100_000,
         options={"instrument_metadata_by_symbol": {
             "DEMO": {"price_currency": "USD", "point_value": 1}}},

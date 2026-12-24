@@ -555,3 +555,32 @@ def test_v5_database_is_refused_by_a_v4_build(tmp_path, monkeypatch):
     monkeypatch.setattr(db_module, "CURRENT_SCHEMA_VERSION", 4)
     with pytest.raises(RuntimeError, match="newer PhotonDesk"):
         init_db(db_path)
+
+
+def test_the_last_day_of_many_runs_is_read_from_an_index(tmp_path):
+    from photondesk.services.run_store import RunStore
+    from photondesk.services.session_store import SessionStore
+    from photondesk.models import SessionCreate
+
+    path = tmp_path / "desk.db"
+    init_db(path)
+    conn = get_connection(path)
+    conn.execute("DROP INDEX idx_runs_last_day")  # as an earlier PhotonDesk left the file
+    runs = RunStore(conn)
+    session = SessionStore(conn).create(SessionCreate(name="s"))
+    ids = {}
+    for day in ("2024-01-31", "2024-06-28", None):
+        run = runs.create_run(session.id, None, None, kind="rts_test")
+        runs.complete_run(run.id, {}, {}, [], 1, rts={"data_used": {"last_bar": day and f"{day}T00:00:00"}})
+        ids[day] = run.id
+    broken = runs.create_run(session.id, None, None, kind="rts_test")
+    conn.execute("UPDATE runs SET result_data = 'cut off' WHERE id = ?", (broken.id,))
+    init_db(path)
+    asked = []
+    conn.set_trace_callback(asked.append)
+    assert runs.script_runs_reaching(session.id, "2024-03-01") == {ids["2024-06-28"]}
+    conn.set_trace_callback(None)
+    plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + asked[-1]))
+    assert "idx_runs_last_day" in plan
+    conn.execute("UPDATE runs SET result_data = NULL WHERE id = ?", (ids["2024-06-28"],))
+    assert runs.script_runs_reaching(session.id, "2024-03-01") == set()

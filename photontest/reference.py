@@ -30,6 +30,8 @@ FORMAT = "photontest-reference/1"
 SHIPPED_PACK = Path(__file__).resolve().parent / "reference_packs" / "demo.json"
 TRADE_COLUMNS = ["strategy", "symbol", "side", "entry_date", "exit_date", "qty", "entry_price", "exit_price", "pnl"]
 METRICS = ("NetProfit", "ROR", "MaxDD", "Sharpe", "Trades")
+OF_ALLOCATION = ("The trades and the money are the same. Percentages of a strategy with a fixed Allocation are now measured on that "
+                 "Allocation, no longer on the whole account. Make the pack again: photontest reference make SCRIPT --out PACK")
 NOT_COMPARABLE = "your data/script differs from the reference, results are not comparable"
 EXIT = {"pass": 0, "fail": 1, "could_not_run": 2, "not_comparable": 3}
 
@@ -56,13 +58,35 @@ _BUILTIN_STRATEGIES = {
                             "target_events": {"next_open": "IIF(DayOfWeek == 5, 0.3, 0)", "this_close": "0.5"}},
     # a weights book sleeve (pt.weights) of photontest/examples/weight_book.py
     "weight_book_daily": {"weights": "photontest.examples.weight_book:DEMO_BOOK", "name": "DemoBook"},
+    # its two leaves weighted by risk and rebalanced at the end of each week
+    "weight_book_risk_weekly": {"weights": "photontest.examples.weight_book:RISK_BOOK", "name": "RiskBook"},
+    # a book that trades at clock times on 5-minute bars, flat at 10:15
+    "weight_book_times": {"weights": "photontest.examples.weight_book:TIMES_BOOK", "name": "TimesBook",
+                          "options": {"timeframe": "5m", "calendar": "XNYS", "bar_label": "start"}},
+    # a futures target book with roll costs and FuturesMargin on its own data (photontest/examples/futures_target.py)
+    "target_futures_daily": {"futures": True},
+    # whole scripts as parts of a weights book (photontest/examples/script_part.py): the twin trades like the script
+    # alone; the blend adds it at half weight beside a leaf, under an interval cap
+    "script_part_twin_daily": {"weights": "photontest.examples.script_part:TWIN_BOOK", "name": "Twin"},
+    "script_part_blend_daily": {"weights": "photontest.examples.script_part:BLEND_BOOK", "name": "Blend"},
 }
 
 
-def _builtin_data():
+def _builtin_case(name: str) -> tuple[dict, dict, Any]:
+    """A built-in case's strategy, options and data."""
+    spec = _BUILTIN_STRATEGIES[name]
+    if "futures" not in spec:
+        options = {**_BUILTIN_OPTIONS, **spec.get("options", {})}
+        return spec, options, _builtin_data(intraday=options["timeframe"] != "1d")
+    from photontest.examples.futures_target import FUTURES_OPTIONS, FUTURES_TARGET, demo_futures
+
+    return FUTURES_TARGET, {**_BUILTIN_OPTIONS, **FUTURES_OPTIONS}, demo_futures()
+
+
+def _builtin_data(intraday: bool = False):
     from photontest.examples.research_journey import demo_data
 
-    return demo_data(intraday=False)
+    return demo_data(intraday=intraday)
 
 
 def builtin_run(name: str) -> list[dict]:
@@ -72,35 +96,27 @@ def builtin_run(name: str) -> list[dict]:
     from photontest.advanced_strategy import AdvancedStrategy
     from photontest.engine_advanced_fast import run_backtest_advanced_fast
 
-    spec = _BUILTIN_STRATEGIES[name]
+    spec, options, data = _builtin_case(name)
     if "weights" not in spec:
-        result = run_backtest_advanced_fast(AdvancedStrategy(**spec), _builtin_data(), initial_capital=100_000.0,
-                                            options=dict(_BUILTIN_OPTIONS))
+        result = run_backtest_advanced_fast(AdvancedStrategy(**spec), data, initial_capital=100_000.0,
+                                            options=options)
         return result if isinstance(result, list) else [result]
-    import os
+    import importlib
 
-    from photontest.columns import TRUSTED_COLUMN_MODULES_ENV
     from photontest.tree import weights
 
-    # The shipped book is PhotonTest's own code: trust its module for this run only.
-    before = os.environ.get(TRUSTED_COLUMN_MODULES_ENV)
-    os.environ[TRUSTED_COLUMN_MODULES_ENV] = ",".join(filter(None, (before, spec["weights"].partition(":")[0])))
-    try:
-        strategies, providers = weights(spec["name"], spec["weights"])
-        result = run_backtest_advanced_fast(strategies, _builtin_data(), initial_capital=100_000.0,
-                                            options={**_BUILTIN_OPTIONS, "feature_providers": providers})
-    finally:
-        if before is None:
-            os.environ.pop(TRUSTED_COLUMN_MODULES_ENV, None)
-        else:
-            os.environ[TRUSTED_COLUMN_MODULES_ENV] = before
+    module, _, attr = spec["weights"].partition(":")
+    sleeve = weights(spec["name"], getattr(importlib.import_module(module), attr))
+    result = run_backtest_advanced_fast(sleeve, data, initial_capital=100_000.0, options=options)
     return result if isinstance(result, list) else [result]
 
 
-def _builtin_data_entry() -> dict:
-    text = _builtin_data().reset_index().to_csv(index=False, lineterminator="\n").encode()
-    return {"source": "photontest.examples.research_journey.demo_data()", "path": None,
-            "sha256": hashlib.sha256(text).hexdigest(), "size": len(text)}
+def _builtin_data_entry(name: str = "python_api_daily") -> dict:
+    text = _builtin_case(name)[2].reset_index().to_csv(index=False, lineterminator="\n").encode()
+    source = ("photontest.examples.futures_target.demo_futures()" if "futures" in _BUILTIN_STRATEGIES[name]
+              else "photontest.examples.research_journey.demo_data"
+                   f"({'intraday=True' if 'options' in _BUILTIN_STRATEGIES[name] else ''})")
+    return {"source": source, "path": None, "sha256": hashlib.sha256(text).hexdigest(), "size": len(text)}
 
 
 # --- hashing and the canonical trade table ---------------------------------------------------------------------
@@ -133,7 +149,9 @@ def _number(value: Any) -> float | None:
 
 def _rows(results: list[dict]) -> list[dict]:
     """The result rows that own trades: the PORTFOLIO row repeats its strategies' trades."""
-    named = [row for row in results if str(row.get("strategy_name") or row.get("name") or "").upper() != "PORTFOLIO"]
+    from photontest.result_helpers import result_row_kind
+
+    named = [row for row in results if result_row_kind(row) != "account"]
     return named or list(results)
 
 
@@ -165,6 +183,8 @@ def summarize(results: list[dict]) -> dict:
     """What a pack expects of a run: the trades, their hash, and each result row's final equity and metrics."""
     from photontest.metrics.reporting import calculate_stats
 
+    # A target strategy is checked by its equity: without its closed positions, packs made earlier keep their trades.
+    results = [{**row, "target": None} for row in results]
     trades = canonical_trades(results)
     metrics = {}
     for index, row in enumerate(results):
@@ -220,12 +240,13 @@ def _script_values(script: Path) -> list[tuple[str, str]]:
 
 
 def _is_export(key: str) -> bool:
-    return key.casefold().startswith("save")
+    return key.casefold().startswith("save") or key.casefold() == "ordersfile"
 
 
-def _run_rts(script: Path, bindings: dict[str, str], data: str | None) -> tuple[list[dict], dict | None]:
+def _run_rts(script: Path, bindings: dict[str, str], data: str | None, *, whole: bool = False) -> tuple[list[dict], dict | None]:
     """Run a script's Test on ``rust_only``. Its own exports (SaveTradesAs, ...) go to a temporary folder that is
-    deleted afterwards: a check never overwrites the files the script names."""
+    deleted afterwards: a check never overwrites the files the script names. Days set aside stay out and are said; a check
+    (``whole``) compares the pack's whole period, so it cannot run then."""
     from photontest.engine.rust.dispatch import CoreFallbackWarning, RustFallbackRefused
     from photontest.realtest_execution import _parse_rts_located, run_rts
     from photontest.rts_check import RtsRefusal
@@ -243,9 +264,13 @@ def _run_rts(script: Path, bindings: dict[str, str], data: str | None) -> tuple[
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", CoreFallbackWarning)
                 result = run_rts(script, mode="test", file_bindings={**bindings, **exports} or None, data=data,
-                                 output_dir=scratch, engine_options={"core": "rust_only"})
+                                 output_dir=scratch, engine_options={"core": "rust_only"}, trial_log=False)
         except (RustFallbackRefused, RtsRefusal, FileNotFoundError) as exc:
             raise CouldNotRun(str(exc)) from exc
+    if note := (result.trial_log or {}).get("holdout_note"):
+        if whole:
+            raise CouldNotRun(f"{note} A check compares the whole period of the pack.")
+        print(note, file=sys.stderr)
     return list(result.results or []), result.data_used
 
 
@@ -318,7 +343,9 @@ def run_case(case: dict, pack_dir: Path, bind: dict[str, str], data: str | None)
         return report, None
     try:
         if case["kind"] == "builtin":
-            entry = _builtin_data_entry()
+            if case["builtin"] not in _BUILTIN_STRATEGIES:
+                raise CouldNotRun(f"unknown built-in case {case['builtin']!r}")
+            entry = _builtin_data_entry(case["builtin"])
             report["data"] = [entry]
             if entry["sha256"] != case["data"][0]["sha256"]:
                 raise NotComparable([{"source": entry["source"], "expected": case["data"][0]["sha256"],
@@ -331,7 +358,7 @@ def run_case(case: dict, pack_dir: Path, bind: dict[str, str], data: str | None)
                 raise CouldNotRun(str(exc)) from exc
         elif case["kind"] == "rts":
             script, bindings, run_data, report["data"] = _rts_inputs(case, pack_dir, bind, data)
-            results, _ = _run_rts(script, bindings, run_data)
+            results, _ = _run_rts(script, bindings, run_data, whole=True)
         else:
             raise CouldNotRun(f"unknown case kind {case['kind']!r}")
         report["core_path"] = _core_paths(results)
@@ -339,6 +366,11 @@ def run_case(case: dict, pack_dir: Path, bind: dict[str, str], data: str | None)
             raise CouldNotRun(f"the run used core_path {report['core_path']}, not rust")
         actual = {"core_path": report["core_path"], **summarize(results)}
         report.update(compare_results(case["expected"], actual))
+        before, after = ([row["final_equity"] for row in run["metrics"].values()] for run in (case["expected"], actual))
+        same_money = len(before) == len(after) and all(math.isclose(a or 0.0, b or 0.0, rel_tol=1e-6) for a, b in zip(before, after))
+        if (same_money and any(row.get("percent_base") == "allocation" for row in results)
+                and {check["rule"] for check in report["checks"] if check["failed"]} == {"max absolute change"}):
+            report["reason"] = OF_ALLOCATION
         return report, actual
     except NotComparable as exc:
         report.update(status="not_comparable", message=NOT_COMPARABLE, mismatched=exc.args[0])
@@ -418,15 +450,22 @@ def make_pack(out: Path, *, script: str | None, builtins: Sequence[str], bind: d
     cases = []
     for builtin in builtins:
         results = builtin_run(builtin)
-        cases.append({"name": builtin, "kind": "builtin", "builtin": builtin, "data": [_builtin_data_entry()],
-                      "options": {**_BUILTIN_OPTIONS, "strategy": _BUILTIN_STRATEGIES[builtin],
-                                  "initial_capital": 100_000.0},
+        spec, options, _ = _builtin_case(builtin)
+        cases.append({"name": builtin, "kind": "builtin", "builtin": builtin, "data": [_builtin_data_entry(builtin)],
+                      "options": {**options, "strategy": spec, "initial_capital": 100_000.0},
                       "expected": {"core_path": _core_paths(results), **summarize(results)}})
     if script:
         script_path = Path(script).expanduser().resolve()
+        from photontest.data import yahoo_symbols
+
         results, data_used = _run_rts(script_path, bind, data)
         locals_ = [(Path(local).expanduser(), {"source": source, "path": _inside(Path(local), pack_dir), "bound": True})
                    for source, local in bind.items()]
+        if yahoo_symbols((data_used or {}).get("source")):
+            raise CouldNotRun("a reference pack needs prices that stay the same, and Yahoo changes past prices. Save them "
+                              "to a file, photontest.data.load_saved_yahoo(['SPY', 'QQQ']).to_parquet('prices.parquet') "
+                              "in Python, and make the pack with that file: --data for a script without Import, else "
+                              "DataFile in Settings instead of the Import")
         if data and (data_used or {}).get("origin") != "script":  # a script's own source ignores --data
             locals_.append((Path(data).expanduser(), {"source": "--data", "path": _inside(Path(data), pack_dir)}))
         used = Path(str((data_used or {}).get("source") or ""))

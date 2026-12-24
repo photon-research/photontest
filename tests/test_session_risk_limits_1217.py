@@ -70,7 +70,7 @@ def thirty_minute_panel():
 def strategy(name="s", **changes):
     return AdvancedStrategy(**{
         "name": name, "side": "long", "qty_type": "shares", "quantity": 4, "max_positions": 2,
-        "entry_setup": "BarTime == 0930", "entry_time": "next_open", "exit_rule": "0", **changes,
+        "entry_setup": "BarTime == 0931", "entry_time": "next_open", "exit_rule": "0", **changes,
     })
 
 
@@ -110,7 +110,7 @@ def assert_cores_agree(data, book, **options):
 def test_k1_exits_every_position_at_the_last_slot_open(core):
     plain = strategy("plain")
     # a partial ExitQty strategy: its own rule sells half at 15:51; the window sells the rest, whole
-    partial = strategy("partial", exit_rule="BarTime == 1550", exit_qty="0.5")
+    partial = strategy("partial", exit_rule="BarTime == 1551", exit_qty="0.5")
     got = trips(run(panel(), [plain, partial], core, flatten_bars_before_close=1, allow_multi_strategy_same_symbol=True))
     exits = [(SESSIONS[0], "15:59", 124.3125), (SESSIONS[1], "12:59", 113.0625), (SESSIONS[2], "15:59", 124.3125)]
     for name in ("plain", "partial"):
@@ -124,9 +124,9 @@ def test_k1_exits_every_position_at_the_last_slot_open(core):
 
 
 def test_nothing_enters_from_the_cutoff_and_a_final_bar_setup_enters_next_session(core):
-    before = strategy("before", entry_setup="BarTime == 1556 and Day == 25")
-    at_cutoff = strategy("cutoff", entry_setup="BarTime == 1557 and Day == 25")
-    final_bar = strategy("final", entry_setup="BarTime == 1559 and Day == 25")
+    before = strategy("before", entry_setup="BarTime == 1557 and Day == 25")
+    at_cutoff = strategy("cutoff", entry_setup="BarTime == 1558 and Day == 25")
+    final_bar = strategy("final", entry_setup="BarTime == 1600 and Day == 25")
     got = trips(run(panel(), [before, at_cutoff, final_bar], core, flatten_bars_before_close=1,
                     allow_multi_strategy_same_symbol=True))
     assert [(row[0], row[2], row[3]) for row in got] == [
@@ -134,21 +134,21 @@ def test_nothing_enters_from_the_cutoff_and_a_final_bar_setup_enters_next_sessio
         ("final", stamp(SESSIONS[1], "09:30"), stamp(SESSIONS[1], "12:59")),
     ]
     # without the option the cutoff setup fills at 15:58 (it exits the next morning: an open position is no trade)
-    plain = trips(run(panel(), [replace(at_cutoff, exit_rule="BarTime == 0930")], core))
+    plain = trips(run(panel(), [replace(at_cutoff, exit_rule="BarTime == 0931")], core))
     assert plain[0][2] == stamp(SESSIONS[0], "15:58")
 
 
 def test_working_entry_order_is_cancelled_at_the_cutoff(core):
     dips = [(stamp(SESSIONS[0], "15:58"), 85.0), (stamp(SESSIONS[1], "09:31"), 85.0)]
-    resting = strategy("resting", entry_setup="BarTime == 1545 and Day == 25", entry_time="intraday",
-                       entry_limit="90", exit_rule="BarTime == 0930")
+    resting = strategy("resting", entry_setup="BarTime == 1546 and Day == 25", entry_time="intraday",
+                       entry_limit="90", exit_rule="BarTime == 0931")
     plain = trips(run(panel(dips=dips), [resting], core, entry_order_days=40))
     assert plain[0][2] == stamp(SESSIONS[0], "15:58")
     assert trips(run(panel(dips=dips), [resting], core, entry_order_days=40, flatten_bars_before_close=1)) == []
 
 
 def test_thirty_minute_bars_and_the_half_day(core):
-    got = trips(run(thirty_minute_panel(), [strategy()], core,
+    got = trips(run(thirty_minute_panel(), [strategy(entry_setup="BarTime == 1000")], core,
                     **{**CLOCK, "timeframe": "30m"}, flatten_bars_before_close=1))
     assert [(row[2], row[3], row[5]) for row in got] == [
         (stamp(SESSIONS[0], "10:00"), stamp(SESSIONS[0], "15:30"), 112.0),
@@ -159,8 +159,8 @@ def test_thirty_minute_bars_and_the_half_day(core):
 
 def test_cores_give_the_same_trades():
     dips = [(stamp(SESSIONS[0], "15:58"), 85.0)]
-    book = [strategy("a"), strategy("b", entry_setup="BarTime == 1556", exit_rule="BarTime == 1557"),
-            strategy("c", entry_time="intraday", entry_setup="BarTime == 1545", entry_limit="90")]
+    book = [strategy("a"), strategy("b", entry_setup="BarTime == 1557", exit_rule="BarTime == 1558"),
+            strategy("c", entry_time="intraday", entry_setup="BarTime == 1546", entry_limit="90")]
     got = assert_cores_agree(panel(dips=dips, symbols=("AAA", "BBB")), book, flatten_bars_before_close=2,
                              entry_order_days=40)
     assert {row[3].strftime("%H:%M") for row in got if row[0] == "a"} == {"15:58", "12:58"}
@@ -202,7 +202,7 @@ def test_orders_send_the_window_exit_as_a_normal_market_exit(core, day, through,
     row, = result.orders.itertuples(index=False)
     assert (row.action, row.order_type, row.quantity, row.timestamp) == ("exit", "market", 4.0, stamp(day, following))
     # the same order a strategy exit rule decided at that close sends
-    rule = strategy(exit_rule=f"BarTime == {through.replace(':', '')}")
+    rule = strategy(exit_rule=f"BarTime == {pd.Timestamp(f'{day} {through}') + pd.Timedelta(minutes=1):%H%M}")
     normal, = _orders(data.loc[:stamp(day, through)], [rule], core).orders.itertuples(index=False)
     assert row == normal
 
@@ -228,7 +228,7 @@ def test_crypto_needs_a_declared_session_boundary(core):
     data["O"] = data["H"] = data["L"] = data["C"] = 100.0 + pd.Series(range(len(hours)), index=data.index) % 24
     crypto = {"timeframe": "1h", "market": "crypto", "calendar": None, "timezone": "UTC",
               "flatten_bars_before_close": 1}
-    st = strategy(symbols=["BTC"], entry_setup="BarTime == 0", quantity=1)
+    st = strategy(symbols=["BTC"], entry_setup="BarTime == 100", quantity=1)
     with pytest.raises(ValueError, match="session_boundary_time"):
         run(data, [st], core, **crypto)
     got = trips(run(data, [st], core, **crypto, session_boundary_time="00:00"))
@@ -306,7 +306,7 @@ def loss_panel(*, second_day=None):
 
 
 def held(**changes):
-    return strategy("held", **{"symbols": ["AAA"], "quantity": 50, "entry_setup": "BarTime == 0930 and Day == 25",
+    return strategy("held", **{"symbols": ["AAA"], "quantity": 50, "entry_setup": "BarTime == 0931 and Day == 25",
                                **changes})
 
 
@@ -314,7 +314,7 @@ def probe(**changes):
     # decided at 09:32 and 15:40 of the first session and 09:30 of the second; each holds one bar
     return strategy("probe", **{
         "symbols": ["BBB"], "quantity": 1, "exit_rule": "BarsHeld >= 1",
-        "entry_setup": "(Day == 25 and (BarTime == 0932 or BarTime == 1540)) or (Day == 27 and BarTime == 0930)",
+        "entry_setup": "(Day == 25 and (BarTime == 0933 or BarTime == 1541)) or (Day == 27 and BarTime == 0931)",
         **changes})
 
 
@@ -333,7 +333,7 @@ def test_loss_latch_holds_after_a_rebound_and_clears_next_session(core):
 
 def test_a_resting_order_placed_before_the_breach_does_not_fill(core):
     resting = strategy("resting", symbols=["BBB"], quantity=1, entry_time="intraday", entry_limit="95",
-                       entry_setup="BarTime == 0931 and Day == 25", exit_rule="BarsHeld >= 1")
+                       entry_setup="BarTime == 0932 and Day == 25", exit_rule="BarsHeld >= 1")
     plain = trips(run(loss_panel(), [held(), resting], core, entry_order_days=5))
     assert [row[2] for row in plain if row[0] == "resting"] == [stamp(SESSIONS[0], "09:33")]
     limited = trips(run(loss_panel(), [held(), resting], core, entry_order_days=5, daily_loss_limit=0.05))
@@ -358,7 +358,7 @@ FLOWS = pytest.mark.parametrize(("flow", "second_day", "latched"), [
 def flow_case(flow, second_day):
     """The held book with an owner CashList amount on the second session, whose probe decides at its 09:31 close."""
     book = [held(owner_cash_in_out=[[SESSIONS[1], flow]]), probe(
-        entry_setup="Day == 27 and BarTime == 0931")]
+        entry_setup="Day == 27 and BarTime == 0932")]
     data = loss_panel(second_day=second_day)
     # the first session ends with AAA at 80 too, so the second day's reference is 9000 + the flow
     data.loc[(slice(stamp(SESSIONS[0], "15:40"), stamp(SESSIONS[0], "15:59")), "AAA"), ["O", "H", "L", "C"]] = 80.0
@@ -374,7 +374,7 @@ def test_deposits_and_withdrawals_move_the_reference(core, flow, second_day, lat
 
 def test_loss_cores_give_the_same_trades():
     book = [held(), probe(), strategy("resting", symbols=["BBB"], quantity=1, entry_time="intraday",
-                                       entry_limit="95", entry_setup="BarTime == 0931", exit_rule="BarsHeld >= 1")]
+                                       entry_limit="95", entry_setup="BarTime == 0932", exit_rule="BarsHeld >= 1")]
     got = assert_cores_agree(loss_panel(), book, daily_loss_limit=0.05, entry_order_days=2)
     assert [row[2] for row in got if row[0] == "probe"] == [stamp(SESSIONS[1], "09:31")]
     assert "resting" not in {row[0] for row in got}
@@ -466,8 +466,8 @@ def test_a_crypto_loss_latch_holds_to_the_utc_boundary_on_new_york_stamps(core):
     data = pd.DataFrame([(hour.tz_convert(TZ), symbol, *[80.0 if symbol == "AAA" and hour >= pd.Timestamp(
         "2026-11-03 02:00", tz="UTC") else 100.0] * 4, 1_000.0) for hour in hours for symbol in ("AAA", "BBB")],
         columns=["date", "symbol", "O", "H", "L", "C", "V"]).set_index(["date", "symbol"])
-    book = [held(entry_setup="Day == 1 and BarTime == 1900"),
-            probe(entry_setup="Day == 3 and (BarTime == 0 or BarTime == 1900)")]
+    book = [held(entry_setup="Day == 1 and BarTime == 2000"),
+            probe(entry_setup="Day == 3 and (BarTime == 100 or BarTime == 2000)")]
     crypto = {"timeframe": "1h", "market": "crypto", "calendar": None, "session_boundary_time": "00:00"}
     late = stamp("2026-11-03", "20:00")
     assert probe_entries(run(data, book, core, **crypto)) == [stamp("2026-11-03", "01:00"), late]

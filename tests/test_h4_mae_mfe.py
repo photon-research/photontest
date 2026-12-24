@@ -9,6 +9,7 @@ Verifies:
 """
 from __future__ import annotations
 import numpy as np
+import pandas as pd
 import pytest
 from photontest.engine.compiler import compile_portfolio, flatten_expr
 from photontest.engine.driver import run_simulation
@@ -206,3 +207,73 @@ class TestH4_DriverIntegration:
         assert len(trades) == 1
         assert trades[0]["mae"] == pytest.approx(-0.15)
         assert trades[0]["mfe"] == pytest.approx(0.15)
+
+
+FALLING = """Settings:
+    DataFile: falling.csv
+    BarSize: Daily
+    AccountSize: 100000
+    EndOfTestExits: False
+{extra}Strategy: S
+    Side: Long
+    EntrySetup: BarNum = 2
+    ExitRule: {rule}
+    Quantity: 10
+    QtyType: Shares
+"""
+
+
+@pytest.fixture
+def falling(tmp_path):
+    days, close = pd.bdate_range("2024-01-01", periods=30), [100 - 0.8 * i for i in range(30)]
+    (tmp_path / "falling.csv").write_text("\n".join(["Date,Symbol,Open,High,Low,Close,Volume", *(
+        f"{day.date()},AAA,{c:.2f},{c + .5:.2f},{c - .5:.2f},{c:.2f},1000000" for day, c in zip(days, close))]))
+
+    def script(rule, extra="", name="falling.rts"):
+        (tmp_path / name).write_text(FALLING.format(rule=rule, extra=extra))
+        return tmp_path / name
+    return script
+
+
+@pytest.mark.parametrize("core", ["rust_only", "python"])
+@pytest.mark.parametrize("rule, extra", [
+    ("MAE < -0.02", ""), ("Deep", "Library:\n    Deep: MAE < -0.02\n"), ("mfe < 0.02 and mae < -0.02", ""),
+    ("Deep", "Include: part.rts\n")])
+def test_a_rule_that_reads_mae_gets_it_recorded(falling, core, rule, extra):
+    from photontest.realtest_execution import run_rts
+
+    falling("0", name="unused.rts").with_name("part.rts").write_text("Library:\n    Deep: MAE < -0.02\n")
+    path = falling(rule, extra)
+    trades = [run_rts(path, engine_options={"core": core, **option}, trial_log=False).results[0]["trades"]
+              for option in ({}, {"track_excursions": True}, {"track_excursions": False})]
+    assert len(trades[0]) == 1 and trades[0] == trades[1] == trades[2]
+
+
+def test_every_way_of_running_records_what_a_rule_reads(falling):
+    import photontest as pt
+    from photontest.realtest_execution import run_rts
+
+    options = {"core": "rust_only"}
+    path = falling("MAE < -Deep / 100", "Parameters:\n    Deep: 2, 90\n")
+    trials = run_rts(path, mode="optimize", engine_options=options, trial_log=False).tables["trials"]
+    assert sorted(trials["trades"]) == [0, 1]
+    path = falling("MAE < -0.02")
+    bars = path.with_name("falling.csv")
+    whole = bars.read_text()
+    bars.write_text("\n".join(whole.splitlines()[:6]))  # the day the rule comes true is the last one
+    orders = run_rts(path, mode="orders", engine_options=options, trial_log=False).tables["orders"]
+    assert orders.iloc[:, 1].tolist() == ["SELL"]
+    bars.write_text(whole)
+    frame = pd.read_csv(bars, parse_dates=["Date"]).rename(columns={
+        "Date": "date", "Symbol": "symbol", "Open": "O", "High": "H", "Low": "L", "Close": "C", "Volume": "V"})
+    strategy = pt.AdvancedStrategy(name="S", side="long", entry_setup="bar_num == 2", exit_rule="mae < -0.02", qty_type="shares", quantity=10)
+    result = pt.run_backtest([strategy], frame.set_index(["date", "symbol"]), options=options)
+    assert len((result[0] if isinstance(result, list) else result)["trades"]) == 1
+
+
+def test_a_comment_or_another_name_records_nothing(falling):
+    from photontest.realtest_execution import run_rts
+
+    path = falling('C < 80 and Symbol <> "MAE"  // MAE is not read', "Library:\n    MaeLike: C\n")
+    trade = run_rts(path, engine_options={"core": "rust_only"}, trial_log=False).results[0]["trades"][0]
+    assert "mae_pnl" not in trade

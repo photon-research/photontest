@@ -66,6 +66,8 @@ export interface SessionSummary {
   last_sharpe: number | null;
   tags: string[];
   favorite: boolean;
+  /** The .rts file it was opened from. */
+  origin_path?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -158,14 +158,11 @@ def test_failed_runs_never_selected_as_best():
 # 2.4.c — extended metrics: recovery factor uses canonical units.
 # ===========================================================================
 
-def test_extended_metrics_recovery_factor_uses_decimal_drawdown():
-    """Recovery factor aligns the equity return with MaxDD converted to a fraction."""
+def test_extended_metrics_recovery_factor_uses_one_unit():
+    """Recovery factor divides two percentages, whatever the sign of the fall."""
     from photondesk.services.metrics_calculator import compute_extended_metrics
 
-    # Engine wire units: MaxDD percent (-10.0), equity return decimal (0.185).
-    metrics = {"CAGR": 0.185, "MaxDD": -10.0, "PctWins": 0.62}
-    equity_series = {"curves": {"Portfolio": [100000.0, 118500.0]}}
-    m = compute_extended_metrics(metrics, equity_series, trades=[])
+    m = compute_extended_metrics({"TotalReturnPct": 18.5, "MaxDD": -10.0}, trades=[])
 
     assert m["recovery_factor"] == pytest.approx(1.85, abs=1e-2)
 
@@ -175,8 +172,7 @@ def test_extended_metrics_zero_drawdown_degrades_safely():
     from photondesk.services.metrics_calculator import compute_extended_metrics
 
     m = compute_extended_metrics(
-        {"CAGR": 0.10, "MaxDD": 0.0, "PctWins": 0.5},
-        {"curves": {"Portfolio": [100000.0, 110000.0]}},
+        {"TotalReturnPct": 10.0, "MaxDD": 0.0},
         trades=[],
     )
     assert m["recovery_factor"] == 0.0

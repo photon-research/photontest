@@ -45,17 +45,6 @@ describe("RunRerunDiff", () => {
     expect(screen.getByText("strategies[0].entry_setup")).toBeTruthy();
   });
 
-  it("shows the X26 signature key-metric headline (Sharpe 0.87 → 1.05) once loaded", async () => {
-    (diffRuns as ReturnType<typeof vi.fn>).mockResolvedValue(DIFF);
-    render(
-      <RunRerunDiff sessionId="s1" previousRunId="prev" currentRunId="curr" onClose={() => {}} />,
-    );
-    const row = await screen.findByTestId("key-metric-Sharpe");
-    expect(row.textContent).toContain("0.87");
-    expect(row.textContent).toContain("1.05");
-    expect(row.textContent).toContain("+0.18");
-  });
-
   it("calls onClose when dismissed", async () => {
     (diffRuns as ReturnType<typeof vi.fn>).mockResolvedValue(DIFF);
     const onClose = vi.fn();

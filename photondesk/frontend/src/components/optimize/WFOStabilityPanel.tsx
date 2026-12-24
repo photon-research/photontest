@@ -1,4 +1,5 @@
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
+import { fixed } from "@/utils/metricFormat";
 import type { WfoStability } from "@/types/analysis";
 
 interface Props {
@@ -7,7 +8,7 @@ interface Props {
 
 function fmt(value: number | string | boolean | null): string {
   if (value === null) return "—";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : fixed(value, 2);
   return String(value);
 }
 
@@ -46,13 +47,13 @@ export default function WFOStabilityPanel({ stability }: Props) {
         <div>
           <span className="text-slate-500">Winner churn </span>
           <span className="font-mono text-slate-300">
-            {churn === null ? "—" : `${(churn * 100).toFixed(1)}%`}
+            {churn === null ? "—" : `${fixed(churn * 100, 1)}%`}
           </span>
         </div>
         <div>
           <span className="text-slate-500">WFE </span>
           <span className="font-mono text-slate-300">
-            Median {wfe.median === null ? "—" : wfe.median.toFixed(2)} · IQR {wfe.iqr === null ? "—" : wfe.iqr.toFixed(2)}
+            Median {wfe.median === null ? "—" : fixed(wfe.median, 2)} · IQR {wfe.iqr === null ? "—" : fixed(wfe.iqr, 2)}
           </span>
         </div>
         <div>

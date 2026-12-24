@@ -216,9 +216,8 @@ def _target_strategy(name: str, symbol: str) -> StrategyConfig:
     [("first", "AAA"), ("second", "BBB")],
 ])
 def test_adapter_result_keeps_target_fills_of_a_book_that_never_closes(strategies) -> None:
-    # A target book that holds to the end has fills but no closed trades. The
-    # engine's target payload must reach the result, or PhotonDesk reports the
-    # run as "Completed with 0 trades".
+    # The price rises every day, so a book that holds 40 % sells a few shares each day: those sales are its trades, and
+    # its first purchase is a fill that no trade closes. Both must reach the result.
     from photontest.app_services.adapters.photontest_adapter import (
         calculate_metrics_safe,
         convert_to_result_model,
@@ -236,9 +235,12 @@ def test_adapter_result_keeps_target_fills_of_a_book_that_never_closes(strategie
     metrics = calculate_metrics_safe(results, lambda _event: None, spec.initial_capital)
     model = convert_to_result_model("run", spec, results, metrics, lambda _event: None)
 
-    assert model.trades == []
+    assert {trade["closed_by"] for trade in model.trades} == {"target change"}
+    paid = {"AAA": 101.0, "BBB": 51.0}
+    assert all(trade["pnl"] == pytest.approx(trade["shares"] * (trade["exit_price"] - paid[trade["symbol"]]))
+               for trade in model.trades)
     assert model.target is not None
-    assert model.target["metrics"]["fill_count"] > 0
+    assert model.target["metrics"]["fill_count"] >= len(model.trades) + len(strategies)
     assert {item["strategy_name"] for item in model.target["adjustments"]} == {n for n, _ in strategies}
 
 

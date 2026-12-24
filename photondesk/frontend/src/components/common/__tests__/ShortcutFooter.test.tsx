@@ -100,11 +100,4 @@ describe("ShortcutFooter (X2)", () => {
       vi.useRealTimers();
     }
   });
-
-  it("says nothing while a background warm-up (Rust core installed) runs", async () => {
-    checkHealth.mockResolvedValue({ status: "ok", version: "0.10.0", engine_warmup: { state: "running", seconds: null, detail: null, background: true } });
-    render(<ShortcutFooter onOpenGettingStarted={vi.fn()} onOpenShortcuts={vi.fn()} />);
-    expect(await screen.findByText("v0.10.0")).toBeTruthy();
-    expect(screen.queryByText("Preparing the engine…")).toBeNull();
-  });
 });

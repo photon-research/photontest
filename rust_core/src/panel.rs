@@ -119,7 +119,7 @@ pub fn daily_grid(symbols: &mut [Symbol<'_>], bar_ms: i64, observed_days: bool, 
         }
         sym.daily = Bars {
             t: TimeBuf::Shared { data: days.clone(), offset: first_day, len: span },
-            o: do_.into(), h: dh.into(), l: dl.into(), c: dc.into(), v: dv.into(),
+            o: do_.into(), h: dh.into(), l: dl.into(), c: dc.into(), v: dv.into(), dry: None,
         };
         for d in sym.base_day.iter_mut().filter(|d| **d >= 0) { *d = index[*d as usize]; }
         if observed_days {
@@ -239,7 +239,7 @@ pub fn weekly_grid(symbols: &mut [Symbol<'_>], grid: &[i64], bar_ms: i64) -> Res
             .map(|&visible| if visible >= 0 && wc[visible as usize].is_finite() { visible } else { -1 }).collect();
         sym.weekly = Bars {
             t: TimeBuf::Shared { data: week_starts.clone(), offset: first_week, len: span },
-            o: wo.into(), h: wh.into(), l: wl.into(), c: wc.into(), v: wv.into(),
+            o: wo.into(), h: wh.into(), l: wl.into(), c: wc.into(), v: wv.into(), dry: None,
         };
     });
     Ok(n_weeks)

@@ -2,12 +2,12 @@
 // as a sortable table. A click on either opens the Trades tab on that symbol.
 
 import { useMemo } from "react";
+import { moneyCents } from "@/utils/metricFormat";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
 import { computeStrategyStats, type StrategyStatsRow } from "@/utils/strategyStats";
 import { STRATEGY_STATS_COLUMNS } from "@/constants/statsColumns";
 import type { ResultWindow } from "@/utils/resultPeriod";
 import { accountTrades } from "@/utils/tradeCharts";
-import { fundingMoney } from "./StatCards";
 import { SymbolRowBars } from "./SymbolBars";
 import { tradeFunding } from "@/utils/tradeFields";
 import type { TradeRecord } from "@/types/run";
@@ -71,7 +71,7 @@ export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Prop
           label: "Funding",
           title: "Funding the symbol's trades paid (negative) or received over their life",
           value: (r: SymbolRow) => r.funding,
-          text: (r: SymbolRow) => (r.funding === null ? "—" : fundingMoney(r.funding)),
+          text: (r: SymbolRow) => (r.funding === null ? "—" : moneyCents(r.funding)),
           polarity: "higher" as const,
         }]
       : []),

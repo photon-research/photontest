@@ -152,8 +152,8 @@ describe("SweepResultsTable shared formatters (L8)", () => {
         onSortChange={vi.fn()}
       />,
     );
-    // pctRaw: 20.05 -> "20.05%", NOT the old (20.05*100) = "2005.00%".
-    expect(screen.getByText("20.05%")).toBeTruthy();
+    // keyPctRaw: 20.05 -> "20.1%", NOT the old (20.05*100) = "2005.00%".
+    expect(screen.getByText("20.1%")).toBeTruthy();
     expect(screen.queryByText("2005.00%")).toBeNull();
   });
 
@@ -164,7 +164,7 @@ describe("SweepResultsTable shared formatters (L8)", () => {
         onSortChange={vi.fn()}
       />,
     );
-    // pctWinRate: 0.78 -> "78.0%", NOT the old 0.78.toFixed(1) = "0.8".
+    // keyPctFromFraction: 0.78 -> "78.0%", NOT the old 0.78.toFixed(1) = "0.8".
     expect(screen.getByText("78.0%")).toBeTruthy();
   });
 
@@ -176,8 +176,8 @@ describe("SweepResultsTable shared formatters (L8)", () => {
       />,
     );
     // Polarity gradient like the workbench: best = hue 145 (green), worst = hue 0 (red).
-    const best = screen.getByText("20.05%");
-    const worst = screen.getByText("35.00%");
+    const best = screen.getByText("20.1%");
+    const worst = screen.getByText("35.0%");
     expect(best.getAttribute("style")).toContain(`background-color: ${gradientBg(1)}`);
     expect(worst.getAttribute("style")).toContain(`background-color: ${gradientBg(0)}`);
     // Trades is neutral: no gradient.
@@ -193,9 +193,9 @@ describe("SweepResultsTable shared formatters (L8)", () => {
       />,
     );
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["#", "fast", "CAGR", "Sharpe", "MaxDD", "Trades", "PctWins", "ProfitFactor", "Duration"]);
+    expect(headers).toEqual(["#", "fast", "Per year", "Sharpe", "Worst fall", "Trades", "Winners", "Profit factor", "Duration"]);
     expect(screen.getByRole("columnheader", { name: "Sharpe" }).getAttribute("aria-sort")).toBe("descending");
-    fireEvent.click(screen.getByRole("columnheader", { name: "MaxDD" }));
+    fireEvent.click(screen.getByRole("columnheader", { name: "Worst fall" }));
     expect(onSortChange).toHaveBeenCalledWith("MaxDD");
   });
 

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any
+from math import isfinite, nan
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -74,6 +75,104 @@ def attach_nonfinite_quantity(rows: list[dict[str, Any]], events: Any, symbols: 
             report["symbols"].append(symbol)
 
 
+class DataNotice(UserWarning):
+    """A warning about the data that the result says as well (its warning_events, a script's notes, the report)."""
+
+
+def dropped_entries_event(entries: Any, rows: list[dict[str, Any]], symbols: Any, dates: Any,
+                          bars_of: Callable[[int], np.ndarray]) -> dict[str, Any] | None:
+    """The one notice about entries lost because their symbol had no bar on the row after the signal; None without any. ``entries``
+    are each engine's (row, strategy, symbol) records, ``bars_of`` gives the rows on which a symbol has a bar."""
+    entries, targets = sorted(tuple(map(int, event)) for event in entries or ()), sorted(_dropped_targets(rows, symbols, bars_of))
+    if not entries and not targets:
+        return None
+
+    def which(events: list) -> tuple[str, str]:
+        names = list(dict.fromkeys(str(symbols[event[-1]]) for event in events))
+        when = pd.Timestamp(dates[events[0][0]])
+        return (", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""),
+                f"{'first on ' if len(events) > 1 else ''}{when:%Y-%m-%d}{f' {when:%H:%M}' if when != when.normalize() else ''}")
+
+    lines = []
+    if entries:
+        names, when = which(entries)
+        lines.append(f"{len(entries)} {'entry was' if len(entries) == 1 else 'entries were'} dropped: {names} had no bar on the row after the signal "
+                     f"({when}). To let an entry wait for its symbol's next bar, write AllowMissingBar: True (allow_missing_bar=True in Python)")
+    if targets:
+        names, when = which(targets)
+        lines.append(f"{len(targets)} {'target was' if len(targets) == 1 else 'targets were'} dropped: {names} had no bar on the row after the decision "
+                     f"({when}), and the next decision no longer asked for it. A target that stands is bought then")
+    return {"stage": "info", "handler": "dropped_entries", "bar": min(event[0] for event in (*entries, *targets)), "exception_type": "Info",
+            "fallback_action": "entry_dropped", "message": ". ".join(lines)}
+
+
+def _dropped_targets(rows: list[dict[str, Any]], symbols: Any, bars_of: Callable[[int], np.ndarray]) -> list[tuple[int, str, int]]:
+    """(row, strategy, symbol) of each target of a weights strategy that was to be bought on a row without a bar of its symbol, and
+    that the strategy's first decision after the symbol's next bar did not ask for again."""
+    books = [row["target"] for row in rows if row.get("target") and row.get("strategy_name") != "PORTFOLIO"]
+    gappy = {str(symbol): (j, own) for j, symbol in enumerate(symbols)
+             if len(own := bars_of(j)) and own[-1] - own[0] + 1 != len(own)} if books else {}
+    dropped = []
+    for book in books if gappy else ():
+        orders = [order for order in book["orders"] if order["symbol"] in gappy and order["intent"] == "entry"]
+        asked = {(order["symbol"], order["bar_index"]) for order in orders}
+        decided = sorted({int(decision["bar_index"]) for decision in book["decisions"]}) if orders else []
+        for order in orders:
+            row, (j, own) = int(order["bar_index"]), gappy[order["symbol"]]
+            at = int(np.searchsorted(own, row))
+            if 0 < at < len(own) and own[at] != row:
+                again = int(np.searchsorted(decided, own[at], side="right"))
+                if again < len(decided) and (order["symbol"], decided[again]) not in asked:
+                    dropped.append((row, str(order["strategy_name"]), j))
+    return dropped
+
+
+def dropped_entries_lines(rows: Any) -> list[str]:
+    """That notice as the rows of a result carry it, once."""
+    return list(dict.fromkeys(str(event["message"]) for row in rows or () for event in
+                              row.get("warning_events") or row.get("engine_warning_details") or () if event.get("handler") == "dropped_entries"))
+
+
+def python_dropped_entries_event(portfolio: Any, state: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """``dropped_entries_event`` of a run of the Python engine."""
+    closes = (getattr(portfolio, "matrices", None) or {}).get("C")
+    if closes is None or portfolio.symbols is None or portfolio.bar_dates is None:
+        return None
+    return dropped_entries_event(python_dropped_entries(portfolio, state, rows), rows, portfolio.symbols, portfolio.bar_dates,
+                                 lambda j: np.flatnonzero(np.isfinite(closes[:, j])))
+
+
+def python_dropped_entries(portfolio: Any, state: Any, rows: list[dict[str, Any]]) -> list[tuple[int, int, int]]:
+    """The Python engine's (row, strategy, symbol) records for ``dropped_entries_event``: a setup whose symbol has no bar on the
+    row after it but a later one, that does not wait for it, while the strategy does not hold the symbol and has a free slot.
+    The Rust engine counts the same in its own loop."""
+    # A bar with a price missing or not positive fills no order, so an entry due on it is lost as well.
+    has_bar = np.logical_and.reduce([np.isfinite(portfolio.matrices[name]) & (portfolio.matrices[name] > 0) for name in "OHLC"])
+    before, after = np.logical_or.accumulate(has_bar), np.logical_or.accumulate(has_bar[::-1])[::-1]
+    gaps = ~has_bar & before & after
+    gaps[:max(int(portfolio.start_idx), 0)] = False
+    if portfolio.entry_signals_packed is None or not gaps.any():
+        return []
+    column = {str(symbol): j for j, symbol in enumerate(portfolio.symbols)}
+    events = []
+    for si, strategy in enumerate(portfolio.strategies):
+        if (strategy.is_tracker or strategy.position_mode == "target" or strategy.allow_missing_bar is False
+                or strategy.entry_time in ("this_close", "next_close")  # the switch does not cover those
+                or strategy.entry_setup_fallback_ast is not None or getattr(strategy, "entry_setup_static_gate", None) is not None):
+            continue
+        signals = np.argwhere(np.asarray(portfolio.entry_signals_packed[si], dtype=bool) & gaps)
+        if not len(signals):
+            continue
+        held = [(column[str(trade["symbol"])], trade["entry_date"], trade["exit_date"]) for trade in rows[si].get("trades") or ()]
+        held += [(j, state.entry_bar_idx[si, j], len(gaps)) for j in np.flatnonzero(state.active[si])]
+        symbol, entry, end = np.asarray(held, dtype=np.int64).reshape(-1, 3).T
+        for t, j in signals.tolist():
+            own = np.unique(symbol[(entry <= t) & (end > t)])
+            if j not in own and len(own) < int(strategy.max_positions):
+                events.append((t, si, j))
+    return events
+
+
 @dataclass(frozen=True, slots=True)
 class ResultInputs:
     """Plain producer data for result finalization; D bars, S strategies, N symbols."""
@@ -110,6 +209,7 @@ class ResultInputs:
     target: dict[str, Any] | None
     # (D, S) owner CashList deposits and withdrawals (in the owner's net curve, not P&L), or absent.
     owner_cash_flows: np.ndarray | None = None
+    shared_cash: bool = True  # False: every strategy has its own cash.
 
 
 def result_inputs_from_engine(
@@ -329,6 +429,7 @@ def result_inputs_from_engine(
         strategy_net_equity_curves=getattr(state, "strategy_net_equity_curves", None),
         strategy_initial_capital=getattr(state, "strategy_initial_capital", None),
         has_strategy_cash=getattr(state, "cash_strat", None) is not None,
+        shared_cash=getattr(state, "cash_strat", None) is None,
         final_account_cash=final_account_cash,
         account_position_mark=account_position_mark,
         account_ledger_evidence_hash=getattr(
@@ -419,137 +520,104 @@ def _trade_annotations(
     return out
 
 
+def _finite_float(value: Any) -> float | None:
+    """The value as a finite float, or None (nan, infinite, or not a number: a restored history may hold None)."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if isfinite(value) else None
+
+
 def _trade_to_v1(
     t: dict[str, Any],
     symbols: list[str],
     annotations: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    entry_date = t.get("entry_date", -1)
-    exit_date = t.get("exit_date", -1)
-    try:
-        entry_i = int(entry_date)
-    except Exception:
-        entry_i = -1
-    try:
-        exit_i = int(exit_date)
-    except Exception:
-        exit_i = entry_i
-    try:
-        sym_idx = int(t.get("symbol_idx", -1))
-    except Exception:
-        sym_idx = -1
-    symbol = symbols[sym_idx] if 0 <= sym_idx < len(symbols) else f"SYM{sym_idx if sym_idx >= 0 else 0}"
-    side_i = int(t.get("side", 1) or 1)
-    entry_px = float(t.get("entry_price", np.nan))
-    exit_px = float(t.get("exit_price", np.nan))
-    shares = float(t.get("shares", 0.0) or 0.0)
+    # Runs once per trade piece: plain float math only, a numpy call on one number costs as much as ten lines here.
+    get = t.get
+    entry_i, exit_i, sym_idx = int(get("entry_date", -1)), int(get("exit_date", -1)), int(get("symbol_idx", -1))
+    symbol = symbols[sym_idx] if 0 <= sym_idx < len(symbols) else f"SYM{max(sym_idx, 0)}"
+    side_i = int(get("side", 1) or 1)
+    entry_px, exit_px = float(get("entry_price", nan)), float(get("exit_price", nan))
+    entry_finite, exit_finite = isfinite(entry_px), isfinite(exit_px)
+    shares = float(get("shares", 0.0) or 0.0)
     # WS3.4.a: PnL is per-point * point_value (contract multiplier). Default 1.0 for equities/crypto
     # => byte-identical; the engine carries point_value on the trade record so this recompute matches
     # the in-engine equity (otherwise backtest and recon disagree on futures).
-    point_value = float(t.get("point_value", 1.0) or 1.0)
-    gross_pnl = (
-        float((exit_px - entry_px) * shares * float(side_i) * point_value)
-        if np.isfinite(entry_px) and np.isfinite(exit_px)
-        else 0.0
-    )
-    entry_commission = float(t.get("entry_commission", 0.0) or 0.0)
-    exit_commission = float(t.get("exit_commission", t.get("commission", 0.0)) or 0.0)
+    point_value = float(get("point_value", 1.0) or 1.0)
+    gross_pnl = (exit_px - entry_px) * shares * side_i * point_value if entry_finite and exit_finite else 0.0
+    entry_commission = float(get("entry_commission", 0.0) or 0.0)
+    exit_commission = float(get("exit_commission", get("commission", 0.0)) or 0.0)
     direct_costs = entry_commission + exit_commission
-    raw_net_pnl = t.get("pnl")
-    try:
-        net_pnl = float(raw_net_pnl)
-    except (TypeError, ValueError):
-        net_pnl = float("nan")
-    if not np.isfinite(net_pnl):
-        net_pnl = float(gross_pnl - direct_costs)
-    # Driver `bars` is the fill-bar holding period (exit - entry); same-bar exits are 0.
-    bars_held = int(t.get("bars")) if "bars" in t else exit_i - entry_i
-    raw_entry_px = t.get("raw_entry_price", np.nan)
-    raw_exit_px = t.get("raw_exit_price", np.nan)
-    try:
-        raw_entry_px_f = float(raw_entry_px)
-    except Exception:
-        raw_entry_px_f = np.nan
-    try:
-        raw_exit_px_f = float(raw_exit_px)
-    except Exception:
-        raw_exit_px_f = np.nan
+    net_pnl = _finite_float(get("pnl"))
+    if net_pnl is None:
+        net_pnl = gross_pnl - direct_costs
+    raw_entry_px, raw_exit_px = _finite_float(get("raw_entry_price")), _finite_float(get("raw_exit_price"))
     slippage = 0.0
-    if np.isfinite(raw_entry_px_f) and np.isfinite(raw_exit_px_f) and np.isfinite(entry_px) and np.isfinite(exit_px):
-        # WS3.4.a: slippage is a per-contract dollar cost — scale by point_value like pnl.
-        slippage = float(((exit_px - raw_exit_px_f) - (entry_px - raw_entry_px_f)) * shares * float(side_i) * point_value)
+    if raw_entry_px is not None and raw_exit_px is not None and entry_finite and exit_finite:
+        # WS3.4.a: slippage is a per-contract dollar cost: scale by point_value like pnl.
+        slippage = ((exit_px - raw_exit_px) - (entry_px - raw_entry_px)) * shares * side_i * point_value
     out = {
         "entry_date": entry_i,
         "exit_date": exit_i,
         "symbol": symbol,
         "side": SIDE_MAP.get(side_i, "long"),
-        "entry_price": float(entry_px) if np.isfinite(entry_px) else 0.0,
-        "exit_price": float(exit_px) if np.isfinite(exit_px) else 0.0,
-        "shares": float(shares),
-        "gross_pnl": float(gross_pnl),
-        "direct_costs": float(direct_costs),
-        "pnl": float(net_pnl),
-        "bars_held": int(bars_held),
-        "slippage": float(slippage),
+        "entry_price": entry_px if entry_finite else 0.0,
+        "exit_price": exit_px if exit_finite else 0.0,
+        "shares": shares,
+        "gross_pnl": gross_pnl,
+        "direct_costs": direct_costs,
+        "pnl": net_pnl,
+        # Driver `bars` is the fill-bar holding period (exit - entry); same-bar exits are 0.
+        "bars_held": int(t["bars"]) if "bars" in t else exit_i - entry_i,
+        "slippage": slippage,
     }
     if "entry_timestamp" in t:
         out["entry_timestamp"] = t["entry_timestamp"]
     if "exit_timestamp" in t:
         out["exit_timestamp"] = t["exit_timestamp"]
-    for output_key, source_keys in (
-        ("mae_pnl", ("mae_pnl", "mae")),
-        ("mfe_pnl", ("mfe_pnl", "mfe")),
-        ("r_multiple", ("r_multiple", "r", "R")),
-    ):
-        for source_key in source_keys:
-            if source_key not in t:
-                continue
+    for name, source, extreme in (("mae_pnl", "mae", min), ("mfe_pnl", "mfe", max)):
+        excursion = _finite_float(t[source]) if source in t else None
+        if excursion is not None:
+            if entry_px and isfinite(exit_px / entry_px):  # the exit is a point too
+                excursion = extreme(excursion, side_i * (exit_px / entry_px - 1.0))
+            out[name] = excursion
+    for name in ("allocation_basis", "fraction", "raw_entry_price", "raw_exit_price", "roll_costs"):
+        if name in t:
             try:
-                excursion = float(t[source_key])
+                out[name] = float(t[name])
             except (TypeError, ValueError):
-                continue
-            if np.isfinite(excursion):
-                out[output_key] = excursion
-                break
-    for optional_float in ("allocation_basis", "fraction", "raw_entry_price", "raw_exit_price", "roll_costs"):
-        if optional_float in t:
-            try:
-                out[optional_float] = float(t.get(optional_float, np.nan))
-            except Exception:
-                out[optional_float] = float("nan")
-    for component in ("entry_commission", "exit_commission"):
-        if component in t:
-            try:
-                out[component] = float(t.get(component, 0.0) or 0.0)
-            except Exception:
-                out[component] = float("nan")
-    for component in ("entry_kind", "exit_kind"):
-        if component in t:
-            out[component] = str(t.get(component, "") or "")
-    for component in ("entry_timing_basis", "exit_timing_basis"):
-        if component in t:
-            out[component] = str(t.get(component, "") or "")
+                out[name] = nan
+    if "entry_commission" in t:
+        out["entry_commission"] = entry_commission
+    if "exit_commission" in t:
+        out["exit_commission"] = exit_commission
+    for name in ("entry_kind", "exit_kind", "entry_timing_basis", "exit_timing_basis"):
+        if name in t:
+            out[name] = str(t[name] or "")
     if "partial" in t:
-        out["partial"] = bool(t.get("partial", False))
-    if t.get("tracker", False):
+        out["partial"] = bool(t["partial"])
+    if get("tracker"):
         out["tracker"] = True
     # WS3.4.a: carry the contract multiplier + exited/entered quantities through so callers/tests can
     # read them (the v1 trade dict otherwise drops qty_in/qty_out). point_value defaults to 1.0.
     if "qty_out" in t:
-        out["qty_out"] = float(t.get("qty_out", shares) or 0.0)
+        out["qty_out"] = float(t["qty_out"] or 0.0)
     if "qty_in" in t:
-        out["qty_in"] = float(t.get("qty_in", shares) or 0.0)
-    out["point_value"] = float(point_value)
+        out["qty_in"] = float(t["qty_in"] or 0.0)
+    out["point_value"] = point_value
     if "dividends" in t:
         out["dividends"] = float(t["dividends"])
     if "funding_accrual" in t:
-        funding_accrual = float(t.get("funding_accrual", 0.0) or 0.0)
+        funding_accrual = float(t["funding_accrual"] or 0.0)
         out["funding_accrual"] = funding_accrual
-        out["pnl_incl_funding"] = float(net_pnl + funding_accrual)
-    out.update(annotations or {})
-    for field_ in ("value_in", "value_out", "reason_code"):
-        if field_ in t:
-            out[field_] = t[field_]
+        out["pnl_incl_funding"] = net_pnl + funding_accrual
+    if annotations:
+        out.update(annotations)
+    for name in ("value_in", "value_out", "reason_code"):
+        if name in t:
+            out[name] = t[name]
     return out
 
 
@@ -561,6 +629,58 @@ def _holds_unallocated_cash(net_residual: np.ndarray, port_curve: list[float] | 
     """
     scale = max(1.0, float(np.max(np.abs(np.asarray(port_curve, dtype=float)))))
     return bool(np.any(np.abs(net_residual) > 1e-9 * scale))
+
+
+def _sizing_money(inputs: ResultInputs, si: int, own, account, offset: float, compounded: bool = True):
+    """The money strategy ``si`` sizes its trades from, the base of its percentages, at the bars of its own net curve
+    ``own`` and the ``account`` curve, before any leverage factor. None: its own capital, as it stands. ``offset``
+    moves that capital onto the account's start when no strategy declares an allocation."""
+    strategy = inputs.strategies[si]
+    basis, scale = strategy["allocation_basis"], float(strategy["allocation_scale"])
+    shares_account = (inputs.shared_cash and inputs.realtest_use_combined_equity and not strategy["is_tracker"])
+    if (strategy["realtest_compounded"] is None and not strategy["is_tracker"] and inputs.target is not None
+            and inputs.target["strategy_mask"][si]):
+        return account * (strategy["allocation"] or 1.0)  # a weight book: that part of the whole account
+    if basis == "combined" or basis is None and compounded and shares_account:
+        return account * scale
+    if basis == "own":
+        return (own + offset) * scale
+    if basis == "start" or not compounded:
+        return np.full(len(account), (float(inputs.strategy_initial_capital[si]) + offset) * scale)
+    return None
+
+
+def _account_offsets(inputs: ResultInputs) -> np.ndarray:
+    """Per strategy the account's start less its own; zero for a tracker or a strategy that trades on its own cash."""
+    starts = np.asarray(inputs.strategy_initial_capital, dtype=float)
+    own = np.array([strategy["allocation_basis"] is None and (strategy["is_tracker"] or not inputs.shared_cash)
+                    for strategy in inputs.strategies])
+    declared = any(float(strategy["allocation"] or 0.) for strategy in inputs.strategies if not strategy["is_tracker"])
+    return np.zeros(len(starts)) if declared else np.where(own, 0.0, float(inputs.initial_capital) - starts)
+
+
+def _percent_curve(inputs: ResultInputs, si: int, row: dict[str, Any], net: np.ndarray, start: float,
+                   offset: float) -> tuple[float, np.ndarray]:
+    """The money ``_sizing_money`` starts at and its growth at each bar's profit over that bar's money, NaN from the
+    first bar that earns or loses on money that is not above zero. A script row keeps the periods RealTest's rules gave it."""
+    from photontest.metrics.calculator import bar_returns
+
+    if row.get("realtest_compounded") is not None:
+        profit, money = (np.asarray(row[key], dtype=float) for key in ("realtest_period_profit", "realtest_period_allocation"))
+        fixed = not row["realtest_compounded"]
+        first = float(money[0]) if fixed else float(row["realtest_start_equity"])
+    else:
+        account = np.asarray(inputs.equity_curves[:, 0], dtype=float)
+        money = _sizing_money(inputs, si, np.r_[start, net[:-1]], np.r_[float(inputs.initial_capital), account[:-1]], offset)
+        money = np.r_[start, net[:-1]] if money is None else money
+        fixed, first = False, float(money[0])
+        profit = np.diff(net, prepend=start)
+        if inputs.owner_cash_flows is not None:
+            profit = profit - np.asarray(inputs.owner_cash_flows, dtype=float)[:, si]
+    returns = bar_returns(profit, money)
+    if fixed:
+        return first, first + np.cumsum(np.where(np.isnan(returns), np.nan, profit))
+    return first, first * np.cumprod(1.0 + returns)
 
 
 def _exposure_series(notional: np.ndarray, curve: list[float] | np.ndarray) -> dict[str, list[float]]:
@@ -590,7 +710,7 @@ def _realtest_shared_context(inputs: ResultInputs) -> dict[str, Any] | None:
     capital = float(inputs.initial_capital)
     starts = np.asarray(inputs.strategy_initial_capital, dtype=float)
     real = [i for i, strategy in enumerate(strategies) if not strategy['is_tracker']]
-    offset = capital - starts if all(not float(strategies[i]['allocation'] or 0.) for i in real) else np.zeros(len(starts))
+    offset = _account_offsets(inputs)
     account = np.asarray(inputs.equity_curves[:, 0], dtype=float)
     account_previous = np.r_[capital, account[:-1]]
     flows = inputs.cash_in_out
@@ -628,7 +748,6 @@ def _realtest_metadata_from_inputs(inputs: ResultInputs, result, members, combin
         allocations = account_previous if flag else np.full(len(account), native_start)
     else:
         si = members[0]
-        strategy = strategies[si]
         net = np.asarray(inputs.strategy_net_equity_curves[:, si], dtype=float)
         previous = np.r_[starts[si], net[:-1]]
         profits = net - previous - (0.0 if owner_flows is None else owner_flows[:, si])
@@ -643,22 +762,21 @@ def _realtest_metadata_from_inputs(inputs: ResultInputs, result, members, combin
             if si == real[-1]:
                 share = flows - share * (len(real) - 1)
             profits = profits - share
-        basis = strategy['allocation_basis']
-        use_combined = inputs.realtest_use_combined_equity
-        if basis == 'combined' or basis is None and dd_flag and use_combined and not strategy['is_tracker']:
-            allocations = account_previous.copy()
-        elif basis == 'own' or basis is None and dd_flag:
+        allocations = _sizing_money(inputs, si, previous, account_previous, offset[si], dd_flag)
+        if allocations is None:
             allocations = previous + offset[si]
-        else:
-            allocations = np.full(len(account), native_start)
-        if basis is not None:
-            allocations = allocations * float(strategy['allocation_scale'])
     entries = [int(trade['entry_date']) for trade in result.get('trades', [])]
     entries.extend(entry_row for si, symbol, entry_row in inputs.open_positions if si in members)
     # a target sleeve has no trades: its first fill opens its first position
-    entries.extend(int(fill["bar_index"]) for fill in (inputs.target or {}).get("fills", ())
-                   if fill.get("strategy_index") is not None and int(fill["strategy_index"]) in members
-                   and fill.get("bar_index") is not None)
+    target_info = inputs.target
+    if target_info is not None:
+        first_fill = target_info.get("first_fill_bar")
+        if first_fill is not None:
+            entries.extend(first_fill[si] for si in members if si in first_fill)
+        else:
+            entries.extend(int(fill["bar_index"]) for fill in target_info.get("fills", ())
+                           if fill.get("strategy_index") is not None and int(fill["strategy_index"]) in members
+                           and fill.get("bar_index") is not None)
     first = min(entries, default=-1)
     dates = inputs.bar_dates
     result.update(realtest_compounded=flag, realtest_drawdown_compounded=dd_flag,
@@ -757,6 +875,7 @@ def build_results(
     *,
     include_orders: bool = False,
     include_allocator_debug: bool = False,
+    include_portfolio_records: bool = True,
     result_recording: dict[str, Any] | None = None,
     point_value: float | np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
@@ -765,6 +884,7 @@ def build_results(
         inputs,
         include_orders=include_orders,
         include_allocator_debug=include_allocator_debug,
+        include_portfolio_records=include_portfolio_records,
     )
     attach_nonfinite_quantity(out, getattr(state, "nonfinite_quantity_events", None), inputs.symbols,
                               inputs.bar_dates)
@@ -792,12 +912,15 @@ def build_results_from_inputs(
     *,
     include_orders: bool = False,
     include_allocator_debug: bool = False,
+    include_portfolio_records: bool = True,
 ) -> list[dict[str, Any]]:
-    """Finalize results using only plain producer data."""
+    """Finalize results using only plain producer data. ``include_portfolio_records=False``: the caller returns a
+    one-strategy book's own row alone, so the PORTFOLIO row holds no trades and no target payload."""
     _ = include_orders
     port_arr = np.asarray(inputs.equity_curves[:, 0], dtype=np.float64) if inputs.equity_curves is not None else None
     port_curve = _as_list_floats(port_arr) if port_arr is not None else []
     rt_shared = _realtest_shared_context(inputs)
+    offsets = _account_offsets(inputs) if inputs.strategy_initial_capital is not None else None
     symbols = inputs.symbols
     selector_snapshots = inputs.selector_snapshots
     final_account_cash = inputs.final_account_cash
@@ -921,8 +1044,26 @@ def build_results_from_inputs(
             "portfolio": {"equity_curve": port_curve, "engine": "photon"},
         }
         _realtest_metadata_from_inputs(inputs, res, [i], _shared=rt_shared)
+        base = None
+        if net_arr is not None and offsets is not None and not solo_covers_account:
+            compounded = strat["realtest_compounded"]
+            base = _sizing_money(inputs, i, net_arr, port_arr, offsets[i], compounded is None or bool(compounded))
+            if base is None and len(net_arr) and np.min(net_arr) <= 0.0:
+                base = net_arr  # its own capital ran out: the row says where its percentages stop
+        if solo_covers_account:  # a script row's percentages use its Allocation, which may be a part of the account
+            money = res.get("realtest_period_allocation") or [initial_capital]
+            of_account = bool(np.isclose(money[0], initial_capital))
+        else:
+            of_account = base is not None and np.array_equal(base, port_arr)
+        res["percent_base"] = "account" if of_account else "allocation"
+        if base is not None or solo_covers_account and not of_account:
+            res["percent_start"], grown = _percent_curve(inputs, i, res, net_arr, per_strat_init, offsets[i])
+            res["equity_curve_percent"] = grown.tolist()
+        if solo_covers_account and not of_account:
+            base = _sizing_money(inputs, i, port_arr, port_arr, offsets[i], bool(strat["realtest_compounded"]))
         if inputs.exposure_notional is not None:
-            res.update(_exposure_series(inputs.exposure_notional[i], net_arr if net_arr is not None else net_curve))
+            res.update(_exposure_series(inputs.exposure_notional[i], base if base is not None
+                                        else net_arr if net_arr is not None else net_curve))
         # Same gate as the curve substitution above. Gating this on strategy count alone paired
         # the account's initial equity with a strategy-attribution final equity whenever the solo
         # strategy did not actually cover the account.
@@ -954,7 +1095,8 @@ def build_results_from_inputs(
         if roll_cost_policy is not None:
             res["roll_cost_policy"] = roll_cost_policy
             res["roll_cost_source"] = roll_cost_source
-        target_payload = _target_result_payload(inputs, {i})
+        take_target = not include_portfolio_records and len(inputs.strategies) == 1
+        target_payload = _target_result_payload(inputs, {i}, take=take_target)
         if target_payload is not None:
             res["target"] = target_payload
         if beta_payload is not None:
@@ -1002,7 +1144,7 @@ def build_results_from_inputs(
         ),
         "trades": [
             {**trade, "strategy": inputs.strategies[i]["trade_name"]}
-            for i, strategy_trades in enumerate(out[:len(inputs.strategies)])
+            for i, strategy_trades in enumerate(out[:len(inputs.strategies)] if include_portfolio_records else ())
             if not inputs.strategies[i]["is_tracker"]
             for trade in strategy_trades.get("trades", [])
         ],
@@ -1061,15 +1203,17 @@ def build_results_from_inputs(
     if roll_cost_policy is not None:
         port_res["roll_cost_policy"] = roll_cost_policy
         port_res["roll_cost_source"] = roll_cost_source
-    target_payload = _target_result_payload(
-        inputs, {
-            i for i, strategy in enumerate(inputs.strategies)
-            if not strategy["is_tracker"]
-        },
-        take=True,
-    )
-    if target_payload is not None:
-        port_res["target"] = target_payload
+    if include_portfolio_records:
+        target_payload = _target_result_payload(
+            inputs,
+            {
+                i for i, strategy in enumerate(inputs.strategies)
+                if not strategy["is_tracker"]
+            },
+            take=True,
+        )
+        if target_payload is not None:
+            port_res["target"] = target_payload
     if beta_payload is not None:
         port_res.update(beta_payload)
     out.append(port_res)
@@ -1088,6 +1232,189 @@ def build_results_from_inputs(
 __all__ = ["ResultInputs", "result_inputs_from_engine", "build_results_from_inputs", "build_results"]
 
 
+def _target_position_metrics(
+    inputs: ResultInputs,
+    target_state: dict[str, Any],
+    strategy_indices: set[int] | frozenset[int],
+    fills: list[dict[str, Any]],
+) -> tuple[float, float, float, float, float, float]:
+    """Terminal external/internal notional exposures and tracking error for ``strategy_indices``."""
+    last_prices = target_state["last_prices"]
+    quantities = target_state["quantities"]
+    point_value = target_state["point_value"]
+    if point_value is None:
+        point_value = float(fills[-1].get("point_value", 1.0) if fills else 1.0)
+    point_values = point_value
+    account_rows = np.asarray([
+        not strategy["is_tracker"]
+        for strategy in inputs.strategies
+    ])
+    account_quantities = np.sum(quantities[account_rows], axis=0)
+    account_notionals = account_quantities * last_prices * point_values
+    external_long = float(np.nansum(np.maximum(account_notionals, 0.0)))
+    external_short = float(np.nansum(np.maximum(-account_notionals, 0.0)))
+    external_gross = external_long + external_short
+    external_net = float(np.nansum(account_notionals))
+    pv_is_arr = isinstance(point_values, np.ndarray)
+    target_indices = [index for index in strategy_indices if target_state["strategy_mask"][index]]
+    if target_indices:
+        held = target_state["held_positions"][target_indices]
+        if np.any(held):
+            contrib = np.abs(quantities[target_indices]) * last_prices * point_values
+            internal_gross = float(sum(contrib[held].tolist()))
+        else:
+            internal_gross = 0.0
+    else:
+        internal_gross = 0.0
+    tracking_error_notional = 0.0
+    prior_targets = target_state["prior_targets"]
+    if prior_targets:
+        target_set = set(target_indices)
+        # Iterate in (index, symbol_index) order to match the dense loop's exact summation order.
+        for (index, symbol_index), target in sorted(prior_targets.items()):
+            if index not in target_set:
+                continue
+            actual = float(quantities[index, symbol_index])
+            target_f = float(target)
+            if target_f == actual:
+                continue
+            pv = float(point_values[symbol_index]) if pv_is_arr else float(point_values)
+            tracking_error_notional += abs(target_f - actual) * float(last_prices[symbol_index]) * pv
+    return external_long, external_short, external_gross, external_net, internal_gross, tracking_error_notional
+
+
+def _copy_adjustment(item: dict[str, Any]) -> dict[str, Any]:
+    copy = dict(item)
+    policy = copy.get("policy")
+    if isinstance(policy, dict):
+        copy["policy"] = dict(policy) if policy else {}
+    return copy
+
+
+def _copy_order(order: dict[str, Any]) -> dict[str, Any]:
+    copy = dict(order)
+    metadata = copy.get("metadata")
+    if isinstance(metadata, dict):
+        copy["metadata"] = dict(metadata)
+    return copy
+
+
+def _copy_decision(decision: dict[str, Any]) -> dict[str, Any]:
+    copy = dict(decision)
+    names_list = copy.get("strategy_names")
+    if isinstance(names_list, list):
+        copy["strategy_names"] = list(names_list)
+    diagnostics = copy.get("diagnostics")
+    if isinstance(diagnostics, dict):  # its nested dicts and lists too (exposure and beta residuals)
+        copy["diagnostics"] = {key: dict(value) if isinstance(value, dict) else list(value)
+                               if isinstance(value, list) else value for key, value in diagnostics.items()}
+    return copy
+
+
+def _prebuilt_target_result_payload(
+    inputs: ResultInputs,
+    target_state: dict[str, Any],
+    strategy_indices: set[int],
+    *,
+    take: bool = False,
+) -> dict[str, Any] | None:
+    """Fast path for prebuilt Rust target payloads with NumPy-computed metrics.
+
+    Every result row owns its own lists, record dicts, nested mutable fields, and metrics dict; only the final
+    consumer (``take=True``) takes ownership of the prebuilt dicts without copying.
+    """
+    mask = target_state["strategy_mask"]
+    target_subset = frozenset(index for index in strategy_indices if mask[index])
+    if not target_subset:
+        return None
+    names = {inputs.strategies[index]["name"] for index in target_subset}
+    all_target_names = {
+        inputs.strategies[index]["name"]
+        for index in range(len(inputs.strategies))
+        if mask[index] and not inputs.strategies[index]["is_tracker"]
+    }
+    all_targets = int(np.count_nonzero(mask)) == len(target_subset)
+    all_real = names == all_target_names
+    if take:
+        if all_targets:
+            adjustments = target_state["adjustments"]
+            orders = target_state["orders"]
+            fills = target_state["fills"]
+            episodes = target_state["trade_episodes"]
+        else:
+            adjustments = [item for item in target_state["adjustments"] if item["strategy_name"] in names]
+            orders = [order for order in target_state["orders"] if str(order.get("strategy_name")) in names]
+            fills = [fill for fill in target_state["fills"] if fill["strategy_index"] in target_subset]
+            episodes = [ep for ep in target_state["trade_episodes"] if ep["strategy_index"] in target_subset]
+        external_fills = target_state["external_fills"] if all_real else []
+        decisions = [
+            decision for decision in target_state["decisions"]
+            if names.intersection(str(name) for name in decision.get("strategy_names", ()))
+        ]
+    else:
+        if all_targets:
+            adjustments = [_copy_adjustment(item) for item in target_state["adjustments"]]
+            orders = [_copy_order(order) for order in target_state["orders"]]
+            fills = [dict(fill) for fill in target_state["fills"]]
+            episodes = [dict(ep) for ep in target_state["trade_episodes"]]
+        else:
+            adjustments = [
+                _copy_adjustment(item) for item in target_state["adjustments"]
+                if item["strategy_name"] in names
+            ]
+            orders = [
+                _copy_order(order) for order in target_state["orders"]
+                if str(order.get("strategy_name")) in names
+            ]
+            fills = [dict(fill) for fill in target_state["fills"] if fill["strategy_index"] in target_subset]
+            episodes = [dict(ep) for ep in target_state["trade_episodes"] if ep["strategy_index"] in target_subset]
+        external_fills = [dict(fill) for fill in target_state["external_fills"]] if all_real else []
+        decisions = [
+            _copy_decision(decision) for decision in target_state["decisions"]
+            if names.intersection(str(name) for name in decision.get("strategy_names", ()))
+        ]
+    counted = target_state["numpy_metrics"][target_subset]
+    filled_notional = counted["filled_notional"]
+    fill_count = len(external_fills) if all_real else len(fills)
+    (
+        external_long, external_short, external_gross, external_net,
+        internal_gross, tracking_error_notional,
+    ) = _target_position_metrics(inputs, target_state, target_subset, fills)
+    capital = float(inputs.initial_capital)
+    metrics = {
+        "requested_notional": float(counted["requested_notional"]),
+        "ordered_notional": float(counted["ordered_notional"]),
+        "filled_notional": float(filled_notional),
+        "turnover": float(filled_notional / capital) if capital > 0.0 else None,
+        "tracking_error_notional": float(tracking_error_notional),
+        "tracking_error_weight": (
+            float(tracking_error_notional / capital) if capital > 0.0 else None
+        ),
+        "suppression_count": counted["suppression_count"],
+        "decision_count": len(decisions),
+        "adjustment_count": len(adjustments),
+        "order_count": len(orders),
+        "fill_count": fill_count,
+        "attribution_fill_count": counted["attribution_fill_count"],
+        "error_count": sum(1 for decision in decisions if decision.get("status") == "error"),
+        "external_long_notional": external_long,
+        "external_short_notional": external_short,
+        "external_gross_notional": external_gross,
+        "external_net_notional": external_net,
+        "internal_contributed_gross_notional": internal_gross,
+    }
+    return {
+        "schema_version": TARGET_RESULT_SCHEMA_VERSION,
+        "decisions": decisions,
+        "adjustments": adjustments,
+        "orders": orders,
+        "fills": fills,
+        "external_fills": external_fills,
+        "trade_episodes": episodes,
+        "metrics": metrics,
+    }
+
+
 def _target_result_payload(
     inputs: ResultInputs,
     strategy_indices: set[int],
@@ -1097,26 +1424,31 @@ def _target_result_payload(
     """The ``target`` payload of the results of ``strategy_indices``. Each result gets its own copies of the
     records, except with ``take`` (the last read of ``inputs.target``): that payload keeps the records themselves."""
     target_state = inputs.target
-    own = (lambda record: record) if take else dict
     if target_state is None or not any(
         target_state["strategy_mask"][index] for index in strategy_indices
     ):
         return None
+    if target_state.get("prebuilt"):
+        return _prebuilt_target_result_payload(inputs, target_state, strategy_indices, take=take)
+    own_adjustment = (lambda record: record) if take else _copy_adjustment
+    own_order = (lambda record: record) if take else _copy_order
+    own_fill = (lambda record: record) if take else dict
+    own_decision = (lambda record: record) if take else _copy_decision
     names = {
         inputs.strategies[index]["name"] for index in strategy_indices
         if target_state["strategy_mask"][index]
     }
     symbols = inputs.symbols
     adjustments = [
-        own(adjustment) for name, adjustment in target_state["adjustments"]
+        own_adjustment(adjustment) for name, adjustment in target_state["adjustments"]
         if name in names
     ]
     orders = [
-        own(order) for order in target_state["orders"]
+        own_order(order) for order in target_state["orders"]
         if str(order.get("strategy_name")) in names
     ]
     fills = [
-        own(fill)
+        own_fill(fill)
         for fill in target_state["fills"]
         if fill.get("strategy_index") is not None
         and int(fill["strategy_index"]) in strategy_indices
@@ -1129,7 +1461,7 @@ def _target_result_payload(
     }
     external_fills = (
         [
-            own(fill)
+            own_fill(fill)
             for fill in target_state["fills"]
             if fill.get("record_type") == "target_external_fill"
         ]
@@ -1153,7 +1485,7 @@ def _target_result_payload(
         if int(episode["strategy_index"]) in strategy_indices
     ]
     decisions = [
-        own(decision) for decision in target_state["decisions"]
+        own_decision(decision) for decision in target_state["decisions"]
         if names.intersection(str(name) for name in decision.get("strategy_names", ()))
     ]
     for decision in decisions:
@@ -1194,45 +1526,10 @@ def _target_result_payload(
         for fill in metric_fills
     )
 
-    last_prices = target_state["last_prices"]
-    quantities = target_state["quantities"]
-    point_value = target_state["point_value"]
-    if point_value is None:
-        point_value = float(fills[-1].get("point_value", 1.0) if fills else 1.0)
-    point_values = point_value
-    account_rows = np.asarray([
-        not strategy["is_tracker"]
-        for strategy in inputs.strategies
-    ])
-    account_quantities = np.sum(quantities[account_rows], axis=0)
-    account_notionals = account_quantities * last_prices * point_values
-    external_long = float(np.nansum(np.maximum(account_notionals, 0.0)))
-    external_short = float(np.nansum(np.maximum(-account_notionals, 0.0)))
-    external_gross = external_long + external_short
-    external_net = float(np.nansum(account_notionals))
-    internal_gross = float(
-        sum(
-            abs(float(quantities[index, symbol_index]))
-            * float(last_prices[symbol_index])
-            * (float(point_values[symbol_index]) if isinstance(point_values, np.ndarray) else point_values)
-            for index in strategy_indices
-            if target_state["strategy_mask"][index]
-            for symbol_index in range(len(symbols))
-            if target_state["held_positions"][index, symbol_index]
-        )
-    )
-    tracking_error_notional = 0.0
-    for index in strategy_indices:
-        if not target_state["strategy_mask"][index]:
-            continue
-        for symbol_index in range(len(symbols)):
-            actual = float(quantities[index, symbol_index])
-            target = float(target_state["prior_targets"].get((index, symbol_index), actual))
-            if target == actual:
-                continue
-            tracking_error_notional += (
-                abs(target - actual) * float(last_prices[symbol_index]) * (float(point_values[symbol_index]) if isinstance(point_values, np.ndarray) else point_values)
-            )
+    (
+        external_long, external_short, external_gross, external_net,
+        internal_gross, tracking_error_notional,
+    ) = _target_position_metrics(inputs, target_state, strategy_indices, fills)
     capital = float(inputs.initial_capital)
     metrics = {
         "requested_notional": float(requested_notional),

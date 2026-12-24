@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from photontest.dsl_field_contract import is_runtime_identifier
-from photontest.engine.compiler import lower_indicator_calls
+from photontest.engine.compiler import _DEFINED_NAMES, lower_indicator_calls
 from photontest.engine.expression_preparation import prepare_expressions
 from photontest.engine.indicator_registry import indicator_name_to_request
 from photontest.engine.indicators import compute_indicators
@@ -117,6 +117,29 @@ _SCAN_STATE_FORMS = {
 _CONSTANT_NAMES = {"true", "false", "nan"}
 
 
+def _run_matrices(data: pd.DataFrame | SharedDataCache, cache: SharedDataCache, options: Mapping[str, Any], asts: Sequence[Any],
+                  base: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The names a Test adds to the data: calendar names, the bar counter, session prices and symbol names. A data
+    column of the same name wins, as in a Test."""
+    from photontest import bar_context as bars
+    from photontest.tf_resolve import _bind_symbol_aliases
+
+    own = {str(name).lower() for name in base}
+    read = {node.name.lower() for ast in asts for node in walk(ast) if isinstance(node, Variable)} - own
+    calendar = bars.run_calendar(pd.DatetimeIndex(cache.all_dates), options, read, data)
+    bars.refuse_unplaceable_calendar_reads(calendar, read)
+    O, H, L, C, V = (np.asarray(getattr(cache, name), dtype=np.float64) for name in "OHLCV")
+    held = np.isfinite(C)
+    matrices = {**bars.calendar_matrices(calendar, C.shape), "is_in_universe": held}
+    matrices["BarNum"] = matrices["bar_num"] = np.where(held, np.cumsum(held, axis=0), 0.0)
+    if any(name.startswith("session") for name in read):
+        matrices.update(zip(("SessionOpen", "SessionHigh", "SessionLow"), bars.build_session_ohl_matrices(
+            O, H, L, calendar["SessionId"], dtype=C.dtype)))
+        matrices["SessionVWAP"] = bars.build_session_vwap_matrix(H, L, C, V, calendar["SessionId"], dtype=C.dtype)
+    _bind_symbol_aliases(matrices, list(cache.symbols), dict(enumerate(asts)), dtype=C.dtype)
+    return {name: values for name, values in matrices.items() if name.lower() not in own}
+
+
 def _as_cache(data: pd.DataFrame | SharedDataCache) -> SharedDataCache:
     if isinstance(data, SharedDataCache):
         return data
@@ -163,6 +186,8 @@ def _validate_expression_references(
             continue
         name = node.name
         low = name.lower()
+        if node is ast and low == "__rts_symbol":
+            raise ValueError(f"Scan {owner!r} is a symbol alone, which is no number to show; compare it, Symbol = $SPY")
         if low in _CONSTANT_NAMES or low in available_names:
             continue
         if indicator_name_to_request(name) is not None:
@@ -217,6 +242,21 @@ def run_scan(
 
     if not isinstance(spec, ScanSpec):
         raise TypeError("run_scan requires a ScanSpec")
+    given = options or {}
+    own = [*getattr(data, "columns", ()), *(given.get("library") or {}), *(library or {}),
+           *(given.get("data_definitions") or {}), *(name for name, _ in spec.column_items)]
+    # As in a Test (compile_portfolio): a Data item named Rsi2 is that item, not the RSI shorthand.
+    token = _DEFINED_NAMES.set(frozenset(str(name).lower() for name in own))
+    try:
+        return _run_scan(spec, data, library, options)
+    finally:
+        _DEFINED_NAMES.reset(token)
+
+
+def _run_scan(
+    spec: ScanSpec, data: pd.DataFrame | SharedDataCache, library: Mapping[str, Any] | None,
+    options: Mapping[str, Any] | None,
+) -> ScanResult:
     cache = _as_cache(data)
     opts = dict(options or {})
     use_available_bars = bool(opts.get('rt_library_use_available_bars', opts.get('use_available_bars', False)))
@@ -235,31 +275,6 @@ def run_scan(
     if conflicts:
         raise ValueError(
             f"Scan columns conflict with library names: {', '.join(sorted(conflicts))}"
-        )
-
-    preliminary_available = {
-        *(name.lower() for name in _base_matrices(cache)),
-        *(str(name).lower() for name in user_library),
-        *(str(name).lower() for name in dict(opts.get("data_definitions") or {})),
-    }
-    if options is not None:
-        preliminary_available.update({"hour", "minute", "bardatetime", "sessionmin", "sessionbar", "bardate", "bartime"})
-    for position, (name, expression) in enumerate(spec.column_items):
-        _validate_expression_references(
-            lower_indicator_calls(parse_expression(expression)),
-            owner=name,
-            column_positions=column_positions,
-            current_position=position,
-            available_names=preliminary_available,
-        )
-        preliminary_available.add(name.lower())
-    if spec.filter is not None:
-        _validate_expression_references(
-            lower_indicator_calls(parse_expression(spec.filter)),
-            owner="filter",
-            column_positions=column_positions,
-            current_position=len(spec.column_items),
-            available_names=preliminary_available,
         )
 
     preparation_library = dict(user_library)
@@ -295,6 +310,8 @@ def run_scan(
         rewritten[name] = rewritten[producer] if producer is not None else strategy.quantity_expr
     base = _base_matrices(cache)
     base.update(prepared.generated_matrices)
+    base.update(_run_matrices(data, cache, opts, [parse_expression(text) for text in rewritten.values()
+                                            if isinstance(text, str)], base))
 
     indicator_requests, _, _ = preprocess_library(rewritten)
     if indicator_requests:

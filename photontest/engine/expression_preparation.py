@@ -375,14 +375,27 @@ def _selector_contract(strategy: Any) -> dict[str, Any] | None:
     return dict(contract) if isinstance(contract, dict) else None
 
 
+class _NamedSymbols(dict):
+    """``symbols_by_upper`` for finding the symbols a program names: one the panel lacks is taken as
+    written (upper case), not refused. Only that discovery uses it; the engine keeps the refusal."""
+
+    def get(self, key, default=None):
+        return super().get(key, key)
+
+
 def _rewrite_extern_sources(
     strategies: list[Any],
     library: dict[str, Any],
     symbols: list[str],
     timing_identity: str,
+    *,
+    allow_unlisted: bool = False,
 ) -> tuple[list[Any], dict[str, Any], dict[tuple[str, str, str], _ExternRequest]]:
+    """``allow_unlisted``: a fixed Extern symbol absent from ``symbols`` is requested as written
+    instead of refused (live ``script_symbols``, which adds those symbols to the snapshot)."""
     requests: dict[tuple[str, str, str], _ExternRequest] = {}
-    symbols_by_upper = {symbol.upper(): symbol for symbol in symbols}
+    symbols_by_upper = (_NamedSymbols if allow_unlisted else dict)(
+        (symbol.upper(), symbol) for symbol in symbols)
     library_asts = _library_expression_asts(library)
     rewritten_strategies: list[Any] = []
     for strategy in strategies:
@@ -958,8 +971,9 @@ def _supplied_daily_context(plan, windows, clock_context, options, symbols, view
         values[values >= 0] += prefix
         return values
     available = shifted(plan.available_period_index)
-    if prefix:
-        available[available < 0] = prefix - 1
+    # Before the run's first day has closed, the day before it: a calendar's own clock begins some empty days earlier.
+    owned = plan.higher_timeframe_row_index[plan.higher_timeframe_row_index >= 0]
+    available[available < 0] = prefix + (int(owned.min()) if len(owned) else 0) - 1
     plan = replace(
         plan, period_identity=tuple(str(value.date()) for value in all_labels),
         higher_timeframe_row_index=shifted(plan.higher_timeframe_row_index),
@@ -1004,9 +1018,11 @@ def _prepare_strategy_clock_expressions(
 ]:
     definitions = dict(options.get("data_definitions") or {})
     from photontest.engine.source_clock import (
+        SESSION_CONTEXT_READS,
         expression_has_clock_context,
         has_expression_clock_bindings,
     )
+    from photontest.timeframe import detect_intraday
     context_bindings = has_expression_clock_bindings(strategies, {**options, "library": library})
     # A tracker's own context use must not reroute real daily strategies (E.4).
     real_context_bindings = has_expression_clock_bindings(
@@ -1043,6 +1059,7 @@ def _prepare_strategy_clock_expressions(
         dates = getattr(cache, "all_dates", getattr(cache, "dates", None))
         if dates is None:
             raise ValueError("non-daily strategy clocks require explicit daily dates")
+        several_a_day = detect_intraday(dates)
         plans = tuple(
             build_strategy_clock_plan(
                 dates, bar_size,
@@ -1142,6 +1159,12 @@ def _prepare_strategy_clock_expressions(
 
     def register(bar_size: str, node: Expr, *, preferred_name: str | None = None,
                  clock_read: bool = False) -> str:
+        if not scheduled and several_a_day:
+            reads = sorted({item.name for item in walk(node) if isinstance(item, (Variable, FuncCall))
+                            and item.name.lower() in SESSION_CONTEXT_READS})
+            if reads:
+                raise ValueError(f"{', '.join(reads)} counts within a day, but this run takes each of the several bars a day for a "
+                                 "day: say their size in df.attrs['timeframe'], for example '1h', and bar_label='start' or 'end'")
         if observed_daily(bar_size):
             _reject_observed_forecasts(node, f"{bar_size} clock expression {ast_to_string(node)!r}",
                                        getattr(cache, "extra_matrices", None) or ())

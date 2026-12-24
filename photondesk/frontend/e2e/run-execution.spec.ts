@@ -219,8 +219,10 @@ test.describe("Run Execution", () => {
     await runButton.click();
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 60000 });
 
-    // Second run
+    // Nothing changed, so Run shows run 1 again; "Run again" makes the second.
     await runButton.click();
+    await page.getByTestId("run-reused").getByRole("button", { name: "Run again" }).click();
+    await desk.openRunDetails();
     const runStrip = page.getByTestId("run-history-strip");
     await expect(runStrip.locator("[data-run-id]").nth(1)).toBeVisible({ timeout: 60000 });
 

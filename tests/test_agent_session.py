@@ -341,6 +341,7 @@ class TestAgentSessionReports:
         result = SimpleNamespace(
             portfolio_metrics={"CAGR": 0.12},
             strategy_metrics=[{"name": "Momentum", "CAGR": 0.1}, {"name": "MeanRev", "CAGR": 0.02}],
+            strategy_percent=None,
         )
         monkeypatch.setattr(session, "get_run_result", lambda run_id: result if run_id == "run_1" else None)
 
@@ -348,6 +349,7 @@ class TestAgentSessionReports:
 
         assert metrics["CAGR"] == 0.12
         assert metrics["_strategy_metrics"] == result.strategy_metrics
+        assert metrics["_percentages"] == "older run: percentages were measured the earlier way"
 
     def test_generate_equity_chart_no_run(self):
         """Chart generation returns error for non-existent run."""

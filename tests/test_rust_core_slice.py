@@ -6,11 +6,10 @@ import pandas as pd
 import pytest
 
 from tests.rust_core_reference import python_carry_reference  # noqa: F401
-from tests.rust_core_reference import daily_last_row_bars_held
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
+from photontest.engine.rust.compare import compare_results
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -24,8 +23,7 @@ OPTIONS = {"timeframe": "1h", "selector_mode": "realtest", "allocator_mode": "re
 
 def _frame(seed: int, n_sym: int = 6, bars: int = 240, gaps: float = 0.0, day_edges: bool = False) -> pd.DataFrame:
     # day_edges keeps each day's first and last hour in the random gaps: a Daily clock over hourly bars then has
-    # the shapes both cores agree on (Rust's rules for a day without its last hour or its first bars are
-    # Rust-only, KNOWN_BUGS Daily-Intraday-1, tested in test_daily_last_hour_fill.py)
+    # the shapes both cores agree on (KNOWN_BUGS Daily-Intraday-1: a price order on a day without its first bars)
     rng = np.random.default_rng(seed)
     idx = pd.date_range("2024-01-01", periods=bars, freq="h")
     parts = []
@@ -228,18 +226,15 @@ def test_slice_matches_python(case: str, seed: int) -> None:
     candidate = run_backtest(build(), frame, 100_000.0, {**options, "core": "rust"})
     rows = candidate if isinstance(candidate, list) else [candidate]
     assert rows[0]["core_path"] == "rust", rows[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.reference_events > 0
     assert report.passed, report.text()
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_daily_commission_lifetime_sum_at_a_last_hour_exit(seed: int) -> None:
-    # KNOWN_BUGS Daily-Intraday-1 case 1 (Rust-only, native agrees): the closing liquidation fills on 1/10 23:00, the
-    # day's last hour, and its Commission reads BarsHeld during that row: the days held before it (1/9 for an entry
-    # on 1/9, none for one on 1/10). `Sum(Shares * C * 0.0001, BarsHeld)` then sums that many Daily values ending
-    # with the forming 1/10 one; [PY] counts 1/10's own close in BarsHeld and adds the 1/9 value too.
+    # The closing liquidation fills on 1/10 23:00, the day's last hour: BarsHeld is 1 for an entry on 1/9 and 0 for one on
+    # 1/10, and `Sum(Shares * C * 0.0001, BarsHeld)` sums that many Daily values ending with the forming 1/10 one (native agrees).
     build = CASES["commission_lifetime_daily"]
     frame = _frame(seed, gaps=0.03 if seed == 2 else 0.0, day_edges=True)
     candidate = run_backtest(build(), frame, 100_000.0, {**OPTIONS, "core": "rust"})
@@ -252,7 +247,7 @@ def test_daily_commission_lifetime_sum_at_a_last_hour_exit(seed: int) -> None:
         closes = frame.xs(trade["symbol"], level="symbol")["C"]
         daily = closes.groupby(closes.index.normalize()).last()  # each day's close (the Daily bar)
         held = int(dates[trade["entry_date"]].normalize() < pd.Timestamp("2024-01-10"))
-        assert (trade["bars_held"], python["bars_held"]) == (held, held + 1)
+        assert (trade["bars_held"], python["bars_held"]) == (held, held)
         value = trade["shares"] * daily.iloc[::-1].iloc[:held].sum() * 0.0001
         assert trade["exit_commission"] == pytest.approx(round(value, 2), abs=1e-9), trade
 
@@ -275,8 +270,7 @@ def test_daily_flat_scope_gate_with_true_parameter_alternative(seed: int, revers
     candidate = run_backtest(build(), frame, 100_000., {**options, "core": "rust"})
     assert reference[0]["trades"]
     assert candidate[0]["core_path"] == "rust", candidate[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
 
 
@@ -535,7 +529,7 @@ def test_thisclose_releases_expired_daily_reservation() -> None:
     assert report.passed,report.text()
 
 
-@pytest.mark.parametrize("missing_row, expected_exit", [(3, 5), (4, 6)])
+@pytest.mark.parametrize("missing_row, expected_exit", [(3, 6), (4, 6)])  # S's third bar after row 2
 def test_mixed_clock_hourly_exit_across_missing_rows(missing_row: int, expected_exit: int) -> None:
     dates = pd.date_range("2024-01-01", periods=72, freq="h")
     frame = pd.DataFrame({"O": 100., "H": 102., "L": 98., "C": 100., "V": 1000.},
@@ -561,13 +555,12 @@ def test_mixed_clock_hourly_exit_across_missing_rows(missing_row: int, expected_
         assert trades["Z"]["exit_date"] == 5
 
 
-def _lifecycle_match(build, frame, options, capital=100_000., rust_only=()):
+def _lifecycle_match(build, frame, options, capital=100_000.):
     reference = run_backtest(build(), frame, capital, dict(options))
     candidate = run_backtest(build(), frame, capital, {**options, "core": "rust"})
     rows = candidate if isinstance(candidate, list) else [candidate]
     assert rows[0]["core_path"] == "rust", rows[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     return reference, candidate
 
@@ -826,12 +819,9 @@ def test_daily_close_exit_uses_last_period_close_when_symbol_misses_boundary(exi
     options = {**OPTIONS, "time_index_guard": "off"}
     if global_timing:
         options["exit_time"] = exit_time
-    # KNOWN_BUGS Daily-Intraday-1 case 1 (Rust-only): the 1/2 open long closes at 1/2's close (S0's 22:00 bar, read
-    # on the day's 23:00 row): no close held before it, Bars 0; [PY] counts that day's own close
-    rust_only = [ExpectedDifference(candidate_values={"bars_held": 0}, predicate=lambda piece: (
-        piece["strategy"] == "Daily" and piece["entry_date"] == 24 and piece["exit_date"] == 47))]
-    reference, _ = _lifecycle_match(lambda: strategies, frame, options, rust_only=rust_only)
-    assert reference[0]["trades"][0]["exit_date"] == 47
+    # the 1/2 open long closes at 1/2's close (S0's 22:00 bar, read on the day's 23:00 row)
+    reference, _ = _lifecycle_match(lambda: strategies, frame, options)
+    assert (reference[0]["trades"][0]["exit_date"], reference[0]["trades"][0]["bars_held"]) == (47, 0)
 
 
 def test_next_close_exit_queues_until_the_next_available_symbol_close():
@@ -1102,7 +1092,7 @@ def test_weekly_rule_exit_survives_a_missing_decision_day_bar(rule):
             qty_type="shares", quantity=10.)]
     reference, _ = _lifecycle_match(build, frame, {"selector_mode":"realtest", "allocator_mode":"realtest",
         "qty_round_step":0, "liquidate_on_end":True, "bar_core":"off", "rt_source_lifecycle":True})
-    assert reference["trades"][0]["exit_date"] == (10 if rule == "C < C[1]" else 15)
+    assert reference["trades"][0]["exit_date"] == 10  # the open of the week after the entry's
 
 
 def test_weekly_calendar_exit_with_a_wholly_missing_symbol_week():

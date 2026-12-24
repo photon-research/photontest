@@ -53,9 +53,10 @@ def test_load_yfinance_date_range():
     
     df = load_yfinance("MSFT", start=start_date, end=end_date)
     
-    # Verify date range (handle timezone-aware timestamps)
-    start_dt = pd.to_datetime(start_date).tz_localize('US/Eastern')
-    end_dt = pd.to_datetime(end_date).tz_localize('US/Eastern')
+    # Daily bars come back as plain exchange dates
+    assert df.index.tz is None
+    start_dt = pd.to_datetime(start_date)
+    end_dt = pd.to_datetime(end_date)
     assert df.index.min() >= start_dt
     assert df.index.max() <= end_dt
     assert len(df) > 0

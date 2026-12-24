@@ -3,7 +3,7 @@
 PhotonTest - High-performance backtesting framework with declarative strategies
 """
 
-__version__ = "0.10.6"
+__version__ = "0.11.0"
 
 # Import available modules
 from . import data
@@ -48,7 +48,12 @@ from .metrics import (
 
 _LAZY_ATTRS: dict[str, str] = {
     # attribute name -> submodule providing it
-    "run_backtest_advanced_fast": "engine_advanced_fast",
+    "run_backtest": "engine_advanced_fast",
+    "run_backtest_advanced_fast": "engine_advanced_fast",  # the older name of run_backtest
+    "run_rts": "realtest_execution",
+    "robust": "research.robust",
+    "signal": "research.signal_report",
+    "data_check": "app_services.services.data_quality",
     "run_backtest_protocol": "engine.python_portfolio",
     "backtest_weights": "weights_backtest",
     "create_equity_chart": "charts",
@@ -62,7 +67,10 @@ _LAZY_ATTRS: dict[str, str] = {
     "Column": "columns",
     "column": "columns",
     "Learn": "learn.spec",
+    "latest_weights": "tree",
     "weights": "tree",
+    "write_series_value": "series",
+    "write_report": "cli_results",
 }
 
 #: Submodules reachable as attributes without being imported eagerly.
@@ -105,7 +113,9 @@ __all__ = [
     "load_multi_symbol_csv",
     "load_flexdata",
     "AdvancedStrategy",
+    "run_backtest",
     "run_backtest_advanced_fast",
+    "run_rts",
     "SharedDataCache",
     "PythonStrategy",
     "PythonParameter",
@@ -117,8 +127,12 @@ __all__ = [
     "python_strategy_load_errors",
     "run_backtest_protocol",
     "backtest_weights",
+    "robust",
+    "signal",
+    "data_check",
     "summary",
     "trades_frame",
+    "write_report",
     "metrics",
     "calculate_metrics",
     "calculate_stats",
@@ -141,4 +155,6 @@ __all__ = [
     "Learn",
     "tree",
     "weights",
+    "latest_weights",
+    "write_series_value",
 ]

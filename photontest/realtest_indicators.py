@@ -449,9 +449,8 @@ def realtest_inline_2d(kind, values, period, high=None, low=None, *, physical=No
     Wilder stages over each precision window. No input-price rounding occurs here.
     ``precision`` is the EMA precision in percent; 0 disables the window.
 
-    RSI is 100 when a window has gains and no losses (Wilder's definition;
-    native RealTest returns 0 there, a RealTest bug). A window with no move
-    at all stays 0, as native RealTest gives.
+    RSI is 100 when a window has gains and no losses (Wilder's definition).
+    A window with no move at all stays 0.
     """
     values = np.asarray(values, dtype=np.float64)
     physical = values if physical is None else np.asarray(physical)

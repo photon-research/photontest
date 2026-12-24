@@ -13,7 +13,8 @@ describe("PeriodBar", () => {
     render(<PeriodBar period={period} window={resolveWindow(period, series)} dates={dates} onChange={onChange} />);
     expect(screen.getByRole("radio", { name: "3Y" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("radio", { name: "1Y" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("period-span").textContent).toBe("2023-05-15 → 2024-05-14 · 366 bars");
+    expect(screen.getByTestId("period-span").textContent).toBe("2023-05-15 → 2024-05-14");
+    expect(screen.getByTestId("period-span").getAttribute("title")).toBe("366 bars");
     fireEvent.click(screen.getByRole("radio", { name: "YTD" }));
     expect(onChange).toHaveBeenCalledWith({ kind: "ytd" });
   });

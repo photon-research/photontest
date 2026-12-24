@@ -5,14 +5,7 @@ test.describe("Layout persistence", () => {
     await api.cleanup();
   });
 
-  test("fresh install opens into the runnable demo instead of a blank welcome state", async ({ desk, page }) => {
-    await desk.goto();
-
-    await expect(page.locator(".flexlayout__tab_button_content", { hasText: "MomentumDemo" }).first()).toBeVisible();
-    await expect(page.getByTestId("run-backtest")).toBeVisible();
-  });
-
-  test("invalid persisted layout self-heals and still opens the runnable demo", async ({ page }) => {
+  test("invalid persisted layout self-heals and still opens the starter script", async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem("flexlayout:workspace-0", JSON.stringify({
         layout: {
@@ -25,8 +18,8 @@ test.describe("Layout persistence", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    await expect(page.locator(".flexlayout__tab_button_content", { hasText: "MomentumDemo" }).first()).toBeVisible();
-    await expect(page.getByTestId("run-backtest")).toBeVisible();
+    await expect(page.locator(".flexlayout__tab_button_content", { hasText: "first_strategy" }).first()).toBeVisible();
+    await expect(page.getByTestId("rts-run-test")).toBeVisible();
     await expect.poll(async () => {
       const raw = await page.evaluate(() => localStorage.getItem("flexlayout:workspace-0"));
       return raw ? JSON.parse(raw) : null;

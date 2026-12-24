@@ -5,7 +5,7 @@ import { test, expect, ApiHelper } from "./fixtures";
 
 // G2 + G5: the run header and baseline, and links. An RTS script with Funding
 // runs twice; the first run is pinned as the baseline; the second shows its
-// change per stat card and the baseline as a dashed curve; the address bar
+// change per key number and the baseline as a dashed curve; the address bar
 // holds run, tab and baseline, and a reload lands on the same screen.
 // Set RESULTS_HEADER_SHOTS=<dir> to save screenshots of the header, the cards
 // and the chart.
@@ -126,9 +126,10 @@ test.describe("Run header, baseline and links", () => {
     expect(put.ok()).toBeTruthy();
     const second = await runTest("run-progress.png");
 
-    // The header names the run, money in and out, the data and the funding.
+    // Details names the data and the funding.
     const header = page.getByTestId("run-header");
-    await expect(header).toContainText(`#${second.run_number}`, { timeout: 30_000 });
+    await expect(header).toContainText(`Run ${second.run_number}`, { timeout: 30_000 });
+    await desk.openRunDetails();
     await expect(page.getByTestId("run-header-data")).toContainText("Data: funded.csv (960 rows");
     await expect(page.getByTestId("run-header-funding")).toContainText("paid");
     await expect(header).toContainText("2 symbols");
@@ -136,7 +137,7 @@ test.describe("Run header, baseline and links", () => {
 
     // Pin the first run as the baseline.
     await page.getByTestId("run-history-strip").locator(`[data-run-id="${first.id}"]`).click();
-    await expect(header).toContainText(`#${first.run_number}`);
+    await expect(header).toContainText(`Run ${first.run_number}`);
     await Promise.all([
       page.waitForResponse((r) => r.url().includes(`/runs/${first.id}/promote`)),
       header.getByRole("button", { name: /Pin as baseline/ }).click(),
@@ -149,14 +150,12 @@ test.describe("Run header, baseline and links", () => {
 
     // The second run: each card's change vs the baseline, the dashed curve.
     await page.getByTestId("run-history-strip").locator(`[data-run-id="${second.id}"]`).click();
-    await expect(header).toContainText(`#${second.run_number}`);
+    await expect(header).toContainText(`Run ${second.run_number}`);
     await expect(page.getByTestId("run-header-compare")).toHaveText(/^vs (just now|\d+m ago)$/);
     const cards = page.getByTestId("stat-cards");
-    await expect(cards.locator("[data-kpi='Funding'] [data-kpi-delta]")).toBeVisible({ timeout: 30_000 });
-    await expect(cards.locator("[data-kpi='NetProfit'] [data-kpi-delta]")).toBeVisible();
-    // Less money at work pays less funding: the change is an improvement.
-    expect(second.rts.funding).toBeGreaterThan(first.rts.funding);
-    await expect(cards.locator("[data-kpi='Funding'] [data-kpi-delta]")).toHaveClass(/text-positive/);
+    await expect(cards.locator("[data-kpi='Final Equity'] [data-kpi-delta]")).toBeVisible({ timeout: 30_000 });
+    // Less money at work falls less: the change is an improvement.
+    await expect(cards.locator("[data-kpi='MaxDD'] [data-kpi-delta]")).toHaveClass(/text-positive/);
     const chart = page.getByRole("img", { name: /Equity curve over time/ });
     await expect(page.getByRole("group", { name: "Curves shown" }).getByText(`Baseline #${first.run_number}`)).toBeVisible({ timeout: 30_000 });
     const dashed = await chart.locator("path.js-line").evaluateAll((paths) =>
@@ -171,22 +170,22 @@ test.describe("Run header, baseline and links", () => {
     }
 
     // The address bar holds the view; a reload lands on the same run and tab.
-    await page.getByRole("tab", { name: "Trades" }).click();
+    await page.getByRole("tab", { name: "Trades", exact: true }).click();
     await expect.poll(() => new URL(page.url()).searchParams.toString()).toBe(
       new URLSearchParams({ session: session.id, run: second.id, tab: "trades", baseline: first.id }).toString(),
     );
     const link = page.url();
     await page.reload();
-    await expect(page.getByTestId("run-header")).toContainText(`#${second.run_number}`, { timeout: 60_000 });
-    await expect(page.getByRole("tab", { name: "Trades" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("run-header")).toContainText(`Run ${second.run_number}`, { timeout: 60_000 });
+    await expect(page.getByRole("tab", { name: "Trades", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(page.url()).toBe(link);
 
     // A fresh tab opened on the link lands there too.
     const other = await page.context().newPage();
     await other.setViewportSize({ width: 1600, height: 1000 });
     await other.goto(link);
-    await expect(other.getByTestId("run-header")).toContainText(`#${second.run_number}`, { timeout: 60_000 });
-    await expect(other.getByRole("tab", { name: "Trades" })).toHaveAttribute("aria-selected", "true");
+    await expect(other.getByTestId("run-header")).toContainText(`Run ${second.run_number}`, { timeout: 60_000 });
+    await expect(other.getByRole("tab", { name: "Trades", exact: true })).toHaveAttribute("aria-selected", "true");
     await other.close();
   });
 });

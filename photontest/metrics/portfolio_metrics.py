@@ -157,13 +157,15 @@ class PortfolioMetrics:
             return 1.0
         
         # Weighted average of individual volatilities
-        total_capital = sum(calc.initial_capital for calc in self.strategy_calculators)
+        total_capital = sum(calc.capital for calc in self.strategy_calculators)
         if total_capital <= 0:
             return 1.0
         weighted_vol = 0.0
         
         for calc in self.strategy_calculators:
-            weight = calc.initial_capital / total_capital
+            # Returns on the account already carry the strategy's share of it.
+            weight = (calc.initial_capital / portfolio_calc.initial_capital if calc.has_percent_curve
+                      else calc.capital / total_capital)
             individual_vol = np.std(calc.returns, ddof=1) * np.sqrt(calc.periods_per_year) if len(calc.returns) > 1 else 0.0
             weighted_vol += weight * individual_vol
         

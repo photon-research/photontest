@@ -85,6 +85,26 @@ def _selector_contract_for_rewrite(strategy: Any) -> dict[str, Any] | None:
     return None
 
 
+def tf_holders(strategies: list[Any], library: dict[str, str] | None) -> list[Any]:
+    """The strategies, plus one stand-in (its ``entry_setup``) per other expression that names a timeframe wrapper:
+    each library value, event-timed target formula and selector expression."""
+    proxies: list[Any] = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and _TF_CALL_RE.search(value):
+            proxies.append(SimpleNamespace(**{**{f: "" for f in _EXPR_FIELDS}, "entry_setup": value}))
+
+    for value in (library or {}).values():
+        add(value)
+    for strategy in strategies:
+        for _, value in target_event_formulas(strategy):  # event-timed target formulas, as the fields below
+            add(value)
+        contract = _selector_contract_for_rewrite(strategy)
+        for key in SELECTOR_EXPRESSION_KEYS if contract else ():
+            add(contract.get(key))
+    return list(strategies) + proxies
+
+
 def resolve_mtf(
     strategies: Any,
     library: dict[str, str],
@@ -117,28 +137,8 @@ def resolve_mtf(
     )
     base_minutes = _TF_MINUTES.get(tf_config.timeframe, 1440)
     strategies_list = list(strategies) if isinstance(strategies, (list, tuple)) else [strategies]
-    proxies: list[Any] = []
-    for v in (library or {}).values():
-        if isinstance(v, str) and _TF_CALL_RE.search(v):
-            p = SimpleNamespace(**{f: "" for f in _EXPR_FIELDS})
-            setattr(p, "entry_setup", v)
-            proxies.append(p)
-    for strategy in strategies_list:
-        for _, value in target_event_formulas(strategy):  # event-timed target formulas, as the fields below
-            if _TF_CALL_RE.search(value):
-                p = SimpleNamespace(**{f: "" for f in _EXPR_FIELDS})
-                setattr(p, "entry_setup", value)
-                proxies.append(p)
-        contract = _selector_contract_for_rewrite(strategy)
-        if not contract:
-            continue
-        for key in SELECTOR_EXPRESSION_KEYS:
-            value = contract.get(key)
-            if isinstance(value, str) and _TF_CALL_RE.search(value):
-                p = SimpleNamespace(**{f: "" for f in _EXPR_FIELDS})
-                setattr(p, "entry_setup", value)
-                proxies.append(p)
-    info = extract_all_tf_calls(strategies_list + proxies, base_tf=tf_config.timeframe, base_tf_minutes=base_minutes)
+    info = extract_all_tf_calls(tf_holders(strategies_list, library), base_tf=tf_config.timeframe,
+                                base_tf_minutes=base_minutes)
     if not info.eval_groups:
         return strategies_list, dict(library or {}), {}, {}
 

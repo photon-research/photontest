@@ -6,7 +6,8 @@ them together. PhotonTest reads the script, computes every formula for every sym
 the whole portfolio bar by bar.
 
 This guide is for people and for coding agents. It covers what a script can contain, what each part
-does in PhotonTest, what PhotonTest adds, and what it refuses and why. It is short on purpose. The
+does in PhotonTest, what PhotonTest adds, and what it refuses and why. For a first script,
+[Scripts on one page](guides/SCRIPTS_ON_ONE_PAGE.md) is enough. The
 detailed rules are in [PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). The full
 formula language (shared with the Python DSL) is in [DSL_REFERENCE.md](reference/DSL_REFERENCE.md).
 For RealTest's own syntax and behavior, see the [RealTest documentation](https://mhptrading.com/docs/).
@@ -41,21 +42,52 @@ Two rules of thumb:
 |---|---|---|
 | `photontest -test SCRIPT` | `run_rts_script` (`mode: "test"`) | Runs the backtest (RealTest's Test). |
 | `photontest -scan SCRIPT` | `run_rts_script` (`mode: "scan"`) | Runs the script's `Scan` section. |
-| `photontest -optimize SCRIPT` | `run_rts_script` (`mode: "optimize"`) | Runs the parameter search over the `Parameters` lists. |
-| `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. |
+| `photontest -optimize SCRIPT` | `run_rts_script` (`mode: "optimize"`) | Tries the values listed in `Parameters` and ranks the results. See [6](#6-parameters-data-library-and-template). |
+| `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. See "The order sheet" below. |
 | `photontest rt-audit SCRIPT` | `audit_realtest_script` (`--profile full`) | Reads the script without running it and lists every finding: `first-class`, `translated`, `recipe-required`, `live-rejected`, `unsupported`. It exits with code 2 when anything is `unsupported`. Add `--json` for machine-readable output. |
 | `photontest -check SCRIPT` | `check_script` | Checks the script without data and prints each problem as `FILE:LINE:COL: error: message`. What the Rust core cannot run yet depends on the data, so `-check` does not see it: `-test --core rust_only` stops at the first such reason before it simulates any trading, and a plain `-test` prints the reason on stderr the moment it falls back to the slower Python engine. |
 | `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RTS, for Test mode. See "Expanding a script" below. |
 
+**Every evening.** `photontest evening` makes the same sheet from what you really hold, and asks what happened to the last
+one: [The evening run](guides/EVENING_RUN.md).
+
+**The order sheet.** `-orders` lists every order that is known before the next open. What a strategy decides at the
+next close itself (`EntryTime` or `ExitTime: ThisClose`, `TargetThisClose`) cannot be known yet. Such a sheet starts with
+`INCOMPLETE: 2 decisions need the close of 12/18/26.` and ends with a list of those strategies, their symbols and the
+shares they hold. With `--json` the known orders
+are in `orders` and the open decisions in `undecided_at_close`. The percentage beside an entry is of `AccountSize` for a
+fixed quantity, and of the account's value at the last close for a quantity that follows the account.
+A stop and a target for the same shares say `Only one of these may fill`: enter them as one order that cancels the other (OCO).
+The broker file links them by itself. `(Target)` beside a sale means that a `DynamicSizing` strategy's target went down.
+A broker CSV file is written only when every order in it can simply be sent. Else there is the text sheet alone, and its first
+lines say why: `PASSED` (that open is over), `OLD PRICES` (a symbol lacks the last session: the last completed one with Yahoo
+prices or a `Calendar`, else the file's last day; one whose prices stopped more than two weeks before the newest ones has ended and does
+not stop the file; when the book held it then, in the last 60 sessions, the sheet's first lines name it, as you may still hold it), `INCOMPLETE`, `ENTRY LIMIT` (more entries than a `MaxEntries`, also
+one that strategies share, and the broker file has no column for it), `NO COLUMN` (the template lacks the price of a stop or the link between two sales) or `NOT KNOWN AS A US STOCK OR ETF`. The sheet ends with the simulated account its sizes
+are for, and with the net of a symbol that it both sells and buys. The sheet is for the next NYSE
+session (with your own price file: of the script's `Calendar`), or the next day your `HolidayList` allows. Order sheets are for US stocks and ETFs.
+Sheets run on the Rust core. If it cannot run the script, the slower Python engine writes the sheet, and one line on
+stderr and the `core:` line give the reason. `--core rust_only` stops instead.
+
 Over MCP, `--output DIR` is the `output_dir` argument, `--bind SOURCE=LOCAL` is `bindings`
-(`{"SOURCE": "LOCAL"}`) and `--data` is `data`; every path must be inside the server's data roots.
+(`{"SOURCE": "LOCAL"}`) and `--data` is `data`; every path, also one the script names, must be inside the server's
+data roots.
 
 `-test`, `-scan`, `-optimize` and `-orders` also take `--output DIR` (where to write requested
 files), `--json` (a machine-readable summary) and `--bind SOURCE=LOCAL`. `--bind` points a file named in the
 script (for example a CSV on another PC) at a file on this PC without editing the script. It may be
 repeated.
 
-From Python, `photontest.realtest_execution.run_rts(path, mode="test")` does the same as `-test`.
+`-test` prints the whole book, each strategy and each year. With `--output DIR` it also writes `report.html` (one page
+to open or send: the key numbers, the account curve, its drops, years and months, each strategy, the 10 best and worst
+trades), `summary.csv`, `trades.csv` and `equity.csv`. The annual return counts from the close of the first trade day. `-optimize --output DIR` writes `trials.csv`, one row per test. These files never
+replace a file the run read or the script itself saves: `trades.csv` then becomes `photontest_trades.csv`.
+
+A file the script itself names (`SaveTradesAs` and the other `Save...As` items, `OrdersFile`) is written again on every
+run. If another file already has that name, one that does not start like this export, the run stops before it begins
+and the file stays as it is. Move it away or choose another name.
+
+From Python, `photontest.run_rts(path, mode="test")` does the same as `-test`.
 
 ### Expanding a script (PhotonTest)
 
@@ -65,7 +97,8 @@ the same strategies, Data and StatsGroups and trades exactly the same. Use it to
 to hand a script to RealTest.
 
 - Strategies are printed flat: the template items merged in, an `Ensemble` block as its copies, `Hold`,
-  `Symbols`, `Filter` and the Ensemble split written into the items, `Budget` multiplied into `Quantity`.
+  `Symbols`, `Filter` and the Ensemble split written into the items, `Budget` multiplied into `Quantity` (or the two
+  target fields; a `Budget` on a strategy that reads a `Node:` is refused, as plain text cannot say it).
   Templates and the `Default:` line are dropped.
 - Data becomes one `Data:` section with the Ensemble Data copies, in the order the run reads them (a repeated
   name sits where its last declaration was, so it keeps that declaration's `BarSize`).
@@ -140,7 +173,7 @@ Strategy: Commented
 | Section | What it holds | In PhotonTest |
 |---|---|---|
 | `Notes` | Free text. | Ignored. |
-| `Import` | Where the bars come from. See [4](#4-where-the-bars-come-from). | Local CSV files only. |
+| `Import` | Where the bars come from. See [4](#4-where-the-bars-come-from). | Local CSV files, or free daily prices with `DataSource: Yahoo`. |
 | `Settings` | Account size, test dates, bar size. See [5](#5-settings). | Each item is applied, ignored with a note, or refused. |
 | `TestSettings`, `ScanSettings`, `OptimizeSettings`, `OrderSettings` | Settings for one run mode. | Used by that mode; kept but not applied in the others. |
 | `Parameters` | Named numbers, or lists of numbers for an optimization. | Supported. |
@@ -149,6 +182,7 @@ Strategy: Commented
 | `Template` | Strategy items that strategies reuse with `Using:`. | Supported. |
 | `Strategy` | One trading strategy. See [8](#8-strategy-items). | Supported. |
 | `StatsGroup`, `Combined` | Limits on a group of strategies, or on all of them. See [10](#10-groups-of-strategies). | Supported for position counts, same-symbol counts and exposure and investment caps. |
+| `Node` | A weights tree: target weights from installed blocks. PhotonTest only. See [Nodes](#nodes-photontest). | Supported on the Rust core. |
 | `Benchmark` | A strategy kept apart from the account, for comparison. | Supported as a named section: `Benchmark: Name`. |
 | `Sessions` | Named trading sessions, for example `9:30 - 16:00`. | Supported. |
 | `StratData` | Formulas over each strategy's results, stored once per bar. | Supported within limits. |
@@ -167,7 +201,7 @@ An unknown section name is refused.
 
 ## 4. Where the bars come from
 
-A script names its bars in one of three ways.
+A script names its bars in one of four ways.
 
 **An `Import` section with a CSV file.** Paths are relative to the script's folder, and
 `?scriptpath?` means that folder.
@@ -191,11 +225,16 @@ Strategy: AnyBar
     ExitRule: BarsHeld >= 3
 ```
 
-- `DataSource: CSV` is the only data source. Data providers (Norgate, RTD files and
+- `DataSource` is `CSV` (your own files) or `Yahoo` (see below). Other data providers (Norgate, RTD files and
   so on) are not read.
 - `CSVFile` is one file. `DataPath` is a folder of CSV files, one per symbol.
 - `CSVFields` maps columns by position. `Date`, `Symbol` and `Close` are required. A missing
   `Open`, `High` or `Low` uses the close; a missing `Volume` is 0.
+- The `Date` column may hold the time as well (`01/06/2025 09:31`); then no `Time` column is needed.
+- A run and `photontest -check` name the rows that the import leaves out: a second row for the same date and symbol (the
+  first is used) and a row without a close. They also name a symbol of the `IncludeList` that the file does not have.
+- `BarSize` is the size of the file's bars. Without it, the size of bars inside the day is read from their times, and the run and
+  `-check` say it. When the times do not make it clear, the run asks for it.
 - `BarTimes` says whether a bar's time is its `Start` or its `End` (the default).
 - `CSVDateFmt: MDY` or `DMY`, `CSVDelim` (`Comma`, `Semicolon`, `Tab`) and `CSVNumFmt` (`Point`,
   `Comma`) describe the file. `IncludeList`, `ExcludeList`, `NoWeekends` and `RemoveLatest` filter it.
@@ -203,6 +242,26 @@ Strategy: AnyBar
   still warm up the indicators.
 - `SaveAs` and `AlwaysImport` do nothing: PhotonTest reads the CSV itself at every run.
   `ImportMode` must be `Full`.
+
+**An `Import` section with `DataSource: Yahoo`.** Free daily prices, with no file to prepare.
+
+```text
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, IWM
+    StartDate: 2016-01-01
+    EndDate: Latest
+```
+
+- `IncludeList` names the symbols as finance.yahoo.com writes them, or a text file with one symbol per line. It may
+  repeat. A symbol Yahoo does not have stops the run.
+- The first run downloads the prices and saves them. Later runs download only what is missing or older than the last
+  market close. `photontest -check` never downloads.
+- Prices are adjusted for splits and dividends (`Adjustment: TotalReturn`). A script made for prices without the dividend
+  adjustment can get slightly different indicator values. Another `Adjustment`, or `Dividends: True` in Settings, is
+  refused.
+- An unfinished bar is never used, so `RemoveLatest: Partial` needs nothing. Import `StartDate`, `EndDate`,
+  `ExcludeList` and `NoWeekends` work as for a CSV.
 
 **`Settings: DataFile` naming a local `.csv` or `.parquet` file.**
 
@@ -220,13 +279,13 @@ Strategy: AnyBar
 ```
 
 **No data source at all (PhotonTest).** A script with no `Import` and no `DataFile` runs on your default
-data. PhotonTest takes the first of: the `--data` option (the `data` argument over MCP), the `PHOTONTEST_DEFAULT_DATA` environment
+data. PhotonTest takes the first of: the `--data` option (a file, or `yahoo:SPY,QQQ`; the `data` argument over MCP), the `PHOTONTEST_DEFAULT_DATA` environment
 variable, the `default_data` setting. The script's own source always wins over the default. A
 `CSVFile` that the script names but that is not on this PC is still an error (bind it with
 `--bind`). Each run records the data it actually used. This is a PhotonTest extension.
 
 **Test dates.** `StartDate` and `EndDate` take a date (`2025-01-31`, `20250131`, `1/31/2025`,
-`31-Jan-2025`) or `Earliest` / `Latest`. `Latest` is the last bar of a local CSV or Parquet source;
+`31-Jan-2025`) or `Earliest` / `Latest`. `Latest` is the last bar of a local CSV, Parquet or Yahoo source;
 `Earliest` is its first bar.
 
 ## 5. Settings
@@ -235,12 +294,12 @@ Every Settings item is applied, ignored with a note, or refused. An unknown name
 
 | Outcome | Items | Notes |
 |---|---|---|
-| Applied | `AccountSize`, `BarSize`, `StartDate`, `EndDate`, `DataFile`, `AllowSameName`, `EndOfTestExits`, `UseAvailableBars`, `DateInput` | `BarSize` is the test clock: `Daily` or an intraday size such as `Hourly`. `UseAvailableBars: True` lets an indicator start before it has its full window; omitted means False. |
-| Applied with limits | `DateSym`, `NumBars` | Need a single local Daily source. |
+| Applied | `AccountSize`, `BarSize`, `StartDate`, `EndDate`, `DataFile`, `AllowSameName`, `EndOfTestExits`, `UseAvailableBars`, `DateInput` | `BarSize` is the test clock: `Daily` or an intraday size such as `Hourly`. A strategy without its own `BarSize` decides on these bars, also when the Import has smaller ones; orders fill on the Import's bars. `UseAvailableBars: True` lets an indicator start before it has its full window; omitted means False. |
+| Applied with limits | `DateSym`, `NumBars` | Need a single Daily source of the script's own (a file or Yahoo). |
 | Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest, within the limits in [PHOTONTEST_AND_REALTEST.md](PHOTONTEST_AND_REALTEST.md). |
 | Applied | `Funding`, `EMAPrecision`, `Calendar`, `Dividends` (PhotonTest) | PhotonTest extensions. See [11](#11-what-photontest-adds). |
 | Ignored | Workflow items: `TestName`, `KeepTrades`, `DateDisplay`, `AlwaysImport`, `ReportsFolder`, `ReportContent`, the `Orders...` items, `OrderClerkFolder`, `ExchangeMap`, `HolidayList`, `SkipTestIf`, `SymChangeList`, the `ScanNo...` items | PhotonTest runs no RealTest refresh or follow-up action. |
-| Output files | `SaveTradesAs`, `SaveStatsAs`, `SavePositionsAs`, `SaveTestListAs`, `SaveScanAs`, `TestOutput`, `ResultsFile`, `SaveChartsTo` | Loading or auditing a script ignores them. `-test` writes the first four (Daily data only) and `-scan` writes `SaveScanAs`. `TestOutput` may be `None`, `Trades` or `Stats`. `ResultsFile` and `SaveChartsTo` stop a run. |
+| Output files | `SaveTradesAs`, `SaveStatsAs`, `SavePositionsAs`, `SaveTestListAs`, `SaveScanAs`, `TestOutput`, `ResultsFile`, `SaveChartsTo` | Loading or auditing a script ignores them. `-test` writes the first four (Daily data only) and `-scan` writes `SaveScanAs`; a value that is not available reads `n/a`. `TestOutput` may be `None`, `Trades` or `Stats`. `ResultsFile` and `SaveChartsTo` stop a run. |
 | Used only by `-optimize` | `OptimizeMode`, `OptIterations`, `OptWalkForward` and the other `Opt...` items | Ignored by `-test`. |
 | Refused | `Currency`, `CommCurrency`, `RandomSeed`, `RiskFreeRate`, `StatsIncludeCash` | They change results and have no settled mapping yet. For a rate series use `RiskFreeRateSym`. |
 | Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | These are strategy items, not Settings. Put them in a Strategy or Template. |
@@ -283,6 +342,21 @@ Strategy: TrendLong
     ExitRule: FastAvg < SlowAvg
     MaxPositions: Slots
 ```
+
+`photontest -optimize` on this script tries every combination, `Fast` 12, 24 and 48 with `Slow` 48, 96 and 144:
+
+- **What varies.** When a script marks parameters with `{x}`, as in `Fast: 12, 24, 48 {x}`, only those vary; the others
+  stay at their default. In a script that never uses `{x}`, every parameter with several values varies. With nothing to
+  vary the run stops and says so.
+- **What it says.** First how many tests are about to run, for example `9 tests: Fast 3 values x Slow 3 values`. Then the
+  10 best by `OptScoreCol` (`NetProfit` unless `OptimizeSettings` names another `Results` column), and the row of the
+  script's own values, marked `*`. When the script sets `OptSortResults`, `OptKeepBest` or `OptKeepNoTrades`, the table
+  follows them. A test without a losing trade or a fall is the best by `ProfitFactor` or `MAR`, and the smallest
+  `AvgLoss` or `LossLen` is the best; the exported `SaveTestListAs` keeps RealTest's 0 and its order. `--output DIR`
+  writes every test to `trials.csv`; `--json` has the same rows under `optimize`.
+- **How it searches.** `OptimizeMode` is `Combinatorial` (every combination, the usual choice), `Random` (`OptIterations`
+  random picks), `Sequential` (one parameter at a time) or `Defaults` (one test of the script's own values). A run has at
+  most 5,000 tests.
 
 **Data** items are formulas computed once for every symbol on every bar. Strategies read them by
 name. A `BarSize:` line inside `Data` makes the items below it use that bar size, for example daily
@@ -528,21 +602,219 @@ Strategy: Leaders
 
 - **The item.** `Column(...)` must be the whole Data item. The first value, in quotes, is `module:function`. The
   other keywords go to the function as numbers, quoted text, `True` or `False`, lists, or Parameters names, so
-  `-optimize` can vary them. `out = "name"` picks one output of a function with several, and
-  `causal_check = "off"` turns the look-ahead checks off. Inside `Column(...)`, `=` sets a keyword.
+  `-optimize` can vary them. `out = "name"` picks one output of a function with several,
+  `causal_check = "on"` turns the look-ahead checks on in backtests (off by default in backtests), and
+  `causal_check = "off"` keeps them off explicitly. PhotonLive checks columns in live and paper trading and
+  refuses an explicit `"off"` at activation. Inside `Column(...)`, `=` sets a keyword.
 - **Trust.** The function must carry the `@pt.column` marker, and its module must be offered by an installed
   package (the `photontest.columns` entry point) or listed in `PHOTONTEST_TRUSTED_COLUMN_MODULES`.
   `photontest -check`, `photontest expand` and agent validation never import it: a mistake in the function shows
   up only when the test runs.
 - **Dates.** The column runs on the test bar size and sees bars only up to the test end date. Its first `warmup`
-  bars per symbol are missing, and it never moves the test start. Before each run, PhotonTest checks that the
-  column does not look ahead.
-- **Not in this release.** Live and paper trading, `-scan`, a `Column` below a `BarSize` or `Session` line that
+  bars per symbol are missing, and it never moves the test start. With `causal_check = "on"`, PhotonTest checks
+  before the run that the column does not look ahead.
+- **Not in this release.** `-scan`, a `Column` below a `BarSize` or `Session` line that
   changes the clock or with a clock word at the start of its name (`DailyMom`), a Data item that reads a column in
   a script whose Data section uses clocks, a strategy whose own `BarSize` differs from the test's that reads one,
   and `Column(` anywhere but a whole Data item. Each is refused with a message that names the item.
 
 How to write the function, trust it and read every message: [the columns guide](guides/COLUMNS_AND_LEARN.md).
+
+### Nodes (PhotonTest)
+
+`Node:` is a **PhotonTest addition**: a section that builds a *weights tree*, a sleeve that says how much of the
+account each symbol should hold (a fraction of equity) instead of when to enter and exit. A Node combines its parts
+and applies its risk overlays; a part is a *leaf* (your own column function that returns weights) or another Node,
+so Nodes nest. A strategy with `Weights: Core` trades the Node `Core`'s targets at each open and each close. The
+script holds no code: every block is installed. The tree is the same one `photontest.tree` builds in Python, with the
+same outputs, look-ahead checks and live behaviour ([the weights guide](guides/WEIGHT_BOOKS.md) and its
+[reference](reference/WEIGHT_BOOKS_REFERENCE.md)).
+
+A Node section starts at a `Node: <name>` line in column zero whose name is letters and digits joined by single
+underscores. Any other `Node:` line (indented, or with another value) is an ordinary item, so a RealTest script
+with a Data, Library or Parameters item named `Node` reads as before.
+
+```rts
+Settings:
+    BarSize: Daily
+
+Node: Trend
+    Slot: CloseToClose
+    Parts: Leaf("sample_book:trend", lookback = 60)
+    Overlays: VolTarget(target = 0.10, lookback = 20)
+
+Node: Day
+    Slot: Day
+    Parts: Leaf("sample_book:day_reversal", top = 2)
+
+Node: Night
+    Slot: Overnight
+    Parts: Leaf("sample_book:overnight_strength", top = 2)
+
+Node: Core
+    Parts: 0.6 * Trend, 0.3 * Day, 0.3 * Night
+    EventOverlays: Hedge(symbol = "IDX", lookback = 60), IntervalCap(overnight = 1.0, day = 1.2)
+
+Strategy: Book
+    Weights: Core
+```
+
+| Field | Value |
+|---|---|
+| `Parts:` | A list of parts, each `weight * part` or just `part` (weight 1). A part is a Node name, `Leaf("module:function", keyword = value, ...)` or a whole script, `Script("file.rts", Name = value, ...)` (see "Scripts as parts" below). Required. |
+| `Slot:` | When the Node's weights are held: `CloseToClose` (close to close), `Overnight` (close to next open) or `Day` (next open to its close). On bars finer than a day: the clock times it trades at, `Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` (see "Decision times" below). Set it on a subtree; the Nodes below inherit it. |
+| `Combine:` | How the parts add up: `Sum` (the default: each part times its weight) or `Priority(budget = 1, tiers = [2, 1])` (tiers share a gross budget: the parts in order, or with `tiers` the parts with the same number together, highest first) or `InverseVol(vol_lookback = 60)` (shares by one over each part's volatility; the parts' weights are their risk budgets). |
+| `Overlays:` | Risk overlays on the Node's combined weights, in order: `Rebalance(when = "month_end")` (or `"week_end"`, or a number of sessions: the weights are taken at the close of the period's last session and held in between; name the exchange with `Calendar:` in `Settings`, or a holiday on that date moves it to the next session), `VolTarget(target, lookback, max_scale = 1)`, `DrawdownBrake(limit, floor, lookback = 252, full_history = False)`, `GrossCap(limit)`, `Scale(factor)`, `WeekdayScale(factors = {"Fri": 0.9})`, `VolRatio(short, long, short_weight = 0.5, min_scale = 0.5, max_scale = 1.5)`, `DispersionScale(symbols = ["SPY", "GLD"], period = 21, threshold = 1.5, strength = 1, window = 1250)` and `AtrGate(symbol, short = 5, long = 60, rules = [[1.2, 0.5]])`. |
+| `EventOverlays:` | On the root Node only, after the slots are added up, in order: `Hedge(symbol, lookback, threshold = 0, side = "both", vol_lookbacks, vol_weights)`, `IntervalCap(overnight, day, margin = {"SYM": rate}, separate = False)`, `SymbolCaps(long, short, classes = {"funds": {"symbols": ["SPY"], "long": 0.6}})`, `PairNetting(pairs = [["SPXL", "SPXS"]])`, `MinChange(absolute, relative)`, `EventWindow(input = "EarnDate", days_before = 2, days_after = 2, scale = 0.5, symbols = {"SYM": 0.25})`, `StressScale(symbol, span = 63, window = 63, center = 0.5, low = 0.75, high = 1.1)` and `DrawdownLadder(triggers = [0.1, 0.2], sizes = [0.7, 0.4], buffer = 0.02, start = "2026-12-15")`; caps after `MinChange`. |
+
+- **Blocks.** Each block takes keywords only, as in the Python library (`docs/reference/WEIGHT_BOOKS_REFERENCE.md` section 2
+  says what each does), and refuses an invalid value by name at `-check`. `Block("module:NAME", keyword = value)` in
+  `Combine:`, `Overlays:` or `EventOverlays:` uses your own combiner or overlay: a `t.overlay(...)` or combiner part,
+  or a function defined in that module (not one it imports, and not a class), in a module you trust under the same
+  trust rule as `Column(...)`; a combiner that names a `bars` parameter gets the bars, and a combiner or node overlay that names `slot` the Node's slot. A second block of one kind on
+  a Node is allowed.
+- **Leaves.** A leaf is a trusted `@pt.column` function with one output that returns weights (`fn(bars, **params)
+  -> DataFrame`, rows decided at each close). Its warm-up, inputs and full history come from its `@pt.column`
+  marks; a warm-up function gets the leaf's defaults for keywords the script does not write. Two leaves in one Node
+  cannot share a keyword name: put each in its own Node.
+- **Values.** A weight or keyword is a number, quoted text, `True` or `False`, a list, a mapping with quoted keys
+  (`{"SYM": rate}`, nested mappings too; RealTest's `{ ... }` comments stay comments), or a Parameters name, so `-optimize` and the source-number sweeps (`list_numbers`, `sweep_script`, PhotonDesk and
+  MCP) vary Node values and weights like any other number. An Ensemble axis is refused.
+- **The root.** A Node that is no part of another is a root; each root a strategy reads is one book. A root whose
+  parts are all Nodes and that has no `Slot`, `Combine` (other than `Sum`) or `Overlays` of its own is the book
+  itself: it adds its parts up slot by slot (the sample above). Any other root is one Node of its own book.
+  **Adding `Overlays:` (or `Slot:` or `Combine:`) to such a root turns it into that one Node**: its parts are then
+  combined and overlaid together, so they must share one slot (`-check` says so when they do not). To put an
+  overlay over a whole slot, give it to that slot's Node; `EventOverlays:` is what acts on the whole book.
+- **Reading a Node.** `Weights: Core` in a strategy trades the Node `Core`, whatever its slot. It stands for
+  `DynamicSizing: True`, `QtyType: Weight`, `TargetNextOpen: Core` and `TargetThisClose: Core`; these four lines still
+  work and mean the same, and `Weights` beside one of them, or beside `Quantity`, `EntryTime` or `ExitTime`, is refused.
+  On a Node with decision times `Weights` is the only way to read it.
+  A StatsGroup `Budget: 45` that lists the strategy trades the Node on 45 % of the account, as `weight=0.45` does in
+  Python: the Node's own caps and overlays work before that factor. It needs a root Node, and strategies that read
+  one Node have one Budget.
+  The strategy's other fields (`Symbols`, costs, caps, `Tracker`) stay its own. A Node that is not a root gives its own weights standing alone (its overlays
+  in, its parent's weight and the event overlays out): read it from a `Tracker: True` strategy to see its curve. A
+  Node name is no formula name anywhere else, and it may not also name a Data, Library or Parameters item.
+- **Files.** Node names are not namespaced, so a Node in an `Include` file is used by its name; a keyword inside an
+  Include's `Namespace` keeps its own name.
+- **Checks.** `photontest -check` names an unknown block, a block in the wrong field, a missing part, a cycle, a
+  Node with two parents, `EventOverlays` below the root, children of different slots below the root, and a Node read
+  without `QtyType: Weight`, each at its line. Like `Column(...)`, it never imports a leaf: an untrusted module or a
+  leaf with several outputs is reported when the test runs.
+- **Live and paper.** Live configs are Python: `photontest.tree.from_rts("book.rts", "Core")` gives the Node's tree
+  as plain data and `pt.weights("Core", spec)` the sleeve a portfolio function returns, with no Python copy of the tree. Read the
+  script once and write the spec into the book module as a constant (the daemon then never reads the `.rts` file);
+  if the module reads it at run time, use `Path(__file__).with_name("book.rts")`, never a relative path
+  ([the weights reference](reference/WEIGHT_BOOKS_REFERENCE.md#8-live-and-paper)).
+
+#### Decision times
+
+On bars finer than a day a slot is made of clock times: when the Node decides and, with `flat`, when it is out again.
+
+```text
+Import:
+    CSVFile: minutes.csv
+    BarSize: 1m
+    BarTimes: Start
+    SaveAs: minutes.rtd
+
+Settings:
+    DataFile: minutes.rtd
+    BarSize: 1m
+    Calendar: XNYS
+
+Node: Opening
+    Slot: Times("09:31", "every 5m 09:35-11:15", flat = "11:20")
+    Parts: Leaf("my_leaves:gap"), Leaf("my_leaves:trend")
+
+Strategy: Book
+    Weights: Opening
+```
+
+- **The times** are quoted, in the exchange's time: `"09:31"`, or a window `"every 5m 09:35-11:15"` (`-close` runs to
+  the last one before the close). A time reads the bars finished by then and fills at the next bar's open. Between the
+  times the position is held; without `flat` it is held overnight too. Every rule, half days and missing minutes
+  included, is in the [reference](reference/WEIGHT_BOOKS_REFERENCE.md#decision-times-books-on-minute-bars).
+- **What the script needs.** `BarSize` finer than a day, the same in `Import` and `Settings`; `BarTimes` (which end of
+  its bar a timestamp names; `End` when left out); and the exchange in `Settings`, `Calendar: XNYS` for US stocks.
+- **What works with times.** `Sum`, `Priority`, `GrossCap`, `Scale`, `WeekdayScale`, `SymbolCaps` and `PairNetting`. The
+  other blocks count days or read prices and are refused by name, as are daily slots and `Script(...)` parts in the same
+  book. Backtests only: live and paper refuse a book with times.
+- **Checks.** `photontest -check` names a time that does not read, a time in no session of the exchange (before the
+  first bar is finished, or after the close), a step that does not fit the bars, a refused block, and `Overnight` or
+  `Day` on bars finer than a day.
+
+#### Scripts as parts
+
+`Script("file.rts", Name = value, ...)` makes a whole RTS script one part of a book (a PhotonTest extension). The
+script runs as a model on its own capital inside the book and adds its signed weights after each close and next
+open.
+
+```text
+Node: Trend
+    Slot: CloseToClose
+    Parts: Leaf("sample_book:trend", lookback = 60)
+
+Node: Swing
+    Parts: Script("script_parts/ma_cross.rts", Fast = FastLen)
+
+Node: Core
+    Parts: 0.6 * Trend, 0.4 * Swing
+    EventOverlays: IntervalCap(overnight = 1.0, day = 1.2)
+```
+
+- **Where it goes.** A `Script(...)` is the only part of its own Node, and that Node has no `Slot`, `Combine`,
+  `Overlays` or `EventOverlays`; it takes no weight of its own (give its Node a weight in the parent). The Node is a
+  root (a one-script book) or a part of a root that only adds its Node parts. Under another Node or under a root with
+  `Slot`, `Combine` or `Overlays`, `-check` refuses it: put the overlay inside the script, or use `EventOverlays` at
+  the root. The path is relative to the file the Node is written in.
+- **How it runs.** The script runs on the book's daily bars with its own `AccountSize`, costs, allocation, calendar
+  and `StartDate` (else from the first bar). Its own `Import`, `DataFile` and `EndDate` are not used; its
+  `IncludeList` and `ExcludeList` choose its symbols (a symbol the book does not load is an error), but list
+  membership formulas (`InList`, `ListNum`, `#ByListNum`) are refused. It reads the book data's columns its own
+  `Column()` items declare as inputs and, with `Dividends: True`, the book data's dividend column. Keywords set the
+  script's Parameters by name; values are numbers or the book's Parameters names, so `-optimize` and the sweeps vary
+  them.
+- **The weights.** After each close: the script's holdings after that close, times the close, divided by its equity.
+  For the next open: its holdings after a dry run of that open priced at this close, never at the next bar, times the
+  close, divided by its equity. A `DynamicSizing` (target) strategy in the script plans its next-open target at the
+  decision close in that dry run, as it does in its own run. A half-invested script gives weights that sum to 0.5;
+  shorts are negative. What it
+  holds through both events goes to the close-to-close slot, the rest to the overnight or day slot, so
+  `EventOverlays` see the true overnight and day holdings. The Node's outputs `<Node>_open` and `<Node>_close` are
+  these weights (a tracker can read them).
+- **Intraday orders.** Stop and limit orders and intraday exit times still run inside the script, but in a blend they
+  act only at the next open or close. `-check` warns once per script part; to trade them as orders, run the script
+  side by side as its own sleeve.
+- **Files.** The script, its `Include` files and its list files are read when the book is read and kept in the
+  book's spec, under their paths from the file the Node is written in: a live archive restarts from that copy, an
+  edited script is a new version of the book, and moving the book's folder is not. A live or paper script part
+  needs a `StartDate` on or after the deployment's history start (activation refuses it otherwise).
+- **Weights scripts nest.** A script that is itself a weights book (`Node:` sections and one strategy that reads its
+  root with `Weights`, nothing else) does not run as a model: its Nodes stand in the
+  book in the part's place, named `<Node>__<its Node>` (`Swing__Trend`), and a root that only adds its Node parts
+  is spread over the book's level, each part times the part's weight. Keywords set its Parameters before its Nodes
+  are built, so `-optimize` varies them through the book's Parameters names. Its `StartDate` and `AccountSize` are
+  not used. Refused by name: a script that embeds itself through others, and a book strategy reading the nested
+  Node itself (read the root). Python: `t.script` of such a file gives its nodes for `t.book`.
+- **Other scripts with Nodes run as models.** A script whose Nodes trade any other way (`EventOverlays` on its root,
+  `IncludeList` or `ExcludeList`, a strategy field besides `Weights` (or the four lines it stands for) such
+  as costs, caps, `MaxPerTurn` or a drift band, Settings besides the dates, `AccountSize`, `BarSize` and `DataFile`,
+  `Template` or `StatsGroup` sections, other strategies beside the reading one, or the two events reading different
+  Nodes) runs as a model on its own capital like any script, its Nodes inside its own run. Such a script may not hold
+  `Script(...)` parts in its own Nodes (refused by name): make the nested script a part of the book instead.
+- **Checks.** The book's look-ahead check is always on in live and paper trading. To opt in for a backtest,
+  load the nodes with `t.from_rts(...)` and pass `causal_check="on"` to `pt.weights(...)`. The check reruns the
+  whole part and names the script if it detects a later bar being read. The part's own column checks are off.
+  The short-history test skips script parts because they read history from the start.
+- **Refused by name.** An `Offsets:` section, intraday or other-timeframe bars, Nodes with
+  [decision times](#decision-times) (put its Node sections in a file and `Include` that), `Learn` items,
+  `DataValueFile`, `FeesList`, `CashList`, `EventList`, `Funding`, Event or symbol information data, an `Import`
+  section in an `Include` file, a missing file, an unknown keyword, the script's own `-check` errors (prefixed with
+  its file and line), and whatever the Rust core refuses for an event-holdings run (for example `FuturesMargin`, or
+  a formula the Rust core cannot run); a script that traded but never held anything at an open or a close (its
+  trades open and close inside the day).
 
 ### Learn (PhotonTest)
 
@@ -592,7 +864,8 @@ Strategy: Forecast
 - **Models.** `trees` (the default, LightGBM from the `photontest[ml]` extra), `ridge` (return, rank and volatility
   targets) and `logistic` (yes/no targets). `ridge` and `logistic` are built in. `lasso`, `elastic_net`,
   `random_forest`, `extra_trees` and any `sk("module:Class", name = value)` come from scikit-learn (also
-  `photontest[ml]`; a module outside `sklearn.` needs the trust of a column), and `xgboost` and `catboost` from
+  `photontest[ml]`; the class must be a scikit-learn estimator, or a class of a module of your own, which needs the
+  trust of a column), and `xgboost` and `catboost` from
   `photontest[ml_more]`. Without the package, `-check` warns and the run stops with the fix; no other model is
   swapped in.
 - **Auto search.** `budget = normal` or `budget = thorough` makes each refit pick its model and settings from a
@@ -637,10 +910,10 @@ True is 1 and false is 0.
 | `Range` | `H - L`. `R` is the same. |
 | `TR` | True range. |
 | `BarNum` | The bar's number for this symbol, from 1. |
-| `BarDate`, `BarTime` | The bar's date as `YYYYMMDD` and its time as `HHMM` (9:00 is `900`). |
+| `BarDate`, `BarTime` | The date (`YYYYMMDD`) and time (`HHMM`; 9:00 is `900`) at which the bar ends, also with `BarTimes: Start`: the hourly bar 23:00-24:00 of January 1, 2024 is `20240102` and `0`. On daily bars `BarDate` is the day. |
 | `BarDateTime` | The time the bar ends as `YYYYMMDDHHMM`: the hourly bar 23:00-24:00 of January 1, 2024 is `202401020000`. On daily bars it is the day at `0000`. `Extern(~Daily, BarDateTime)` is the end of the last finished day (the next midnight on a 24-hour session). A plain `Data:` item (no Data block with a `BarSize` in the script) cannot read it yet: the run stops with "Unknown variable". Avoid a data column named `BarDateTime`: the Python engine computes its own value over it on hourly bars, and the Rust core hands such a run to Python. |
-| `DayOfWeek`, `Month`, `Year` | Calendar parts of the bar's date. Monday is 1. |
-| `EndOfWeek`, `EndOfMonth` | True on the last bar of the week or month. |
+| `DayOfWeek`, `Month`, `Year` | Calendar parts of `BarDate`. Monday is 1. |
+| `EndOfWeek`, `EndOfMonth` | True on the last bar of the week or month. Add `Calendar: NYSE` to Settings, or a period that ends on a market holiday is missed (`-check` warns). |
 | `TradingDayOfMonth`, `TradingDaysLeftInMonth` | PhotonTest only: the session's trading day number in the month (from 1), and the scheduled trading days left after it (0 on the month's last session). On daily data `C / C[TradingDayOfMonth] - 1` is the month-to-date return. |
 
 ### Functions
@@ -937,7 +1210,7 @@ item is refused. "Mapped" means PhotonTest runs it within the limits in
 | Entry signal | `EntrySetup`, `SetupScore` (higher is taken first), `SetupSkip`, `EntrySkip`, `EntryScore`, `StrategyScore`, `DailySetup` |
 | Entry orders | `EntryTime`, `EntryLimit`, `EntryStop`, `LimitExtra` |
 | Exits | `ExitRule`, `ExitTime`, `ExitLimit`, `ExitLimitTime`, `ExitStop`, `ExitStopTime`, `ExitQty`, `ExitLimitQty`, `ExitStopQty` |
-| Size | `QtyType` (`Shares`, `Value` or `Percent`; `Weight` with `DynamicSizing`), `Quantity`, `QtyFinal`, `QtyPrice`, `QtyRound`, `DynamicSizing`, `TargetNextOpen` and `TargetThisClose` (PhotonTest), `Allocation`, `StartPercent`, `Compounded`, `Reduce`, `EntryTradeValue`, `ExitTradeValue` |
+| Size | `QtyType` (`Shares`, `Value` or `Percent`; `Weight` with `DynamicSizing`), `Quantity`, `QtyFinal`, `QtyPrice`, `QtyRound`, `DynamicSizing`, `Weights`, `TargetNextOpen` and `TargetThisClose` (PhotonTest), `Allocation`, `StartPercent`, `Compounded`, `Reduce`, `EntryTradeValue`, `ExitTradeValue` |
 | Limits | `MaxPositions`, `MaxSetups`, `MaxEntries`, `MaxPerTurn`, `MaxNewPos`, `MaxSameSym`, `MaxExposure`, `MaxGrossExp`, `MaxInvested`, `MaxLongExp`, `MaxLongInv`, `MaxShortExp`, `MaxShortInv`, `MaxNetExp`, `MinNetExp`, `MaxNetInv`, `MinNetInv`, `MaxNewExp`, `MaxNewInv`, `MaxSymExp`, `MaxCatExp`, `MaxCatInv`, `MinFreeCash`, `Category`, `MaxSameCat` |
 | Costs | `Commission`, `Slippage`, `OpenSlip`, `CloseSlip`, `LimitSlip`, `StopSlip`, `FeesList`, `IgnoreDividends`, `FuturesMargin`, `RollCost`; `CashList` (dated deposits and withdrawals), `CashInOut` (a date formula's deposits, daily bars) |
 | Short forms (PhotonTest) | `Hold`, `Symbols`, `Filter`, and the top-level `Default:` line; see [Short forms](#short-forms-photontest). `Ensemble`; see [Ensembles](#ensembles-photontest) |
@@ -954,6 +1227,7 @@ Notes on the common ones:
   close. Give both or neither; `Quantity`, `EntryTime` and `ExitTime` are then not used. `QtyType: Weight` (also an
   extension, only with `DynamicSizing`) reads targets as fractions of equity: `0.25` is 25%, never divided by 100.
   A weights book (`docs/guides/WEIGHT_BOOKS.md`) gives both targets as columns.
+- `Weights: Core` (PhotonTest extension) trades the weights of a `Node:` section; see [Nodes](#nodes-photontest).
 - `Commission` is money per fill. A plain number is a fixed amount; a formula can use `Shares` and
   `FillPrice`, for example `0.0005 * Shares * FillPrice` for 0.05% of the traded value.
 - `Slippage` is in price points: money per share or contract, a number or a formula.
@@ -1062,14 +1336,17 @@ table is generated from the registry `photontest/rts_additions.py`.
 | Funding | setting | None: needs the PhotonTest engine | Perpetual-futures funding. `Funding: FundingFee` charges the funding rate column of the data on the value of each open position at each funding time. `Funding: <formula>` sets the amount per share, for example `FundingFee * 2` to test higher funding. `Funding: StoreValue(funding, rate_x_mark)` charges a catalog event dataset (rate times settlement mark) on the bar each settlement ends in, and stops when a settlement is unknown. Available rates are charged by default unless a Commission formula already uses a funding item. `Funding: 0` turns automatic funding off. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. The default p is 0.005. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Calendar | setting | None: needs the PhotonTest engine | The exchange calendar, for example `Calendar: NYSE`. Period ends such as `EndOfWeek` then see holidays: with Good Friday off, Thursday ends the week. Engine option `calendar`; giving the option a different value is an error. Without the line, period ends follow Monday to Friday. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| AccountType: Cash | behaviour | None: needs the PhotonTest engine | `AccountType: Cash`: the account never borrows to buy. A buy that costs more than the account's cash, its commission included, is cut to the shares the cash pays for at the fill price (rounded down by `QtyRound`, also with `Reduce: False`), and dropped when that is nothing. A sale's proceeds pay for buys from the same open on. It does not limit short sales. Without the line, or with `AccountType: Margin`, buys may borrow without limit. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Dividends | setting | None: needs the PhotonTest engine | `Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
-| Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import. It reserves no capital; caps and statistics stay book-relative. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import, and so do the targets of a weights strategy. It reserves no capital; caps and statistics stay book-relative. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. Rust core only; live and paper trading refuse it. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | FillShrink | statsgroup field | None: needs the PhotonTest engine | `FillShrink: 50` beside `MaxFillExp`: a fill that does not fit is cut to the room left instead of refused, never above its order, and still refused when less than 50 percent of it fits. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Using: @Group | statsgroup field | Shorthand: imported as plain RealTest text | `Using: @Dips, Trend` in a StatsGroup lists the members of StatsGroup `Dips` plus `Trend`. The names are filled in at import; only members are copied, not caps or Budget. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Default template | top section | Shorthand: imported as plain RealTest text | `Default: Base` on its own line: every Strategy and Benchmark without `Using:` uses Template `Base`. Lowered at import to `Using: Base`. See [more](RTS_LANGUAGE.md#short-forms-photontest). |
 | Offsets | top section | None: needs the PhotonTest engine | Offset portfolios: the book runs once per `mNN` line on bars that close NN minutes before the round hour or day (built from the Import's 5- or 10-minute bars), each with its own Parameters values and `Weight`, and the offsets are combined on the real clock (`Rebalance: Continuous` or `None`) beside a `Compare` run. `photontest -test SCRIPT --offset m20` runs one offset alone. See [more](RTS_LANGUAGE.md#offsets-photontest). |
+| Node | top section | None: needs the PhotonTest engine | `Node: Core` builds a weights tree from installed blocks: `Parts:` (other Nodes and `Leaf("module:function", ...)` columns, each with an optional weight), `Slot:` (a daily slot, or clock times on minute bars), `Combine:`, `Overlays:` and, on the root Node, `EventOverlays:`. A strategy trades it with `Weights: Core`. The same records as Python `photontest.tree`; leaves follow the trust rule of `Column()`. A Node may hold a whole script, `Script("file.rts", ...)`, as its only part (a weights script nests as its Nodes). Backtests; live configs load it with `photontest.tree.from_rts`. See [more](RTS_LANGUAGE.md#nodes-photontest). |
+| Weights | strategy field | None: needs the PhotonTest engine | `Weights: Core` makes the strategy trade the weights of the Node `Core`, whatever its slot. It stands for `DynamicSizing: True`, `QtyType: Weight` and the target fields (`TargetNextOpen: Core` and `TargetThisClose: Core` for a daily slot, a target at the next bar's open for clock times); for a daily slot those lines still work without it, and giving both is refused. See [more](RTS_LANGUAGE.md#nodes-photontest). |
 | Hold | strategy field | Shorthand: imported as plain RealTest text | `Hold: While X` is `EntrySetup: X` plus `ExitRule: not (X)`: hold while X is true. `Hold: Overnight` is `ExitRule: 1` plus `ExitTime: NextOpen`. Lowered on the block's own items, before its template. See [more](RTS_LANGUAGE.md#short-forms-photontest). |
 | Symbols | strategy field | Shorthand: imported as plain RealTest text | `Symbols: QQQ 2, SPY 1` trades only those symbols: the EntrySetup becomes `InSet(Symbol, $QQQ, $SPY) and (E)`, and weights split the Quantity: `(q) * IF(Symbol = $QQQ, 2 / 3, 1 / 3)`. Weights are optional. See [more](RTS_LANGUAGE.md#short-forms-photontest). |
 | Ensemble | strategy field | Shorthand: imported as plain RealTest text | `Ensemble: N, Cut` makes one strategy per combination of the listed Parameters' values (`index_dip__N2_Cut10`, ...), each with its `Quantity` divided by the number of copies; a StatsGroup named after the block holds the copies. Data items that read an axis get one copy per value. See [more](RTS_LANGUAGE.md#ensembles-photontest). |
@@ -1082,7 +1359,7 @@ table is generated from the registry `photontest/rts_additions.py`.
 | StdDev(S.NetPct, n) | function | None: needs the PhotonTest engine | The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last `n` completed bars. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | IsStopLimitFill | function | None: needs the PhotonTest engine | `IsStopLimitFill` in a Commission or Slippage formula is 1 for a stop or limit fill and 0 for a market fill, so one cost item can price both exit kinds. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | StoreValue | function | None: needs the PhotonTest engine | `StoreValue(premium_1h, close)` reads a field of a catalog dataset (the PhotonData client's `datasets()`) on each bar: the latest record published by the bar's close (an event dataset: the sum of the events during the bar), known only at that close, like `C`. A coarser clock reads each completed period (an interval value at its last bar, an event sum); a forming period is refused; live and paper trading refuse it. See [more](RTS_LANGUAGE.md#datasets-photontest). |
-| Column() | function | None: needs the PhotonTest engine | `MomZ: Column("lab.features:momentum_z", lookback = 60)`, as a whole Data item, makes a column from a trusted Python function marked `@pt.column` (offered by an installed package, or its module listed in `PHOTONTEST_TRUSTED_COLUMN_MODULES`). It runs before the bar loop on the test bar size, and formulas read `MomZ` like any other column. `-check` never imports the function. Backtests only. See [more](RTS_LANGUAGE.md#columns-photontest). |
+| Column() | function | None: needs the PhotonTest engine | `MomZ: Column("lab.features:momentum_z", lookback = 60)`, as a whole Data item, makes a column from a trusted Python function marked `@pt.column` (offered by an installed package, or its module listed in `PHOTONTEST_TRUSTED_COLUMN_MODULES`). It runs before the bar loop on the test bar size, and formulas read `MomZ` like any other column. `-check` never imports the function. Look-ahead checks are opt-in in backtests and always on in live and paper trading. See [more](RTS_LANGUAGE.md#columns-photontest). |
 | Learn() | function | None: needs the PhotonTest engine | `Pred: Learn(target = FwdRet(5), features = [IBS, RSI(C, 2)], model = ridge)`, as a whole Data item, fits a model walk-forward before the bar loop: each refit trains only on labels complete at its cutoff and forecasts the bars up to the next refit. Formulas read `Pred` like any other column. Targets: `FwdRet(n)`, `FwdRet(n, Close)`, `FwdVol(n)`, `#PercentRank FwdRet(n)`, yes/no comparisons of `FwdRet` and `Barrier(up, down, bars)`, with `side = short` for a short sale and `up` and `down` as numbers or formulas read on the signal bar (`Barrier(2 * ATR(14) / C, ATR(14) / C, 10)`); these forward names are allowed only as a Learn target. Models: `trees` (the default, LightGBM from the `photontest[ml]` extra), `ridge`, `logistic`, scikit-learn models (`lasso`, `elastic_net`, `random_forest`, `extra_trees`, `sk(...)`), `xgboost` and `catboost`. `rows`, `weights`, `recency` and `monotone` are optional knobs, and `budget = normal` or `thorough` searches models and settings in each training window. `-check` never fits. Backtests only. See [more](RTS_LANGUAGE.md#learn-photontest). |
 | Prices | setting | None: needs the PhotonTest engine | `Prices: mark_1h` takes each bar's `O H L C` from a catalog price dataset (the PhotonData client's `datasets()`) whose bars have the same size as the test's; `V` and the other columns stay from the trade bars. A bar without an exact record becomes a missing bar (no fill, held at the last mark), and the run reports how many. Live and paper trading refuse it. See [more](RTS_LANGUAGE.md#datasets-photontest). |
 | MinOrder | setting | None: needs the PhotonTest engine | `MinOrder: specs` refuses an entry or add whose rounded quantity is below the exchange minimum of the catalog `specs` dataset at its decision bar (`market_min_qty` for a market order when present, else `min_qty`), or whose notional at the order's limit, stop or decision close is below `min_notional`; the refusal reason is `below_exchange_minimum`. Exits are never blocked, `QtyRound` is unchanged, and live and paper trading refuse it. See [more](RTS_LANGUAGE.md#datasets-photontest). |
@@ -1158,7 +1435,7 @@ Strategy: OldTimeStop
 ```
 
 ```rts
-// expect-error: rejects this strategy element in Settings
+// expect-error: this is a strategy element, not a Settings item
 Settings:
     Ambiguity: Stop
 

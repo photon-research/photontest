@@ -26,8 +26,7 @@ interface Props {
 export default function PeriodBar({ period, window: win, dates, onChange, children }: Props) {
   const custom = period.kind === "custom";
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 py-1 border-b border-slate-800 bg-slate-950 flex-shrink-0" data-testid="period-bar">
-      <span className="text-mini uppercase tracking-wider text-slate-500">Period</span>
+    <div className="flex flex-wrap items-center gap-2" data-testid="period-bar">
       <div role="radiogroup" aria-label="Results period" className="inline-flex rounded border border-slate-700 overflow-hidden">
         {PRESET_PERIODS.map((kind) => {
           const available = presetAvailable(kind, dates);
@@ -44,7 +43,7 @@ export default function PeriodBar({ period, window: win, dates, onChange, childr
               onClick={() => onChange({ kind })}
               className={`px-2 py-0.5 pointer-coarse:min-h-[40px] pointer-coarse:min-w-[40px] text-mini font-medium border-r border-slate-700 last:border-r-0 ${
                 active
-                  ? "bg-indigo-600/80 text-white"
+                  ? "bg-indigo-600 text-white"
                   : available
                     ? "bg-slate-900 text-slate-400 hover:text-slate-200 cursor-pointer"
                     : "bg-slate-900 text-slate-700 cursor-not-allowed"
@@ -64,8 +63,8 @@ export default function PeriodBar({ period, window: win, dates, onChange, childr
         </span>
       )}
       {win && (
-        <span className="text-mini text-slate-500 font-mono" data-testid="period-span">
-          {win.start} → {win.end} · {win.i1 - win.i0 + 1} bars
+        <span className="text-mini text-slate-500 tabular-nums" data-testid="period-span" title={`${win.i1 - win.i0 + 1} bars`}>
+          {win.start} → {win.end}
         </span>
       )}
       {children}

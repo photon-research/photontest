@@ -50,9 +50,9 @@ describe("ScriptHistoryDialog", () => {
     expect(rows.map((r) => r.dataset.number)).toEqual(["2", "1"]);
     expect(rows[0].textContent).toContain("Not tested");
     expect(screen.getByTestId("history-edited-run").textContent).toBe(
-      "Run #3, unsaved edit of version 2: CAGR 20.00% · MaxDD 8.10% · Sharpe 1.20",
+      "Run #3, unsaved edit of version 2: 20.0% per year · worst fall 8.1% · Sharpe 1.20",
     );
-    expect(screen.getByTestId("history-run").textContent).toBe("Run #1: CAGR 12.30% · MaxDD 8.10% · Sharpe 1.20");
+    expect(screen.getByTestId("history-run").textContent).toBe("Run #1: 12.3% per year · worst fall 8.1% · Sharpe 1.20");
     expect(rows[1].textContent).toContain("base");
     expect(rows[1].textContent).toContain("“first”");
   });

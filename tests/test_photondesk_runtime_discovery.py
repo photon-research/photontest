@@ -31,6 +31,7 @@ def runtime(monkeypatch, tmp_path):
     from photondesk import config, runtime
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "configured-data")
+    monkeypatch.setattr(config, "START_PAGE", tmp_path / "configured-data" / "start.html")
     return runtime, config.DATA_DIR / "runtime.json"
 
 
@@ -75,7 +76,6 @@ def test_installed_launcher_publishes_runtime_during_server_run(runtime, monkeyp
                  "PHOTONDESK_ORIGIN", "PHOTONDESK_SERVE_STATIC"):
         monkeypatch.setenv(name, "")
     monkeypatch.setitem(sys.modules, "photondesk.main", types.SimpleNamespace(app=object()))
-    monkeypatch.setattr(launcher, "_available_port", lambda *_args: 4321)
     monkeypatch.setattr(launcher.secrets, "token_urlsafe", lambda _n: "private-launch-token")
     seen = []
 
@@ -83,17 +83,50 @@ def test_installed_launcher_publishes_runtime_during_server_run(runtime, monkeyp
         def __init__(self, _config):
             pass
 
-        def run(self):
-            seen.append(json.loads(path.read_text()))
+        def run(self, sockets):
+            port = sockets[0].getsockname()[1]
+            with pytest.raises(OSError):  # the port is held from before the start, so no other Desk can take it
+                launcher._listen("127.0.0.1", port)
+            seen.append((port, json.loads(path.read_text())))
+            sockets[0].close()
 
     import uvicorn
     monkeypatch.setattr(uvicorn, "Server", Server)
     assert launcher.run(launcher.LauncherConfig(open_browser=False)) == 0
-    assert seen == [{"url": "http://127.0.0.1:4321", "port": 4321,
-                     "origin": "http://127.0.0.1:4321", "capability": "private-launch-token",
-                     "pid": os.getpid()}]
+    [(port, record)] = seen
+    assert record == {"url": f"http://127.0.0.1:{port}", "port": port, "origin": f"http://127.0.0.1:{port}",
+                      "capability": "private-launch-token", "pid": os.getpid()}
     assert not path.exists()
     assert "private-launch-token" not in capsys.readouterr().out
+
+
+def test_a_busy_port_leaves_the_running_desks_run_and_record_alone(monkeypatch, tmp_path):
+    """A second Desk on the first one's port marked its running test as interrupted, and its result was thrown away."""
+    import socket
+    import sqlite3
+    import subprocess
+
+    _use_desk_backend(monkeypatch)
+    from photondesk.db import init_db
+
+    data, backend = tmp_path / "desk", str(ROOT / "photondesk" / "backend")
+    data.mkdir()
+    init_db(data / "photondesk.db")
+    with sqlite3.connect(data / "photondesk.db") as conn:
+        conn.execute("INSERT INTO runs (id, session_id, run_number, status, created_at) VALUES ('r', 's', 1, 'running', '')")
+    record = '{"url": "the first Desk"}'
+    (data / "runtime.json").write_text(record)
+    with socket.create_server(("127.0.0.1", 0)) as first:
+        port = str(first.getsockname()[1])
+        second = subprocess.run(
+            [sys.executable, "-c", "from photondesk.launcher import main; raise SystemExit(main())", "--port", port,
+             "--no-browser"], timeout=120, text=True,
+            capture_output=True, env={**os.environ, "PHOTONDESK_DATA_DIR": str(data), "PHOTONDESK_DB_PATH": str(data / "photondesk.db"),
+                                      "PYTHONPATH": os.pathsep.join([backend, str(ROOT)])})
+    with sqlite3.connect(data / "photondesk.db") as conn:
+        assert conn.execute("SELECT status FROM runs").fetchall() == [("running",)]
+    assert (data / "runtime.json").read_text() == record
+    assert second.returncode == 1 and f"cannot use port {port}" in second.stderr and "Traceback" not in second.stderr
 
 
 def test_second_launch_opens_the_running_desk(runtime, monkeypatch, capsys):
@@ -136,3 +169,69 @@ def test_second_launch_opens_the_running_desk(runtime, monkeypatch, capsys):
     # A stale record (nothing answers) starts a new server as before.
     path.write_text(json.dumps({"url": url, "capability": "token", "pid": 1}), encoding="utf-8")
     assert launcher._running_desk() is None
+
+
+def test_two_desks_on_one_folder_leave_each_others_runs_alone(monkeypatch, tmp_path):
+    """Only a Desk that is alone marks unfinished runs as interrupted; a killed one leaves no lock behind."""
+    import socket
+    import sqlite3
+    import subprocess
+    import time
+
+    _use_desk_backend(monkeypatch)
+    from photontest.utils.lockfile import is_locked
+
+    database, desks = tmp_path / "photondesk.db", []
+    env = {**os.environ, "PHOTONDESK_DATA_DIR": str(tmp_path), "PHOTONDESK_DB_PATH": str(database),
+           "PYTHONPATH": os.pathsep.join([str(ROOT / "photondesk" / "backend"), str(ROOT)])}
+
+    def until(ready):
+        deadline = time.monotonic() + 60
+        while not ready():
+            assert time.monotonic() < deadline
+            time.sleep(0.3)
+
+    def start():
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = str(free.getsockname()[1])
+        log = tmp_path / f"{port}.log"
+        with log.open("w") as out:
+            desks.append(subprocess.Popen(
+                [sys.executable, "-c", "from photondesk.launcher import main; main()", "--port", port, "--no-browser"],
+                env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out))
+        until(lambda: "startup complete" in log.read_text())
+
+    def status():
+        with sqlite3.connect(database) as conn:
+            return conn.execute("SELECT status FROM runs").fetchone()[0]
+
+    def kill(desk):
+        desk.kill()
+        desk.wait(20)
+
+    try:
+        start()
+        with sqlite3.connect(database) as conn:
+            conn.execute("INSERT INTO runs (id, session_id, run_number, status, created_at) VALUES ('r', 's', 1, 'running', '')")
+        start()
+        assert status() == "running"
+        kill(desks[0])
+        until(lambda: is_locked(database))  # the second takes the lock over, so a third leaves its runs alone
+        start()
+        assert status() == "running"
+        kill(desks[2])
+        kill(desks[1])
+        start()
+        assert status() == "orphaned"
+    finally:
+        for desk in desks:
+            kill(desk)
+
+
+def test_a_folder_that_cannot_be_locked_does_not_stop_desk(monkeypatch, tmp_path):
+    _use_desk_backend(monkeypatch)
+    import photondesk.main as main
+
+    (tmp_path / "photondesk.db.lock").mkdir()  # opening the lock file fails, as in a read-only folder
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "photondesk.db")
+    assert main._lock_database() is not None  # as if alone: recovery runs

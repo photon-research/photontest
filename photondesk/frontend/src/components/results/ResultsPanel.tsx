@@ -1,24 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import OverviewTab from "./OverviewTab";
 import RunHeader from "./RunHeader";
-import RunIdentity from "./RunIdentity";
+import { KeyStrip } from "./StatCards";
 import RunsCompareTab from "./RunsCompareTab";
 import TradesTab from "./TradesTab";
 import StrategiesTab from "./StrategiesTab";
-import MonthlyTab from "./MonthlyTab";
 import PeriodBar from "./PeriodBar";
 import BenchmarkPicker from "./BenchmarkPicker";
-import PeriodsTab from "./PeriodsTab";
-import RollingTab from "./RollingTab";
+import PeriodsView from "./PeriodsView";
+import ExposureChart from "./ExposureChart";
 import CorrelationTab from "./CorrelationTab";
 import SymbolsTab from "./SymbolsTab";
-import ExposureTab from "./ExposureTab";
-import AnalysisTab from "./AnalysisTab";
 import JournalTab from "./JournalTab";
 import RebalanceTab from "./RebalanceTab";
 import RunGuidance from "./RunGuidance";
-import RobustnessTab from "./robustness/RobustnessTab";
+import HonestyLine from "./HonestyLine";
+import RobustnessPage from "./report/RobustnessPage";
+import SignalPage from "./report/SignalPage";
 import AloneTab from "./alone/AloneTab";
+import RefusedEntries from "./alone/RefusedEntries";
 import BreakdownTab from "./BreakdownTab";
 import { PORTFOLIO_VIEW, viewFromUrl, viewToUrl, type BreakdownView } from "@/utils/pnlBreakdown";
 import TabBar, { tabId, tabPanelId } from "@/components/common/TabBar";
@@ -36,43 +36,12 @@ import ShareDialog from "./ShareDialog";
 import { exportRunCode } from "@/api/runs";
 import { getRunCached } from "@/stores/runCache";
 import { useShownRun } from "@/hooks/useShownRun";
-import { useRunHistoryStore } from "@/stores/runHistoryStore";
 import { baselineRunId, useResultsViewStore } from "@/stores/resultsViewStore";
 import { RESULTS_VIEW_EVENT } from "@/stores/agentFollowStore";
 import { writeUrlView } from "@/utils/urlView";
+import { firstView, RESULT_TABS, RESULT_VIEWS, runViews, viewDef, viewFromLink, type ResultTab, type ResultView } from "@/utils/resultViews";
+import { sessionDateLookup } from "@/utils/sessionDate";
 import { ALL_PERIOD, periodFromUrl, periodToUrl, resolveWindow, type ResultPeriod } from "@/utils/resultPeriod";
-
-// The RealTest reconciliation viewer is its own tool now (command palette), not a run tab.
-const TABS = [
-  "Overview", "Runs", "Trades", "Symbols", "Strategies", "Breakdown", "Periods", "Monthly", "Rolling", "Correlation", "Exposure",
-  "Rebalance", "Analysis", "Journal", "Robustness", "Alone",
-] as const;
-type ResultTab = (typeof TABS)[number];
-
-/** Tabs about the RTS script itself (sweeps of its numbers, its parts alone). */
-const RTS_TABS: ReadonlySet<ResultTab> = new Set(["Robustness", "Alone"]);
-/** "Alone" is a short id (links, element ids); the tab reads in full. */
-const tabLabel = (t: ResultTab) => (t === "Alone" ? <span className="whitespace-nowrap">Alone and missed</span> : t);
-
-/** The tabs of a run: script tabs only for an RTS script, Rebalance only when the run has target positions. */
-function visibleTabs(scriptTabs: boolean, hasTarget: boolean): ResultTab[] {
-  return TABS.filter((t) => (scriptTabs || !RTS_TABS.has(t)) && (hasTarget || t !== "Rebalance"));
-}
-
-/** Tabs that show the results period (G3); the others show the whole run or are not about one run. */
-const PERIOD_TABS: ReadonlySet<ResultTab> = new Set(["Overview", "Trades", "Symbols", "Strategies", "Breakdown", "Periods", "Monthly", "Rolling", "Correlation", "Exposure"]);
-
-/** Tabs that compare with the benchmark picked after the run. */
-const BENCHMARK_TABS: ReadonlySet<ResultTab> = new Set(["Overview", "Monthly"]);
-
-/** Old links name tabs that were merged (G4): Charts became Monthly and Rolling. */
-const TAB_ALIASES: Record<string, ResultTab> = { charts: "Monthly" };
-
-/** A tab named in a link ("trades") as the tab bar's own name ("Trades"). */
-function tabFromUrl(value: string | null): ResultTab | null {
-  const v = value?.toLowerCase() ?? "";
-  return TABS.find((t) => t.toLowerCase() === v) ?? TAB_ALIASES[v] ?? null;
-}
 
 interface Props {
   run: RunResult | null;
@@ -83,16 +52,28 @@ interface Props {
   onDeleteRun?: (runId: string) => void;
   /** When this value changes, the panel resets to the Overview tab. */
   viewResetSignal?: number;
-  /** When this value changes (the C key), the panel opens the Runs workbench with the newest run focused. */
-  compareSignal?: number;
+  /** A new object opens that view: the runs (the C key, with the newest one focused) or a report (its button). */
+  openTab?: { view: "runs" | "robustness" | "signal" };
+  /** About the portfolio, shown in the run's Details: its runs, notes and log. */
+  details?: ReactNode;
+  warnings?: number;
   /** X25: one-click signal probe (passed through to RunGuidance). */
   onProbe?: () => void;
   probing?: boolean;
   engineOptions?: Record<string, unknown>;
 }
 
-export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onDeleteRun, viewResetSignal, compareSignal, onProbe, probing, engineOptions }: Props) {
-  const [activeTab, setActiveTab] = useState<ResultTab>("Overview");
+export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onDeleteRun, viewResetSignal, openTab, details, warnings, onProbe, probing, engineOptions }: Props) {
+  const [picked, setPicked] = useState<ResultView>("overview");
+  /** The view each tab was left on: coming back shows it again. */
+  const [left, setLeft] = useState<Partial<Record<ResultTab, ResultView>>>({});
+  /** The part of a page an old link named ("rolling", "analysis"). */
+  const [part, setPart] = useState<string | null>(null);
+  const show = (view: ResultView, named: string | null = null) => {
+    setPicked(view);
+    setLeft((seen) => ({ ...seen, [RESULT_VIEWS[view].tab]: view }));
+    setPart(named !== view ? named : null);
+  };
   const [strategyFilter, setStrategyFilter] = useState("");
   // X13: single-strategy StrategiesTab pivots to a per-symbol breakdown; a row
   // click pre-fills the Trades-tab symbol filter (and switches to that tab).
@@ -100,7 +81,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   // X14: click-to-open — an Overview equity-curve marker click opens that trade
   // (original index into run.trades) in the Trades tab.
   const [openTradeIndex, setOpenTradeIndex] = useState<number | null>(null);
-  // G2: the run the stat cards compare with: the pinned baseline, else the
+  // G2: the run the key numbers compare with: the pinned baseline, else the
   // previous completed run (X9). The baseline is drawn on the equity chart.
   const [compareRun, setCompareRun] = useState<RunResult | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -119,17 +100,17 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   useEffect(() => {
     if (viewResetSignal === undefined) return;
     if (run && namedTabRunRef.current === run.id) return;
-    setActiveTab("Overview");
+    show("overview");
     setOpenTradeIndex(null);
   }, [viewResetSignal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The newest completed run's row is focused when the C key opens the workbench.
   const [focusSignal, setFocusSignal] = useState(0);
   useEffect(() => {
-    if (!compareSignal) return;
-    setActiveTab("Runs");
-    setFocusSignal((v) => v + 1);
-  }, [compareSignal]);
+    if (!openTab) return;
+    show(openTab.view);
+    if (openTab.view === "runs") setFocusSignal((v) => v + 1);
+  }, [openTab]);
   const newestRunId = useMemo(
     () => [...(allRuns ?? [])].filter((r) => r.status === "completed").sort((a, b) => b.run_number - a.run_number)[0]?.id ?? null,
     [allRuns],
@@ -186,9 +167,9 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     const apply = () => {
       const linked = useResultsViewStore.getState().takePendingView(run.id);
       if (!linked) return;
-      const tab = tabFromUrl(linked.tab);
-      if (tab) {
-        setActiveTab(tab);
+      const linkedView = viewFromLink(linked.tab);
+      if (linkedView) {
+        show(linkedView, linked.tab!.toLowerCase());
         namedTabRunRef.current = run.id;
       }
       if (linked.period) setPeriod(periodFromUrl(linked.period));
@@ -201,7 +182,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
 
   const initialCapital = run?.metrics?.["Initial Capital"];
   const win = useMemo(
-    () => resolveWindow(period, run?.equity_series, initialCapital),
+    () => resolveWindow(period, run?.equity_series),
     [period, run?.equity_series, initialCapital],
   );
   const handleRange = (range: [string, string] | null) =>
@@ -210,15 +191,23 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   // Authored RTS runs have no portfolio config: no Probe or Export Code.
   const isRts = !!run?.kind?.startsWith("rts_");
   const scriptTabs = isRts && !!sessionId;
-  const tabs = visibleTabs(scriptTabs, !!run?.target);
-  const tab: ResultTab = tabs.includes(activeTab) ? activeTab : "Overview";
+  const views = useMemo(() => (run ? runViews(run) : []), [run]);
+  // A view this run does not have shows the first one of its tab.
+  const view = !run || views.includes(picked) ? picked : firstView(RESULT_VIEWS[picked].tab, run);
+  const tab = RESULT_VIEWS[view].tab;
+  const siblings = views.filter((v) => RESULT_VIEWS[v].tab === tab);
+  const openTabOf = (next: ResultTab) => {
+    const before = left[next];
+    show(before && views.includes(before) ? before : firstView(next, run!));
+  };
+  const sessionDateOf = useMemo(() => sessionDateLookup(run?.equity_series), [run?.equity_series]);
 
-  const { shown, benchmarkMetrics, picker } = useShownRun(run, win, BENCHMARK_TABS.has(tab));
+  const { shown, benchmarkMetrics, picker } = useShownRun(run, win);
 
   // G5: the address bar names the run, tab and baseline of the results on
   // screen. Only a visible panel writes it (portfolio tabs stay mounted).
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const [onScreen, setOnScreen] = useState(true);
+  const [onScreen, setOnScreen] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const node = rootRef.current;
     if (!node || typeof IntersectionObserver === "undefined") return;
@@ -230,17 +219,17 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
   useEffect(() => {
     if (!viewRunId || !onScreen || !run) return;
     writeUrlView({
-      session: run.session_id, run: viewRunId, tab: activeTab.toLowerCase(), baseline: pinnedId,
+      session: run.session_id, run: viewRunId, tab: view, baseline: pinnedId,
       period: win ? periodToUrl(win.period) : null,
       view: viewToUrl(breakdownView),
     });
-  }, [viewRunId, activeTab, pinnedId, onScreen, win, breakdownView]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [viewRunId, view, pinnedId, onScreen, win, breakdownView]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSelectStrategy = (name: string) => {
     setStrategyFilter(name);
     setSymbolFilter("");
     setOpenTradeIndex(null);
-    setActiveTab("Trades");
+    show("trades");
   };
 
   // A Symbols-tab row click filters Trades to that symbol (clearing any
@@ -249,7 +238,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     setSymbolFilter(symbol);
     setStrategyFilter("");
     setOpenTradeIndex(null);
-    setActiveTab("Trades");
+    show("trades");
   };
 
   // X14: a trade-marker click on the Overview equity curve opens that exact trade
@@ -259,7 +248,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     setStrategyFilter("");
     setSymbolFilter("");
     setOpenTradeIndex(tradeIndex);
-    setActiveTab("Trades");
+    show("trades");
   };
 
   const handleOpenOptimize = () => {
@@ -308,7 +297,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     const rows = [...known, ...extra].map((key) => {
       const meta = metricMeta(registry, key);
       const value = display[key] ?? null;
-      return [meta.group, meta.label, key, value, value === null ? "—" : meta.format(value)];
+      return [meta.group, meta.fileLabel, key, value, value === null ? "—" : meta.fileFormat(value)];
     });
     downloadXlsx(`metrics-run-${run.run_number}.xlsx`, [{
       name: "Metrics",
@@ -337,16 +326,24 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     return <EmptyState title="No results yet" description={runHint()} />;
   }
 
+  // A run without results keeps its line: the way to its log and to the other runs.
+  const withoutResults = (body: ReactNode) => (
+    <div className="h-full flex flex-col">
+      <RunHeader run={run} sessionName={sessionName} details={details} warnings={warnings} />
+      <div className="flex-1 min-h-0 overflow-y-auto">{body}</div>
+    </div>
+  );
+
   if (run.status === "running" || run.status === "pending") {
-    return (
+    return withoutResults(
       <div className="h-full flex items-center justify-center">
         <Spinner label="Running backtest..." />
-      </div>
+      </div>,
     );
   }
 
   if (run.status === "failed") {
-    return (
+    return withoutResults(
       <RunGuidance
         kind="failed"
         logs={run.logs}
@@ -354,12 +351,12 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         onProbe={isRts ? undefined : onProbe}
         probing={probing}
         rtsRunId={isRts ? run.id : undefined}
-      />
+      />,
     );
   }
 
   if (run.status === "cancelled" || run.status === "orphaned") {
-    return (
+    return withoutResults(
       <div className="h-full flex items-center justify-center p-6 text-center" role="status">
         <div>
           <div className="text-slate-300 font-medium">
@@ -369,7 +366,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
             Partial outputs were not published as a completed financial result.
           </div>
         </div>
-      </div>
+      </div>,
     );
   }
 
@@ -392,6 +389,42 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     // An optimizer trial keeps its numbers only, so its missing trades say nothing.
     && config?.optimization_result_kind !== "config_only";
 
+  const actions = (
+    <>
+      {run.status === "completed" && run.equity_series && (
+        <button
+          type="button"
+          onClick={() => setSharing(true)}
+          className="text-mini px-2 py-0.5 rounded border border-slate-700 text-slate-200 hover:border-slate-500 cursor-pointer"
+          title="Share this run by link: shows what goes out before anything is uploaded"
+          data-testid="results-share"
+        >
+          Share
+        </button>
+      )}
+      <MenuButton
+        label="Export"
+        title="Export this run"
+        testId="results-export-menu"
+        className="text-mini text-slate-500 hover:text-slate-300 cursor-pointer"
+        items={[
+          { label: "HTML report", title: "Export HTML report", onSelect: handleExportReport },
+          { label: "PDF (print)", title: "Print / Save as PDF", onSelect: handlePrintReport },
+          ...(run.metrics ? [
+            { label: "Metrics CSV", title: "Export metrics CSV", onSelect: handleExportMetrics },
+            { label: "Metrics XLSX", title: "Export all metrics as an Excel workbook", onSelect: () => void handleExportMetricsXlsx() },
+          ] : []),
+          ...(!isRts ? [{
+            label: exportingCode ? "Exporting..." : "Python code",
+            title: "Export a runnable standalone Python script reproducing this run",
+            disabled: exportingCode,
+            onSelect: () => void handleExportCode(),
+          }] : []),
+        ]}
+      />
+    </>
+  );
+
   return (
     <div className="h-full flex flex-col" ref={rootRef}>
       {sharing && (
@@ -402,61 +435,31 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         sessionName={sessionName}
         baseline={baseline}
         isBaseline={isBaseline}
-        onPin={() => handlePin(true)}
-        onUnpin={() => handlePin(false)}
+        onPin={handlePin}
         pinError={pinError}
-      />
-      <RunIdentity run={run} />
-      {/* Tab bar */}
-      <div className="flex items-center gap-0 border-b border-slate-800 bg-slate-950 flex-shrink-0">
-        <TabBar tabs={tabs} label={tabLabel} value={tab} onChange={setActiveTab} ariaLabel="Run results" idPrefix={`results-${run.id}`} className="flex-1" />
-        {/* Script and Export keep their room; the tabs scroll when they do not fit. */}
-        <div className="flex flex-shrink-0 items-center gap-2 whitespace-nowrap pl-2 pr-2" data-testid="results-export-buttons">
-          <button
-            type="button"
-            onClick={() => useRunHistoryStore.getState().viewSource({ sessionId: run.session_id, runId: run.id }, sessionName)}
-            className="text-mini text-slate-500 hover:text-slate-300 cursor-pointer"
-            title="Show the script this run used, in the editor"
-          >
-            Script
-          </button>
-          {run.status === "completed" && run.equity_series && (
-            <button
-              type="button"
-              onClick={() => setSharing(true)}
-              className="text-mini px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30 cursor-pointer"
-              title="Share this run by link: shows what goes out before anything is uploaded"
-              data-testid="results-share"
-            >
-              Share
-            </button>
-          )}
-          <MenuButton
-            label="Export"
-            title="Export this run"
-            testId="results-export-menu"
-            className="text-mini text-slate-500 hover:text-slate-300 cursor-pointer"
-            items={[
-              { label: "HTML report", title: "Export HTML report", onSelect: handleExportReport },
-              { label: "PDF (print)", title: "Print / Save as PDF", onSelect: handlePrintReport },
-              ...(run.metrics ? [
-                { label: "Metrics CSV", title: "Export metrics CSV", onSelect: handleExportMetrics },
-                { label: "Metrics XLSX", title: "Export all metrics as an Excel workbook", onSelect: () => void handleExportMetricsXlsx() },
-              ] : []),
-              ...(!isRts ? [{
-                label: exportingCode ? "Exporting..." : "Python code",
-                title: "Export a runnable standalone Python script reproducing this run",
-                disabled: exportingCode,
-                onSelect: () => void handleExportCode(),
-              }] : []),
-            ]}
-          />
-        </div>
-      </div>
-      {PERIOD_TABS.has(tab) && run.equity_series && (
-        <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} onChange={setPeriod}>
-          {picker && <BenchmarkPicker {...picker} />}
-        </PeriodBar>
+        details={details}
+        warnings={warnings}
+        actions={actions}
+      >
+        {run.equity_series && (
+          <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} onChange={setPeriod}>
+            {picker && <BenchmarkPicker {...picker} />}
+          </PeriodBar>
+        )}
+      </RunHeader>
+      <KeyStrip run={run} baseline={baseline} window={win} benchmarkMetrics={benchmarkMetrics} />
+      {run.kind === "rts_test" && <HonestyLine run={run} />}
+      {run.equity_series?.note && <div className="flex-shrink-0 px-3 py-1 text-mini text-slate-400" role="note">{run.equity_series.note}</div>}
+      {isRts && run.rts?.warnings.map((warning) => (
+        <div key={warning} className="flex-shrink-0 px-3 py-1 text-mini text-warning">{warning}</div>
+      ))}
+      <TabBar tabs={RESULT_TABS} value={tab} onChange={openTabOf} ariaLabel="Run results" idPrefix={`results-${run.id}`} className="flex-shrink-0 border-b border-slate-800" />
+      {siblings.length > 1 && (
+        <TabBar tabs={siblings} label={(v) => RESULT_VIEWS[v].label} value={view} onChange={show} size="mini" ariaLabel={`${tab} views`}
+          className="flex-shrink-0 border-b border-slate-800 bg-slate-900/40" />
+      )}
+      {win && !win.full && !viewDef(view).period && (
+        <div className="flex-shrink-0 px-3 py-1 text-mini text-slate-400" role="note">The key numbers are for {win.label}. This view shows the whole run.</div>
       )}
       {/* 0-trades guidance: the run completed but the entry condition never
           matched, so the result tables are empty. Surface actionable guidance
@@ -467,6 +470,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
             kind="empty"
             logs={run.logs}
             entrySignalMatches={run.entry_signal_matches}
+            onSignal={() => show("signal")}
             onProbe={isRts ? undefined : onProbe}
             probing={probing}
             rtsRunId={isRts ? run.id : undefined}
@@ -478,7 +482,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
           className="flex-shrink-0 border-b border-slate-800 px-4 py-2 text-center text-tiny text-slate-400"
           role="status"
         >
-          Target activity: {targetFillCount} fills · {targetEpisodeCount} position {targetEpisodeCount === 1 ? "episode" : "episodes"}; {run.trades?.length ?? 0} closed trades.
+          Target activity: {targetFillCount.toLocaleString()} fills · {targetEpisodeCount.toLocaleString()} position {targetEpisodeCount === 1 ? "episode" : "episodes"}; {(run.trades?.length ?? 0).toLocaleString()} closed trades.
         </div>
       )}
       {targetNotRecorded && (
@@ -496,24 +500,25 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         id={tabPanelId(`results-${run.id}`)}
         aria-labelledby={tabId(`results-${run.id}`, tab)}
       >
-        {tab === "Overview" && (
+        {view === "overview" && (
           <OverviewTab
             run={shown}
             benchmarkMetrics={benchmarkMetrics}
             baseline={baseline}
             onOpenTrade={handleOpenTrade}
             onSelectSymbol={handleSelectSymbol}
-            onOpenAnalysis={() => setActiveTab("Analysis")}
+            onOpenExposure={() => show("exposure")}
+            onOpenAnalysis={() => show("robustness", "analysis")}
             onOpenOptimize={handleOpenOptimize}
-            onOpenSweeps={scriptTabs ? () => setActiveTab("Robustness") : undefined}
+            onOpenSweeps={scriptTabs ? () => show("robustness", "sweep") : undefined}
             window={win}
             onRangeChange={handleRange}
           />
         )}
-        {tab === "Runs" && sessionId && allRuns && (
+        {view === "runs" && sessionId && allRuns && (
           <RunsCompareTab sessionId={sessionId} sessionName={sessionName} runs={allRuns} onDeleteRun={onDeleteRun} focusRunId={newestRunId} focusSignal={focusSignal} />
         )}
-        {tab === "Trades" && (
+        {view === "trades" && (
           <TradesTab
             trades={run.trades}
             sessionId={run.session_id}
@@ -526,31 +531,28 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
             window={win}
           />
         )}
-        {tab === "Symbols" && (
+        {view === "symbols" && (
           <SymbolsTab trades={run.trades} window={win} onSelectSymbol={handleSelectSymbol} />
         )}
-        {tab === "Rebalance" && <RebalanceTab target={run.target} />}
-        {tab === "Strategies" && (
+        {view === "rebalance" && <RebalanceTab target={run.target} />}
+        {view === "strategies" && (
           <StrategiesTab
             run={run}
             onSelectStrategy={handleSelectStrategy}
             window={win}
           />
         )}
-        {tab === "Breakdown" && <BreakdownTab run={run} window={win} view={breakdownView} onViewChange={setBreakdownView} />}
-        {tab === "Periods" && <PeriodsTab run={run} period={win?.period ?? period} onPick={setPeriod} />}
-        {tab === "Monthly" && <MonthlyTab equitySeries={shown.equity_series} trades={run.trades} window={win} />}
-        {tab === "Rolling" && <RollingTab equitySeries={run.equity_series} trades={run.trades} window={win} />}
-        {tab === "Correlation" && <CorrelationTab run={run} window={win} />}
-        {tab === "Exposure" && <ExposureTab key={run.id} run={run} window={win} />}
-        {tab === "Analysis" && (
-          <AnalysisTab run={run} />
+        {view === "breakdown" && <BreakdownTab run={run} window={win} view={breakdownView} onViewChange={setBreakdownView} />}
+        {view === "periods" && <PeriodsView key={`${run.id}:${part}`} run={shown} window={win} period={win?.period ?? period} onPick={setPeriod} part={part} />}
+        {view === "correlation" && <CorrelationTab run={run} window={win} />}
+        {view === "exposure" && <div className="h-full overflow-y-auto"><ExposureChart run={run} window={win} /></div>}
+        {view === "refused" && <div className="h-full overflow-auto p-3"><RefusedEntries runId={run.id} sessionDateOf={sessionDateOf} /></div>}
+        {view === "robustness" && (
+          <RobustnessPage key={`${run.id}:${part}`} run={run} sessionId={run.session_id} engineOptions={engineOptions} part={part} runIsVariant={!!allRuns?.find((r) => r.id === run.id)?.sweep_id} />
         )}
-        {tab === "Robustness" && sessionId && (
-          <RobustnessTab run={run} sessionId={sessionId} engineOptions={engineOptions} runIsVariant={!!allRuns?.find((r) => r.id === run.id)?.sweep_id} />
-        )}
-        {tab === "Alone" && sessionId && <AloneTab run={run} sessionId={sessionId} engineOptions={engineOptions} />}
-        {tab === "Journal" && (
+        {view === "signal" && <SignalPage key={run.id} run={run} sessionId={run.session_id} />}
+        {view === "alone" && sessionId && <AloneTab run={run} sessionId={sessionId} engineOptions={engineOptions} />}
+        {view === "journal" && (
           <JournalTab
             sessionId={run.session_id}
             runId={run.id}

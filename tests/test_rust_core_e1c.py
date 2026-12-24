@@ -12,7 +12,6 @@ from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.dispatch import RustFallbackRefused
 from tests.engine_corpus import result_items
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
-from tests.rust_core_reference import daily_last_row_bars_held
 from tests.test_rust_core_slice import OPTIONS, _frame, _strategy
 
 core = pytest.importorskip("photon_rust_core")
@@ -37,8 +36,7 @@ def _strict(build, options, seed=0, gaps=0.0, frame=None, exact=True):
     reference = result_items(run_backtest(build(), frame, 100_000., dict(options)))
     candidate = result_items(run_backtest(build(), frame, 100_000., {**options, "core": "rust"}))
     assert all(row["core_path"] == "rust" for row in candidate), candidate[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", exact=exact, expected=case1)
+    report = compare_results(reference, candidate, kind="case", exact=exact)
     assert report.passed, report.text()
     assert [row.get("build_warning_details", []) for row in candidate] == [
         row.get("build_warning_details", []) for row in reference]

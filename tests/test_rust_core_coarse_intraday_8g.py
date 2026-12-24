@@ -17,7 +17,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -57,8 +56,7 @@ def _strict(build, frame, options):
     reference = run_backtest(build(), frame, 100_000., dict(options))
     candidate = run_backtest(build(), frame, 100_000., {**options, "core": "rust"})
     assert all(row["core_path"] == "rust" for row in _rows(candidate)), _rows(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     for left, right in zip(_rows(reference), _rows(candidate)):
         assert left.get("build_warning_details", []) == right.get("build_warning_details", [])
@@ -143,8 +141,7 @@ def test_coarse_clock_beside_test_clock_strategies_and_a_group(bar, clock):
     _strict(build, frame, _options(bar))
 
     def close_entry():
-        # a test-clock ThisClose fill in such a run starts BarsHeld at 0 ([PY] _entry_bars_held), as beside a Daily
-        # clock (the core started it at 1 beside an intraday native clock: a NextOpen BarsHeld >= 1 exit one bar early)
+        # a test-clock ThisClose fill in such a run counts BarsHeld as it does alone
         return [AdvancedStrategy(**_strategy("a", clock, "close", "this_close", True, setup="C < MA(C, 4)")),
                 AdvancedStrategy(**_strategy("t", None, "close", "next_open", "unset", setup="C > C[1]",
                                              exit_rule="BarsHeld >= 1"))]
@@ -249,8 +246,7 @@ def test_price_entries_on_a_named_intraday_session_clock(entry):
 
 def test_carried_decision_fill_bars_held_on_a_named_session_with_an_incomplete_period():
     # BBB misses its first 30m bar on day 6: an AllowMissingBar NextOpen order carried to the 10:30 bar fills on the
-    # 1h period's decision row. [PY] _entry_bars_held starts it at 1 by the plan's decision mask although BBB's
-    # period bar is incomplete; the core also required that bar (silent mismatch on main: one period more held).
+    # 1h period's decision row, in a period of which BBB has one bar of two: it counts as BBB's bar on both engines.
     frame = _frame("30m", GAPS)
     options = {**_options("30m", declared=True), "sessions": {"s": "09:30 - 16:00"}}
 
@@ -260,15 +256,14 @@ def test_carried_decision_fill_bars_held_on_a_named_session_with_an_incomplete_p
                                     "max_positions": 3})]
 
     rows = _strict(build, frame, options)
-    assert ("BBB", pd.Timestamp("2025-01-14 10:00", tz="UTC"), 1) in {
+    # bought in the hour from 9:30, sold at the open of the one from 11:30
+    assert ("BBB", pd.Timestamp("2025-01-14 10:00", tz="UTC"), 2) in {
         (t["symbol"], pd.Timestamp(t["entry_timestamp"]), t["bars_held"]) for t in rows[0]["trades"]}
 
 
 @pytest.mark.parametrize("bar,clock", [("30m", "1h"), ("30m", "30m"), ("1h", "4h")])
 def test_unnamed_test_clock_strategy_beside_a_named_session(bar, clock):
-    # A test-clock strategy without a Session beside a named one is on the scheduled clock path; its ThisClose fill
-    # starts BarsHeld at 0 ([PY] _entry_bars_held). Silent mismatch on main on 30m bars: the core started it at 1
-    # (only a Daily strategy switched the rule on), so a NextOpen BarsHeld >= 1 exit left one bar early.
+    # A test-clock strategy without a Session beside a named one is on the scheduled clock path and counts BarsHeld as it does alone.
     frame = _frame(bar, GAPS)
     options = {**_options(bar), "sessions": {"s": "09:30 - 16:00"}}
 

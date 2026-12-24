@@ -283,7 +283,7 @@ For each unique timeframe referenced:
 ### 4.2 API
 
 ```python
-result = run_backtest_advanced_fast(
+result = run_backtest(
     strategy, intra_df,
     initial_capital=100_000,
     options={
@@ -651,7 +651,7 @@ All phases implemented. The MTF feature is fully functional.
 ```python
 from photontest.data import load_flexdata
 from photontest.advanced_strategy import AdvancedStrategy
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 
 # Load intraday data
 intra = load_flexdata(["QQQ"], start="2024-06-01", end="2024-12-31", timeframe="5m", realtime=False)
@@ -670,7 +670,7 @@ strategy = AdvancedStrategy(
     quantity=0.95,
 )
 
-result = run_backtest_advanced_fast(
+result = run_backtest(
     strategy, intra,
     initial_capital=100_000,
     options={

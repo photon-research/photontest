@@ -17,8 +17,8 @@ Strategy with ``units="strategies"``) with that unit's Strategy blocks removed, 
   ``linear_proxy``: they rank attention only.
 - ``beta``: per unit from its contribution returns compounded into an equity curve, against the benchmark close,
   through ``calculate_benchmark_metrics`` ("n/a" when it refuses).
-- ``capacity``: each fill's value, scaled from the book's starting capital to ``account_size``, divided by the
-  ``cm_adv20`` column at the fill date; p50/p95/max per unit. None when the data has no ``cm_adv20``.
+- ``capacity``: each fill's value, scaled from the book's starting capital to ``account_size``, as a part of its symbol's
+  usual day (``research.capacity``, as in ``photontest robust``); p50/p95/max per unit. None when the data has no volume.
 - ``netting``: per symbol per day the gross exposure sum|position| x C against the netted |sum position| x C,
   and the commission opposite fills sharing a symbol, bar and fill time (open and close apart) would save:
   min(buy, sell) shares at each side's commission per share. That saving is a linear-cost estimate.
@@ -41,7 +41,8 @@ import numpy as np
 import pandas as pd
 
 from photontest.metrics.calculator import calendar_periods_per_year
-from photontest.rts_variants import _snapshot, _strategy_groups, execute_plan, variant_source
+from photontest.research.capacity import of_usual_day, order_fills
+from photontest.rts_variants import _snapshot, _strategy_groups, book_family, execute_plan, script_holdout, variant_source
 
 PERIODS = {"full": None, "2018+": "2018-01-01", "2025+": "2025-01-01"}
 DEFAULT_EPISODES = {
@@ -89,11 +90,12 @@ def null_control_delta(book: Mapping[str, list], control: Mapping[str, list], na
 
 def _daily_equity(portfolio: Mapping[str, Any]) -> dict[str, list]:
     # The same daily curve rts_variants.run_variant reports, so control and book compare exactly.
+    from photontest.metrics.calculator import calendar_dates
     daily_result = portfolio
     if portfolio.get("is_intraday"):
         from photontest.metrics.intraday_aggregation import aggregate_results_to_daily
         daily_result = aggregate_results_to_daily(portfolio)
-    dates = pd.to_datetime(daily_result.get("daily_dates", daily_result["bar_dates"]))
+    dates = calendar_dates(daily_result.get("daily_dates", daily_result["bar_dates"]))
     daily = pd.Series(daily_result["equity_curve"], index=dates).groupby(dates.normalize()).last()
     curve = {"dates": [d.date().isoformat() for d in daily.index], "values": daily.tolist()}
     return json.loads(json.dumps(curve))
@@ -203,14 +205,11 @@ def netting_view(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame, bar_da
 
 def capacity_table(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame, bar_dates: Sequence[Any],
                    units: Mapping[str, Sequence[str]], *, scale: float = 1.0) -> pd.DataFrame | None:
-    """Fill value x ``scale`` / ``cm_adv20`` at the fill date: p50, p95 and max per unit (None without cm_adv20)."""
-    if "cm_adv20" not in data.columns:
+    """Fill value x ``scale`` as a part of its symbol's usual day: p50, p95 and max per unit (None without volume)."""
+    fills = order_fills(trades, bar_dates)
+    if (parts := of_usual_day(fills, data)) is None:
         return None
-    fills = _fills(trades, data, pd.DatetimeIndex(pd.to_datetime(list(bar_dates))))
-    adv = data["cm_adv20"].astype(float)
-    keys = list(zip(fills["date"], fills["symbol"]))
-    fills["adv"] = adv.reindex(pd.MultiIndex.from_tuples(keys, names=adv.index.names)).to_numpy() if keys else []
-    fills["ratio"] = fills["value"] * scale / fills["adv"].where(fills["adv"] > 0)
+    fills["ratio"] = parts * scale
     rows = []
     for unit, members in units.items():
         ratio = fills.loc[fills["strategy"].isin(list(members)), "ratio"].dropna().to_numpy()
@@ -227,10 +226,12 @@ def _load_frame(path, parsed, index, data, engine_options):
     from photontest.rts_check import script_default_data
     from photontest.rts_import import import_rts
 
-    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, None),
-                               default_data=script_default_data(parsed, data))
+    default = script_default_data(parsed, data)
+    aside = script_holdout(path, index, parsed, default)
+    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, None), default_data=default,
+                               holdout_start=aside)
     _raise_rts_refusal(index, notes, config)
-    return load_data(_rts_data_spec(config, engine_options))
+    return load_data(_rts_data_spec(config, engine_options), holdout_start=aside)
 
 
 def _run_book(path, parsed, source_text, data, engine_options, frame):
@@ -243,7 +244,7 @@ def _run_book(path, parsed, source_text, data, engine_options, frame):
                     if key.casefold().startswith("save") and key.casefold().endswith("as")}
         return run_rts(path, source_text=source_text, data=data, engine_options=engine_options,
                        _loaded_data=frame, output_dir=folder, file_bindings=bindings,
-                       include_pnl_attribution=True)
+                       include_pnl_attribution=True, trial_log=False)
 
 
 def _contributions(attribution, key):
@@ -394,7 +395,8 @@ def build_book_report(script, *, benchmark: str | pd.Series | None = "SPY", acco
     labelled = [(label, [], text) for label, text in controls]
     labelled += [(unit, members, variant_source(path, drop=members, source_text=source_text))
                  for unit, members in unit_members.items()]
-    jobs = [{"variant_id": str(i + 1), "numbers": {}, "unit": {"kind": "book_report", "name": label},
+    whole = book_family(path, source_text, data)
+    jobs = [{"variant_id": str(i + 1), "numbers": {}, "unit": {"kind": "book_report", "name": label}, "book": whole,
              "path": str(path), "execution_text": text, "data": data, "engine_options": engine_options}
             for i, (label, _, text) in enumerate(labelled)]
     rows = execute_plan({"kind": "rows", "workers": workers, "jobs": jobs})
@@ -452,7 +454,7 @@ def build_book_report(script, *, benchmark: str | pd.Series | None = "SPY", acco
                               {unit: strategies(members) for unit, members in {"Book": names, **unit_members}.items()},
                               scale=scale)
     if capacity is None:
-        warnings.append("The data has no cm_adv20 column; capacity is n/a")
+        warnings.append("The data has no volume; capacity is n/a")
     netting = netting_view(trades, frame, portfolio["bar_dates"], portfolio.get("equity_curve"))
 
     report = {
@@ -592,8 +594,8 @@ def write_book_report_html(report: Mapping[str, Any], path: str | Path, layout) 
               "benchmark close.</p>", _table(layout, report["beta"], formats={"beta": "num3"})]
     if report["capacity"] is not None:
         parts += ["<h2>Capacity</h2>",
-                  f"<p>Fill value at an account of {report['account_size']:,.0f} divided by the 20-day median "
-                  "dollar volume (cm_adv20) at the fill date.</p>",
+                  f"<p>Fill value at an account of {report['account_size']:,.0f} as a part of the money its symbol "
+                  "usually trades in a day (the median of the 20 days before the fill).</p>",
                   _table(layout, report["capacity"], lower=["p50", "p95", "max"],
                          formats={"p50": "pct", "p95": "pct", "max": "pct", "fills": "int"})]
     summary = report["netting"]["summary"]

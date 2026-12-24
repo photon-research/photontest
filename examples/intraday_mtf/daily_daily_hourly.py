@@ -97,8 +97,7 @@ def python_strategies() -> list[AdvancedStrategy]:
         AdvancedStrategy(
             name="DailyLimit",
             decision_timeframe="1d",
-            daily_setup="V > 0",
-            entry_setup="C > 100",
+            entry_setup="V > 0 and C > 100",
             entry_time="intraday",
             entry_limit="C - 5",
             exit_rule="BarDate == 20250107",
@@ -108,8 +107,7 @@ def python_strategies() -> list[AdvancedStrategy]:
         AdvancedStrategy(
             name="DailyNextOpen",
             decision_timeframe="1d",
-            daily_setup="V > 0",
-            entry_setup="BarDate == 20250107 and C > 100",
+            entry_setup="V > 0 and BarDate == 20250107 and C > 100",
             entry_time="next_open",
             exit_rule="BarDate == 20250108",
             exit_time="this_close",

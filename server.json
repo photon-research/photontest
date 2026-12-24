@@ -7,13 +7,13 @@
     "url": "https://github.com/photon-research/photontest",
     "source": "github"
   },
-  "version": "0.10.6",
+  "version": "0.11.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "photontest",
-      "version": "0.10.6",
+      "version": "0.11.0",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
@@ -55,6 +55,12 @@
           "type": "positional",
           "value": "mcp",
           "description": "Start the MCP server over stdio (photontest mcp is the same as photontest-mcp)"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "value": "rts",
+          "description": "The tools for .rts script work; use full for every tool"
         }
       ]
     }

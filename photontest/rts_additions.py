@@ -188,7 +188,7 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "EMAPrecision", "setting", "engine",
         "The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` "
         "reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n "
-        "for ADX. RealTest fixes p at 0.005, which is the default. `EMAPrecision: 0` reads the whole "
+        "for ADX. The default p is 0.005. `EMAPrecision: 0` reads the whole "
         "history. Engine option `rt_ema_precision_pct`.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("EMAPrecision")),
     RtsAddition(
@@ -197,6 +197,14 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "holidays: with Good Friday off, Thursday ends the week. Engine option `calendar`; giving the option "
         "a different value is an error. Without the line, period ends follow Monday to Friday.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("Calendar")),
+    RtsAddition(
+        "AccountType: Cash", "behaviour", "engine",
+        "`AccountType: Cash`: the account never borrows to buy. A buy that costs more than the account's cash, its "
+        "commission included, is cut to the shares the cash pays for at the fill price (rounded down by `QtyRound`, also "
+        "with `Reduce: False`), and dropped when that is nothing. A sale's proceeds pay for buys from the same open on. "
+        "It does not limit short sales. Without the line, or with `AccountType: Margin`, buys may borrow without limit.",
+        "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest",
+        _key(_SETTINGS_SECTIONS, "accounttype", lambda text: text.strip().casefold() == "cash")),
     RtsAddition(
         "Dividends", "setting", "engine",
         "`Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long "
@@ -208,21 +216,22 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "`MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the "
         "positions and every working order. The order never gets bigger than its `Quantity`, and it is still "
         "dropped when the room is below the given percent of it. Without the line an order that does not fit "
-        "is dropped whole, as in RealTest. RealTest's `Reduce:` is not the same: it can make an order bigger. "
+        "is dropped whole. "
         "Rust core only.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("ShrinkToFit")),
     RtsAddition(
         "Budget", "statsgroup_field", "shorthand",
         "`Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes "
-        "`(q) * (40 / 100)` at import. It reserves no capital; caps and statistics stay book-relative.",
+        "`(q) * (40 / 100)` at import, and so do the "
+        "targets of a weights strategy. It reserves no capital; caps and statistics stay book-relative.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _key(("statsgroup",), "budget")),
     RtsAddition(
         "MaxFillExp", "statsgroup_field", "engine",
         "`MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at "
         "12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never "
         "count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). "
-        "Held positions count at the decision close, this bar's fills at their fill price. RealTest checks every "
-        "cap when the order is placed. Rust core only; live and paper trading refuse it.",
+        "Held positions count at the decision close, this bar's fills at their fill price. "
+        "Rust core only; live and paper trading refuse it.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _either(_GROUP_SECTIONS, "maxfillexp", "maxfillexposure")),
     RtsAddition(
         "FillShrink", "statsgroup_field", "engine",
@@ -247,6 +256,22 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "`Weight`, and the offsets are combined on the real clock (`Rebalance: Continuous` or `None`) beside a "
         "`Compare` run. `photontest -test SCRIPT --offset m20` runs one offset alone.",
         "RTS_LANGUAGE.md#offsets-photontest", _section("offsets")),
+    RtsAddition(
+        "Node", "top_section", "engine",
+        "`Node: Core` builds a weights tree from installed blocks: `Parts:` (other Nodes and "
+        "`Leaf(\"module:function\", ...)` columns, each with an optional weight), `Slot:` (a daily slot, or clock times on minute bars), `Combine:`, `Overlays:` and, "
+        "on the root Node, `EventOverlays:`. A strategy trades it with `Weights: Core`. The same records as Python `photontest.tree`; leaves follow the "
+        "trust rule of `Column()`. A Node may hold a whole script, `Script(\"file.rts\", ...)`, as its only part (a "
+        "weights script nests as its Nodes). "
+        "Backtests; live configs load it with `photontest.tree.from_rts`.",
+        "RTS_LANGUAGE.md#nodes-photontest", _section("node")),
+    RtsAddition(
+        "Weights", "strategy_field", "engine",
+        "`Weights: Core` makes the strategy trade the weights of the Node `Core`, whatever its slot. It stands for "
+        "`DynamicSizing: True`, `QtyType: Weight` and the target fields (`TargetNextOpen: Core` and "
+        "`TargetThisClose: Core` for a daily slot, a target at the next bar's open for clock times); for a daily slot those "
+        "lines still work without it, and giving both is refused.",
+        "RTS_LANGUAGE.md#nodes-photontest", _key(_STRATEGY_SECTIONS, "weights")),
     RtsAddition(
         "Hold", "strategy_field", "shorthand",
         "`Hold: While X` is `EntrySetup: X` plus `ExitRule: not (X)`: hold while X is true. `Hold: Overnight` "
@@ -277,29 +302,29 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
     RtsAddition(
         "Formula caps", "statsgroup_field", "engine",
         "A StatsGroup's `MaxPositions`, `MaxExposure`, `MaxNetExp` or `MinNetExp` may be a formula, "
-        "evaluated once per bar on the book at the decision close. RealTest caps are numbers only.",
+        "evaluated once per bar on the book at the decision close.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _formula_caps),
     RtsAddition(
         "Tracker: True", "strategy_field", "engine",
-        "Runs the strategy as a standalone tracker. RealTest uses `Visible` or `Hidden` to add a tracker; "
-        "PhotonTest accepts those too.",
+        "Runs the strategy as a standalone tracker. The `Visible` and `Hidden` tracker forms are "
+        "accepted too.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest",
         _key(_STRATEGY_SECTIONS, "tracker", lambda text: text.strip().casefold() == "true")),
     RtsAddition(
         "EntrySkipEachBar", "strategy_field", "engine",
         "`EntrySkipEachBar: True`: a daily strategy's resting entry checks `EntrySkip` on every intraday bar "
         "it waits, on the previous bar's close and the intraday clock, and is cancelled when it holds. "
-        "RealTest checks `EntrySkip` once, on the decision bar.",
+        "Without it, `EntrySkip` is checked once, on the decision bar.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _key(_STRATEGY_SECTIONS, "entryskipeachbar")),
     RtsAddition(
         "Book totals bars back", "syntax", "engine",
         "`Combined(PositionSum(...))[k]` (also `OrderSum` and an item built from them) is the book total at "
-        "the close `k` bars back. RealTest's guide says `PositionSum(...)[offset]` has no meaningful result.",
+        "the close `k` bars back. Any other bars-back read of the book is refused.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _book_totals_back),
     RtsAddition(
         "StdDev(S.NetPct, n)", "function", "engine",
         "The volatility of equity: the population standard deviation of the scope's `S.NetPct` over the last "
-        "`n` completed bars. Kept as a PhotonTest addition until a native RealTest check settles it.",
+        "`n` completed bars.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _equity_volatility),
     RtsAddition(
         "IsStopLimitFill", "function", "engine",
@@ -318,7 +343,8 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "`MomZ: Column(\"lab.features:momentum_z\", lookback = 60)`, as a whole Data item, makes a column from a "
         "trusted Python function marked `@pt.column` (offered by an installed package, or its module listed in "
         "`PHOTONTEST_TRUSTED_COLUMN_MODULES`). It runs before the bar loop on the test bar size, and formulas read "
-        "`MomZ` like any other column. `-check` never imports the function. Backtests only.",
+        "`MomZ` like any other column. `-check` never imports the function. Look-ahead checks are opt-in in backtests "
+        "and always on in live and paper trading.",
         "RTS_LANGUAGE.md#columns-photontest", _column),
     RtsAddition(
         "Learn()", "function", "engine",
@@ -355,18 +381,18 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "Not detected by `-check`.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest"),
     *(RtsAddition(name, "tool", "tool", summary, "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest") for name, summary in (
-        ("-check", "`photontest -check` checks a script without reading bars, every problem at `file:line:col`."),
+        ("-check", "`photontest -check` checks a script without running it, every problem at `file:line:col`."),
         ("rt-audit", "`photontest rt-audit` lists every construct by compatibility class."),
         ("--bind", "`--bind SOURCE=LOCAL` points a file named in the script at a local file."),
         ("Sweeps", "Sweeps over the numbers of a script (PhotonDesk and MCP)."),
         ("Alone", "Alone runs: each strategy or StatsGroup on its own, with the trades it missed in the book."),
         ("expand", "`photontest expand SCRIPT` prints the script with its PhotonTest shorthand written out as plain "
-                   "RealTest (Test mode); it imports and trades the same."),
+                   "RTS (Test mode); it imports and trades the same."),
         ("Script history", "Every save of a script is kept in a private git repository per scripts folder."),
         ("P&L breakdown", "P&L by side, strategy and StatsGroup, and the refused entries with their limit."),
         ("PhotonDesk and agents", "The desktop app and the MCP server for agents."),
         ("Python API", "The same engine from Python, with a declarative strategy DSL."),
-        ("Engine options", "Engine options with no RealTest counterpart."),
+        ("Engine options", "Engine options of PhotonTest's own."),
         ("Live trading", "The live daemon steps the same engine against a broker account on a schedule."),
     )),
 )
@@ -422,11 +448,9 @@ def realtest_diagnostics(used: list[tuple[RtsAddition, list[SourceLocation]]]) -
     """``-check --realtest``: one error per addition used, at its first location; shorthand points at ``expand``."""
     out = []
     for row, locations in used:
-        where = locations[0]
         hint = "; run photontest expand for a RealTest script" if row.lowering == "shorthand" else ""
-        out.append(RtsDiagnostic(where.file, where.line, where.col, where.end_line, where.end_col, "error",
-                                 "realtest.addition",
-                                 f"{row.name} is a PhotonTest addition; RealTest will refuse it{hint}"))
+        out.append(locations[0].diagnostic("error", "realtest.addition",
+                                           f"{row.name} is a PhotonTest addition; RealTest will refuse it{hint}"))
     return out
 
 

@@ -17,7 +17,7 @@ export interface BreakdownView {
 export const PORTFOLIO_VIEW: BreakdownView = { level: "portfolio", name: "" };
 
 export function viewLabel(v: BreakdownView): string {
-  if (v.level === "portfolio") return "Portfolio";
+  if (v.level === "portfolio") return "Account";
   if (v.level === "residual") return "Account residual";
   if (v.level === "side") return v.name === "long" ? "Long" : v.name === "short" ? "Short" : v.name;
   return v.name;

@@ -38,6 +38,7 @@ from photontest.account_models import (
 from photontest.bar_context import compute_session_ids
 from photontest.dsl_strategy_adapter import DSLStrategyAdapter
 from photontest.engine.options import (
+    refuse_point_value_conflict,
     resolve_backtest_point_value,
     resolve_cache_build_options,
     validate_photon_options,
@@ -1006,6 +1007,7 @@ def _run_python_path(
             requested_leverage=requested_leverage,
         )
     )
+    refuse_point_value_conflict(opts, raw_metadata)  # this path resolves before any validation
     point_value = resolve_backtest_point_value(opts, raw_metadata, cache.symbols)
     resolved_metadata_identity = instrument_metadata_identity(raw_metadata)
     declared_metadata_identity = opts.get("instrument_metadata_identity")

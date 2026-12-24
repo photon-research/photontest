@@ -1,319 +1,336 @@
-"""Data quality analysis service."""
-import pandas as pd
-import numpy as np
+"""What looks wrong in a set of prices, in plain words: ``photontest data check``, ``pt.data_check``, PhotonDesk's Data page and the
+agent tool ``data_check``. It only tells: nothing here changes data or stops a run. The agent session's stored symbol lists live here
+too."""
+import argparse
+import json
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Set, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+import numpy as np
+import pandas as pd
+
+from photontest.data_validation import ohlc_in_range_mask
+
+SHOWN = 100  # symbols listed per finding; the counts are always complete
+NOTE_BARS = 3_000_000  # a run on more bars gets no line about its prices
 
 
-@dataclass
-class DataGap:
-    """Represents a gap in data."""
-    symbol: str
-    start_date: str
-    end_date: str
-    missing_days: int
-    severity: str  # 'minor' (<3 days), 'moderate' (3-7 days), 'major' (>7 days)
+class _Bars(NamedTuple):
+    """The rows of a (date, symbol) frame: each one's date and symbol number, and the places of those with a close, by symbol and date
+    (a row without one is a day the symbol did not trade)."""
+    dates: pd.DatetimeIndex
+    symbols: pd.Index
+    row: np.ndarray
+    column: np.ndarray
+    at: np.ndarray
 
 
-@dataclass
-class DataAnomaly:
-    """Represents a data anomaly."""
-    symbol: str
-    date: str
-    field: str
-    value: float
-    issue: str  # 'spike', 'zero', 'negative', 'outlier'
-    severity: str
+def _bars(frame: pd.DataFrame) -> _Bars:
+    index = frame.index
+    date, symbol = index.names.index("date"), index.names.index("symbol")
+    dates, row, column = pd.DatetimeIndex(index.levels[date]), np.asarray(index.codes[date]), np.asarray(index.codes[symbol])
+    if not dates.is_monotonic_increasing:
+        order = dates.argsort()
+        dates, row = dates[order], np.argsort(order)[row]
+    at = np.argsort(column, kind="stable") if (row[1:] >= row[:-1]).all() else np.lexsort((row, column))
+    closed = np.isfinite(frame["C"].to_numpy(dtype=float))
+    return _Bars(dates, index.levels[symbol], row, column, at if closed.all() else at[closed[at]])
 
 
-@dataclass
-class SymbolCoverage:
-    """Coverage statistics for a symbol."""
-    symbol: str
-    first_date: str
-    last_date: str
-    total_days: int
-    trading_days: int
-    coverage_pct: float
-    gaps: List[DataGap]
+def _jumps(frame: pd.DataFrame, bars: _Bars) -> Tuple[np.ndarray, np.ndarray]:
+    """Places in ``bars.at`` where the close jumps more than 40% on a day that was ordinary otherwise: (odd bars, the next one is back at
+    the old price; new levels, the prices stay there).
+
+    A real crash or squeeze comes with heavy trading. So the day traded less than 3 times its usual value or shares (a split changes the
+    shares, a wrong price the value), and the move is 3 times the largest of the 20 bars before; a new level opens there, within 3 times
+    the usual range. A symbol whose usual day has no range (one trade) is left out: its price does jump. Measured on 35,000 US symbols,
+    listed and OTC, from 2019 to 2026: this finds 9 of 10 splits of liquid symbols, and names about one real crash or bankruptcy per 500
+    symbols."""
+    O, H, L, C, V = (frame[name].to_numpy(dtype=float) for name in "OHLCV")
+    at, close = bars.at, C[bars.at]
+    with np.errstate(all="ignore"):
+        ratio = close[1:] / close[:-1]
+        jump = np.flatnonzero((ratio > 1.4) | (ratio < 0.6)) + 1
+        symbol = bars.column[at[jump]]
+        jump, symbol = (part[symbol == bars.column[at[jump - 1]]] for part in (jump, symbol))
+        before = jump[:, None] - np.arange(1, 22)
+        own, before = before >= 0, np.maximum(before, 0)
+        own &= bars.column[at[before]] == symbol[:, None]
+        jump, symbol, before, own = (part[own[:, 4]] for part in (jump, symbol, before, own))  # five bars say what is usual
+        if not len(jump):
+            return jump, jump
+        here, past, last = at[jump], at[before], close[jump - 1]
+        usual = lambda values: np.nanmedian(np.where(own, values, np.nan)[:, :20], axis=1)
+        moves = np.where(own[:, 1:], np.abs(np.log(C[past[:, :-1]] / C[past[:, 1:]])), 0.0).max(axis=1)
+        spread, wide = np.log(H[here] / L[here]), usual(np.log(H[past] / L[past]))
+        quiet = (C[here] * V[here] < 3 * usual(C[past] * V[past])) | (V[here] < 3 * usual(V[past]))
+        ordinary = quiet & (np.abs(np.log(C[here] / last)) > 3 * moves) & (wide > 0)
+        after = at[np.minimum(jump + 1, len(at) - 1)]
+        back = (bars.column[after] == symbol) & (after != here) & (np.abs(C[after] / last - 1) < 0.1) & (np.abs(O[after] / last - 1) < 0.1)
+        opened = O[here] / last
+        level = ((opened > 1.4) | (opened < 0.6)) & (spread > 0) & (spread <= 3 * wide)
+    return jump[ordinary & back], jump[ordinary & ~back & level]
 
 
-@dataclass
-class DataQualityReport:
-    """Complete data quality report."""
-    file_path: str
-    total_symbols: int
-    total_rows: int
-    date_range: Tuple[str, str]
-    gaps: List[DataGap]
-    anomalies: List[DataAnomaly]
-    coverage: Dict[str, SymbolCoverage]
-    quality_score: float  # 0-100
-    warnings: List[str]
-    scan_date: str = field(default_factory=lambda: datetime.now().isoformat())
-    
-    @property
-    def summary(self) -> Dict[str, any]:
-        return {
-            "symbols": self.total_symbols,
-            "rows": self.total_rows,
-            "date_range": f"{self.date_range[0]} → {self.date_range[1]}",
-            "gaps": len(self.gaps),
-            "anomalies": len(self.anomalies),
-            "quality_score": f"{self.quality_score:.0f}%",
-            "warnings": len(self.warnings),
-        }
+def _split(old: float, new: float) -> str:
+    """The split that would explain a new price level, when a plain one does."""
+    times = max(old / new, new / old)
+    whole = round(times)
+    if abs(times / whole - 1) > 0.04 or whole > 50 or whole > 10 and whole % 5:
+        return ""
+    return f", as after a {whole}-for-1 split" if new < old else f", as after a 1-for-{whole} reverse split"
 
 
-def analyze_data_quality(
-    df: pd.DataFrame,
-    file_path: str = "",
-    date_col: str = "date",
-    symbol_col: str = "symbol",
-    price_cols: List[str] = None,
-    volume_col: str = "V",
-) -> DataQualityReport:
-    """Analyze data quality for a DataFrame.
-    
-    Args:
-        df: DataFrame with OHLCV data
-        file_path: Source file path
-        date_col: Name of date column
-        symbol_col: Name of symbol column
-        price_cols: Price columns to check (default: O, H, L, C)
-        volume_col: Volume column name
-    """
-    if price_cols is None:
-        price_cols = ['O', 'H', 'L', 'C']
-    
-    df = df.copy()
-    # Normalize column names
-    col_map = {'open': 'O', 'high': 'H', 'low': 'L', 'close': 'C', 'volume': 'V',
-               'Open': 'O', 'High': 'H', 'Low': 'L', 'Close': 'C', 'Volume': 'V'}
-    df = df.rename(columns=col_map)
-    
-    # Detect date column
-    if date_col not in df.columns:
-        for col in ['date', 'Date', 'DATE', 'timestamp', 'Timestamp']:
-            if col in df.columns:
-                date_col = col
-                break
-    
-    # Parse dates
-    if date_col in df.columns:
-        df[date_col] = pd.to_datetime(df[date_col])
-    
-    gaps = []
-    anomalies = []
-    coverage = {}
-    warnings = []
-    
-    # Check if symbol column exists
-    has_symbols = symbol_col in df.columns
-    symbols = df[symbol_col].unique() if has_symbols else ['ALL']
-    
-    # Analyze each symbol
-    for sym in symbols:
-        sym_df = df[df[symbol_col] == sym] if has_symbols else df
-        sym_df = sym_df.sort_values(date_col)
-        
-        if len(sym_df) < 2:
-            continue
-        
-        # Coverage analysis
-        first_date = sym_df[date_col].min()
-        last_date = sym_df[date_col].max()
-        total_days = (last_date - first_date).days + 1
-        trading_days = len(sym_df)
-        # Approximate trading days (252 per year)
-        expected_trading = int(total_days * 252 / 365)
-        coverage_pct = (trading_days / expected_trading * 100) if expected_trading > 0 else 100
-        
-        # Gap detection
-        sym_gaps = _detect_gaps(sym_df, date_col, sym)
-        gaps.extend(sym_gaps)
-        
-        # Anomaly detection
-        sym_anomalies = _detect_anomalies(sym_df, sym, date_col, price_cols, volume_col)
-        anomalies.extend(sym_anomalies)
-        
-        coverage[sym] = SymbolCoverage(
-            symbol=sym,
-            first_date=first_date.strftime("%Y-%m-%d"),
-            last_date=last_date.strftime("%Y-%m-%d"),
-            total_days=total_days,
-            trading_days=trading_days,
-            coverage_pct=min(coverage_pct, 100),
-            gaps=sym_gaps,
-        )
-    
-    # Calculate quality score
-    quality_score = _calculate_quality_score(gaps, anomalies, len(symbols), len(df))
-    
-    # Generate warnings
-    if len(gaps) > 10:
-        warnings.append(f"Found {len(gaps)} data gaps across {len(set(g.symbol for g in gaps))} symbols")
-    if len(anomalies) > 20:
-        warnings.append(f"Found {len(anomalies)} data anomalies")
-    
-    major_gaps = [g for g in gaps if g.severity == 'major']
-    if major_gaps:
-        warnings.append(f"{len(major_gaps)} major gaps (>7 days) detected")
-    
-    # Date range
-    if date_col in df.columns:
-        date_range = (df[date_col].min().strftime("%Y-%m-%d"), 
-                      df[date_col].max().strftime("%Y-%m-%d"))
+_FAULTS = ("a price is missing", "a price is zero or negative", "the high is below the low", "the open or close is outside the high and low",
+           "the volume is missing or negative")
+
+
+def _faults(O, H, L, C, V) -> np.ndarray:
+    """What is impossible about each bar, as a place in ``_FAULTS`` from 1 (0: nothing): the bars a run refuses."""
+    known = np.isfinite([O, H, L, C])
+    return np.select([~known.any(axis=0), ~known.all(axis=0), np.minimum.reduce([O, H, L, C]) <= 0, H < L, ~ohlc_in_range_mask(O, H, L, C),
+                      ~(np.isfinite(V) & (V >= 0))], range(6), 0)
+
+
+def _count(count: int, unit: str = "symbol") -> str:
+    return f"{count:,} {unit}" + "s" * (count != 1)
+
+
+def _day(date: pd.Timestamp) -> str:
+    return str(date.date() if date == date.normalize() else date)
+
+
+def _stretches(days: Sequence[int], sessions: pd.DatetimeIndex) -> str:
+    """Missing sessions by name, the ones that follow each other as one stretch."""
+    runs = np.split(days, np.flatnonzero(np.diff(days) > 1) + 1)
+    named = [_day(sessions[run[0]]) + (f" to {_day(sessions[run[-1]])} ({len(run)} days)" if len(run) > 1 else "") for run in runs[-3:]]
+    return ", ".join(named) + (f" and {len(days) - sum(map(len, runs[-3:]))} earlier days" if len(runs) > 3 else "")
+
+
+def _missing_days(bars: _Bars, calendar: str, other: Sequence[int], ended: np.ndarray) -> Tuple[List[Dict[str, str]], int, np.ndarray]:
+    """(one row per symbol that lacks sessions of ``calendar`` from its first bar on, the most first; how many do; which ones lack days
+    on more than 10 occasions). One that has ``ended`` counts to its last bar. The symbols ``other`` and those
+    with weekend bars do not keep these days."""
+    import pandas_market_calendars as mcal
+
+    days, row, column = bars.dates.tz_localize(None).normalize(), bars.row[bars.at], bars.column[bars.at]
+    try:
+        sessions = mcal.get_calendar(calendar).valid_days(days[row.min()], days[row.max()]).tz_localize(None)
+    except RuntimeError as exc:
+        raise ValueError(f"There is no exchange calendar {calendar!r}. Examples: NYSE, LSE, XETR, TSX, 24/7.") from exc
+    held = np.zeros((len(sessions), len(bars.symbols)), dtype=bool)
+    session = np.minimum(sessions.searchsorted(days), len(sessions) - 1)
+    on = (sessions[session] == days)[row]
+    held[session[row[on]], column[on]] = True
+    alive = np.logical_or.accumulate(held) & (~ended | np.logical_or.accumulate(held[::-1])[::-1])
+    alive[:, other] = False
+    if calendar != "24/7":
+        alive[:, column[(days.day_of_week >= 5)[row]]] = False
+    gone = alive & ~held
+    thin = (gone[1:] & ~gone[:-1]).sum(axis=0) > 10
+    missing = np.where(thin, 0, gone.sum(axis=0))
+    order = [j for j in np.argsort(-missing, kind="stable") if missing[j]]
+    rows = [{"name": str(bars.symbols[j]), "text": _stretches(np.flatnonzero(gone[:, j]), sessions)} for j in order[:SHOWN]]
+    return rows, len(order), thin
+
+
+def _gaps_in_a_day(bars: _Bars) -> np.ndarray:
+    """How many bars are missing between each place in ``bars.at`` and the one before it, on the same day. A bar is due at a time that half
+    of the days have, so a lunch break, a short day or a late start is no gap. Nothing on daily bars."""
+    row, column = bars.row[bars.at], bars.column[bars.at]
+    stamps = bars.dates.tz_localize(None)
+    days, used = stamps.normalize(), np.unique(row)
+    times, time = np.unique(stamps - days, return_inverse=True)
+    due = np.bincount(time[used], minlength=len(times)) >= days[used].nunique() / 2
+    before = np.r_[0, np.cumsum(due)]  # the due times before each time
+    between = before[time[row[1:]]] - before[time[row[:-1]] + 1]
+    return np.r_[0, np.where((column[1:] == column[:-1]) & (days[row[1:]] == days[row[:-1]]), np.maximum(between, 0), 0)]
+
+
+def _listed(bars: _Bars, places: np.ndarray, words: Callable[[int], str]) -> Tuple[List[Dict[str, str]], int]:
+    """(one row per symbol with its latest case, the latest first; how many symbols) for cases at these rows of the frame; ``words`` tells
+    a case by its number."""
+    latest = np.argsort(-bars.row[places], kind="stable")
+    columns, first, count = np.unique(bars.column[places[latest]], return_index=True, return_counts=True)
+    order = np.argsort(first)[:SHOWN]
+    return [{"name": str(bars.symbols[columns[k]]), "text": f"{_day(bars.dates[bars.row[places[case]]])}  {words(case)}"
+             + (f" (and {count[k] - 1} earlier)" if count[k] > 1 else "")} for k, case in zip(order, latest[first[order]])], len(columns)
+
+
+def _load(source: Any, data: Any, file_bindings: Any) -> Tuple[pd.DataFrame, str, Mapping[str, Any]]:
+    """(the prices a run would read, without the check that stops it at a bad bar; their source; the run's options)."""
+    from photontest.app_services.adapters.photontest_adapter import load_data
+    from photontest.app_services.domain.models import RunSpec
+    from photontest.research.book_stream import script_prices
+
+    if isinstance(source, pd.DataFrame):
+        return source, "the frame", {}
+    options = {"data_validation_mode": "off"}
+    if str(source).casefold().endswith(".rts"):
+        spec, frame = script_prices(source, data=data, file_bindings=file_bindings, engine_options=options)
     else:
-        date_range = ("unknown", "unknown")
-    
-    return DataQualityReport(
-        file_path=file_path,
-        total_symbols=len(symbols),
-        total_rows=len(df),
-        date_range=date_range,
-        gaps=gaps,
-        anomalies=anomalies,
-        coverage=coverage,
-        quality_score=quality_score,
-        warnings=warnings,
-    )
+        if str(source).casefold().endswith(".csv"):
+            options["timeframe"] = "1m"  # a file with a Time column needs a bar size, and no check reads it
+        spec = RunSpec("data check", str(source), "1900-01-01", "2100-01-01", engine_options=options)
+        frame = load_data(spec)
+    return frame, spec.data_source, spec.engine_options
 
 
-def _detect_gaps(df: pd.DataFrame, date_col: str, symbol: str) -> List[DataGap]:
-    """Detect gaps in time series data."""
-    gaps = []
-    if date_col not in df.columns or len(df) < 2:
-        return gaps
-    
-    dates = df[date_col].sort_values()
-    prev_date = None
-    
-    for curr_date in dates:
-        if prev_date is not None:
-            diff = (curr_date - prev_date).days
-            # Allow 1-3 day gaps (weekends, holidays)
-            if diff > 4:  # More than 4 days is a gap
-                missing = diff - 1
-                severity = 'minor' if missing < 3 else ('moderate' if missing <= 7 else 'major')
-                gaps.append(DataGap(
-                    symbol=symbol,
-                    start_date=prev_date.strftime("%Y-%m-%d"),
-                    end_date=curr_date.strftime("%Y-%m-%d"),
-                    missing_days=missing,
-                    severity=severity,
-                ))
-        prev_date = curr_date
-    
-    return gaps
+def data_check(source: Any, *, data: Any = None, calendar: Optional[str] = None,
+               file_bindings: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """What looks wrong in the prices of ``source``: an .rts script, a CSV or Parquet file, ``yahoo:SPY,QQQ`` or a (date, symbol) frame.
+
+    ``findings`` has one entry per kind of case: ``title``, ``meaning``, ``wrong`` (False: good to know, may be right), ``count`` and
+    ``unit`` (how many symbols or columns) and ``rows`` (``name`` and its latest case in words, 100 at most). ``wrong`` counts the symbols
+    with something wrong; ``notes`` say what could not be checked; ``columns`` holds the plain numbers of each numeric column. ``calendar`` (NYSE, 24/7) finds missing days; a script's own Calendar and Yahoo's US symbols need none.
+    ``data`` and ``file_bindings`` are those of ``run_rts``. Nothing is changed, and nothing is graded: real crashes are left out."""
+    from photontest.data import normalize_ohlcv_columns, symbol_ends, yahoo_symbols
+
+    frame, source_name, options = _load(source, data, file_bindings)
+    frame = normalize_ohlcv_columns(frame, copy=False)
+    frame = frame if "V" in frame.columns else frame.assign(V=0.0)
+    if absent := [word for word in ("date", "symbol") if word not in frame.index.names] + [
+            word for word in ("Open", "High", "Low", "Close") if word[0] not in frame.columns]:
+        raise ValueError(f"There is no {', '.join(absent)} in {source_name}; its columns are {', '.join(map(str, frame.columns))}")
+    bars, prices = _bars(frame), [frame[letter].to_numpy(dtype=float) for letter in "OHLCV"]
+    if not len(bars.at):
+        raise ValueError(f"There are no prices in {source_name}")
+    at, column, row = bars.at, bars.column[bars.at], bars.row[bars.at]
+    O, close, volume = prices[0], prices[3][at], prices[4]
+    findings, wrong, notes = [], set(), []
+
+    def add(title: str, meaning: str, rows: List[Dict[str, str]], count: int, places: Optional[np.ndarray] = None, unit: str = "symbol") -> None:
+        if count:
+            findings.append({"title": title, "meaning": meaning, "wrong": places is not None, "count": count, "unit": unit, "rows": rows})
+            wrong.update(() if places is None else np.unique(bars.column[places]).tolist())
+
+    def closes(place: int) -> str:
+        near = range(place - 1, min(place + 2, len(at)))
+        return "closes " + ", ".join(f"{close[k]:g}" for k in near if column[k] == column[place])
+
+    fault = _faults(*prices)
+    bad = np.flatnonzero(fault)
+    bar = lambda k: ", ".join(f"{word} {values[k]:g}" for word, values in zip(("open", "high", "low", "close", "volume"), prices))
+    add("Impossible bars", "A run stops at them.",
+        *_listed(bars, bad, lambda k: f"{_FAULTS[fault[bad[k]] - 1]}: {bar(bad[k]).replace('nan', 'none')}"), bad)
+    again = 1 + np.flatnonzero((column[1:] == column[:-1]) & (row[1:] == row[:-1]))
+    same = np.all([(values[at[again]] == values[at[again - 1]]) | np.isnan(values[at[again]]) for values in prices], axis=0)
+    add("The same bar twice", "A run on the file stops at them; a script's Import takes the first one.", *_listed(
+        bars, at[again], lambda k: "twice, with the same numbers" if same[k] else
+        f"twice, with closes {close[again[k] - 1]:g} and {close[again[k]]:g}"), at[again])
+    odd, level = _jumps(frame, bars)
+    add("One odd bar", "The close jumps more than 40% and the next bar is back at the old price, on a day without heavy trading.",
+        *_listed(bars, at[odd], lambda k: closes(odd[k])), at[odd])
+    add("A new price level overnight", "The price opens more than 40% away and stays there, on an ordinary day's trading, while a real crash "
+        "comes with heavy trading. Most often a split or a spin-off the prices do not allow for, or a symbol another company took over.",
+        *_listed(bars, at[level], lambda k: closes(level[k]) + _split(close[level[k] - 1], O[at[level[k]]])), at[level])
+    dated = [symbol for symbol, facts in (options.get("instrument_metadata_by_symbol") or {}).items()
+             if facts.get("delist_date", facts.get("DelistDate"))]
+    ended = symbol_ends(frame)[1]
+    gone = bars.symbols.isin(ended.index[ended])
+    last = np.flatnonzero(np.r_[column[1:] != column[:-1], True])
+    ends = last[gone[column[last]] & ~bars.symbols[column[last]].isin(dated)]
+    add("Prices end early", "Right for a company that left the exchange, wrong for one that still trades; there is no delisting date to tell. "
+        "A position held there closes at the last price after 5 days.", *_listed(bars, at[ends], lambda k: f"the last bar, close {close[ends[k]]:g}"))
+    from_yahoo = yahoo_symbols(source_name)
+    yahoo = calendar is None and from_yahoo
+    calendar = calendar or options.get("calendar") or ("NYSE" if yahoo else None)
+    lost = _gaps_in_a_day(bars)
+    thin = np.bincount(column[lost > 0], minlength=len(bars.symbols)) > 10
+    gaps = np.flatnonzero((lost > 0) & ~thin[column])
+    add("Gaps within a day", "Bars missing at times of the day that most days have. Minutes without a trade look the same.", *_listed(
+        bars, at[gaps], lambda k: f"{_count(int(lost[gaps[k]]), 'bar')} missing since {bars.dates[row[gaps[k] - 1]].time()}"))
+    if calendar:
+        other = [j for j, symbol in enumerate(bars.symbols) if yahoo and not str(symbol).replace("-", "").isalnum()]
+        rows, symbols, rare = _missing_days(bars, calendar, other, gone)
+        thin |= rare
+        opened = "Crypto trades every day." if calendar == "24/7" else f"{calendar} was open."
+        add("Days without a bar", f"{opened} A halt or a day without a trade looks the same; a long gap is often another "
+            "company under the same symbol.", rows, symbols)
+        if other:
+            notes.append("Missing days were checked for US symbols only.")
+    else:
+        notes.append("Missing days were not checked: the prices do not say which exchange they are from.")
+    if thin.any():
+        notes.append(f"{_count(int(thin.sum()))} lacked days or bars on more than 10 occasions, as thinly traded ones do; those are not listed.")
+    held, traded = np.unique(column), np.unique(column[volume[at] > 0])
+    days = np.asarray((bars.dates[row[last]] - bars.dates[row[np.r_[0, last[:-1] + 1]]]).days)
+    if len(held) >= 50 and days.sum() >= 300 * 365 and gone.sum() < 0.005 * days.sum() / 365:
+        add("Hardly any symbol ever ended", f"{gone.sum()} of {len(held)} ended in up to {days.max() / 365:.0f} years, though every year some "
+            "companies are bought or fail. A list of today's stocks looks like this: it leaves those out, so every result on it is better "
+            "than it could have been. Right for futures and currencies.", [], len(held))
+    numbers, blank = {}, []
+    for name in frame.columns:
+        values = frame[name].iloc[at]
+        if not from_yahoo and name not in list("OHLCV") and (empty := values.isna().to_numpy()).any():
+            blank.append({"name": str(name), "text": f"empty on {empty.sum():,} of {len(at):,} bars, in {_count(len(np.unique(column[empty])))}"})
+        if values.dtype.kind in "iuf" and len(numbers) < SHOWN:
+            known = values[np.isfinite(values)]
+            numbers[str(name)] = {"filled": len(known), **{word: float(value) if len(known) else None for word, value in zip(
+                ("lowest", "highest", "average"), (known.min(), known.max(), known.mean()))}}
+    add("Empty cells in other columns", "A formula finds no value there. The first bars of a running number are often empty.",
+        blank[:SHOWN], len(blank), unit="column")
+    if len(traded):
+        silent = [{"name": str(bars.symbols[k]), "text": ""} for k in np.setdiff1d(held, traded)]
+        add("No volume on any day", "Right for an index, wrong for a stock.", silent[:SHOWN], len(silent))
+    else:
+        notes.append("The prices have no volume, so jumps were not checked: without it a split looks like a crash.")
+    return {"source": source_name, "symbols": len(held), "bars": len(at), "first": _day(bars.dates[row.min()]), "last": _day(bars.dates[row.max()]),
+            "wrong": len(wrong), "columns": numbers, "findings": sorted(findings, key=lambda finding: not finding["wrong"]), "notes": notes}
 
 
-def _detect_anomalies(
-    df: pd.DataFrame,
-    symbol: str,
-    date_col: str,
-    price_cols: List[str],
-    volume_col: str,
-) -> List[DataAnomaly]:
-    """Detect price and volume anomalies."""
-    anomalies = []
-    
-    for col in price_cols:
-        if col not in df.columns:
-            continue
-        
-        series = df[col]
-        
-        # Zero prices
-        zeros = df[series == 0]
-        for idx in zeros.index[:5]:  # Limit to 5 per type
-            date = df.loc[idx, date_col] if date_col in df.columns else str(idx)
-            anomalies.append(DataAnomaly(
-                symbol=symbol,
-                date=str(date)[:10],
-                field=col,
-                value=0,
-                issue='zero',
-                severity='major',
-            ))
-        
-        # Negative prices
-        negatives = df[series < 0]
-        for idx in negatives.index[:5]:
-            date = df.loc[idx, date_col] if date_col in df.columns else str(idx)
-            anomalies.append(DataAnomaly(
-                symbol=symbol,
-                date=str(date)[:10],
-                field=col,
-                value=float(series[idx]),
-                issue='negative',
-                severity='major',
-            ))
-        
-        # Price spikes (>50% daily change)
-        if len(series) > 1:
-            pct_change = series.pct_change().abs()
-            spikes = df[pct_change > 0.5]
-            for idx in spikes.index[:3]:
-                date = df.loc[idx, date_col] if date_col in df.columns else str(idx)
-                anomalies.append(DataAnomaly(
-                    symbol=symbol,
-                    date=str(date)[:10],
-                    field=col,
-                    value=float(series[idx]),
-                    issue='spike',
-                    severity='moderate',
-                ))
-    
-    # Volume anomalies
-    if volume_col in df.columns:
-        vol = df[volume_col]
-        if (vol < 0).any():
-            for idx in df[vol < 0].index[:3]:
-                date = df.loc[idx, date_col] if date_col in df.columns else str(idx)
-                anomalies.append(DataAnomaly(
-                    symbol=symbol,
-                    date=str(date)[:10],
-                    field=volume_col,
-                    value=float(vol[idx]),
-                    issue='negative',
-                    severity='major',
-                ))
-    
-    return anomalies
+def prices_note(frame: pd.DataFrame) -> Optional[str]:
+    """One line for a run's notes when a jump in its prices looks like a fault; None for most runs. The run itself stops at impossible bars."""
+    if len(frame) > NOTE_BARS or not set("OHLCV") <= set(frame.columns):
+        return None
+    bars = _bars(frame)
+    found = np.unique(bars.column[bars.at[np.concatenate(_jumps(frame, bars))]])
+    names = ", ".join(str(bars.symbols[k]) for k in found[:5]) + (", ..." if len(found) > 5 else "")
+    return f"The prices of {_count(len(found))} look wrong ({names}). The data check shows them." if len(found) else None
 
 
-def _calculate_quality_score(
-    gaps: List[DataGap],
-    anomalies: List[DataAnomaly],
-    n_symbols: int,
-    n_rows: int,
-) -> float:
-    """Calculate overall quality score (0-100)."""
-    score = 100.0
-    
-    # Penalize for gaps
-    for gap in gaps:
-        if gap.severity == 'major':
-            score -= 2.0
-        elif gap.severity == 'moderate':
-            score -= 0.5
-        else:
-            score -= 0.1
-    
-    # Penalize for anomalies
-    for anomaly in anomalies:
-        if anomaly.severity == 'major':
-            score -= 1.5
-        else:
-            score -= 0.3
-    
-    return max(0, min(100, score))
+def check_lines(report: Mapping[str, Any], shown: int = 5) -> List[str]:
+    """The report as the command prints it."""
+    lines = [f"{report['source']}: {_count(report['symbols'])}, {report['bars']:,} bars, {report['first']} to {report['last']}"]
+    for wrong, heading in ((True, "Looks wrong"), (False, "Good to know")):
+        found = [finding for finding in report["findings"] if finding["wrong"] == wrong]
+        lines += ["", heading if found else "Nothing looks wrong."] if found or wrong else []
+        for finding in found:
+            more = finding["count"] - shown if finding["rows"] else 0
+            wide = max((len(row["name"]) for row in finding["rows"][:shown]), default=0)
+            lines += [f"  {finding['title']}: {_count(finding['count'], finding['unit'])}", f"    {finding['meaning']}",
+                      *(f"    {row['name']:<{wide}}  {row['text']}".rstrip() for row in finding["rows"][:shown]),
+                      *([f"    and {more:,} more"] if more > 0 else [])]
+    return [*lines, *([""] if report["notes"] else []), *report["notes"]]
 
 
-@dataclass 
+def main(argv: Sequence[str]) -> int:
+    from photontest.cli import _DATA_HELP, _parse_bindings, _print_refusal
+    from photontest.research.cli_options import with_options
+
+    parser = argparse.ArgumentParser(prog="photontest data", description="Look at prices before you trust a result.")
+    check = parser.add_subparsers(dest="command", required=True).add_parser(
+        "check", help="say in plain words what looks wrong in a script's or a file's prices", description="Say in plain words what looks "
+        "wrong in the prices: impossible bars, the same bar twice, odd jumps, splits left in, prices that end early, missing days. It "
+        "only tells: no data are changed and no run is stopped.")
+    check.add_argument("source", help="an .rts script, a CSV or Parquet file, or yahoo:SPY,QQQ")
+    check.add_argument("--calendar", metavar="NAME", help="the exchange whose open days the prices should have, such as NYSE; 24/7 for crypto")
+    check.add_argument("--data", help=_DATA_HELP)
+    check.add_argument("--bind", action="append", default=[], metavar="SOURCE=LOCAL",
+                       help="bind an RTS source path to a local file; may be repeated")
+    check.add_argument("--json", action="store_true", help="print up to 100 symbols of each kind as JSON")
+    parsed = parser.parse_args(list(argv))
+    try:
+        report = data_check(parsed.source, data=parsed.data, calendar=parsed.calendar, file_bindings=_parse_bindings(parsed.bind) or None)
+    except Exception as exc:
+        return _print_refusal(exc, parsed.json)
+    print(json.dumps(report, indent=2) if parsed.json else "\n".join(map(with_options, check_lines(report))))
+    return 0
+
+
+@dataclass
 class SymbolUniverse:
     """A named group of symbols."""
     name: str

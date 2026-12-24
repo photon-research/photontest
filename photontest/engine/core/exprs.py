@@ -591,7 +591,7 @@ class _Builder:
             return
         if lowered in {'prevexitstop', 'prevexitlimit'}:
             if item or self.scope is not None:
-                raise Unsupported('scoped previous exit levels are not native-settled')
+                raise Unsupported('scoped previous exit levels are not supported')
             self.emit(OP_PREVIOUS_EXIT, int(lowered == 'prevexitstop'), 1)
             return
         if not item and self.scope is None and self.mode in (MODE_EXIT_LEVEL, 5, 6, MODE_HELD_ROLL) and lowered in {'exitnum', 'exit_num'}:

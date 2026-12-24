@@ -12,7 +12,7 @@ interface Props {
   pollIntervalMs?: number;
 }
 
-const DEFAULT_POLL_MS = 30_000;
+const DEFAULT_POLL_MS = 300_000; // the daemon keeps at most one point an hour
 
 export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POLL_MS }: Props) {
   const theme = useThemeStore((s) => s.theme);
@@ -45,7 +45,7 @@ export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POL
       y: snapshots.map((s) => s.equity),
       type: "scatter" as const,
       mode: "lines+markers" as const,
-      name: snapshots.length === 1 ? "Current equity observation" : "Equity",
+      name: "Account value, as reported by the broker",
       line: { color: tokens.accent, width: 1.5 },
     }];
   }, [snapshots, tokens]);
@@ -59,6 +59,8 @@ export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POL
   }
 
   return (
+    <>
+    <div className="text-micro text-slate-500">Account value, as reported by the broker. Deposits and withdrawals are part of it.</div>
     <ChartPanel
       filename={`live-equity-${deploymentId}`}
       className="h-[160px]"
@@ -75,5 +77,6 @@ export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POL
         style={{ width: "100%", height: "100%" }}
       />
     </ChartPanel>
+    </>
   );
 }

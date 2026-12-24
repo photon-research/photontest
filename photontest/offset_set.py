@@ -25,11 +25,13 @@ import pandas as pd
 
 from photontest.engine.run import coerce_strategies, run_backtest
 from photontest.metrics import calculate_metrics
+from photontest.metrics.trade_metrics import closed_trades
 from photontest.offset_bars import fold_bars, validate_bar_offset, weights_sum_to_one
 from photontest.result_contract import (
     RESULT_SCHEMA_VERSION, build_account_summary, build_temporal_contract, validate_sleeve_options,
 )
 from photontest.sleeves import _EXPOSURE_KEYS, _account_result
+from photontest.tree._sleeve import sleeve_columns
 
 _DAY_NS = 86_400_000_000_000
 _REBALANCE = ("continuous", "none")
@@ -82,13 +84,13 @@ def run_offset_set(
     if bar == "1h":
         for offset in offsets:
             validate_bar_offset(offset, bar)
-    strategies, _ = coerce_strategies(config.get("strategies", []))
+    strategies, options = sleeve_columns(config.get("strategies", []), dict(config.get("engine_options") or {}))
+    strategies, _ = coerce_strategies(strategies)
     if not strategies:
         raise ValueError("an offset set needs at least one strategy")
     capital = float(config.get("initial_capital", 100000.0))
     if not np.isfinite(capital) or capital <= 0:
         raise ValueError("initial_capital must be finite and positive")
-    options = dict(config.get("engine_options") or {})
     for key in ("library", "parameters", "data_definitions", "include_lists"):
         if key in config:
             options[key] = config[key]
@@ -184,7 +186,7 @@ def combine_children(
         combined["offsets"].append({"offset": spec.offset, "weight": weight, "params": dict(spec.params),
                                     "result": account, "strategy_results": result})
         dates = list(account["bar_dates"])
-        for original in account.get("trades", []):
+        for original in closed_trades(account):
             trade = {**original, "strategy": original.get("strategy", account["strategy_name"]),
                      "offset": spec.offset}
             for key in ("entry_date", "exit_date"):

@@ -4,13 +4,15 @@
 // parts visibly add up to the portfolio; the chart shows the chosen view.
 
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { fixed, moneyCents } from "@/utils/metricFormat";
 import { ChevronRight } from "lucide-react";
+import RecordBox from "./RecordBox";
 import LineChart, { type LineSeries } from "./LineChart";
 import { cachedPnlAttribution } from "@/components/compare/runDataCache";
 import { useThemeStore } from "@/stores/themeStore";
+import { useStrategyColors } from "@/hooks/useStrategyColors";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { colorForIndex, tokensFor } from "@/constants/tokens";
-import { fundingMoney } from "./StatCards";
 import {
   PORTFOLIO_VIEW,
   breakdownRange,
@@ -33,8 +35,8 @@ const LEVELS: { level: BreakdownLevel; label: string }[] = [
 ];
 
 // Cents: the parts add up to the portfolio to the cent.
-const signedMoney = (v: number) => `${v >= 0 ? "+" : "-"}${fundingMoney(Math.abs(v))}`;
-const pct = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%`);
+const signedMoney = (v: number) => `${v >= 0 ? "+" : "-"}${moneyCents(Math.abs(v))}`;
+const pct = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : ""}${fixed(v * 100, 2)}%`);
 const tone = (v: number) => (v > 0 ? "text-positive" : v < 0 ? "text-negative" : "text-slate-300");
 
 interface Props {
@@ -69,6 +71,8 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
   // A view this run does not have (a link to another run's strategy) shows the portfolio.
   const shown = attribution && viewSeries(attribution, view) ? view : PORTFOLIO_VIEW;
 
+  const strategyColor = useStrategyColors(run.session_id, rows.filter((r) => r.view.level === "strategy").map((r) => r.view.name));
+
   const chart = useMemo((): LineSeries[] => {
     if (!attribution || !range) return [];
     const [i0, i1] = range;
@@ -77,24 +81,25 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
       const c = viewSeries(attribution, v)?.contribution;
       if (!c) return null;
       const base = i0 > 0 ? c[i0 - 1] : 0;
-      return { name: viewLabel(v), x, y: c.slice(i0, i1 + 1).map((value) => (value - base) * 100), color };
+      return { name: viewLabel(v), fileName: v.level === "portfolio" ? "Portfolio" : undefined, x, y: c.slice(i0, i1 + 1).map((value) => (value - base) * 100), color };
     };
     const parts: BreakdownView[] = shown.level === "portfolio"
       ? [{ level: "side", name: "long" }, { level: "side", name: "short" }, { level: "residual", name: "" }]
       : [shown];
     return [
       line(PORTFOLIO_VIEW, tokens.text),
-      ...parts.map((p, i) => line(p, p.level === "residual" ? tokens.benchmark : colorForIndex(i, colorBlindSafe))),
+      ...parts.map((p, i) => line(p, p.level === "residual" ? tokens.benchmark : p.level === "strategy" ? strategyColor(p.name) : colorForIndex(i, colorBlindSafe))),
     ].filter((s): s is LineSeries => s !== null);
-  }, [attribution, range, shown, tokens, colorBlindSafe]);
+  }, [attribution, range, shown, tokens, strategyColor, colorBlindSafe]);
 
   if (error) return <div className="h-full flex items-center justify-center text-tiny text-red-400">Could not load the P&L breakdown: {error}</div>;
   if (!data || data.runId !== run.id) return <div className="h-full flex items-center justify-center text-tiny text-slate-500">Loading the P&L breakdown…</div>;
   if (!attribution) {
     return (
       <div className="h-full flex items-center justify-center p-6 text-center" data-testid="breakdown-off">
-        <div className="max-w-md text-tiny text-slate-400">
-          This run did not record the P&L breakdown. Tick <span className="text-slate-200">P&L breakdown</span> in the RTS toolbar and run the Test again (the run is slower).
+        <div className="flex max-w-md flex-col items-center gap-2 text-tiny text-slate-400">
+          <p>This run did not record the P&L of its parts.</p>
+          <RecordBox what="include_pnl_attribution" hint />
         </div>
       </div>
     );
@@ -107,7 +112,7 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
     ["Long + Short + residual", sum("side") + residual.pnl],
     ["Strategies + residual", sum("strategy") + residual.pnl],
   ];
-  const share = (r: BreakdownRow) => (portfolio.pnl ? `${((r.pnl / portfolio.pnl) * 100).toFixed(1)}%` : "—");
+  const share = (r: BreakdownRow) => (portfolio.pnl ? `${fixed((r.pnl / portfolio.pnl) * 100, 1)}%` : "—");
 
   const renderRow = (r: BreakdownRow, indent: boolean) => {
     const active = sameView(r.view, shown);
@@ -136,9 +141,9 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
           type="button"
           aria-pressed={shown.level === "portfolio"}
           onClick={() => onViewChange(PORTFOLIO_VIEW)}
-          className={`rounded px-2 py-0.5 text-mini cursor-pointer ${shown.level === "portfolio" ? "bg-indigo-600/80 text-white" : "bg-slate-900 text-slate-300 border border-slate-700 hover:text-white"}`}
+          className={`rounded px-2 py-0.5 text-mini cursor-pointer ${shown.level === "portfolio" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300 border border-slate-700 hover:text-white"}`}
         >
-          Portfolio
+          Account
         </button>
         {LEVELS.map(({ level, label }) => {
           const items = groupRows(level);
@@ -156,7 +161,7 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
                     aria-pressed={active}
                     data-view={`${level}:${r.view.name}`}
                     onClick={() => onViewChange(r.view)}
-                    className={`rounded px-2 py-0.5 text-mini cursor-pointer ${active ? "bg-indigo-600/80 text-white" : "bg-slate-900 text-slate-300 border border-slate-700 hover:text-white"}`}
+                    className={`rounded px-2 py-0.5 text-mini cursor-pointer ${active ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-300 border border-slate-700 hover:text-white"}`}
                   >
                     {viewLabel(r.view)}
                   </button>
@@ -165,6 +170,7 @@ export default function BreakdownTab({ run, window: windowProp, view, onViewChan
             </Fragment>
           );
         })}
+        <span className="ml-auto"><RecordBox what="include_pnl_attribution" /></span>
       </nav>
       <LineChart
         testId="breakdown-chart"

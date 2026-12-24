@@ -88,13 +88,13 @@ const row = (strategy: string | null, netProfit: number, extra: Record<string, u
   ...extra,
 });
 
-function setup(run: RunResult = makeRun("r1"), saved = true, props: Record<string, unknown> = {}) {
+function setup(run: RunResult = makeRun("r1"), saved = true, props: Record<string, unknown> = {}, more: ReturnType<typeof row>[] = []) {
   useCompareStore.setState({
     period: "full",
     periodFreq: "Y",
     strategyColumns: ["NetProfit", "Sharpe", "ProfitFactor"],
     strategyEquityMode: "stacked",
-    strategyColors: { Beta: 0 },
+    strategyColors: { [run.session_id]: { Beta: 0 } },
     sidePanel: DEFAULT_SIDE_PANEL,
     scopes: {},
   });
@@ -114,7 +114,7 @@ function setup(run: RunResult = makeRun("r1"), saved = true, props: Record<strin
       split_date: null,
       strategies_saved: { [run.id]: saved },
       rows: (saved
-        ? [row(null, 3000), row("Alpha", 2000), row("Beta", 1000)]
+        ? [row(null, 3000), row("Alpha", 2000), row("Beta", 1000), ...more]
         : [row(null, 3000, { run_id: run.id, contribution: null, corr_to_book: null })]
       ).map((r) => ({ ...r, period, source: period === "Full" ? r.source : "window" })),
     });
@@ -141,11 +141,26 @@ describe("StrategiesTab (strategy drill-down)", () => {
 
   it("pins the bold portfolio row below the strategies", async () => {
     setup();
-    await waitFor(() => expect(within(grid()).getByText("Portfolio")).toBeTruthy());
+    await waitFor(() => expect(within(grid()).getByText("Account")).toBeTruthy());
     const rows = within(grid()).getAllByRole("row");
     const last = rows[rows.length - 1];
     expect(last.getAttribute("data-footer-row")).toBe("true");
-    expect(last.textContent).toContain("Portfolio");
+    expect(last.textContent).toContain("Account");
+  });
+
+  it("shows leftover cash once: a money line with its share, above the portfolio row", async () => {
+    setup(makeRun("r1"), true, {}, [row(null, -500, {
+      is_portfolio: false, metrics: { NetProfit: -500 }, contribution: -16.7, corr_to_book: null,
+    })]);
+    await waitFor(() => expect(within(grid()).getByText("Cash outside strategies")).toBeTruthy());
+    const rows = within(grid()).getAllByRole("row");
+    const cash = rows[rows.length - 2];
+    expect([...cash.querySelectorAll("td")].map((c) => c.textContent)).toEqual(
+      ["Cash outside strategies", expect.stringContaining("500"), "—", "—", "-16.7%", "—"]);
+    expect(screen.queryByTestId("strategy-pill-Cash outside strategies")).toBeNull();
+    expect(screen.getByTestId("strategy-chart").getAttribute("data-series")).toBe("Alpha,Beta");
+    fireEvent.click(cash);
+    expect(screen.queryByTestId("strategy-detail")).toBeNull();
   });
 
   it("keeps each strategy's colour by name in the table and the chart", async () => {
@@ -154,7 +169,7 @@ describe("StrategiesTab (strategy drill-down)", () => {
     const colors = screen.getByTestId("strategy-chart").getAttribute("data-colors")!.split(",");
     // Beta already owned slot 0; Alpha gets the next free slot.
     expect(colors).toEqual([SERIES_PALETTE[1], SERIES_PALETTE[0]]);
-    expect(useCompareStore.getState().strategyColors).toEqual({ Beta: 0, Alpha: 1 });
+    expect(useCompareStore.getState().strategyColors).toEqual({ s1: { Beta: 0, Alpha: 1 } });
   });
 
   it("row click shows the strategy's stats and its trades, and highlights its curve", async () => {
@@ -202,6 +217,17 @@ describe("StrategiesTab (strategy drill-down)", () => {
     expect(await screen.findByTestId("strategies-not-saved")).toBeTruthy();
     expect(within(grid()).queryByText("Alpha")).toBeNull();
     expect(screen.getByTestId("strategy-chart").getAttribute("data-series")).toBe("Alpha,Beta");
+  });
+
+  it("says what the percentages are of, and marks an older run", async () => {
+    const run = makeRun("based");
+    const base = { percent_base: "account" as const };
+    run.equity_series!.strategy_percent = { "Strategy: Alpha [alloc]": base, "Strategy: Beta [alloc]": base };
+    const { unmount } = setup(run);
+    expect((await screen.findByTestId("percent-base")).textContent).toBe("Strategy percentages are of the account");
+    unmount();
+    setup(makeRun("older"));
+    expect((await screen.findByTestId("percent-base")).textContent).toBe("Older run: strategy percentages were measured the earlier way");
   });
 
   it("shows a year × strategy return table from the period returns", async () => {

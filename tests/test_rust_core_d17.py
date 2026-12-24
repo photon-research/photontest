@@ -14,7 +14,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -35,8 +34,7 @@ def _strict(build, frame, options):
     reference = run_backtest(build(), frame, 100_000., dict(options))
     candidate = run_backtest(build(), frame, 100_000., {**options, "core": "rust"})
     assert all(row["core_path"] == "rust" for row in _rows(candidate)), _rows(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     for left, right in zip(_rows(reference), _rows(candidate)):
         assert left.get("build_warning_details", []) == right.get("build_warning_details", [])
@@ -122,9 +120,8 @@ def test_declared_daily_data_clock_publishes_a_day_missing_its_tail_late():
 def test_a_late_day_counts_in_bars_held_on_its_publishing_row(shape):
     # The 1/6 NextOpen long fills on 1/7 at 100. 1/7 decides on 1/8's first bar (undeclared days publish there; a
     # declared or named day missing its 12:00 tail too, 1e), where the exit stop `FillPrice * (0.9 + 0.001 *
-    # BarsHeld)` fills (low 80). The position held the 1/7 close before that row, so BarsHeld reads 1: the stop is
-    # at 90.1 and the trade's Bars is 1, on both cores. The 1/3/5 rule first counted only the decisions before the
-    # reading row, left out the 1/7 one published on it, read 0 and filled at 90 (W5 #6).
+    # BarsHeld)` fills (low 80). That is one day after the entry, so BarsHeld reads 1: the stop is
+    # at 90.1 and the trade's Bars is 1.
     options = {"undeclared": {}, "declared": {"bars_per_session": 3},
                "named": {"sessions": {"s": "09:00 - 12:00"}}}[shape]
     rows = [{"date": pd.Timestamp(2025, 1, day, hour), "symbol": "AAA", "O": 100., "H": 101.,
@@ -343,9 +340,8 @@ def test_a_daily_market_order_carries_past_a_missing_day(shape, allow_missing_ba
     # BBB lacks all of 1/9 (or its 1/9 tail). Unless AllowMissingBar is False, the 1/8 NextOpen order carries to BBB's next bar (not
     # past the next decision row when published on the next session's first bar); with AllowMissingBar True a day
     # decides on any bar of the symbol that day (1e item 6). The named-Session clock runs the same native plan. A
-    # carried fill on a row that publishes the day before (undeclared, BBB's only 1/9 bar on 1/9's first row) did
-    # not hold 1/9 and starts at BarsHeld 0 ([PY] _entry_bars_held): `BarsHeld >= 1` exits after 1/10, not one hour
-    # after the fill. The Rust core seeds it the same way (P8-D item 2).
+    # carried fill on a row that publishes the day before (undeclared, BBB's 1/10 first row) belongs to the day it fills on:
+    # `BarsHeld >= 1` exits after 1/10, not one hour after the fill.
     options = {"undeclared": {}, "declared": {"bars_per_session": 3},
                "named": {"sessions": {"s": "09:00 - 12:00"}}}[shape]
     session = {"session": "s"} if shape == "named" else {}
@@ -358,25 +354,6 @@ def test_a_daily_market_order_carries_past_a_missing_day(shape, allow_missing_ba
     build = _strategy("1d", setup="BarDate == 20250108", exit_rule=exit_rule, allow_missing_bar=allow_missing_bar,
                       **session)
     frame = _frame(range(6, 14), drop={("BBB", 9, hour) for hour in missing_hours})
-    if shape != "undeclared" and missing_hours == (11, 12) and exit_rule != "False":
-        # Rust-only, native agrees (KNOWN_BUGS Daily-Intraday-1 case 2, RUST_CORE_SEMANTICS "a day counts for a
-        # symbol when it has a close in it"): BBB held 1/9's only close (10:00), so 1/9 counts and the late 1/9
-        # decision on 1/10's first row reads BarsHeld 1: BBB exits on 1/10's first open like AAA. Python counts no
-        # day without a close on the decision row and exits a day later. AAA's full days stay equal to Python.
-        reference = _rows(run_backtest(build(), frame, 100_000., {**OPTIONS, **options, "core": "python"}))
-        candidate = _rows(run_backtest(build(), frame, 100_000., {**OPTIONS, **options, "core": "rust"}))
-        assert candidate[0]["core_path"] == "rust", candidate[0].get("core_fallback")
-        trades = lambda rows, symbol: [(str(t["entry_timestamp"])[:16], str(t["exit_timestamp"])[:16], t["bars_held"],
-                                        t["entry_price"], t["exit_price"], t["shares"])
-                                       for t in rows[0]["trades"] if t["symbol"] == symbol]
-        assert trades(candidate, "AAA") == trades(reference, "AAA")
-        bbb = frame.xs("BBB", level="symbol")
-        [(entry, exit_, bars, entry_price, exit_price, shares)] = trades(candidate, "BBB")
-        assert (entry, exit_, bars, shares) == ("2025-01-09 09:00", "2025-01-10 09:00", 1, 10.)
-        # the 1/9 10:00 and 1/10 10:00 opens (bars labelled at their end), float32 like the bar data
-        assert (entry_price, exit_price) == pytest.approx(
-            (bbb.loc["2025-01-09 10:00", "O"], bbb.loc["2025-01-10 10:00", "O"]), rel=1e-6)
-        return
     _strict(build, frame, options)
 
 
@@ -417,30 +394,6 @@ def test_late_daily_group_entry_budget_runs_for_every_membership_spelling(member
     options = {**OPTIONS, "bars_per_session": 3,
                "stats_groups": {"g": {"strategies": members, "max_entries": "Max(0, 1 - PosCount)"}}}
     _strict(build, _frame(range(6, 11), drop={(7, 12)}), options)
-
-
-@pytest.mark.parametrize("exit_hour,waived", [(10, False), (12, True)])
-def test_case1_helper_waives_only_an_exit_on_the_day_s_decision_row(exit_hour, waived):
-    # Codex fix check P2 on #6: AAA's only 1/7 bar is 10:00, BBB trades to 12:00, so the shared Daily clock decides
-    # 1/7 at 12:00. An AAA exit at 10:00 (its last row of the day) comes before that decision: neither core holds
-    # the 1/7 close there, so a Rust Bars one lower is a real undercount and stays strict. On the decision row
-    # itself (a 12:00 exit of BBB) case 1 holds and the helper names the trade.
-    from tests.rust_core_reference import daily_last_row_bars_held
-
-    stamps = [pd.Timestamp(2025, 1, day, hour) for day in (6, 7) for hour in (10, 11, 12)]
-    index = pd.MultiIndex.from_tuples([(t, s) for t in stamps for s in ("AAA", "BBB")
-                                       if not (s == "AAA" and t.day == 7 and t.hour > 10)], names=["date", "symbol"])
-    frame = pd.DataFrame({"O": 100., "H": 101., "L": 99., "C": 100., "V": 1e6}, index=index)
-    symbol = "AAA" if exit_hour == 10 else "BBB"
-    exit_row = 3 + (exit_hour - 10)
-
-    def result(bars):
-        return [{"strategy_name": "X", "bar_dates": stamps, "session_labels": [20250106] * 3 + [20250107] * 3,
-                 "temporal_contract": {"is_intraday": True, "strategy_clocks": {"X": {"bar_size": "1d"}}},
-                 "trades": [{"symbol": symbol, "entry_date": 0, "exit_date": exit_row, "bars_held": bars}]}]
-
-    expected = daily_last_row_bars_held(result(2), result(1), frame)
-    assert len(expected) == int(waived)
 
 
 @pytest.mark.parametrize("core", ["python", "rust"])

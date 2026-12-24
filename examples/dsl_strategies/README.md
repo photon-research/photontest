@@ -98,11 +98,11 @@ and columns `O`, `H`, `L`, `C` and `V`.
 
 ```python
 import pandas as pd
-from photontest import run_backtest_advanced_fast
+from photontest import run_backtest
 from examples.dsl_strategies.qqq_rsi_meanrev import strategy
 
 df = pd.read_parquet("qqq_daily.parquet")
-result = run_backtest_advanced_fast(
+result = run_backtest(
     strategy, df, initial_capital=100_000, options={"core": "rust_only"}
 )
 assert result["core_path"] == "rust"
@@ -114,7 +114,7 @@ in the portfolio. For this example, supply daily bars for SPY, QQQ, IWM, DIA and
 ```python
 from examples.dsl_strategies.advanced.portfolios.portfolio_long_short import strategies
 
-results = run_backtest_advanced_fast(
+results = run_backtest(
     strategies, df, initial_capital=100_000,
     options={"core": "rust_only", "allocator_mode": "fast"},
 )

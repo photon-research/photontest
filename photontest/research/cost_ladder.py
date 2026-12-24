@@ -6,8 +6,8 @@ slippage bps and slippage/impact coefficients) and every cost set on a strategy 
 override the engine options); 0 zeroes them all and 1 is the plain run. Strategies are copied,
 never changed. A Python strategy with its own slippage hook is refused: the hook is code that
 cannot be scaled across the worker boundary.
-Python and protocol strategies only: a ``.rts`` script carries its costs in the script, so it
-is not laddered here. Carry items are not trading costs and are not scaled: futures roll costs
+``run_cost_ladder`` takes Python and protocol strategies only; ``stress_script_costs`` does the same to an imported
+``.rts`` script (``photontest robust``). Carry items are not trading costs and are not scaled: futures roll costs
 (options and the strategy ``roll_cost``), FeesList owner fees, and the short borrow, long
 financing and margin interest rates. ``event_realism`` runs are refused: their spread,
 participation and borrow costs come from data matrices and gate options, so a 0x rung could not
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import pandas as pd
 
@@ -66,6 +66,38 @@ def scale_costs(options: dict[str, Any] | None, multiplier: float) -> dict[str, 
     return scaled
 
 
+def _times(expression: str, multiplier: float) -> str:
+    return "0" if multiplier == 0.0 else f"({expression}) * {multiplier!r}"
+
+
+def script_has_costs(config: Mapping[str, Any], options: Mapping[str, Any] | None = None) -> bool:
+    """Whether an imported script, or the options it runs with, sets any execution cost other than a plain 0."""
+    set_ = [strategy.get(field) for strategy in config["strategies"] if not strategy.get("is_tracker") for field in STRATEGY_COST_EXPRESSIONS + STRATEGY_COST_SCALARS]
+    set_ += [{**(config.get("engine_options") or {}), **(options or {})}.get(key) for key in COST_OPTION_KEYS]
+    return any(value is not None and str(value).strip() not in {"", "0", "0.0"} for value in set_)
+
+
+def stress_script_costs(config: Mapping[str, Any], options: Mapping[str, Any] | None, *, times: float = 1.0,
+                        slip_bp: float | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """An imported ``.rts`` config and its run options with every execution cost multiplied, or, for a script without
+    costs, with ``slip_bp`` basis points of the fill price as slippage on every fill."""
+    config = {**config, "strategies": copy.deepcopy(config["strategies"]),
+              "engine_options": scale_costs(config.get("engine_options"), times)}
+    for strategy in config["strategies"]:
+        if slip_bp is not None:
+            for field in STRATEGY_COST_EXPRESSIONS[:-1]:
+                strategy.pop(field, None)
+            strategy["slippage"] = f"{float(slip_bp)!r} / 10000 * fill_price"
+            continue
+        for field in STRATEGY_COST_EXPRESSIONS:
+            if strategy.get(field) is not None and str(strategy[field]).strip():
+                strategy[field] = _times(str(strategy[field]), float(times))
+        for field in STRATEGY_COST_SCALARS:
+            if strategy.get(field) is not None:
+                strategy[field] = float(strategy[field]) * times
+    return config, scale_costs(options, times)
+
+
 def _scale_strategy_costs(item: Any, multiplier: float) -> None:
     """Scale the costs set on one (already copied) strategy in place."""
     from photontest.dsl_strategy_adapter import DSLStrategyAdapter
@@ -87,7 +119,7 @@ def _scale_strategy_costs(item: Any, multiplier: float) -> None:
         if not isinstance(expression, str):
             raise ValueError(f"run_cost_ladder can only scale a string {field} expression on "
                              f"strategy {getattr(strategy, 'name', '?')!r}, got {type(expression).__name__}")
-        setattr(strategy, field, "0" if multiplier == 0.0 else f"({expression}) * {multiplier!r}")
+        setattr(strategy, field, _times(expression, multiplier))
     for field in STRATEGY_COST_SCALARS:
         value = getattr(strategy, field, None)
         if value is not None and not isinstance(value, bool):
@@ -138,4 +170,4 @@ def run_cost_ladder(
     return table
 
 
-__all__ = ["COST_OPTION_KEYS", "run_cost_ladder", "scale_costs"]
+__all__ = ["COST_OPTION_KEYS", "run_cost_ladder", "scale_costs", "script_has_costs", "stress_script_costs"]

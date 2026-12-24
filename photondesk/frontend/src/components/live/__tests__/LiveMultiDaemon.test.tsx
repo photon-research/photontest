@@ -126,7 +126,7 @@ describe("SleevePnlPanel", () => {
     };
     vi.mocked(api.getSleevePnl).mockResolvedValue(data);
     render(<SleevePnlPanel deploymentId="d1" />);
-    const table = await screen.findByRole("grid", { name: "Sleeve P&L" });
+    const table = await screen.findByRole("grid", { name: "By strategy since the start" });
     expect(screen.getByText(/Computed by PhotonDesk/)).toBeTruthy();
     expect(table.textContent).toContain("+160.00");
     expect(table.textContent).toContain("(+16.00%)");

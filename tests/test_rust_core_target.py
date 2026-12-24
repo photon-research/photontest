@@ -20,7 +20,7 @@ pytest.importorskip("photon_rust_core")
 FAMILIES = ("subset_a", "mode", "selector", "capital", "cash")
 SEEDS = range(8)
 # The refusals a reshaped corpus case may still meet: the slice's named shapes and general Rust limits.
-SLICE_REFUSALS = ("target mode:", "is not supported yet", "lowering:", "not supported", "outside the exact")
+SLICE_REFUSALS = ("target mode:", "is not supported yet", "lowering:", "not in the fast engine yet", "not supported", "outside the exact")
 # KNOWN_BUGS Target-Close-Order-1 (Rust first): [PY] runs the NextClose and ThisClose target batches before the bar's
 # stop and limit exits. These cases meet it (an ordinary sleeve's same-bar intrabar exits beside close-time targets):
 # Rust refuses the shape by name and the run is Python's. (Python with the close batches after the exits equalled
@@ -505,7 +505,7 @@ REFUSED = {
     "stats_group_max_same_symbol": (
         [_target("t0")], {"stats_groups": [{"name": "g", "strategies": ["t0"], "max_same_symbol": 1}]},
         "MaxSameSymbol with a target member"),
-    "round_formula": ([_target("t0", "Round(C / C[3] * 10)")], {}, "fn:round"),
+    "round_formula": ([_target("t0", "Round(C / C[3] * 10)")], {}, "Round is not in the fast engine yet"),
 }
 
 

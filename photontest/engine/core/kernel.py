@@ -15,7 +15,7 @@ from numba.extending import register_jitable
 
 from photontest.engine.allocator import bounded_group_cap_headroom, cap_breached_above, cap_breached_below
 from photontest.engine.driver_fill_math import ORDER_TICK_TOLERANCE, route_slippage_slot
-from photontest.step_rounding import drop_dust, round_to_step
+from photontest.step_rounding import drop_dust, part_lots, round_to_step
 register_jitable(route_slippage_slot)
 
 from photontest.engine.target_execution import (
@@ -208,16 +208,6 @@ def _decision_due(P, si, row, j):
     if not P.HAS_DEC[si]:
         return True
     return P.DEC[si][row, j]
-
-
-@njit(cache=True)
-def _price_fill_holds_close(P, si, j, row, kind):
-    """[driver _price_fill_holds_close] a Daily-clock stop or limit filled on the day's own decision row."""
-    if not P.INTRADAY_DAILY[si] or not (kind == KIND_LIMIT or kind == KIND_STOP):
-        return False
-    if P.ENTRY_TIME[si] == ET_THIS_CLOSE or P.ENTRY_TIME[si] == ET_NEXT_CLOSE:
-        return False
-    return _decision_due(P, si, row, j) and P.OWN_DEC[si][row, j]
 
 
 @njit(cache=True)
@@ -586,6 +576,13 @@ def _blocked(P, St, si):
 
 
 @njit(cache=True)
+def _opened_at_close(St, t, si, j):
+    """The position's entry filled at this bar's close (only such a fill starts the closes since the entry at once): the
+    bar's path came before it, so it touches none of its levels and is no high, low or excursion of it."""
+    return St.I[I_ENTRY_BAR, si, j] == t and np.isfinite(St.F[F_CHI, si, j])
+
+
+@njit(cache=True)
 def _excursions(P, St, t):
     """track_excursions: each open trade's worst and best move from its execution fill to
     the bar's low/high, as a signed fraction (Python min/max: a NaN never replaces)."""
@@ -593,7 +590,7 @@ def _excursions(P, St, t):
     for si in range(P.S):
         side = float(P.SIDE[si])
         for j in range(P.N):
-            if St.I[I_ACTIVE, si, j] == 0:
+            if St.I[I_ACTIVE, si, j] == 0 or _opened_at_close(St, t, si, j):
                 continue
             entry = F[F_FILL_EXEC, si, j]
             if entry <= 0.0:
@@ -1894,18 +1891,12 @@ def _resolve(P, St, t, si, j, side, stop, limit, extra, raw_stop, raw_limit, mod
 
 
 @njit(cache=True)
-def _bars_held_asof(P, St, t, si, j):
+def _bars_held_asof(P, St, t, si, j, next_fill=0):
     e = St.I[I_ENTRY_BAR, si, j]
-    if P.BH_DEC[si]:
-        # A price fill on its decision row held that row's close, and a close counts from the row after it.
-        first = e if _price_fill_holds_close(P, si, j, e, St.I[I_E_KIND, si, j]) else e + 1
-        last = t if first == e else t + 1
-        count = 0
-        for r in range(first, last):
-            if P.DEC[si][r, j]:
-                count += 1
-        return count
-    diff = int(P.ORD[t, j]) - int(P.ORD[e, j])
+    if P.OWN_BARS[si]:  # strategy_clock.strategy_bar_numbers; next_fill 1: the exit fills at the symbol's next open or close from t on
+        diff = (int(P.BAR_NO[si][t, j]) + next_fill) // 2 - int(P.BAR_NO[si][e, j]) // 2
+    else:
+        diff = int(P.ORD[t, j]) - int(P.ORD[e, j])
     return diff if diff > 0 else 0
 
 
@@ -2483,10 +2474,7 @@ def _commit_entry(P, St, W, t, si, j, sh, raw, ex, kind, qref_in, enforce, qty_r
     fill = raw if P.FILL_PRE_FEE else ex
     F[F_FILL, si, j] = fill
     F[F_FILL_EXEC, si, j] = ex
-    completed = (P.HAS_EXEC_SRC[si] and P.ENTRY_TIME[si] == ET_NEXT_OPEN
-                 and _decision_due(P, si, t, j) and P.OWN_DEC[si][t, j])
-    I[I_BARS_HELD, si, j] = 1 if ((not P.CLOCK_MANAGED[si]) or completed
-                                  or _price_fill_holds_close(P, si, j, t, kind)) else 0
+    I[I_BARS_HELD, si, j] = 1
     wm = fill if np.isfinite(fill) else NAN
     F[F_HI, si, j] = wm
     F[F_LO, si, j] = wm
@@ -2585,6 +2573,15 @@ def _commit_entry(P, St, W, t, si, j, sh, raw, ex, kind, qref_in, enforce, qty_r
 
 
 @njit(cache=True)
+def _part_leg_shares(P, si, t, j, total, pct):
+    """W2-0b R1 (driver _part_leg_shares): a part ExitStop / ExitLimit sells whole lots of the strategy's entry
+    step, rounded down; a whole leg (pct 1) is never rounded."""
+    if pct <= 0.0 or pct >= 1.0 or total <= 0.0:
+        return total * pct
+    return part_lots(total, pct, _qty_step(P, si, t, j))  # W2-0b M5: one rule
+
+
+@njit(cache=True)
 def _close(P, St, W, t, si, j, raw, kind, mark_exited, pct_in, open_phase, route=-1):
     """_close_position. Returns True when shares closed."""
     if (P.RTC_FLAGS.size and P.RTC_FLAGS[si] and kind == KIND_MARKET
@@ -2613,6 +2610,9 @@ def _close(P, St, W, t, si, j, raw, kind, mark_exited, pct_in, open_phase, route
     total = F[F_SHARES, si, j]
     pct = pymax(0.0, pymin(1.0, pct_in))
     sh = total * pct
+    if (kind == KIND_STOP or kind == KIND_LIMIT) and pct < 1.0 and sh > 0.0:
+        sh = _part_leg_shares(P, si, t, j, total, pct)
+        pct = sh / total if total > 0.0 else 0.0
     if sh <= 0.0:
         return False
     if drop_dust(total - sh, total) == 0.0:  # a float-artifact remainder closes in full
@@ -3081,7 +3081,8 @@ def _exit_qty(P, St, W, t, si, j, kind, fb, bh, fill_eval, prev_wm, pos_cnt, pen
         )
     if not np.isfinite(v):
         _warn(St, np.int64(H_EXIT_QTY + k), si, j, t, v)
-        return 1.0
+        # W2-0b R5: a failed target ExitQty drops the target (the stop stays); a stop or rule exit closes all
+        return 0.0 if kind == KIND_LIMIT else 1.0
     return pymax(0.0, pymin(1.0, v))
 
 
@@ -3138,8 +3139,8 @@ def _open_exits(P, St, W, t):
                 if St.AI[AI_STATUS] != ST_OK:
                     return
                 continue
-            bh_rule = _bars_held_asof(P, St, t, si, j) if P.BH_OPEN[si] else I[I_BH_PREV, si, j]
-            hit = rule_on and _exit_rule_hit(P, St, W, t, si, j, fb, bh_rule,
+            bh_open = _bars_held_asof(P, St, t, si, j, 1) if P.OWN_BARS[si] else I[I_BH_PREV, si, j]
+            hit = rule_on and _exit_rule_hit(P, St, W, t, si, j, fb, bh_open,
                                              np.bool_(False))
             if hit and not P.HAS_PLAN[si] and not np.isfinite(P.RAW_C[fb, j]):
                 hit = False  # an open-exit decision needs a supplied close on its formula row
@@ -3150,12 +3151,12 @@ def _open_exits(P, St, W, t):
             if (limit_on or stop_on) and fb >= 0:  # levels on the rule's clock-map row
                 cp = float(P.XQC[fb, j]) / _split_r(P, t, fb, j)  # 8b C: in this bar's units, as the levels
                 if limit_on:
-                    lpx = _exit_level(P, St, W, t, si, j, np.bool_(False), fb, I[I_BH_PREV, si, j],
+                    lpx = _exit_level(P, St, W, t, si, j, np.bool_(False), fb, bh_open,
                                       fe, W.open_pos[si], W.open_pend[si], np.bool_(True), _strat_cash(P, St, si))
                     lq = (avail and np.isfinite(lpx) and np.isfinite(cp)
                           and ((cp >= lpx) if side > 0 else (cp <= lpx)))
                 if stop_on:
-                    spx = _exit_level(P, St, W, t, si, j, np.bool_(True), fb, I[I_BH_PREV, si, j],
+                    spx = _exit_level(P, St, W, t, si, j, np.bool_(True), fb, bh_open,
                                       fe, W.open_pos[si], W.open_pend[si], np.bool_(True), _strat_cash(P, St, si))
                     sq = (avail and np.isfinite(spx) and np.isfinite(cp)
                           and ((cp <= spx) if side > 0 else (cp >= spx)))
@@ -3165,7 +3166,7 @@ def _open_exits(P, St, W, t):
             if kind == KIND_NONE:
                 if hit and not avail:
                     F[F_PX_QPCT, si, j] = _exit_qty(P, St, W, t, si, j, np.int64(KIND_MARKET), fb,
-                                                    I[I_BH_PREV, si, j], fe, np.bool_(True),
+                                                    bh_open, fe, np.bool_(True),
                                                     W.open_pos[si], W.open_pend[si], _strat_cash(P, St, si))
                     if F[F_PX_QPCT, si, j] > 0.0:
                         I[I_P_EXIT, si, j] = 1
@@ -3173,7 +3174,7 @@ def _open_exits(P, St, W, t):
                         F[F_PX_QPCT, si, j] = 1.0
                 continue
             q = _exit_qty(P, St, W, t, si, j, np.int64(kind), fb,
-                          I[I_BH_PREV, si, j], fe, np.bool_(True), W.open_pos[si], W.open_pend[si], _strat_cash(P, St, si))
+                          bh_open, fe, np.bool_(True), W.open_pos[si], W.open_pend[si], _strat_cash(P, St, si))
             _close(P, St, W, t, si, j, o, np.int64(kind), np.bool_(False), q, np.bool_(True),
                    -2 if P.RT_COMPOUNDED.size and kind == KIND_STOP else -1)
             if St.I[I_ACTIVE, si, j] == 0:
@@ -3379,6 +3380,8 @@ def _ib_levels(P, St, W, t, m, jj):
             LV[0, si, j] = NAN  # nothing rests unless a level is set below
             LV[1, si, j] = NAN
             LV[4, si, j] = t
+            if _opened_at_close(St, t, si, j):
+                continue
             attached = I[I_ENTRY_BAR, si, j] == t
             pc = pos_cnt
             pd = pend_cnt
@@ -3651,6 +3654,14 @@ def _intrabar_exits(P, St, W, t):
             if np.isfinite(limit_px) and np.isfinite(lo) and np.isfinite(h):
                 market = h if side > 0 else lo
                 limit_touched = (market >= limit_px) if side > 0 else (market <= limit_px)
+            # W2-0b R2: a leg sized to nothing does not rest, so it never takes the bar from the other leg
+            held = F[F_SHARES, si, j]
+            if P.HAS_EXEC_SRC[si]:
+                sq_, lq_ = F[F_SX_STOP_Q, si, j], F[F_SX_LIMIT_Q, si, j]
+            else:
+                sq_, lq_ = LV[2, si, j], LV[3, si, j]
+            stop_touched = stop_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, sq_))) > 0.0
+            limit_touched = limit_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, lq_))) > 0.0
             o = float(P.PXO[t, j])
             c = float(P.PXC[t, j])
             if same_ib and not P.SAME_BAR_EXIT:
@@ -3778,7 +3789,7 @@ def _update_watermarks(P, St, W, t, trk_only, close_only, skip_batch):
         for j in range(P.N):
             if I[I_ACTIVE, si, j] == 0:
                 continue
-            if skip_batch and I[I_ENTRY_BAR, si, j] == t:
+            if skip_batch and I[I_ENTRY_BAR, si, j] == t or not close_only and _opened_at_close(St, t, si, j):
                 continue
             if close_only:
                 c = float(P.PHC[t, j])  # coarse closes are finite only on their eligible rows
@@ -7894,7 +7905,7 @@ def _close_exits(P, St, W, t):
                 rfb = nfb
             sfb = t if sm == ET_THIS_CLOSE else nfb
             lfb = t if lm == ET_THIS_CLOSE else nfb
-            bh = _bars_held_asof(P, St, t, si, j)
+            bh = _bars_held_asof(P, St, t, si, j, 1)
             fill_exec = F[F_FILL_EXEC, si, j]
             fe = fill_exec if (P.FILL_PRE_FEE and np.isfinite(fill_exec)) else F[F_FILL, si, j]
             hit = rule_on and _exit_rule_hit(P, St, W, t, si, j, rfb, bh, np.bool_(True))
@@ -9894,13 +9905,14 @@ def _bar(P, St, W, t):
             return
     # P8 bars_held
     for si in range(S):
-        if P.HAS_MASKS and not P.DEC_GATE[si, t]:
-            continue
         for j in range(N):
-            if P.GATE_BH and not P.HAS_MASKS and not _decision_due(P, si, t, j):
-                continue
-            if I[I_ACTIVE, si, j] != 0 and P.OK_PERIOD[t, j]:
-                I[I_BARS_HELD, si, j] += 1
+            if I[I_ACTIVE, si, j] != 0:
+                if P.OWN_BARS[si]:
+                    due = P.BAR_NO[si][t, j] // 2 > (P.BAR_NO[si][t - 1, j] // 2 if t > 0 else 0)
+                else:
+                    due = P.OK_PERIOD[t, j]
+                if due:
+                    I[I_BARS_HELD, si, j] += 1
     # P8a separate cash dividends on the positions held into the bar
     if P.DIV:
         _dividend_charge(P, St, t)

@@ -54,10 +54,7 @@ class PerformanceDashboard(ChartEngine):
         )
         
         # Drawdown on secondary y-axis
-        peak = np.maximum.accumulate(equity_curve)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            drawdown = (equity_curve - peak) / peak * 100.0
-        drawdown = np.nan_to_num(drawdown, nan=0.0, posinf=0.0, neginf=0.0)
+        drawdown = data['drawdown']
         
         fig.add_trace(
             go.Scatter(

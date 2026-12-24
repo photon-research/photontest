@@ -1,7 +1,7 @@
 """RealTest ``S.Equity`` and ``Combined(S.Equity)`` in formulas (plan step 7, f7a features 1 and 2):
 Photon's ``OwnEquity`` and ``AccountEquity``, loop (bar_core='off') and core (bar_core='auto').
 
-RealTest 2.0.99.22 reads both live when the formula runs: open positions at the formula bar's
+RealTest reads both live when the formula runs: open positions at the formula bar's
 close, realized P&L and cash as they stand (exits at the fill bar's open included). ``S.Equity``
 is the strategy's own equity, AccountSize plus its own P&L net of commission without
 StartPercent, its sleeve with it; ``Combined(S.Equity)`` is the account. Cases and job ids in

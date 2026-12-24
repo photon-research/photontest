@@ -10,8 +10,7 @@ import pytest
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
+from photontest.engine.rust.compare import compare_results
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -26,12 +25,11 @@ def _rows(result):
     return result if isinstance(result, list) else [result]
 
 
-def _strict(build, frame, options, capital=10_000., rust_only=()):
+def _strict(build, frame, options, capital=10_000.):
     reference = run_backtest(build(), frame, capital, dict(options))
     candidate = run_backtest(build(), frame, capital, {**options, "core": "rust"})
     assert all(row["core_path"] == "rust" for row in _rows(candidate)), _rows(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     for left, right in zip(_rows(reference), _rows(candidate)):
         assert left.get("build_warning_details", []) == right.get("build_warning_details", [])
@@ -184,9 +182,6 @@ def test_a_daily_only_symbol_is_not_counted():
     options = dict(selector_mode="realtest", allocator_mode="realtest", use_prev_bar_for_entries=False,
                    liquidate_on_end=True, bar_core="off", timeframe="1h", sessions={"day": "08:00 - 16:00"},
                    tf_data={"1d": daily}, time_index_guard="off")
-    # KNOWN_BUGS Daily-Intraday-1 case 5 (Rust-only): the 1/6 close long holds one close (1/7, ES's last Daily bar)
-    # when liquidated at the end; [PY] counts the seven later days without an ES bar too
-    rust_only = [ExpectedDifference(candidate_values={"bars_held": 1}, strategy="D", symbol="ES",
-                                    entry_timestamp=days[0] + pd.Timedelta(hours=16))]
-    reference, candidate = _strict(build, fine, options, rust_only=rust_only)
-    assert reference["trades"] and all(t["exit_kind"] != "data_ended" for t in candidate["trades"])
+    # the 1/6 close long has had one bar (1/7, ES's last Daily one) when it is liquidated at the end
+    reference, candidate = _strict(build, fine, options)
+    assert [t["bars_held"] for t in reference["trades"]] == [1] and all(t["exit_kind"] != "data_ended" for t in candidate["trades"])

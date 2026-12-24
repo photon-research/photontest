@@ -217,9 +217,11 @@ class DataCatalog:
                 import pyarrow.parquet as pq
                 pf = pq.ParquetFile(path)
                 if sampled:
-                    chunks = [next(pf.iter_batches(batch_size=1000, columns=usecols)).to_pandas()]
+                    chunks = [next(pf.iter_batches(batch_size=1000, columns=usecols))]
                 else:
-                    chunks = [pf.read(columns=usecols).to_pandas()]
+                    chunks = [pf.read(columns=usecols)]
+                # A saved (date, symbol) frame: its stored index would hide both columns.
+                chunks = [chunk.to_pandas(ignore_metadata=True) for chunk in chunks]
             symbols: dict = {}
             first = last = None
             for df in chunks:

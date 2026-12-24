@@ -148,7 +148,6 @@ export interface ScheduledTrigger {
 
 export interface DeploymentSnapshot {
   deployment: DeploymentDetail;
-  equity: EquitySnapshot[];
   positions: Position[];
 }
 
@@ -282,25 +281,56 @@ export interface DailyReport {
   };
 }
 
+/** Dollars of one day: live, the backtest and what made the gap; null is not known, never zero. */
+export interface DayMoney {
+  live: number | null; backtest: number | null; gap: number | null;
+  carried: number | null; size: number | null; missed: number | null; price: number | null; costs: number | null;
+  unexplained: number | null;
+}
+export interface DaySummary extends DayMoney {
+  date: string; word: "OK" | "Look" | "Act"; sentence: string; why: string[]; mark: string | null;
+}
+export interface DayStrategy extends DayMoney { owner: string; basis: string }
+export interface DayPosition extends DayMoney {
+  owner: string; symbol: string;
+  live_open: number | null; live_end: number | null; model_open: number | null; model_end: number | null;
+}
+export interface DayTrade {
+  key: string; owner: string; symbol: string; side: string;
+  model_quantity: number | null; model_price: number | null;
+  asked: number | null; filled: number | null; fill_price: number | null;
+}
+/** One day file (photontest_live/ops/daily_report.py). */
+export interface DayReport extends DaySummary {
+  currency: string | null; notes: string[]; not_counted: string;
+  strategies: DayStrategy[]; positions: DayPosition[]; trades: DayTrade[];
+}
+export interface LiveDays {
+  days: DaySummary[];
+  since_start: { date: string; live: number; backtest: number; compared: boolean }[];
+}
+
 export interface ReportCost { currency: string; amount: number | null }
 export interface PaperResults {
   deployment_id: string;
   /** Book P&L the live returns come from (PhotonOMS), or why there is none. */
   live_pnl?: BookPnl;
-  returns_unavailable: string;
   days: {
-    date: string; coverage: string | null; status: string; live_return: number | null; backtest_return: null;
-    fill_groups: number; missed_partial_groups: number; mean_slippage_bps: number | null;
+    date: string; coverage: string | null; status: string; live_return: number | null;
+    /** null on a day that waits for its data. */
+    fill_groups: number | null; missed_partial_groups: number | null; mean_slippage_bps: number | null;
     fees: ReportCost[]; funding: ReportCost[]; summary: string;
   }[];
   /** Day counts of live-vs-model agreement (X-IDEA-03). */
   trust: {
     report_days: number; match_days: number; mismatch_days: number; not_proven_days: number;
-    exact_replay_days: number; position_mismatch_days: number; missed_runs: number;
+    exact_replay_days: number; position_mismatch_days: number; waiting_days: number;
+    /** Events that were due and did not run; null when the daemon's records cannot be read. */
+    missed_runs: number | null;
     failed_reports: number; halt_days: number;
   };
   totals: {
-    report_days: number; live_return: number | null; backtest_return: null; fill_groups: number;
+    report_days: number; live_return: number | null; fill_groups: number;
     missed_partial_groups: number; mean_slippage_bps: number | null; fees: ReportCost[]; funding: ReportCost[];
   };
 }
@@ -658,4 +688,17 @@ export interface HeldOrderList {
   deadline: string;
   digest: string;
   items: HeldOrderItem[];
+}
+
+/** Everything that keeps a deployment from starting; for a script also what it would trade. */
+export interface DeploymentCheck {
+  problems: { where: string; problem: string; fix: string }[];
+  warnings: string[];
+  script: { fingerprint: string; trades?: Record<string, string[]>; notes?: string[] } | null;
+}
+
+/** A script checked for the paper account; `deployment_id` once it has a deployment. */
+export interface PaperAnswer extends DeploymentCheck {
+  account?: { account_id: string } | null;
+  deployment_id: string | null;
 }

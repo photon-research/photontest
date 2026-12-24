@@ -1,6 +1,6 @@
 """Per-strategy allocation basis: RealTest ``Allocation`` formulas (plan step 6, first item).
 
-RealTest 2.0.99.22 evaluates a strategy's Allocation at the start of each date, so S.Alloc is
+RealTest evaluates a strategy's Allocation at the start of each date, so S.Alloc is
 the basis at the close before the fill bar, times the formula's constant factor:
 ``Combined(S.Equity)`` the account, ``S.Equity`` the strategy's own equity (AccountSize plus
 its own P&L net of commission without StartPercent, its sleeve with StartPercent),

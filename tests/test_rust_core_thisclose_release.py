@@ -15,7 +15,6 @@ from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.dispatch import RustFallbackRefused
 from tests.engine_corpus import result_items
-from tests.rust_core_reference import daily_last_row_bars_held
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -31,8 +30,7 @@ def _run(exit_rule, core_name, **extra):
 
 def _same(reference, candidate, frame=None, options=None):
     assert all(row["core_path"] == "rust" for row in candidate), candidate[0].get("core_fallback")
-    case1 = [] if frame is None else daily_last_row_bars_held(reference, candidate, frame, options)  # case 1 only
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=case1)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
 
 

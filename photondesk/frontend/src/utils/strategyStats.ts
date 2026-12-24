@@ -1,4 +1,23 @@
-import type { TradeRecord } from "@/types/run";
+import type { EquitySeries, TradeRecord } from "@/types/run";
+
+/** The account's idle cash, interest and costs that no strategy owns: money, not a strategy. */
+export const LEFTOVER_CASH_LABEL = "Cash outside strategies";
+
+/** What the strategies' percentages are of, as a sentence without its full stop. */
+export function percentBaseLabel(series: EquitySeries | null | undefined): string {
+  const saved = series?.strategy_percent;
+  const strategies = Object.keys(series?.curves ?? {}).filter((key) => key.startsWith("Strategy: ")).length;
+  if (!saved && strategies > 1) return "Older run: strategy percentages were measured the earlier way";
+  const bases = new Set(Object.values(saved ?? {}).map((s) => s.percent_base));
+  if (!bases.has("allocation")) return "Strategy percentages are of the account";
+  return bases.has("account") ? "Strategy percentages are of the account, or of a strategy's own allocation" : "Strategy percentages are of the strategy's own allocation";
+}
+
+/** Whether a run needs that said: several strategies, or one that sizes from its own allocation. */
+export function saysPercentBase(series: EquitySeries): boolean {
+  return Object.keys(series.curves).filter((key) => key.startsWith("Strategy: ")).length > 1
+    || Object.values(series.strategy_percent ?? {}).some((s) => s.percent_base === "allocation");
+}
 
 export interface StrategyStatsRow {
   name: string;
@@ -53,17 +72,6 @@ export function computeStrategyStats(
   return rows;
 }
 
-/** Simple percentage change between consecutive points. Returns an array of
- *  length (curve.length - 1). A zero previous value yields 0 (avoid div-by-0). */
-export function computeReturns(curve: number[]): number[] {
-  const out: number[] = [];
-  for (let i = 1; i < curve.length; i++) {
-    const prev = curve[i - 1];
-    out.push(prev === 0 ? 0 : (curve[i] - prev) / prev);
-  }
-  return out;
-}
-
 /** Pearson correlation of two equal-length return series. Guards zero-variance
  *  (constant series) by returning 0. */
 function pearson(a: number[], b: number[]): number {
@@ -93,13 +101,12 @@ function pearson(a: number[], b: number[]): number {
   return Number.isFinite(r) ? r : 0;
 }
 
-/** Pearson correlation matrix of the equity curves' returns. Diagonal = 1,
- *  symmetric. Curves are reduced to returns via computeReturns first. */
+/** Pearson correlation matrix of aligned returns (a missing one counts as 0). Diagonal = 1, symmetric. */
 export function correlationMatrix(
-  curvesByName: Record<string, number[]>,
+  returnsByName: Record<string, (number | null)[]>,
 ): { names: string[]; matrix: number[][] } {
-  const names = Object.keys(curvesByName);
-  const returns = names.map((n) => computeReturns(curvesByName[n]));
+  const names = Object.keys(returnsByName);
+  const returns = names.map((n) => returnsByName[n].map((r) => r ?? 0));
   const matrix: number[][] = names.map((_, i) =>
     names.map((__, j) => {
       if (i === j) return 1;

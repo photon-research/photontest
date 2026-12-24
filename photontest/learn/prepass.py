@@ -124,7 +124,7 @@ def feature_closure(feature_keys: Sequence[str], parsed_asts: Mapping[str, Any])
     return seen
 
 
-def _problem(key: str, ast: Any, learn: Mapping[str, str], other_clock: set[str]) -> str | None:
+def _problem(key: str, ast: Any, learn: Mapping[str, str], other_clock: set[str], extern: bool = False) -> str | None:
     """Why one item of a feature's closure cannot be read by a feature, or None."""
     from photontest.dsl_field_contract import is_runtime_identifier
     from photontest.engine.run import _REALTEST_RUNTIME_LIBRARY_FUNCS, _REALTEST_RUNTIME_LIBRARY_IDENTIFIERS
@@ -141,7 +141,7 @@ def _problem(key: str, ast: Any, learn: Mapping[str, str], other_clock: set[str]
             if name in _FORWARD:
                 return (f"{_FORWARD[name]}(...) looks at future bars; a Learn feature may read only its own bar and "
                         "earlier ones (FwdRet, FwdVol, Barrier, TradeWon and TradeRet belong in the target)")
-            if name == "extern":
+            if name == "extern" and not extern:
                 return "Extern(...) is not available in Learn features yet; read the other symbol in a Column"
             if name in _CLOCK_FORMS:
                 return f"{_CLOCK_FORMS[name]}(...) runs on another clock; {_TEST_CLOCK}"
@@ -157,12 +157,13 @@ def _problem(key: str, ast: Any, learn: Mapping[str, str], other_clock: set[str]
 
 
 def check_features(specs: Sequence[Mapping[str, Any]], closure: set[str], parsed_asts: Mapping[str, Any],
-                   options: Mapping[str, Any]) -> None:
+                   options: Mapping[str, Any], *, extern: bool = False) -> None:
     """Refuse forward helpers, Learn-of-Learn, runtime keys, Extern and other-clock reads, naming the path.
 
     ``parsed_asts`` holds the Library items, the features and the ``options["data_definitions"]`` expressions
     (authored text, before the run rewrites any of it); only keys in ``closure`` are followed. A Data definition on
-    another bar size than ``options["timeframe"]``, or with a Session, is another clock.
+    another bar size than ``options["timeframe"]``, or with a Session, is another clock. ``extern``: the signal report
+    fits nothing, so its formula reads what a Test reads.
     """
     from photontest.engine.strategy_clock import normalize_decision_timeframe
 
@@ -179,7 +180,8 @@ def check_features(specs: Sequence[Mapping[str, Any]], closure: set[str], parsed
         for item, what in _starts(i, spec):
             start = by_low.get(item)
             if start is not None:
-                found = _first_problem(start, asts, by_low, lambda key: _problem(key, asts[key], learn, other_clock))
+                found = _first_problem(start, asts, by_low, lambda key: _problem(
+                    key, asts[key], learn, other_clock, extern=extern))
                 if found is not None:
                     raise ValueError(f"Learn '{spec['alias']}' {what}{found}")
 
@@ -273,7 +275,7 @@ def live_date_problems(specs: Sequence[Mapping[str, Any]], options: Mapping[str,
 
 
 def check_run(specs: Sequence[Mapping[str, Any]], options: Mapping[str, Any], *, data_columns: Sequence[str] = (),
-              coarse_bindings: bool = False) -> None:
+              coarse_bindings: bool = False, extern: bool = False) -> None:
     """The run's refusals for Learn items, before anything is prepared. Raises ValueError naming the item.
 
     ``options`` are the run options (``library``, ``data_definitions``, ``feature_providers``, ``timeframe``);
@@ -325,7 +327,7 @@ def check_run(specs: Sequence[Mapping[str, Any]], options: Mapping[str, Any], *,
                 raise ValueError(f"Data item '{name}' reads Learn '{read}', but this run's Data items run on clocks "
                                  "(BarSize, Session or DataValueFile) and are prepared before Learn forecasts exist; "
                                  f"read '{read}' in the strategy instead")
-    check_features(specs, feature_closure(list(features), parsed), parsed, options)
+    check_features(specs, feature_closure(list(features), parsed), parsed, options, extern=extern)
     dates = live_date_problems(specs, options)
     if dates:
         raise ValueError("; ".join(dates))
@@ -646,8 +648,11 @@ def primary_trades(name: str, strategies: Any, df_or_cache: Any, capital: float,
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            result = run_backtest([primary], df_or_cache, float(capital), first_pass_options(
-                base, dates, stop, "rust_only" if core in ("rust", "rust_only") else core))
+            first = first_pass_options(base, dates, stop, "rust_only" if core in ("rust", "rust_only") else core)
+            # The primary runs without Learn options, but its columns still belong to the audit or live fit.
+            if options.get("learn_audit") is not None or options.get("check_columns"):
+                first["check_columns"] = True
+            result = run_backtest([primary], df_or_cache, float(capital), first)
     except dispatch.RustFallbackRefused as exc:
         if core != "rust":
             raise

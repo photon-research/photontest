@@ -45,7 +45,7 @@ function defaultRetries(method: string): number {
 
 /** Transient HTTP statuses worth retrying (server-side / overload). */
 function isTransientStatus(status: number): boolean {
-  return status === 429 || (status >= 500 && status <= 599);
+  return status === 429 || (status >= 500 && status <= 599 && status !== 504); // 504: it already waited
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -227,14 +227,12 @@ export interface EngineWarmup {
   state: string;
   seconds: number | null;
   detail: string | null;
-  /** True when the Rust core is installed: runs do not wait for this compile. */
-  background?: boolean;
 }
 
 export interface HealthResponse {
   status: string;
   version: string;
-  /** Startup compile of the engine core (`photontest warmup`). */
+  /** Startup compile of the Python engine (`photontest warmup`); off when the Rust core is installed. */
   engine_warmup?: EngineWarmup;
   /** False when the backend serves no live routes (no launcher capability). */
   live_routes?: boolean;

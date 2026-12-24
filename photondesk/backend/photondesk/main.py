@@ -1,15 +1,16 @@
 # backend/photondesk/main.py
 """PhotonDesk FastAPI application."""
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, nullcontext
 from importlib.metadata import PackageNotFoundError, version
 import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from photondesk.config import DB_PATH
 from photondesk.db import get_connection, init_db
@@ -23,7 +24,6 @@ from photondesk.routes.ws import router as ws_router
 from photondesk.routes.expressions import router as expressions_router
 from photondesk.routes.run_diff import router as run_diff_router
 from photondesk.routes.run_diff import global_router as run_diff_global_router
-from photondesk.routes.data_quality import router as data_quality_router
 try:
     # The PhotonLive Pro screens' backend. The free PhotonTest leaves it out; the
     # Desk then mounts no live routes and its shell hides the Live button.
@@ -85,7 +85,7 @@ def _product_version() -> str:
     try:
         return version("photontest")
     except PackageNotFoundError:
-        return "0.10.6"
+        return "0.11.0"
 
 
 PRODUCT_VERSION = _product_version()
@@ -193,6 +193,20 @@ def clear_embedded_agent_history(session_id: str) -> None:
         connection.close()
 
 
+def _lock_database():
+    """The held lock on the database, or None while another Desk has it. The system frees it when Desk dies."""
+    from photontest.utils.lockfile import LockTimeout, file_lock
+
+    lock = file_lock(DB_PATH, timeout=0)
+    try:
+        lock.__enter__()
+    except LockTimeout:
+        return None
+    except OSError:  # a read-only folder or a network drive: Desk starts as if it were alone
+        return nullcontext()
+    return lock
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _session_store, _run_store, _run_manager, _agent_message_store, _agent_service, _embedded_agent_capability, _workspace_store, _live_bridge, _live_bridges, _sweep_store, _sweep_service, _optimization_store, _experiment_store, _optimization_service, _monte_carlo_service, _walk_forward_service, _annotation_store, _journal_store, _library_service, _task_supervisor, _comparison_store
@@ -211,18 +225,32 @@ async def lifespan(app: FastAPI):
     _run_store = RunStore(run_conn)
     # Threads/tasks do not survive a process restart. Fail visibly instead of
     # leaving stale work looking indefinitely active or silently successful.
-    _run_store.recover_interrupted_runs()
+    # Unfinished work belongs to a Desk that is gone only when no other Desk uses this database.
+    lock = _lock_database()
+    alone = lock is not None
+
+    async def take_over():  # once the other Desk closes, so the next one leaves this Desk's runs alone
+        nonlocal lock
+        while lock is None:
+            await asyncio.sleep(1)
+            lock = _lock_database()
+
+    waiting = asyncio.create_task(take_over())
+    if alone:
+        _run_store.recover_interrupted_runs()
     _task_supervisor.start()
     _run_manager = RunManager(_run_store, task_supervisor=_task_supervisor, warmup=_engine_warmup)
-    # Compile (or load) the engine core now, so the first run does not.
+    # Without the Rust core: compile (or load) the Python engine now, so the first run does not.
     _engine_warmup.start()
     _workspace_store = WorkspaceStore(workspace_conn)
     _live_bridges = load_bridges() if live_router is not None else []
     _live_bridge = _live_bridges[0] if _live_bridges else None
     _sweep_store = SweepStore(sweep_conn)
-    _sweep_store.recover_interrupted_sweeps()
+    if alone:
+        _sweep_store.recover_interrupted_sweeps()
     _optimization_store = OptimizationStore(optimization_conn)
-    _optimization_store.recover_interrupted_optimizations()
+    if alone:
+        _optimization_store.recover_interrupted_optimizations()
     _experiment_store = ExperimentStore(experiment_conn)
     _sweep_service = SweepService(
         _sweep_store, _run_store, _run_manager, experiment_store=_experiment_store
@@ -237,7 +265,8 @@ async def lifespan(app: FastAPI):
     _monte_carlo_service = MonteCarloService(
         monte_carlo_conn, run_store=_run_store, experiment_store=_experiment_store
     )
-    _monte_carlo_service.recover_interrupted_jobs()
+    if alone:
+        _monte_carlo_service.recover_interrupted_jobs()
     _walk_forward_service = WalkForwardService(
         walk_forward_conn, run_store=_run_store, experiment_store=_experiment_store
     )
@@ -269,6 +298,9 @@ async def lifespan(app: FastAPI):
         journal_conn.close()
         library_conn.close()
         comparison_conn.close()
+        waiting.cancel()
+        if lock is not None:
+            lock.__exit__(None, None, None)
     _session_store = None
     _run_store = None
     _run_manager = None
@@ -309,7 +341,6 @@ app.include_router(ws_router)
 app.include_router(expressions_router)
 app.include_router(run_diff_router)
 app.include_router(run_diff_global_router)
-app.include_router(data_quality_router)
 _capability = os.environ.get("PHOTONDESK_CAPABILITY_TOKEN", "").strip()
 if _capability and live_router is not None:
     app.include_router(live_router)
@@ -379,24 +410,50 @@ async def health() -> dict:
 
 
 if os.environ.get("PHOTONDESK_SERVE_STATIC") == "1":
+    from urllib.parse import parse_qs
+
+    from photondesk import config, runtime
     from photondesk.assets import validate_assets
-    from photondesk.security import COOKIE_NAME
+    from photondesk.security import COOKIE_NAME, _has_capability
 
     _static_root = Path(__file__).resolve().parent / "static"
     _asset_manifest = validate_assets(_static_root, expected_version=PRODUCT_VERSION)
     _frontend_version = _asset_manifest["product_version"]
 
-    @app.get("/")
-    async def installed_index():
-        response = FileResponse(_static_root / "index.html")
+    # Its script goes on once the browser is signed in. A link on another site brings no cookie at first either: then the
+    # script's own request, from this page, does.
+    def _sign_in(status: int) -> HTMLResponse:
+        return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><title>PhotonDesk</title>
+<body style="font: 16px system-ui; max-width: 36em; margin: 4em auto; padding: 0 1em">
+<h1>PhotonDesk</h1><p>This browser has not been signed in. Click the PhotonDesk icon, or run <b>photondesk</b> in a terminal.</p>
+<form method="post" action="/start"><label>Or enter the start code <input name="code" autocomplete="off" autofocus></label>
+<button>Open</button></form><p>It is in the first line of <code>{config.START_PAGE.name}</code>, the file photondesk names in its
+terminal. Each code works once.</p>
+<script>fetch("/api/health").then(r => r.ok && location.replace(location.pathname == "/start" ? "/" : location.href))</script>""",
+                            status_code=status, headers={"Cache-Control": "no-store"})
+
+    @app.post("/start", include_in_schema=False)
+    async def start(request: Request):
+        code = parse_qs((await request.body()).decode("utf-8", "replace")).get("code", [""])[0].strip()
+        if not runtime.use_start_code(code, os.environ["PHOTONDESK_ORIGIN"]):
+            return _sign_in(403)
+        response = _sign_in(200)
         response.set_cookie(
             COOKIE_NAME,
             _capability,
+            max_age=365 * 86400,  # a bookmark works tomorrow too; the next start of Desk makes a new key
             httponly=True,
             samesite="strict",
             secure=False,  # loopback HTTP; the capability never leaves this origin
         )
         return response
+
+    @app.get("/")
+    async def installed_index(request: Request):
+        # Never cached: a stored page after a restart lacks the new cookie, and every call then gets 403.
+        if not _has_capability(request.headers, _capability):
+            return _sign_in(403)
+        return FileResponse(_static_root / "index.html", headers={"Cache-Control": "no-store"})
 
     @app.api_route(
         "/api/{missing_path:path}",
@@ -408,7 +465,7 @@ if os.environ.get("PHOTONDESK_SERVE_STATIC") == "1":
         raise HTTPException(status_code=404)
 
     @app.get("/{asset_path:path}")
-    async def installed_asset(asset_path: str):
+    async def installed_asset(asset_path: str, request: Request):
         if asset_path == "api" or asset_path.startswith(("api/", "ws/")):
             raise HTTPException(status_code=404)
         requested = (_static_root / asset_path).resolve()
@@ -419,12 +476,4 @@ if os.environ.get("PHOTONDESK_SERVE_STATIC") == "1":
         if requested.is_file():
             return FileResponse(requested)
         # Client-side routes use the same authenticated application bootstrap.
-        response = FileResponse(_static_root / "index.html")
-        response.set_cookie(
-            COOKIE_NAME,
-            _capability,
-            httponly=True,
-            samesite="strict",
-            secure=False,
-        )
-        return response
+        return await installed_index(request)

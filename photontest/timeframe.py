@@ -38,14 +38,17 @@ for _timeframe, _market in tuple(BARS_PER_SESSION):
 _INTRADAY_TIMEFRAMES = frozenset(tf for tf, _market in BARS_PER_SESSION if tf != "1d")
 
 
+def _distinct_dates(index: Any) -> Any:
+    """The dates of a ``(date, symbol)`` index, each once and without expanding every row; another index as it is."""
+    if isinstance(index, pd.MultiIndex) and len(index) and index.codes[0].min() >= 0:
+        return index.levels[0][pd.unique(index.codes[0])]
+    return index.get_level_values(0) if isinstance(index, pd.MultiIndex) else index
+
+
 def infer_market_from_index(index: Any) -> str | None:
     """Infer 24/7 crypto only from evenly spaced, subdaily weekend bars."""
-    if isinstance(index, pd.MultiIndex) and len(index) and index.codes[0].min() >= 0:
-        raw_dates = index.levels[0][pd.unique(index.codes[0])]  # the distinct dates, without expanding every row
-    else:
-        raw_dates = index.get_level_values(0) if isinstance(index, pd.MultiIndex) else index
     try:
-        timestamps = pd.DatetimeIndex(pd.to_datetime(raw_dates, errors="coerce"))
+        timestamps = pd.DatetimeIndex(pd.to_datetime(_distinct_dates(index), errors="coerce"))
     except (TypeError, ValueError, OverflowError):
         return None
     if timestamps.isna().any():
@@ -60,6 +63,40 @@ def infer_market_from_index(index: Any) -> str | None:
     if step >= pd.Timedelta(days=1).value or np.mean(differences == step) < 0.99:
         return None
     return "crypto"
+
+
+#: Minutes a bar -> its bar size, for the sizes the engines know.
+_SIZE_OF_MINUTES = {1: "1m", 2: "2m", 5: "5m", 10: "10m", 15: "15m", 20: "20m", 30: "30m", 60: "1h", 240: "4h", 480: "8h"}
+
+
+def bar_size(stamps: Any) -> str | None:
+    """The bar size of one symbol, read from its bars' times: ``1d`` with at most one bar a day, else the step between most
+    bars of a day. None when the times do not make it clear."""
+    times = pd.DatetimeIndex(stamps).unique().sort_values()
+    if times.isna().any() or len(times) < 2:
+        return None
+    days = np.asarray(times.tz_localize(None) if times.tz is not None else times, dtype="datetime64[D]")
+    steps = np.diff(times.as_unit("ns").asi8)[days[1:] == days[:-1]]
+    if not len(steps):
+        return "1d"
+    lengths, counts = np.unique(steps, return_counts=True)
+    step, share = lengths[np.argmax(counts)], counts.max() / len(steps)
+    # A gap is a whole number of bars. A day's odd last bar (15:30 to 16:00) is not, and is rare enough.
+    if share < 0.75 and not (share >= 0.4 and (steps % step == 0).all()):
+        return None
+    minutes, rest = divmod(int(step), pd.Timedelta(minutes=1).value)
+    return None if rest else _SIZE_OF_MINUTES.get(minutes)
+
+
+def size_words(size: str) -> str:
+    """A bar size as a person says it: daily, 4-hour, 1-minute."""
+    return {"1d": "daily", "1w": "weekly", "1mo": "monthly"}.get(size) or size.replace("m", "-minute").replace("h", "-hour")
+
+
+def how_often(size: str) -> str:
+    """How often a strategy on bars of this size decides: once a day, once an hour, every 30 minutes."""
+    return {"1h": "once an hour", "1d": "once a day", "1w": "once a week", "1mo": "once a month"}.get(size) or (
+        "every " + size.replace("m", " minutes").replace("h", " hours"))
 
 
 @dataclass(frozen=True)
@@ -192,17 +229,19 @@ def validate_time_index_shape(
     source = type(data).__name__
     if isinstance(data, pd.DataFrame):
         index = data.index
-        if index.has_duplicates:
+        # A panel that is doubled or unsorted stops the run by itself, so only the strict guard reads all its rows for that.
+        rows_matter = guard_mode == "strict" or not isinstance(index, pd.MultiIndex)
+        if rows_matter and index.has_duplicates:
             issue(
                 f"Input {source} has duplicate index rows (same timestamp/symbol). "
                 "This can break alignment assumptions."
             )
-        if not index.is_monotonic_increasing:
+        if rows_matter and not index.is_monotonic_increasing:
             issue(
                 f"Input {source} index is not sorted ascending. "
                 "Backtest alignment assumes chronological order."
             )
-        raw_dates = index.get_level_values(0) if isinstance(index, pd.MultiIndex) else index
+        raw_dates = _distinct_dates(index)
     else:
         raw_dates = getattr(data, "all_dates", None)
         if raw_dates is None:
@@ -229,10 +268,11 @@ def validate_time_index_shape(
     if len(unique_timestamps) < 2:
         return
     if not timeframe_config.is_intraday:
-        if detect_intraday(unique_timestamps.to_numpy()):
+        if detect_intraday((unique_timestamps.tz_localize(None) if unique_timestamps.tz else unique_timestamps).to_numpy()):
             issue(
-                "Intraday data detected but timeframe='1d'. Pass the actual timeframe "
-                "for correct session metadata and metrics."
+                "the bars come several times a day, but the run takes each for a day, so its yearly numbers (Sharpe, "
+                "volatility) are wrong. Say the bar size, for example options={'timeframe': '1h'} (in a script: "
+                "BarSize: Hourly under Settings)"
             )
         return
 

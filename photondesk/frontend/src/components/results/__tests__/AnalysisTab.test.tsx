@@ -71,24 +71,11 @@ describe("AnalysisTab", () => {
     baseStore.clear.mockReturnValue(undefined);
   });
 
-  it("renders the Monte Carlo and Walk-forward section tabs", () => {
-    render(<AnalysisTab run={COMPLETED_RUN} />);
-    expect(screen.getByText("Monte Carlo")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Walk-forward" })).toBeTruthy();
-  });
-
-  it("an RTS run offers Monte Carlo only (walk-forward re-runs a portfolio config)", () => {
-    render(<AnalysisTab run={{ ...COMPLETED_RUN, kind: "rts_test" }} />);
-    expect(screen.getByRole("tab", { name: "Monte Carlo" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Walk-forward" })).toBeNull();
-  });
-
   it("the Walk-forward entry's second mode opens the optimizer in walk-forward mode", () => {
     const events: CustomEvent[] = [];
     const listener = (e: Event) => events.push(e as CustomEvent);
     window.addEventListener("photondesk:new-optimization", listener);
-    render(<AnalysisTab run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Walk-forward" }));
+    render(<AnalysisTab section="wf" run={COMPLETED_RUN} />);
     fireEvent.click(screen.getByRole("radio", { name: "Re-optimize each window (WFO)" }));
     fireEvent.click(screen.getByRole("button", { name: "Set up walk-forward optimization" }));
     window.removeEventListener("photondesk:new-optimization", listener);
@@ -97,14 +84,14 @@ describe("AnalysisTab", () => {
   });
 
   it("shows MC config controls by default", () => {
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
     expect(screen.getByText(/Run Monte Carlo/)).toBeTruthy();
     expect(screen.getByRole("option", { name: "Block Bootstrap" })).toBeTruthy();
     expect(screen.getByLabelText("Seed")).toHaveValue(0);
   });
 
   it("submits core block bootstrap options without calculating statistics in the UI", () => {
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
     fireEvent.change(screen.getByLabelText("Monte Carlo method"), {
       target: { value: "block_bootstrap" },
     });
@@ -138,7 +125,7 @@ describe("AnalysisTab", () => {
       risk_of_ruin: { "0.25": 0.12, "0.5": 0.01 },
       lag1_autocorr_mean: 0.234,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
 
     expect(screen.getByText("Path-risk diagnostics")).toBeTruthy();
     expect(screen.getByText("12.0%")).toBeTruthy();
@@ -161,14 +148,13 @@ describe("AnalysisTab", () => {
       summary_stats: null,
       original_rank: null,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
 
     expect(screen.getByText(/Simulations: 536 \(fewer than the 1,000 asked for/)).toBeTruthy();
   });
 
   it("switches to Rolling OOS Test section on toggle click", () => {
-    render(<AnalysisTab run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Walk-forward" }));
+    render(<AnalysisTab section="wf" run={COMPLETED_RUN} />);
     expect(screen.getByText(/Run Rolling OOS Test/)).toBeTruthy();
   });
 
@@ -178,9 +164,9 @@ describe("AnalysisTab", () => {
     const storeObj = useAnalysisStore() as unknown as Record<string, unknown>;
     storeObj.mcLoading = true;
     storeObj.mcResult = { progress: 45 };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
     // Re-render needed; test that the component handles loading prop
-    expect(screen.getByText("Monte Carlo")).toBeTruthy();
+    expect(screen.getByText("Running (45%)...")).toBeTruthy();
   });
 
   it("loads cached completed jobs on mount and does not re-run them", async () => {
@@ -195,7 +181,7 @@ describe("AnalysisTab", () => {
     };
     baseStore.loadJobs.mockResolvedValue([cachedJob]);
 
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
 
     await waitFor(() => {
       expect(baseStore.loadJobs).toHaveBeenCalledWith(COMPLETED_RUN.session_id, COMPLETED_RUN.id);
@@ -224,7 +210,7 @@ describe("AnalysisTab", () => {
       summary_stats: null,
       original_rank: null,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
     expect(screen.getByText(/stale/i)).toBeTruthy();
   });
 
@@ -243,7 +229,7 @@ describe("AnalysisTab", () => {
       summary_stats: null,
       original_rank: null,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
     expect(screen.queryByText(/stale/i)).toBeNull();
   });
 
@@ -262,8 +248,7 @@ describe("AnalysisTab", () => {
       full_sample_metrics: null,
       efficiency_ratios: null,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Walk-forward" }));
+    render(<AnalysisTab section="wf" run={COMPLETED_RUN} />);
     expect(screen.getByText(/stale/i)).toBeTruthy();
   });
 
@@ -289,16 +274,14 @@ describe("AnalysisTab", () => {
       full_sample_metrics: null,
       efficiency_ratios: null,
     };
-    render(<AnalysisTab run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Walk-forward" }));
+    render(<AnalysisTab section="wf" run={COMPLETED_RUN} />);
     expect(screen.getByText(/1 of 2 windows failed/)).toBeInTheDocument();
     expect(screen.getByText(/Window 2: missing 1 required positional argument/)).toBeInTheDocument();
   });
 
   it("shows the fixed-param walk-forward relabel banner on the Rolling OOS Test sub-tab", () => {
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="wf" run={COMPLETED_RUN} />);
     // user picks the Walk-Forward / Rolling OOS sub-tab
-    fireEvent.click(screen.getByRole("tab", { name: "Walk-forward" }));
     expect(
       screen.getByText(/re-runs fixed parameters out-of-sample/i),
     ).toBeInTheDocument();
@@ -317,7 +300,7 @@ describe("AnalysisTab", () => {
     };
     baseStore.loadJobs.mockResolvedValue([pendingJob]);
 
-    render(<AnalysisTab run={COMPLETED_RUN} />);
+    render(<AnalysisTab section="mc" run={COMPLETED_RUN} />);
 
     await waitFor(() => {
       expect(baseStore.loadJobs).toHaveBeenCalledOnce();

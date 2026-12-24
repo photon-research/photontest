@@ -141,7 +141,7 @@ describe("generateReport", () => {
     for (const group of REGISTRY_PAYLOAD.groups) expect(html).toContain(`<h3>${group}</h3>`);
     expect(html).toContain("Net Profit");
     expect(html).toContain("Max Drawdown");
-    expect(html).toContain("14.21%"); // ROR unit pct
+    expect(html).toContain("14.2%"); // ROR, one decimal
     expect(html).toContain(">412<"); // Trades unit int
     // Unknown engine keys land in an "Other" group under their own name.
     expect(html).toContain("<h3>Other</h3>");

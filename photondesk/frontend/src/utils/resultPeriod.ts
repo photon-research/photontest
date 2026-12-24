@@ -4,8 +4,6 @@
 // The window rule is the backend's (`services/run_stats.py`), so a tab's own
 // numbers and the period statistics from POST /api/stats describe the same bars:
 // - bars with start <= day <= end (date part, inclusive);
-// - the equity before the first bar is the opening value: the previous bar's
-//   equity, or the run's initial capital for a window that starts at bar 0;
 // - a trade belongs to the window when it exits inside it.
 
 import type { EquitySeries, TradeRecord } from "@/types/run";
@@ -37,11 +35,6 @@ export function shiftDay(d: string, years: number, days = 0): string {
   const shifted = new Date(Date.UTC(y, m, Math.min(Number(d.slice(8, 10)), lastOfMonth)));
   shifted.setUTCDate(shifted.getUTCDate() + days);
   return fmt(shifted);
-}
-
-/** Days between two YYYY-MM-DD dates. */
-export function daysBetween(a: string, b: string): number {
-  return Math.round((toUtc(b).getTime() - toUtc(a).getTime()) / 86_400_000);
 }
 
 /** The first day of a preset, from the run's last bar (null for All). */
@@ -80,8 +73,6 @@ export interface ResultWindow {
   /** Day of the first and last bar inside the window. */
   start: string;
   end: string;
-  /** Equity before the first bar: the previous bar's, or the initial capital. */
-  opening: number;
   /** Whether the window is the whole run (stored metrics apply as they are). */
   full: boolean;
   /** The window for POST /api/stats ("custom"), null for the whole run. */
@@ -106,13 +97,10 @@ export function primaryCurveKey(curves: Record<string, unknown>): string | null 
 export function resolveWindow(
   period: ResultPeriod,
   series: EquitySeries | null | undefined,
-  initialCapital?: number | null,
 ): ResultWindow | null {
   const dates = series?.dates ?? [];
   const key = series ? primaryCurveKey(series.curves) : null;
   if (dates.length === 0 || key === null) return null;
-  // Only benchmark curves can miss values; the account curve never does.
-  const curve = series!.curves[key] as number[];
   const last = day(dates[dates.length - 1]);
   let start: string | null = null;
   let end: string | null = null;
@@ -126,11 +114,6 @@ export function resolveWindow(
   const [i0, i1] = range ?? [0, dates.length - 1];
   const used: ResultPeriod = range ? period : ALL_PERIOD;
   const full = i0 === 0 && i1 === dates.length - 1;
-  const opening = i0 > 0
-    ? curve[i0 - 1]
-    : typeof initialCapital === "number" && Number.isFinite(initialCapital) && initialCapital > 0
-      ? initialCapital
-      : curve[0];
   return {
     period: used,
     label: periodLabel(used),
@@ -138,7 +121,6 @@ export function resolveWindow(
     i1,
     start: day(dates[i0]),
     end: day(dates[i1]),
-    opening,
     full,
     // Even a range covering every bar is asked for, so its stats come from the
     // same recomputation as any other window.
@@ -182,36 +164,4 @@ export function periodFromUrl(value: string | null | undefined): ResultPeriod {
 
 export function samePeriod(a: ResultPeriod, b: ResultPeriod): boolean {
   return periodToUrl(a) === periodToUrl(b);
-}
-
-/**
- * The curve of a window: the bars inside it, rebased so the opening value is
- * 100 when `rebase` is set. The opening value of other curves is their own
- * previous bar (or their first value at bar 0). A missing value stays missing.
- */
-export function windowValues(values: readonly (number | null)[], win: ResultWindow, opening?: number | null): (number | null)[] {
-  return values.slice(win.i0, win.i1 + 1).map((v) => (v === null ? null : v * (opening ? 100 / opening : 1)));
-}
-
-/** Drawdown percent per bar inside the window, the peak starting at the opening
- *  value (at the first value when the opening one is missing). */
-export function windowDrawdown(values: readonly (number | null)[], win: ResultWindow, opening: number | null): (number | null)[] {
-  const out: (number | null)[] = [];
-  let peak = opening;
-  for (let i = win.i0; i <= win.i1; i += 1) {
-    const value = values[i];
-    if (value === null) {
-      out.push(null);
-      continue;
-    }
-    peak = peak === null ? value : Math.max(peak, value);
-    out.push(peak > 0 ? ((value - peak) / peak) * 100 : 0);
-  }
-  return out;
-}
-
-/** Opening value of any curve for a window (previous bar, else its first value); null when missing. */
-export function curveOpening(values: readonly (number | null)[], win: ResultWindow, primary: boolean): number | null {
-  if (primary) return win.opening;
-  return win.i0 > 0 ? values[win.i0 - 1] : values[0];
 }

@@ -61,7 +61,9 @@ class EnhancedStrategy(Strategy):
         # quantity expression before construction; the Python authoring surface
         # retains its established strictly-positive bound.
         if self.qty_type in ['percent', 'fraction', 'weight'] and not (0 < self.quantity <= 1):
-            raise ValueError(f"For {self.qty_type}, quantity must be between 0 and 1")
+            raise ValueError(f"For {self.qty_type}, quantity is a part of the account, above 0 and at most 1; it is "
+                             f"{self.quantity:g} (Quantity: {self.quantity * 100:g} in a script). One position can be at "
+                             "most the whole account, Quantity: 100 in a script")
         elif self.qty_type in ['money', 'value', 'shares'] and self.quantity <= 0:
             raise ValueError(f"For {self.qty_type}, quantity must be positive")
 

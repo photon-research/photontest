@@ -378,6 +378,60 @@
   "runbook": "photontest_live/README.md#fault-target-plan-failed"
  },
  {
+  "code": "weights_node_held",
+  "level": "warning",
+  "scope": "strategy",
+  "response": "the node holds its last good weights (none yet: it adds nothing); its scheduled exits and the rest of the book trade; clears when the node computes again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-weights-node-held"
+ },
+ {
+  "code": "series_value_stale",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the series' last value is used (stale: missing: its readers see a missing value and add nothing new); every symbol and sleeve trades; clears when the data job writes the day's value in time",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-series-value-stale"
+ },
+ {
+  "code": "weights_check_missed",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the events keep their quick look-ahead test and the last daily result; everything trades; clears when a daily check finishes",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-weights-check-missed"
+ },
+ {
+  "code": "weights_fold_serial",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "the fold finished serially with the same numbers, and later folds of this daemon do so at once; everything trades; clears after a restart whose fold workers finish",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-weights-fold-serial"
+ },
+ {
+  "code": "weights_fold_failed",
+  "level": "degraded",
+  "scope": "strategy",
+  "response": "that weights owner trades toward its last continuing book (the part held through both events), reduce-only: overnight-only and day-only parts exit as scheduled, nothing new is opened or grown; the rest trades; clears when the fold computes again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-weights-fold-failed"
+ },
+ {
+  "code": "short_not_allowed",
+  "level": "warning",
+  "scope": "strategy",
+  "response": "a strategy sells short on a PhotonOMS book without allow_short; everything goes on, and PhotonOMS refuses what would make the book short; set allow_short on the book, it clears after the next start",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-short-not-allowed"
+ },
+ {
   "code": "learn_refit_failed",
   "level": "warning",
   "scope": "portfolio",
@@ -513,6 +567,15 @@
   "runbook": "photontest_live/README.md#fault-bar-restated"
  },
  {
+  "code": "frozen_symbol_held",
+  "level": "critical",
+  "scope": "account",
+  "response": "a held symbol is frozen (bar_restated, or no bar for days): no exit of its owners goes, its resting orders stay; re-warm the deployment outside the event window, or close it by hand",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-frozen-symbol-held"
+ },
+ {
   "code": "symbol_quarantined",
   "level": "warning",
   "scope": "symbol",
@@ -561,7 +624,7 @@
   "code": "market_data_incomplete",
   "level": "degraded",
   "scope": "portfolio",
-  "response": "engine does not step; reduce-only",
+  "response": "engine does not step (a close-entry book's open steps on the last close's forming bars); reduce-only",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "photontest_live/README.md#fault-market-data-incomplete"
@@ -642,7 +705,7 @@
   "code": "close_event_no_forming_bar",
   "level": "degraded",
   "scope": "portfolio",
-  "response": "close event plans nothing",
+  "response": "close event plans nothing but a weights owner's day exits",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "photontest_live/README.md#fault-close-event-no-forming-bar"
@@ -837,6 +900,51 @@
   "runbook": "photontest_live/README.md#fault-unsupported-instrument-held"
  },
  {
+  "code": "futures_contracts_conflict",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "a futures root holds or works two or more dated contracts at once: nothing is renamed, sent, cancelled or closed on that root (its stops stay); the rest trades; resolve it by hand to one contract; clears when one remains",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-futures-contracts-conflict"
+ },
+ {
+  "code": "futures_roll_due",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the held dated contract is past its switch date: no increases on that symbol, its reductions go to the held contract; roll it by hand: open the same quantity in the current contract first, then close the held one (the root is held while both are; closed first, an event in between would buy it again), or disable the deployment for the roll, or go flat; the rest trades; clears when the held contract is the current one",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-futures-roll-due"
+ },
+ {
+  "code": "futures_roll_overdue",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "the held dated contract is inside the broker's expiry block and still not rolled: as futures_roll_due, and roll it by hand now (the new contract first, then close the old one) or go flat (a settlement at expiry would reach PhotonTest as unexplained drift); clears when the held contract is the current one",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-futures-roll-overdue"
+ },
+ {
+  "code": "futures_contract_mismatch",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "the broker's instrument read of the traded contract differs from the book (root, expiry month or multiplier against the engine's point value; detail): no increases on that symbol, reductions go on; the rest trades; fix the book's instrument_metadata_by_symbol or the contract",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-futures-contract-mismatch"
+ },
+ {
+  "code": "futures_contract_unverified",
+  "level": "warning",
+  "scope": "symbol",
+  "response": "the traded contract's instrument read failed: no increases on that symbol this event, reductions go on; the rest trades; read again at the next event",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-futures-contract-unverified"
+ },
+ {
   "code": "containment_cleared",
   "level": "warning",
   "scope": "deployment",
@@ -846,10 +954,19 @@
   "runbook": "photontest_live/README.md#fault-containment-cleared"
  },
  {
+  "code": "exit_overdue",
+  "level": "critical",
+  "scope": "account",
+  "response": "an exit that is due is still at the broker after two events that could close it and 10 minutes: sent again at every event until it fills; close it by hand if the venue does not take it",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "photontest_live/README.md#fault-exit-overdue"
+ },
+ {
   "code": "exit_unfilled",
   "level": "warning",
   "scope": "symbol",
-  "response": "own exit did not fill: closed again now; other symbols trade",
+  "response": "an exit that is due is still at the broker: sent again at every event until it fills; other symbols trade",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "photontest_live/README.md#fault-exit-unfilled"

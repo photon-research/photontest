@@ -282,7 +282,7 @@ def test_non_daily_extern_inherits_strategy_clock():
 
 
 def test_missing_symbol_period_end_keeps_the_week_from_the_days_it_has():
-    """RealTest 2.0.99.22 (job 2ca04cb7): a symbol lacking the week's last day still has a
+    """RealTest (job 2ca04cb7): a symbol lacking the week's last day still has a
     Weekly bar, built from the days it has, so it can signal at the week's end."""
     dates = pd.bdate_range("2024-01-01", "2024-01-15")
     missing = (pd.Timestamp("2024-01-05"), "BBB")

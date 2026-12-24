@@ -19,14 +19,15 @@ beforeEach(() => {
 
 describe("benchmark choice", () => {
   it("is kept in the browser, and none is not the same as not chosen", () => {
-    expect(useBenchmarkStore.getState().symbol).toBeUndefined();
+    expect(useBenchmarkStore.getState().choices.s1).toBeUndefined();
     const stored = () => JSON.parse(localStorage.getItem("photondesk-benchmark")!).state;
-    useBenchmarkStore.getState().setSymbol("SPY");
-    expect(stored()).toEqual({ symbol: "SPY" });
-    useBenchmarkStore.getState().setSymbol(null);
-    expect(stored()).toEqual({ symbol: null });
-    useBenchmarkStore.getState().setSymbol(undefined);
-    expect(stored()).toEqual({});
+    useBenchmarkStore.getState().setSymbol("s1", "SPY");
+    expect(stored()).toEqual({ choices: { s1: "SPY" } });
+    useBenchmarkStore.getState().setSymbol("s1", null);
+    useBenchmarkStore.getState().setSymbol("s2", "QQQ");
+    expect(stored()).toEqual({ choices: { s1: null, s2: "QQQ" } });
+    useBenchmarkStore.getState().setSymbol("s1", undefined);
+    expect(stored()).toEqual({ choices: { s2: "QQQ" } });
   });
 });
 
@@ -49,7 +50,7 @@ describe("useRunBenchmark", () => {
     expect(getRunBenchmark).toHaveBeenCalledTimes(1);
     const part = renderHook(() => useRunBenchmark("r1", "SPY", WINDOW));
     await waitFor(() => expect(part.result.current.answer).not.toBeNull());
-    expect(getRunBenchmark).toHaveBeenLastCalledWith("r1", "SPY", WINDOW);
+    expect(getRunBenchmark).toHaveBeenLastCalledWith("r1", "SPY", WINDOW, false);
   });
 
   it("never shows a late answer for an older choice", async () => {

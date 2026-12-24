@@ -23,8 +23,8 @@ vi.mock("../WorkbenchCharts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../WorkbenchCharts")>();
   return {
     ...actual,
-    EquityChart: (p: { runs: { runId: string }[]; benchmarks: { label: string; values: number[] }[]; mode: string; shade: { from: string; to: string | null; label: string } | null; extraTools?: React.ReactNode }) => (
-      <div data-testid="equity" data-mode={p.mode} data-runs={p.runs.map((r) => r.runId).join(",")} data-benchmarks={p.benchmarks.map((b) => `${b.label}=${b.values.join("/")}`).join("|")} data-oos={p.shade?.from ?? ""} data-shade-label={p.shade?.label ?? ""} data-shade-to={p.shade?.to ?? ""}>
+    EquityChart: (p: { runs: { runId: string }[]; benchmarks: { label: string; earned: { returns: number[] } }[]; mode: string; shade: { from: string; to: string | null; label: string } | null; extraTools?: React.ReactNode }) => (
+      <div data-testid="equity" data-mode={p.mode} data-runs={p.runs.map((r) => r.runId).join(",")} data-benchmarks={p.benchmarks.map((b) => `${b.label}=${b.earned.returns.map((r) => r.toFixed(2)).join("/")}`).join("|")} data-oos={p.shade?.from ?? ""} data-shade-label={p.shade?.label ?? ""} data-shade-to={p.shade?.to ?? ""}>
         {p.extraTools}
       </div>
     ),
@@ -223,14 +223,14 @@ describe("Workbench", () => {
   it("Space hides a run and its benchmarks from the charts, Right cycles the chart type", async () => {
     setup("s2", "g", true);
     await waitFor(() => expect(screen.getByTestId("equity").getAttribute("data-runs")).toBe("r1,r2"));
-    expect(screen.getByTestId("equity").getAttribute("data-benchmarks")).toBe("Benchmark: SPY=1/2|Benchmark: QQQ=10/11");
+    expect(screen.getByTestId("equity").getAttribute("data-benchmarks")).toBe("Benchmark: SPY=0.00/1.00|Benchmark: QQQ=0.00/0.10");
     await waitFor(() => expect(screen.getByText("72,061")).toBeTruthy());
     const grid = screen.getByRole("grid", { name: "Run comparison statistics" });
     fireEvent.keyDown(grid, { key: "ArrowDown" });
     fireEvent.keyDown(grid, { key: " " });
     await waitFor(() => expect(screen.getByTestId("equity").getAttribute("data-runs")).toBe("r2"));
     // The hidden run's own benchmark goes; a shared name takes the visible run's values.
-    expect(screen.getByTestId("equity").getAttribute("data-benchmarks")).toBe("Benchmark: QQQ=20/21");
+    expect(screen.getByTestId("equity").getAttribute("data-benchmarks")).toBe("Benchmark: QQQ=0.00/0.05");
     fireEvent.keyDown(grid, { key: "ArrowRight" });
     expect(screen.getByTestId("equity").getAttribute("data-mode")).toBe("log");
   });
@@ -310,13 +310,13 @@ describe("Workbench", () => {
   it("pins a metric as the first metric column and the panel metric", async () => {
     setup();
     await screen.findByText("72,061");
-    fireEvent.click(screen.getByRole("button", { name: /^Pin MaxDD|^Pin Max DD/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pin Worst fall/ }));
     const state = useCompareStore.getState();
     expect(state.pinnedMetric).toBe("MaxDD");
     expect(state.sidePanel.metric).toBe("MaxDD");
     expect(state.sidePanel.kind).toBe("metric");
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent ?? "");
-    expect(headers[3]).toMatch(/Max ?DD/);
+    expect(headers[3]).toBe("Worst fall");
     // Choosing another panel metric releases the pin.
     useCompareStore.getState().setSidePanel({ metric: "Sharpe" });
     expect(useCompareStore.getState().pinnedMetric).toBe(null);

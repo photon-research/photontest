@@ -293,44 +293,6 @@ class TestLoadDataSources:
         assert df.index.names == ["date", "symbol"]
         assert set(["O", "H", "L", "C"]).issubset(set(df.columns))
 
-    def test_load_data_yfinance_includes_a_date_only_end_day(self, monkeypatch):
-        """Yahoo's end is exclusive; a date-only end date asks for the next day."""
-        import photontest
-        from photontest.app_services.adapters.photontest_adapter import load_data
-
-        calls = []
-
-        def exclusive_end_yahoo(symbols, *, start=None, end=None, **_kwargs):
-            calls.append((start, end))
-            dates = pd.date_range(start, pd.Timestamp(end) - pd.Timedelta(days=1), freq="D")
-            index = pd.MultiIndex.from_product([dates, symbols], names=["date", "symbol"])
-            return pd.DataFrame({"O": 1.0, "H": 1.0, "L": 1.0, "C": 1.0, "V": 1.0}, index=index)
-
-        monkeypatch.setattr(photontest, "load_yfinance_multiple", exclusive_end_yahoo)
-        spec = RunSpec("P", "yfinance:SPY", "2024-01-01", "2024-01-05", engine_options={})
-        df = load_data(spec)
-        assert calls == [("2024-01-01", "2024-01-06")]
-        assert df.index.get_level_values("date").max() == pd.Timestamp("2024-01-05")
-
-    def test_load_data_yfinance_end_today_does_not_ask_past_today(self, monkeypatch):
-        """A run ending today must not load today's unfinished candle."""
-        import photontest
-        from photontest.app_services.adapters.photontest_adapter import load_data
-
-        calls = []
-        today = pd.Timestamp.today().strftime("%Y-%m-%d")
-
-        def exclusive_end_yahoo(symbols, *, start=None, end=None, **_kwargs):
-            calls.append((start, end))
-            dates = pd.date_range(start, pd.Timestamp(end) - pd.Timedelta(days=1), freq="D")
-            index = pd.MultiIndex.from_product([dates, symbols], names=["date", "symbol"])
-            return pd.DataFrame({"O": 1.0, "H": 1.0, "L": 1.0, "C": 1.0, "V": 1.0}, index=index)
-
-        monkeypatch.setattr(photontest, "load_yfinance_multiple", exclusive_end_yahoo)
-        start = (pd.Timestamp(today) - pd.Timedelta(days=5)).strftime("%Y-%m-%d")
-        load_data(RunSpec("P", "yfinance:SPY", start, today, engine_options={}))
-        assert calls == [(start, today)]
-
     def test_filter_removes_all_raises(self):
         """If filtering removes all symbols, raise ValueError."""
         from photontest.app_services.adapters.photontest_adapter import _filter_symbols

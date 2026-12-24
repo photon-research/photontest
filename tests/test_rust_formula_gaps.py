@@ -134,7 +134,7 @@ def test_cross_sectional_aggregates_over_many_symbols_run_on_rust(setup):
 
 
 @pytest.mark.parametrize("setup", ["Clamp(ROC(C, 5), -5, 5) <= 5 and BarNum > 2", "Sign(C - C) * 0 = 0 and BarNum > 30"])
-def test_clamp_skips_a_missing_operand_and_sign_of_zero_on_rust(setup):
+def test_clamp_of_a_missing_operand_and_sign_of_zero_on_rust(setup):
     _equal_on_rust([_strategy(entry_setup=setup)])
 
 
@@ -148,3 +148,80 @@ def test_float32_reductions_and_numpy_only_functions_stay_on_python(setup):
     result = run_backtest([strategy], _frame(), 100000.0, {**OPTIONS, "core": "rust"})
     port = result[-1] if isinstance(result, list) else result
     assert port["core_path"] == "python" and port.get("core_fallback")
+
+
+def _target(formula):
+    return AdvancedStrategy(name="T", side="long", entry_setup="", exit_rule="", position_mode="target",
+                            quantity_expr=formula, qty_type="weight")
+
+
+def _both_cores(strategies, frame, options=None):
+    from photontest.engine.rust.compare import compare_results
+    options = {**OPTIONS, **(options or {})}
+    reference = run_backtest(strategies, frame, 100000.0, {**options, "core": "python"})
+    result = run_backtest(strategies, frame, 100000.0, {**options, "core": "rust"})
+    port = result[-1] if isinstance(result, list) else result
+    assert port["core_path"] == "rust" and not port.get("core_fallback"), port.get("core_fallback")
+    comparison = compare_results(reference, result, kind="case")
+    assert comparison.passed, comparison.text()
+    return reference if not isinstance(reference, list) else reference[-1]
+
+
+@pytest.mark.parametrize("formula", [
+    "clamp(if(C[500] > 0, 1, 0), -1, 1)",
+    "clamp(0.5, if(C[500] > 0, -1, 0), 1)",
+    "clamp(0.5, -1, if(C[500] > 0, 1, 0))",
+])
+def test_target_clamp_of_a_missing_value_holds_on_both_cores(formula):
+    """clamp() of a missing value is missing (DSL reference), which target mode reads as no decision: nothing
+    trades. It used to return a bound and hold a full position on every bar."""
+    reference = _both_cores([_target(formula)], _frame(days=40, symbols=("AAA",)))
+    assert not reference["trades"]
+    assert not np.any(np.asarray(reference["net_exposure_frac"], dtype=float))
+
+
+def test_runtime_clamp_of_a_missing_value_is_missing_on_both_cores():
+    """A formula that reads the position (FlatExpr on Python): a missing clamp fires no exit."""
+    reference = _equal_on_rust([_strategy(exit_rule="clamp(if(C[500] > 0, 1, 0) + BarsHeld * 0, -1, 1) < 0")])
+    assert all(t["exit_date"] == reference["trades"][0]["exit_date"] for t in reference["trades"])
+
+
+def test_target_clamp_decides_once_its_input_exists():
+    reference = _both_cores([_target("clamp(ROC(C, 5) / 2, -0.5, 0.5)")], _frame(days=40, symbols=("AAA",)))
+    exposure = np.asarray(reference["net_exposure_frac"], dtype=float)
+    assert not np.any(exposure[:6]) and np.any(exposure[7:]), exposure[:10]
+
+
+def test_target_clamp_of_a_rust_only_missing_value_holds():
+    """BarsSince of a condition never true is missing (a Rust-only formula here)."""
+    result = run_backtest([_target("clamp(if(BarsSince(C < 0) < 8, 1, 0), -1, 1)")], _frame(days=40, symbols=("AAA",)),
+                          100000.0, {**OPTIONS, "core": "rust_only"})
+    port = result[-1] if isinstance(result, list) else result
+    assert port["core_path"] == "rust"
+    assert not port["trades"] and not np.any(np.asarray(port["net_exposure_frac"], dtype=float))
+
+
+def _session_frame(days=4, per_day=26):
+    rng = np.random.default_rng(11)
+    stamps = pd.DatetimeIndex([d + pd.Timedelta(minutes=570 + 15 * k)
+                               for d in pd.bdate_range("2025-03-03", periods=days) for k in range(per_day)])
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, len(stamps))))
+    o = np.r_[c[0], c[:-1]] * (1 + rng.normal(0, 0.001, len(stamps)))
+    frame = pd.DataFrame({"O": o, "H": np.maximum(o, c) * 1.002, "L": np.minimum(o, c) * 0.998, "C": c, "V": 1000.0,
+                          "date": stamps, "symbol": "AAA"}).set_index(["date", "symbol"])
+    frame.attrs["timeframe"] = "15m"
+    frame.attrs["bar_label"] = "start"
+    return frame, {"timeframe": "15m", "bars_per_session": per_day, "qty_round_step": 0}
+
+
+@pytest.mark.parametrize("formula", [
+    "if(C - SessionOpen > 0, 0.5, 0)",
+    "if(SessionOpen + 0 < C, 0.5, 0)",
+    "if(SessionOpen / C < 1, 0.5, 0)",
+    "if((C - SessionLow) / (SessionHigh - SessionLow + 0.01) > 0.5, 0.5, -0.5)",
+])
+def test_session_series_in_target_arithmetic_run_on_rust(formula):
+    """SessionOpen/High/Low are series like O/H/L: a direct + - / operand runs on Rust and equals Python."""
+    frame, options = _session_frame()
+    reference = _both_cores([_target(formula)], frame, options)
+    assert np.any(np.asarray(reference["net_exposure_frac"], dtype=float))

@@ -690,7 +690,7 @@ def test_use_library_data_block_adds_rt_compat_aliases(monkeypatch):
         return SimpleNamespace()
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {
@@ -793,7 +793,7 @@ def test_library_rank_formulas_stay_authored_and_rank_window_option_is_forwarded
         return SimpleNamespace()
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {
@@ -905,7 +905,7 @@ def test_strict_library_data_block_computes_explicit_available_aliases(monkeypat
         return SimpleNamespace()
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {
@@ -997,7 +997,7 @@ def test_periodselected_injected_from_analysis_window_in_photon_run(monkeypatch)
         return SimpleNamespace()
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {
@@ -1087,7 +1087,7 @@ def test_use_library_data_block_does_not_rewrite_bad_full_universe_rank_shape(
         return SimpleNamespace()
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {
@@ -1195,7 +1195,7 @@ def test_run_backtest_dedupes_build_warning_payloads(monkeypatch):
         return SimpleNamespace(allocator_trace=None)
 
     def fake_build_results(
-        state, portfolio, include_orders=False, include_allocator_debug=False
+        state, portfolio, include_orders=False, include_allocator_debug=False, include_portfolio_records=True
     ):
         return [
             {

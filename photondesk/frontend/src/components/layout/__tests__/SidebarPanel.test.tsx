@@ -14,6 +14,7 @@ vi.mock("@/api/data", () => ({
 }));
 
 import * as dataApi from "@/api/data";
+import * as libraryApi from "@/api/library";
 const mockBrowseCatalog = vi.mocked(dataApi.browseCatalog);
 
 vi.mock("@/api/library", () => ({
@@ -21,6 +22,8 @@ vi.mock("@/api/library", () => ({
   browseRoot: vi.fn().mockResolvedValue(null),
   loadFile: vi.fn().mockResolvedValue(null),
   addRoot: vi.fn().mockResolvedValue(null),
+  getDefaultRoot: vi.fn(),
+  sessionForFile: vi.fn(),
 }));
 
 const mockStore = vi.mocked(useSessionStore);
@@ -60,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockStore.mockReturnValue(baseMockState);
   mockBrowseCatalog.mockResolvedValue(EMPTY_PAGE);
+  vi.mocked(libraryApi.getDefaultRoot).mockResolvedValue({ path: "/me/scripts", root: null });
 });
 
 describe("SidebarPanel — sessions mode", () => {
@@ -83,6 +87,32 @@ describe("SidebarPanel — sessions mode", () => {
     expect(screen.getByText("RSI Strategy")).toBeTruthy();
     expect(screen.getByText("Untitled script")).toBeTruthy();
     expect(screen.getByText(/#3 · S: 1\.42/)).toBeTruthy();
+  });
+
+  it("lists the files of the scripts folder that are not open yet, and opens one", async () => {
+    const root = { id: "r1", label: "Scripts", path: "/me/scripts", builtin: false, accessible: true };
+    vi.mocked(libraryApi.getDefaultRoot).mockResolvedValue({ path: root.path, root });
+    vi.mocked(libraryApi.browseRoot).mockResolvedValue({
+      name: "", path: "", type: "dir",
+      children: [
+        { name: "examples", path: "examples", type: "dir", children: [{ name: "b.rts", path: "examples/b.rts", type: "file" }] },
+        { name: "open.rts", path: "open.rts", type: "file" },
+        { name: "mine.rts", path: "mine.rts", type: "file" },
+      ],
+    });
+    vi.mocked(libraryApi.loadFile).mockRejectedValue(new Error('404: {"detail":"File not found: mine.rts"}'));
+    render(
+      <SidebarPanel
+        mode="sessions"
+        {...defaultProps}
+        sessions={[{ id: "s1", name: "open", workspace_id: 0, run_count: 0, last_sharpe: null, created_at: "2020-01-01T00:00:00.000Z", updated_at: "2020-06-01T12:00:00.000Z", notes: "", tags: [], favorite: false, origin_path: "/me/scripts/open.rts" }]}
+      />,
+    );
+    fireEvent.click(await screen.findByText("mine.rts"));
+    expect(screen.getByText("examples/b.rts")).toBeTruthy();
+    expect(screen.queryByText("open.rts")).toBeNull();
+    expect(libraryApi.loadFile).toHaveBeenCalledWith("r1", "mine.rts");
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not open mine.rts: File not found: mine.rts");
   });
 
   it("highlights active session", () => {

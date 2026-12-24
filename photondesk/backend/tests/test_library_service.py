@@ -1,4 +1,5 @@
 """Tests for LibraryService."""
+import sqlite3
 import tempfile
 from pathlib import Path
 import pytest
@@ -75,6 +76,51 @@ def test_list_roots_includes_builtin(service, tmp_root):
     # The RTS examples (examples/rts) show next to the PTS/PY examples, first.
     assert roots[0]["id"] == "builtin-rts" and roots[0]["label"] == "RTS Examples"
     assert builtin["builtin-rts"]["path"].endswith("examples/rts") and builtin["builtin-rts"]["accessible"]
+
+def test_adding_a_folder_twice_returns_it_and_leaves_the_database_writable(service, tmp_path):
+    folder = tmp_path / "mine"
+    folder.mkdir()
+    first = service.add_root(str(folder), "Mine")
+    assert service.add_root(str(folder), "Again") == first
+    assert [r["path"] for r in service.list_roots()].count(str(folder)) == 1
+
+
+def test_two_overlapping_adds_of_one_folder_both_return_it(tmp_path, monkeypatch):
+    import threading
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+    from photondesk.services import library_service
+
+    init_db(tmp_path / "desk.db")
+    folder = tmp_path / "mine"
+    folder.mkdir()
+    both_looked, new_id = threading.Barrier(2, timeout=20), uuid.uuid4
+
+    def id_once_both_found_nothing():
+        both_looked.wait()
+        return new_id()
+
+    monkeypatch.setattr(library_service.uuid, "uuid4", id_once_both_found_nothing)
+    services = [LibraryService(get_connection(tmp_path / "desk.db")) for _ in range(2)]
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(lambda service: service.add_root(str(folder), "Mine"), services)
+    assert first == second and first["path"] == str(folder)
+
+
+def test_a_failed_write_never_locks_the_other_stores(tmp_path):
+    db_path = tmp_path / "desk.db"
+    init_db(db_path)
+    failing, other = get_connection(db_path), get_connection(db_path)
+    other.execute("PRAGMA busy_timeout=0")
+    insert = "INSERT INTO library_roots (id, label, path, builtin, created_at) VALUES (?, 'a', '/a', 0, '')"
+    failing.execute(insert, ("1",))
+    with pytest.raises(sqlite3.IntegrityError):
+        failing.execute(insert, ("2",))
+    other.execute("UPDATE library_roots SET label = 'b'")
+    other.commit()
+    failing.close()
+    other.close()
+
 
 def test_add_user_root(service, tmp_path):
     user_dir = tmp_path / "user_strats"

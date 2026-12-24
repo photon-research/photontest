@@ -63,13 +63,17 @@ const num = (text: string) => Number(text.replace(/[^0-9.\-]/g, ""));
 
 async function cardValues(page: Page): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const key of ["NetProfit", "CAGR", "MaxDD", "Sharpe", "Trades", "AvgExposure"]) out[key] = (await card(page, key).textContent()) ?? "";
+  for (const key of ["CAGR", "MaxDD", "Sharpe", "Trades", "Final Equity"]) out[key] = (await card(page, key).textContent()) ?? "";
   return out;
 }
 
-async function openTab(page: Page, name: string) {
-  await page.getByRole("tab", { name, exact: true }).click();
+/** A tab, and a view inside it when named. */
+async function openTab(page: Page, ...names: string[]) {
+  for (const name of names) await page.getByRole("tab", { name, exact: true }).click();
 }
+
+/** A number of the full table on Overview. */
+const stat = async (page: Page, key: string) => num((await page.locator(`[data-metric='${key}'] td`).nth(1).textContent()) ?? "");
 
 /** The plot area of a chart wrapper (Plotly's drag layer). */
 const dragLayer = (chart: Locator) => chart.locator(".nsewdrag").first();
@@ -117,26 +121,58 @@ test.describe("Results period and tabs", () => {
     ]);
     const session = await created.json();
     await expect(page.getByTestId("rts-run-test")).toBeVisible({ timeout: 30_000 });
+    const runTest = async () => {
+      const [started] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${session.id}/run`)),
+        page.getByTestId("rts-run-test").click(),
+      ]);
+      const run = await started.json();
+      let result: any = run;
+      await expect.poll(async () => {
+        result = await (await request.get(`${backend}/api/sessions/${session.id}/runs/${run.id}`)).json();
+        return result.status;
+      }, { timeout: 300_000 }).toMatch(/^(completed|failed|cancelled)$/);
+      expect(result.status, result.error_message).toBe("completed");
+      await expect(page.getByTestId("run-header")).toContainText(`Run ${result.run_number}`, { timeout: 60_000 });
+      return result;
+    };
+    await runTest();
+
+    // The key numbers and the chart are on a laptop's first screen, beside the script.
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const top = async (locator: Locator) => (await locator.first().boundingBox())!.y;
+    await expect(page.getByRole("img", { name: /Equity curve over time/ }).locator(".js-plotly-plot")).toBeVisible({ timeout: 30_000 });
+    expect(await top(page.locator("[data-kpi]"))).toBeLessThan(130);
+    expect(await top(page.locator(".js-plotly-plot"))).toBeLessThan(330);
+    await expect(page.getByTestId("rts-source-editor")).toBeVisible();
+    // Drag the bar between them; the width is kept.
+    const separator = page.getByRole("separator", { name: "Editor width" });
+    const from = (await separator.boundingBox())!;
+    await page.mouse.move(from.x + 2, from.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 102, from.y + 200, { steps: 4 });
+    await page.mouse.up();
+    expect((await separator.boundingBox())!.x).toBeCloseTo(from.x + 100, -1);
+    expect(await page.evaluate(() => Number(localStorage.getItem("photondesk:editor-width")))).toBeGreaterThan(34);
+    // Too narrow for both: the results, and the editor with one key.
+    await page.setViewportSize({ width: 1000, height: 768 });
+    await expect(page.getByTestId("rts-source-editor")).toBeHidden();
+    await expect(page.locator("[data-kpi]").first()).toBeVisible();
+    await page.keyboard.press("Control+e");
+    await expect(page.getByTestId("rts-source-editor")).toBeVisible();
+    await expect(page.locator("[data-kpi]").first()).toBeHidden();
+    await page.keyboard.press("Control+e");
+    await page.setViewportSize({ width: 1600, height: 1200 });
+
     // Record the P&L breakdown for the Breakdown tab (a slower run).
+    await openTab(page, "Strategies", "Breakdown");
     await page.getByTestId("rts-record-pnl").check();
-    const [started] = await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${session.id}/run`)),
-      page.getByTestId("rts-run-test").click(),
-    ]);
-    const run = await started.json();
-    let stored: any = run;
-    await expect.poll(async () => {
-      stored = await (await request.get(`${backend}/api/sessions/${session.id}/runs/${run.id}`)).json();
-      return stored.status;
-    }, { timeout: 300_000 }).toMatch(/^(completed|failed|cancelled)$/);
-    expect(stored.status, stored.error_message).toBe("completed");
-    const hideLogs = page.getByRole("button", { name: "Hide Logs" });
-    if (await hideLogs.isVisible().catch(() => false)) await hideLogs.click();
+    const stored = await runTest();
     // More room for the results.
     await page.getByRole("button", { name: "Hide editor" }).click();
+    await openTab(page, "Overview");
 
     // All: the saved metrics.
-    await expect(page.getByTestId("run-header")).toContainText(`#${stored.run_number}`, { timeout: 60_000 });
     await expect(card(page, "Trades")).toHaveText(String(stored.metrics.Trades), { timeout: 30_000 });
     const all = await cardValues(page);
     if (shots) await page.screenshot({ path: path.join(shots, "overview-all.png") });
@@ -145,6 +181,7 @@ test.describe("Results period and tabs", () => {
     await page.getByRole("radio", { name: "1Y" }).click();
     await expect(card(page, "Trades")).not.toHaveText(all.Trades, { timeout: 30_000 });
     const oneYear = await cardValues(page);
+    const [netProfit, avgExposure] = [await stat(page, "NetProfit"), await stat(page, "AvgExposure")];
     expect(oneYear.CAGR).not.toBe(all.CAGR);
     expect(num(oneYear.Trades)).toBeLessThan(num(all.Trades));
     await expect(page.getByTestId("period-span")).toContainText("2024-07-01 → 2025-06-30");
@@ -184,42 +221,43 @@ test.describe("Results period and tabs", () => {
     await expect(page.getByRole("columnheader", { name: "Reason" })).toBeVisible();
     if (shots) await page.screenshot({ path: path.join(shots, "tab-trades.png") });
 
-    // Symbols: the total row holds the same trades.
-    await openTab(page, "Symbols");
+    // By symbol: the total row holds the same trades.
+    await openTab(page, "Strategies", "By symbol");
     await expect(page.locator("[data-row-key='All symbols'] td").nth(1)).toHaveText(oneYear.Trades);
     if (shots) await page.screenshot({ path: path.join(shots, "tab-symbols.png") });
     await page.locator("[data-row-key='AAA']").click();
     await expect(page.getByRole("tab", { name: "Trades", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByPlaceholder("Filter symbol...")).toHaveValue("AAA");
 
-    // Exposure: the period's average gross is the Exposure card.
-    await openTab(page, "Exposure");
+    // Exposure: the period's average gross is the Overview's AvgExp.
+    await openTab(page, "Periods", "Exposure");
     const avg = page.locator("[data-exposure='Average gross']");
     await expect(avg).toBeVisible({ timeout: 30_000 });
-    expect(Math.abs(num((await avg.textContent()) ?? "") - num(oneYear.AvgExposure))).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(num((await avg.textContent()) ?? "") - avgExposure)).toBeLessThanOrEqual(0.06);
     if (shots) await page.screenshot({ path: path.join(shots, "tab-exposure.png") });
 
-    // Monthly: only the period's years, and their average.
-    await openTab(page, "Monthly");
+    // Periods has the months too: only the period's years, and their average.
+    await openTab(page, "Years, months and falls");
     await expect(page.getByTestId("exit-reasons")).toBeVisible();
-    const heatYears = await page.getByTestId("monthly-tab").locator(".js-plotly-plot").first().evaluate((el: any) => el.data[0].y);
+    const heatYears = await page.getByTestId("periods-view").locator(".js-plotly-plot").first().evaluate((el: any) => el.data[0].y);
     expect(heatYears).toEqual(["2024", "2025", "Average"]);
     if (shots) await page.screenshot({ path: path.join(shots, "tab-monthly.png") });
 
-    // Rolling and Correlation.
-    await openTab(page, "Rolling");
+    // The moving windows are read when opened; an old link to them comes with them open.
+    await expect(page.getByTestId("rolling-tab")).toHaveCount(0);
+    await page.getByTestId("moving-windows").locator("summary").click();
     await expect(page.getByTestId("rolling-sharpe").locator(".js-plotly-plot")).toBeVisible({ timeout: 30_000 });
     if (shots) await page.screenshot({ path: path.join(shots, "tab-rolling.png") });
-    await openTab(page, "Correlation");
+    await openTab(page, "Strategies", "Correlation");
     await page.locator("[data-pair-button]").first().click();
     await expect(page.getByTestId("pair-rolling-correlation").locator(".js-plotly-plot")).toBeVisible({ timeout: 30_000 });
     if (shots) await page.screenshot({ path: path.join(shots, "tab-correlation.png") });
 
-    // Breakdown: the period's portfolio P&L is the Net card; the parts add up; a view goes into the link.
-    await openTab(page, "Breakdown");
+    // Breakdown: the period's portfolio P&L is the Overview's net profit; the parts add up; a view goes into the link.
+    await openTab(page, "Strategies", "Breakdown");
     const bookPnl = page.locator("[data-view-row='portfolio:'] [data-col='pnl']");
     await expect(bookPnl).toBeVisible({ timeout: 30_000 });
-    expect(Math.abs(num((await bookPnl.textContent()) ?? "") - num(oneYear.NetProfit))).toBeLessThanOrEqual(1);
+    expect(Math.abs(num((await bookPnl.textContent()) ?? "") - netProfit)).toBeLessThanOrEqual(1);
     await expect(page.locator("[data-view-row='residual:']")).toBeVisible();
     await expect(page.getByTestId("breakdown-checks")).toContainText("Long + Short + residual");
     await expect(page.getByTestId("breakdown-checks")).not.toContainText("differs");
@@ -229,7 +267,7 @@ test.describe("Results period and tabs", () => {
     if (shots) await page.screenshot({ path: path.join(shots, "tab-breakdown.png") });
 
     // Strategies follow the period.
-    await openTab(page, "Strategies");
+    await openTab(page, "Strategies", "All");
     await expect(page.getByTestId("strategies-follow-period")).toContainText("2024-07-01 → 2025-06-30");
     await expect(page.getByRole("grid", { name: "Strategy statistics" }).getByText("TrendLong")).toBeVisible({ timeout: 30_000 });
     const years = page.getByRole("grid", { name: "Year by strategy returns" });
@@ -266,8 +304,10 @@ test.describe("Results period and tabs", () => {
     // A double-click on the chart goes back to the whole run.
     await page.getByRole("img", { name: /Equity curve over time/ }).scrollIntoViewIfNeeded();
     const again = (await dragLayer(page.getByRole("img", { name: /Equity curve over time/ })).boundingBox())!;
-    await page.mouse.dblclick(again.x + again.width / 2, again.y + again.height / 2);
-    await expect(page.getByTestId("period-custom")).toHaveCount(0, { timeout: 10_000 });
+    await expect(async () => {  // a chart that was just redrawn listens a moment later
+      await page.mouse.dblclick(again.x + again.width / 2, again.y + again.height / 2);
+      await expect(page.getByTestId("period-custom")).toHaveCount(0, { timeout: 3_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(card(page, "Trades")).toHaveText(all.Trades, { timeout: 30_000 });
   });
 });

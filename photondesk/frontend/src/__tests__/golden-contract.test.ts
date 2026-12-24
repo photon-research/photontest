@@ -26,13 +26,16 @@ import {
   METRIC_META,
   normalizeDisplayMetrics,
 } from "@/utils/metricFormat";
+import { notRecorded } from "@/utils/metricRegistry";
 import { computeStrategyStats } from "@/utils/strategyStats";
 import type { TradeRecord } from "@/types/run";
 
 // The single source of truth — the same snapshot the backend drift test pins.
 import golden from "../../../backend/tests/golden/demo_run_shape.json";
 
-const metrics = golden.metrics as Record<string, number>;
+// A demo run records no best and worst points: those two have no value, and the pages leave their rows out.
+const missing = Object.entries(golden.metrics).filter(([key, value]) => notRecorded(key, value)).map(([key]) => key);
+const metrics = Object.fromEntries(Object.entries(golden.metrics).filter(([key]) => !missing.includes(key))) as Record<string, number>;
 const trades = golden.trades as unknown as TradeRecord[];
 
 const isClean = (s: string) =>
@@ -40,6 +43,7 @@ const isClean = (s: string) =>
 
 describe("golden contract — metrics render cleanly", () => {
   it("every snapshot metric formats without NaN/undefined", () => {
+    expect(missing).toEqual(["MAE", "MFE"]);
     for (const [key, value] of Object.entries(metrics)) {
       const out = formatMetric(key, value);
       expect(out, `formatMetric(${key}, ${value}) => "${out}"`).toBeTypeOf(

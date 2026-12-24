@@ -117,7 +117,10 @@ def deflated_sharpe_ratio(returns: Sequence[float], trial_sharpes: Sequence[floa
                           n_trials: Optional[int] = None) -> Optional[float]:
     """DSR = PSR with the benchmark set to the expected-MAX Sharpe across the trial set, so a high
     observed Sharpe found among many trials is penalized for multiple testing / selection bias.
-    trial_sharpes must be PER-PERIOD (same units as the returns' Sharpe)."""
+    trial_sharpes must be PER-PERIOD (same units as the returns' Sharpe).
+
+    Near copies raise it (they shrink the spread between the trials), so do not use it on a parameter sweep:
+    ``photontest.research.tries.luck_sharpe`` reads only the number of tries."""
     sr_star = expected_max_sharpe(trial_sharpes, n_trials)
     return probabilistic_sharpe_ratio(returns, sr_benchmark=sr_star)
 

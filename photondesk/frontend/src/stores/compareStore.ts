@@ -81,7 +81,7 @@ interface CompareState {
   strategyColumns: string[];
   strategyEquityMode: StrategyEquityMode;
   /** Fixed palette index per strategy name, so a strategy keeps its colour everywhere. */
-  strategyColors: Record<string, number>;
+  strategyColors: Record<string, Record<string, number>>;
   sidePanel: SidePanelState;
   /** Metric kept as the first column and as the chart panel's metric. */
   pinnedMetric: string | null;
@@ -115,7 +115,7 @@ interface CompareState {
   setStrategyColumns: (columns: string[]) => void;
   setStrategyEquityMode: (mode: StrategyEquityMode) => void;
   /** Give strategies not seen before a colour slot. */
-  assignStrategyColors: (names: string[]) => void;
+  assignStrategyColors: (script: string, names: string[]) => void;
   setSidePanel: (patch: Partial<SidePanelState>) => void;
 }
 
@@ -149,7 +149,12 @@ function assignNameSlots(slots: Record<string, number>, names: string[]): Record
     if (next[name] !== undefined) continue;
     let slot = 0;
     while (used.has(slot) && slot < SERIES_PALETTE.length) slot += 1;
-    if (slot >= SERIES_PALETTE.length) slot = Object.keys(next).length % SERIES_PALETTE.length;
+    if (slot >= SERIES_PALETTE.length) {
+      // Every slot was taken once: share one with a name that is not shown now.
+      const shown = new Set(names.map((n) => next[n]));
+      slot = SERIES_PALETTE.findIndex((_, i) => !shown.has(i));
+      if (slot < 0) slot = Object.keys(next).length % SERIES_PALETTE.length;
+    }
     next[name] = slot;
     used.add(slot);
   }
@@ -294,10 +299,11 @@ export const useCompareStore = create<CompareState>()(
         setStrategyColumns: (columns) =>
           set({ strategyColumns: columns.length > 0 ? columns : DEFAULT_STRATEGY_COLUMNS }),
         setStrategyEquityMode: (strategyEquityMode) => set({ strategyEquityMode }),
-        assignStrategyColors: (names) => {
-          const current = get().strategyColors;
+        assignStrategyColors: (script, names) => {
+          const all = get().strategyColors;
+          const current = all[script] ?? {};
           if (names.every((n) => current[n] !== undefined)) return;
-          set({ strategyColors: assignNameSlots(current, names) });
+          set({ strategyColors: { ...all, [script]: assignNameSlots(current, names) } });
         },
         setSidePanel: (patch) =>
           set((state) => {
@@ -311,29 +317,14 @@ export const useCompareStore = create<CompareState>()(
           }),
       };
     },
-    { name: "photondesk-compare-workbench", version: 1 },
+    {
+      name: "photondesk-compare-workbench",
+      version: 2,
+      // Before 2 one list of names served every script; the colours are taken anew, by script.
+      migrate: (saved) => ({ ...(saved as CompareState), strategyColors: {} }),
+    },
   ),
 );
-
-/** The fixed colour of a strategy, by name. */
-export function strategyColor(
-  strategyColors: Record<string, number>,
-  name: string,
-  palette: readonly string[],
-): string {
-  const slot = strategyColors[name] ?? 0;
-  return palette[slot % palette.length];
-}
-
-/** The fixed colour of a run (falls back to the first slot before assignment). */
-export function runColor(
-  runColors: Record<string, number>,
-  runId: string,
-  palette: readonly string[],
-): string {
-  const slot = runColors[runId] ?? 0;
-  return palette[slot % palette.length];
-}
 
 /** Below this CIEDE2000 distance two chart lines read as one colour (amber vs brown is 25.7). */
 export const NEAR_COLOR_DELTA = 26;
@@ -344,18 +335,16 @@ export const NEAR_COLOR_DELTA = 26;
  * colour an earlier run in the view took (slots are assigned per run over time,
  * so three runs can hold, say, amber, orange and brown). Otherwise it takes the
  * free slot farthest from the colours already taken. With more runs than
- * colours the palette wraps. `reserved` colours (e.g. the portfolio line's) are
- * kept apart from too. Strategies shown together use it with their name slots.
+ * colours the palette wraps.
  */
 export function distinctRunColors(
   runColors: Record<string, number>,
   runIds: string[],
   palette: readonly string[],
-  reserved: readonly string[] = [],
 ): Map<string, string> {
   const out = new Map<string, string>();
   const used = new Set<number>();
-  const taken: string[] = [...reserved];
+  const taken: string[] = [];
   const nearTaken = (color: string) => taken.some((c) => deltaE(c, color) < NEAR_COLOR_DELTA);
   const take = (runId: string, slot: number) => {
     used.add(slot);

@@ -1,0 +1,27 @@
+// ma_cross.rts: a textbook moving-average cross on five stocks of the sample data, used whole as a part of the
+// sample book (sample_scripts.rts). Entries at the next open, exits at the close. It runs alone too:
+//   photontest -test script_parts/ma_cross.rts --core rust_only
+// As a part, its Import and DataFile are not used (the book supplies the bars); its IncludeList chooses its symbols.
+// A teaching example, not a recommended strategy.
+
+Import:
+    DataSource: CSV
+    CSVFile: ../weight_book_demo.csv
+    IncludeList: STK1, STK2, STK3, STK4, STK5
+
+Parameters:
+    Fast: 20
+    Slow: 100
+
+Settings:
+    StartDate: 2020-06-01
+    AccountSize: 100000
+
+Strategy: Cross
+    Side: Long
+    EntrySetup: MA(C, Fast) > MA(C, Slow)
+    ExitRule: MA(C, Fast) < MA(C, Slow)
+    ExitTime: ThisClose
+    MaxPositions: 5
+    QtyType: Percent
+    Quantity: 20

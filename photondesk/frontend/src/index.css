@@ -87,8 +87,8 @@
 /* Light theme */
 [data-theme="light"] {
   /* WCAG-AA-on-white positive/negative/warning (matches tokens.ts LIGHT). */
-  --color-positive: #16a34a;
-  --color-negative: #dc2626;
+  --color-positive: #15803d;
+  --color-negative: #b91c1c;
   --color-warning: #b45309;
   --color-slate-950: #f8f9fa;
   --color-slate-900: #f1f3f5;
@@ -148,13 +148,24 @@
   color: #1f2937 !important;
 }
 
-[data-theme="light"] .text-indigo-300 {
+[data-theme="light"] :is(.text-indigo-300, .text-indigo-400) {
   color: #3730a3 !important;
 }
 
 [data-theme="light"] .text-amber-300,
 [data-theme="paper"] .text-amber-300 {
   color: #78350f !important;
+}
+
+/* The Live page's pale status texts are made for dark panels. */
+:is([data-theme="light"], [data-theme="paper"]) [data-live-page] :is([class*="text-amber-1"], [class*="text-amber-2"]) {
+  color: #78350f;
+}
+:is([data-theme="light"], [data-theme="paper"]) [data-live-page] :is(.text-red-100, .text-red-200, .text-red-300) {
+  color: #991b1b;
+}
+:is([data-theme="light"], [data-theme="paper"]) [data-live-page] :is(.text-green-200, .text-green-300) {
+  color: #166534;
 }
 
 /* Base styles */

@@ -742,6 +742,25 @@ def bind_realtest_list_constants(bindings, symbols, rows, *, dtype, ordered_incl
     return result
 
 
+def _names_apart_from_symbol(expression: Expr) -> set[str]:
+    """The names used outside every comparison and call that reads ``Symbol``.
+
+    A symbol's name is a value only beside it (``Symbol == AAA``, ``InSet(Symbol, AAA, BBB)``). Anywhere else, beside a
+    script's ``__rts_symbol`` too, it is an unknown name and stays one: its column number there traded another symbol."""
+    def is_symbol(node):
+        return isinstance(node, Variable) and node.name.lower() == "symbol"
+
+    nodes, names, at = list(walk(expression)), set(), 0
+    while at < len(nodes):  # walk() lists a node just before all that is in it
+        node = nodes[at]
+        beside = (any(map(is_symbol, walk(node))) if isinstance(node, Compare)
+                  else isinstance(node, FuncCall) and any(map(is_symbol, node.args)))
+        if isinstance(node, Variable):
+            names.add(node.name.lower())
+        at += sum(1 for _ in walk(node)) if beside else 1
+    return names
+
+
 def _bind_symbol_aliases(
     arrays: dict[str, np.ndarray], symbols: list[str], expressions: dict[str, Expr],
     *, dtype: np.dtype, known_symbols: list[str] | None = None,
@@ -826,13 +845,20 @@ def _bind_symbol_aliases(
             check_unavailable_boolean(expression)
 
     symbol_lookup = {str(symbol).lower(): index for index, symbol in enumerate(symbols)}
-    symbol_names = {
-        str(symbol).lower()
-        for symbol in (known_symbols if known_symbols is not None else symbols)
-        if str(symbol).lower() in referenced
+    # a Library item that is only a name (``t: SPY``) is judged where a formula reads it
+    items = {str(key).lower(): expression.name.lower() for key, expression in expressions.items()
+             if isinstance(expression, Variable) and str(key).lower() in referenced}
+    apart = {name for key, expression in expressions.items() if str(key).lower() not in items
+             for name in _names_apart_from_symbol(expression)}
+    for _ in items:  # an item may name an item
+        apart |= {name for key, name in items.items() if key in apart}
+    aliases = {  # as written, SPY or $SPY: the symbol
+        prefix + str(symbol): str(symbol).lower()
+        for symbol in (known_symbols if known_symbols is not None else symbols) for prefix in ("", "$")
+        if prefix + str(symbol).lower() in referenced - apart
     }
     needs_index = "symbol" in referenced
-    if not needs_index and not symbol_names:
+    if not needs_index and not aliases:
         return
     sample = next((value for value in arrays.values() if isinstance(value, np.ndarray)), None)
     if sample is None or sample.ndim != 2:
@@ -843,12 +869,10 @@ def _bind_symbol_aliases(
         indices = np.arange(columns, dtype=dtype)
         arrays["symbol"] = np.broadcast_to(indices, (rows, columns))
         occupied.add("symbol")
-    aliases = known_symbols if known_symbols is not None else symbols
-    for symbol_name in aliases:
-        alias = str(symbol_name)
-        if alias.lower() not in symbol_names or alias.lower() in occupied:
+    for alias, symbol in aliases.items():
+        if alias.lower() in occupied:
             continue
-        symbol_index = symbol_lookup.get(alias.lower(), -1)
+        symbol_index = symbol_lookup.get(symbol, -1)
         arrays[alias] = np.broadcast_to(np.asarray(symbol_index, dtype=dtype), (rows, columns))
         occupied.add(alias.lower())
 

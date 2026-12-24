@@ -393,3 +393,20 @@ def test_returns_bootstrap_uses_portfolio_key(mc_service):
     )
     job = mc_service.get_job("j1")
     assert job["status"] == "completed"
+
+
+@pytest.mark.parametrize("method", ["start_returns_bootstrap", "start_block_bootstrap"])
+def test_a_deposit_is_no_gain_in_the_bootstrap(mc_service, method):
+    """A flat account that receives 50,000 earned nothing; without saved returns the job says why it stops."""
+    flat = {"curves": {"Combined": [100_000.0] * 10 + [150_000.0] * 10}}
+    funded = [{"name": "T", "owner_cash_in_out": [["2024-01-15", 50_000]]}]
+    kept = {"realtest_compounded": True, "realtest_start_equity": 100_000.0, "realtest_period_profit": [0.0] * 20,
+            "realtest_period_allocation": [100_000.0] * 11 + [150_000.0] * 9}
+    for job, series, strategies in (("saved", {**flat, "realtest_accounting": kept}, funded),
+                                    ("not_saved", flat, funded)):
+        mc_service.create_job(job, "r1", "monte_carlo", method, {})
+        getattr(mc_service, method)(job, series, 100_000, 20, {}, seed=1, strategies=strategies)
+    result = json.loads(mc_service.get_job("saved")["result_data"])
+    assert result["metric_distributions"]["final_return"] == pytest.approx([0.0] * 20)
+    job = mc_service.get_job("not_saved")
+    assert job["status"] == "failed" and "deposits or withdrawals" in job["error_message"]

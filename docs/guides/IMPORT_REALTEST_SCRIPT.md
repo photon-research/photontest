@@ -201,7 +201,7 @@ from photontest.realtest_execution import load_ohlcv_csv
 config, notes = load_with_notes("momentum.rts")
 data = load_ohlcv_csv(config.data_source)
 strategies = build_advanced_strategies_from_config(config)
-result = pt.run_backtest_advanced_fast(
+result = pt.run_backtest(
     strategies, data, initial_capital=config.initial_capital, options=config.engine_options,
 )
 print(pt.summary(result))
@@ -211,7 +211,7 @@ print(pt.trades_frame(result)[["symbol", "entry_date", "exit_date", "shares", "p
 `load_ohlcv_csv` reads a RealTest-style CSV (`Date`, `Symbol`, `Open`, ...) into
 PhotonTest's data shape. Pass `config.engine_options` unchanged: they are what make
 the run follow the script. Reading the result is covered in the
-[quick start](QUICK_START.md#4-reading-the-results).
+[quick start](QUICK_START.md#6-reading-the-results).
 
 ### Scripts without `Import`: the default dataset
 
@@ -246,38 +246,127 @@ stress it. Position and portfolio variables are refused in it, and a
 zero). It is a PhotonTest addition; RealTest has no such setting. Trades carry
 `funding_accrual`, and the run summary prints the total.
 
-### Trial log and sealed holdout (PhotonTest extension)
+### How many tries, and a sealed holdout (PhotonTest extension)
 
-Off by default. With none of these options a run writes nothing and reports
-exactly what it did before.
+The best of many tries looks good by luck. So `-test`, `-optimize`, a script sweep and a walk-forward count what they
+try, in one file on your computer (`~/.local/share/photondesk/trial_registry.db`). It holds a code for the script's rules
+and numbers, the Sharpe and the dates, never the script or the prices. Nothing leaves the computer. A run prints:
 
-- `--trial-log PATH` (`run_rts(..., trial_log=PATH)`, `-test` and `-optimize`)
-  counts the run in a trial registry (a SQLite file) and prints the honest trial
-  count and the deflated Sharpe ratio (DSR). Runs of one script share a family:
-  the script with every number set to 0, on the same data. Editing a number,
-  a script sweep, `-test` and `-optimize` therefore count together; a structural
-  edit starts a new family. Each configuration counts once. An `-optimize` run
-  counts every trial (its default configuration is the one `-test` runs). A run
-  that fails after the script checks still counts.
-- Each finished configuration logs one per-period (daily) Sharpe. The DSR deflates
-  this run's daily returns (an `-optimize` run's best trial) against those
-  Sharpes, with N = the family's trial count. With fewer than 2 logged Sharpes,
-  or Sharpes for fewer than half the family's trials (script sweeps count but log
-  no Sharpe), the DSR is reported as insufficient evidence instead of a number.
-- `--holdout-start DATE` ends the loaded data the bar before DATE, before
-  anything is prepared or run (also for data a sweep shares). The test window
-  reads only those bars too: `EndDate: Latest`, `NumBars` and the `?StartDate`
-  and `?EndDate` they set come from the last bar before DATE, as on a file cut
-  there, so bars after DATE change nothing before it. Import `RemoveLatest`
-  drops the last day before DATE. `--open-holdout
-  "reason"` runs the full range once and records the opening in the trial log; a
-  second opening of the same script and DATE is refused unless `--reopen` is
-  given, and that opening is recorded too. An opened run is a look, not a new
-  trial: it reports the family without adding to it. A Parent (daily) timeframe
-  source cannot be clipped yet, so a holdout refuses it.
-- `--json` adds `trial_log`: `registry_key`, `n_trials`, `n_sharpes`, `sharpe`,
-  `dsr`, `dsr_status` (`ok` or `insufficient_evidence`), `holdout_start`,
-  `holdout_opened`.
+```text
+tries of this script: 55
+```
+
+- Tries count together while the script keeps its rules and its data file name. A new number, date, binding or engine option
+  is another try, and so is a binding that leads to another file. A new script name, a comment or fresh prices are not. A changed rule starts a new count. The count is
+  kept per computer.
+- The same setup counts once, whichever tool ran it. A run that the engine stopped counts as tried, not as finished.
+- `--no-trial-log` (`run_rts(..., trial_log=False)`) leaves a run out; `PHOTONTEST_TRIAL_REGISTRY_PATH=off` switches it off
+  for the app too. `--trial-log PATH` counts in another file. Records written before this count existed stay in
+  the file.
+- A count file that is busy or cannot be written gives a note. It never stops or slows the test. The date of days set aside
+  matters more: it is waited for up to 5 seconds. A date that cannot be set then stops the run. One that cannot be read lets
+  the run go on, and its first line says that the whole period is shown.
+- `--holdout-start DATE` sets the days from DATE on aside. This run and every later Test, Optimize, script sweep,
+  walk-forward, alone run, book report, Learn check and `photontest reference make` of the script stops on the bar before DATE, before anything is
+  prepared, and its first line says so. PhotonDesk does not show an earlier full-range Test again either. `EndDate: Latest`,
+  `NumBars` and the `?StartDate` and `?EndDate` they set come from the last bar before DATE, as on a file cut there; Import
+  `RemoveLatest` drops the last day before DATE. Order sheets and Scan read today's bars and say
+  so. A run of a part of a book (one strategy picked) follows the date of the whole book.
+- The date belongs to the project: a script is recognised by its rules or by its file, so a rename keeps the days aside, and
+  so does a changed rule in the same file. A new name and new rules at once cannot be recognised. `--new-project` starts over
+  for a completely new script saved under an old name; it is refused for the rules the days were set aside for.
+- "Already viewed" means that an earlier counted run of the project showed days from DATE on. They are no unseen test.
+- `--open-holdout "REASON"` (`-test` only) shows those days alone, once, for this one setup: indicators are warm, the
+  account starts flat on DATE and every statistic covers the held-out days. The opening is recorded when the result
+  and its files are ready, so a run that fails uses up nothing, and it adds no try. A
+  second one is refused unless `--reopen` is given, and that one is recorded too. Later runs still stop before DATE. The date
+  is fixed; after a run has shown the days, a new date after the last day seen can be set.
+- There is one date per script on a computer, also for runs with `--trial-log PATH` or `--no-trial-log`. With the latter,
+  `--holdout-start` cuts that one run only.
+- A Parent (daily) timeframe source and an offset set cannot leave days out yet, so they are refused while days are aside.
+  An offset set is not counted either.
+- `--json` adds `trial_log`: `registry_key`, `n_trials`, `n_sharpes`, `history`, `n_comparable`, `sharpe`, `years`,
+  `luck_sharpe`, `holdout_start`, `holdout_opened`, `holdout_opening`, `holdout_viewed`, `holdout_note`.
+
+### Questions about one result (PhotonTest extension)
+
+`photontest robust SCRIPT` (`pt.robust(script, ...)` in Python, the same answers as plain data) runs the script as `-test` does,
+with the same data, bindings and core, and days set aside left out. It then prints its answers, each when it is ready, and
+says first how long the rest takes. Ctrl+C keeps the answers so far. Each has its numbers, how they were made and at most
+one line "look closer" with the reason. There is no overall grade.
+
+| Answer | What it does | "Look closer" when |
+|---|---|---|
+| Sensitivity to these settings | Up to 50 distinct nearby settings, drawn before any result is seen. Each number moves within 20%, whole numbers by at least 1; they stay whole and never reach 1 or 0 | the script's own setting is among the best 5%, or 1 in 10 nearby ones loses money; or the settings that led in the first half lost money in the second while the middle one did not |
+| Another day of the month or week | Only for a script whose rules use `EndOfMonth` or `EndOfWeek`: the run again with that day 5, 10 and 15 sessions before the month's last, or on Monday to Thursday. Every rule that names the word moves, entries and exits alike, and still acts at the last bar of its day. Left out when the script or its data have a name of their own such as `DayOfWeek` | never |
+| Higher costs | The run again with every execution cost (Commission, Slippage, OpenSlip, CloseSlip, LimitSlip, StopSlip) at 2, 3 and 5 times. It shows the costs paid, so you see that they rose. A script without costs gets 5, 10 and 20 basis points a side | the script has no costs, or no profit is left |
+| Without the best five trades | The closed trades' profit without the best five, and their share of all winning trades' profit; the same for the five largest by share of the start-of-day balance (deposits of that day included); the profit without the best symbol; and the yearly return with the five best days, or the best year, at zero | they made more than half of the winners' profit, or nothing is left |
+| The same holdings, later | Each day's closing holdings meet the prices of 1, 5, 21 and 63 days later: the same sizes and mix, reckoned from close to close without costs. Then the range of 22 to 126 days later. No run is made for it. Daily bars only | one day later earns less than half (not said when the answer stops before the run does) |
+| Resamples of this run | 1,000 histories of days drawn in blocks from this run. A block can repeat or be left out. Days add up as the script's own returns do. Return, worst fall, Sharpe and the longest wait for a new high. It says nothing about new markets | more than 1 in 20 lose money |
+| Market exposure | Yearly return and worst fall beside one benchmark and beside that benchmark held every day at the script's average net exposure (`SPY at 89%`); what each made in the benchmark's five deepest falls; beta and correlation. Each return runs from one shared day to the next: SPY when the data hold it, else the script's own `Benchmark:`, or `--benchmark SYMBOL` | never |
+| How much money fits? | From which account size on half of a symbol's orders are more than 1% of what that symbol usually trades in a day (the median of the 20 days before the order), about four minutes of trading: for the symbol that is full first and the next four. Then the size at which one in twenty of all orders of the script is, with a table by account size. It reads the orders of the last five years, or the last 100. No run is made for it | the run's own account grew beyond the smaller of these sizes |
+
+- **How much money fits** counts everything the script buys, or sells, of one symbol in one day as one order, at the share of the
+  account it had that day. Orders of a fixed size (`QtyType: Shares` or `Value` with a number, an `Allocation` in dollars) do not grow
+  with the account, and the answer says so. It says nothing about costs. At the open or the close less trades than in the whole day, so
+  the same order weighs more there. Prices and volume must be adjusted for splits alike; prices adjusted for dividends too make old
+  orders look a little larger than they were. Futures compare contracts with contracts. Crypto volume is read in coins,
+  as exchanges give it; Yahoo gives dollars, which is allowed for with `yahoo:` symbols. Without volume there is no answer.
+- It moves at most eight numbers by itself: lengths and limits in Data, Library, entry and exit formulas, and Parameters used
+  there; the 20 of `MA20` counts too. It never picks 0, 1, sizes, costs, list numbers or Settings. The list an `Ensemble` runs
+  stays as written; of any other Parameters list the value in use moves. `--vary NAME` (repeat it) names others: a Parameter, or a name from
+  `photontest.rts_variants.list_numbers(script)`. The answer says what it moved, and the command prints the names for `--vary`.
+- **The two halves.** The nearby settings are also read before and from the middle day of the script's run, on the same days for all.
+  The answer shows what the best fifth of the first half made in the second, beside the middle of all: that is what choosing by the
+  past gave. Nearby settings move together, so it is about choosing between them, not about the idea. It needs two years, ten trades in each half,
+  23 nearby settings and ten that differ.
+- **The same holdings, later** says how much the day of a decision matters to what the closing holdings earn. Holdings are only moved
+  later: moved earlier they would sit on the prices they were chosen by. The entry, the size and the exit move together. It stops at the first day on
+  which the closed trades do not add up to the engine's own exposure (a position still open at the end, for one), and gives no answer when the daily returns of the closing holdings correlate less than 0.8
+  with the run's own. It says nothing about delays within a day.
+- **`SPY at 89%`** is one share of the money in the benchmark on every day: the average of the script's long minus short at the
+  close, as a part of the money its returns are of. When to hold more is the script's own doing, so the benchmark does not copy it.
+  Bonds, gold and cash funds count in full, so it is the same money, not the same risk. No costs, interest or borrowing: above 100% that
+  flatters the benchmark. A script that is flat at the close, or as much long as short, has no such column.
+- Nearby settings and other days count as tries of the script (see above). Cost steps do not: nobody picks one.
+- Costs that stay as written: borrowing and short interest, dividends, funding, roll costs and fee lists. Funding charged inside
+  a Commission formula rises with it, and the answer says so.
+- `--copies N`, `--workers N` (2 by default), `--output DIR` (the page `robust.html`) and `--json`. A script with an `Offsets:`
+  section is refused for now.
+
+### What happened after a formula (PhotonTest extension)
+
+`photontest signal SCRIPT` (`pt.signal(script, item=None, bars=(1, 5, 20))` in Python) shows what prices did after the script's
+formula, before you build rules around it. It reads the first `SetupScore`, else the first `EntrySetup`; `--item NAME` names a
+Data or Library item, `STRATEGY.SetupScore` or `STRATEGY.EntrySetup`. `--output DIR` writes the page `signal.html`, `--json`
+prints the data.
+
+- **The outcome** starts at the price the script's entry gets: the next bar's open, the signal bar's close (`ThisClose`) or the
+  next bar's close (`NextClose`), and lasts whole bars at the same price. A strategy that enters with a limit or a stop is
+  refused, because its price depends on the bar; name the formula as a Data item then. A named item starts at the next open.
+- **Later bars:** the values come from the preparation a Test makes. The formula is evaluated again on data cut at 40%, at 70%
+  and two bars before the end. A value that changes has read later bars, and the report is refused. Days set aside stay out.
+- **Values from outside the prices** (events, a DataValueFile, extra columns, Python columns) are taken as known at the close of
+  their bar, and the answer says "timing not verified". Events that all have a `Time` are placed on the first bar that could know
+  them, so they are not marked.
+- **A number** (every SetupScore) ranks the symbols on each bar, among the values known then: in tenths from 50 symbols, fifths
+  from 20, thirds from 9, below that the lowest and the highest one. You see the average return of each group, highest minus
+  lowest, the rank correlation (from 5 symbols), how much of both groups is replaced, what is left after twice the costs of
+  replacing them, and each year.
+- **A condition** (every EntrySetup, and an item that compares or joins with AND, OR, NOT) is an event return comparison: the
+  return after it against the other symbols on the same bars, averaged by date first, and the path from 5 bars before to 20
+  after. The report says how many dates have another symbol to compare with. With a single symbol its other days are the
+  comparison. The line after costs follows the side of the script's trade.
+- **Costs** are what a fill costs in the script's own Test, run once as written and once with every cost doubled. When that differs
+  more than four times from fill to fill, one rate cannot stand for it and there is no line after costs.
+- **The error** is a Newey-West standard error with Bartlett weights over 4 times the outcome's length, widened for that window
+  (Kiefer and Vogelsang 2005) and for dates that lie in few separate stretches (t distribution), so overlapping outcomes count
+  once. None is shown below 20 dates or 5 separate stretches.
+- **Dead and missing symbols:** a missing price stays missing and is counted. A delisting pays its `delist_price`, else the last
+  close, and only for a position still held at the settlement.
+- "Look closer" names a reason: money and rank correlation disagree, one year makes more than half of it, few separate dates,
+  or it earns less than twice the cost. A formula on another bar size, one that
+  reads a `Learn`, and a script with `Offsets:` are refused.
 
 ## What the import does not do
 

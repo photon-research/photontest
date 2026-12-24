@@ -421,6 +421,7 @@ class SessionStore:
             tags=tags,
             favorite=bool(row["favorite"]) if row["favorite"] else False,
             notes=row["notes"] or "",
+            origin_path=row["origin_path"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

@@ -73,8 +73,8 @@ describe("ExperimentLeaderboard table look", () => {
 
   it("labels and formats engine metrics from the registry and shows a dash when missing", () => {
     render(<ExperimentLeaderboard trials={ENGINE_TRIALS} />);
-    expect(screen.getByRole("columnheader", { name: /^MaxDD OOS/ })).toBeTruthy();
-    expect(screen.getByText("20.00%")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /^Worst fall OOS/ })).toBeTruthy();
+    expect(screen.getByText("20.0%")).toBeTruthy();
     expect(screen.getAllByText("—")).toHaveLength(1);
   });
 
@@ -83,7 +83,7 @@ describe("ExperimentLeaderboard table look", () => {
     // max objective: 2.000 is best (green); MaxDD lower is better: 12.00% best.
     expect(screen.getByText("2.000").getAttribute("style")).toContain(gradientBg(1));
     expect(screen.getByText("1.000").getAttribute("style")).toContain(gradientBg(0));
-    expect(screen.getByText("12.00%").getAttribute("style")).toContain(gradientBg(1));
-    expect(screen.getByText("20.00%").getAttribute("style")).toContain(gradientBg(0));
+    expect(screen.getByText("12.0%").getAttribute("style")).toContain(gradientBg(1));
+    expect(screen.getByText("20.0%").getAttribute("style")).toContain(gradientBg(0));
   });
 });

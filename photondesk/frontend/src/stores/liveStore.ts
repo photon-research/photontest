@@ -57,7 +57,7 @@ interface LiveState {
   toggleKillSwitch: (active: boolean) => Promise<void>;
   createDeployment: (data: DeploymentCreateInput) => Promise<void>;
   updateDeployment: (id: string, data: DeploymentUpdateInput) => Promise<void>;
-  enableDeployment: (id: string, reason?: string) => Promise<void>;
+  enableDeployment: (id: string, reason?: string, fingerprint?: string) => Promise<void>;
   disableDeployment: (id: string, reason?: string) => Promise<void>;
   haltDeployment: (id: string, reason?: string) => Promise<void>;
   deleteDeployment: (id: string) => Promise<void>;
@@ -201,8 +201,8 @@ export const useLiveStore = create<LiveState>((set, get) => ({
     await get().fetchDeployments();
   },
 
-  enableDeployment: async (id, reason) => {
-    await api.enableDeployment(id, reason);
+  enableDeployment: async (id, reason, fingerprint) => {
+    await api.enableDeployment(id, reason, fingerprint);
     await get().fetchDeployments();
   },
 

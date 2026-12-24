@@ -60,7 +60,7 @@ def test_scan_reports_its_python_evaluator_for_requested_rust(rts_case):
     result = run_rts(rts_case, mode='scan', engine_options={'core': 'rust'})
     assert result.core_path == 'python'
     assert result.core_fallback['requested'] == 'rust'
-    assert 'Scan' in result.core_fallback['reason']
+    assert 'runs no scans' in result.core_fallback['reason']
 
 
 def test_sweep_jobs_carry_engine_override(rts_case):
@@ -176,16 +176,15 @@ def test_sweep_does_not_retain_consumed_full_models(rts_case, monkeypatch):
                 'metrics': {}, 'equity': {'dates': [], 'values': []}, 'result_model': model}
 
     monkeypatch.setattr(variants, '_shared_sweep_data', lambda jobs: None)
-    monkeypatch.setattr(variants, 'register_trials', lambda *args: {})
+    monkeypatch.setattr(variants, 'log_jobs', lambda *args: {})
     monkeypatch.setattr(variants, 'run_variant', variant)
     result = execute_plan(plan, on_result=lambda row: consumed.append('result_model' in row))
     assert consumed == [True] * 3
     assert all('result_model' not in row for row in result['variants'])
 
 
-def test_rts_orders_requested_rust_reaches_fallback_dispatch(rts_case, tmp_path, monkeypatch):
+def test_rts_orders_requested_rust_runs_rust_first(rts_case, tmp_path, monkeypatch):
     import photontest.realtest_execution as execution
-    from photontest.engine.rust import dispatch
     seen = []
 
     class ReachedOrders(Exception):
@@ -193,10 +192,9 @@ def test_rts_orders_requested_rust_reaches_fallback_dispatch(rts_case, tmp_path,
 
     def probe(config, manifest, data, *, engine_option_overrides=None):
         seen.append(engine_option_overrides)
-        assert 'orders' in dispatch._refusal([], engine_option_overrides or {})
         raise ReachedOrders
 
     monkeypatch.setattr(execution, '_run_photon', probe)
     with pytest.raises(ReachedOrders):
         run_rts(rts_case, mode='orders', output_dir=tmp_path / 'out', engine_options={'core': 'rust'})
-    assert seen == [{'core': 'rust'}]
+    assert seen == [{'core': 'rust_only'}]

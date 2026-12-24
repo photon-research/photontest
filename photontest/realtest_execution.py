@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, fields as dataclass_fields
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 import contextlib
 import contextvars
+from collections import Counter
 import csv
 import json
+import os
+import tempfile
 import re
 import sys
 import warnings
@@ -18,12 +21,13 @@ import pandas as pd
 
 from photontest import csv_cache
 from photontest.advanced_strategy import AdvancedStrategy
-from photontest.bar_context import _coerce_period_bound
+from photontest.bar_context import build_period_selected_mask
 from photontest.engine_advanced_fast import run_backtest_advanced_fast
 from photontest.dsl_field_contract import is_runtime_identifier
 from photontest.timeframe import infer_market_from_index
 from photontest.expr_ast import BinOp, Compare, CrossAgg, Expr, FuncCall, Number, Offset, String, UnaryOp, Variable
 from photontest.expr_parser import parse_expression
+from photontest.metrics.trade_metrics import closed_trades
 from photontest.realtest_artifacts import (
     ArtifactValidationError,
     FIXTURE_MANIFEST_SCHEMA_VERSION,
@@ -477,6 +481,71 @@ def _csv_blank(values: pd.Series) -> pd.Series:
     return blank
 
 
+class CsvImportRefusal(ArtifactValidationError):
+    """A file the import cannot read as it is, said in one sentence that needs no other in front of it."""
+
+
+_DATE_AND_TIME = re.compile(r"(\S.*?)[T ]\s*(\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|[+-]\d{2}:?\d{2})?", re.I)
+
+
+def _split_date_times(frame: pd.DataFrame, source_timeframe: str | None) -> pd.DataFrame:
+    """A Date column that carries times of day as a date and a time. A file with one bar a day for each symbol, stamped at
+    its close for example, stays as it is: nothing is lost by its day alone."""
+    codes, tokens = _distinct_codes(frame["date"])
+    parts = [_DATE_AND_TIME.fullmatch(str(token).strip()) for token in tokens]
+    if not any(parts):
+        return frame
+    names = [part[1] if part else str(token).strip() for part, token in zip(parts, tokens)]
+    days, symbols = pd.factorize(np.asarray(names, dtype=object))[0][codes].astype(np.int64), _distinct_codes(frame["symbol"])[0]
+    width = int(symbols.max(initial=0)) + 1
+    if len(np.unique(days * width + symbols)) == len(np.unique(codes.astype(np.int64) * width + symbols)):
+        return frame
+    if not all(parts):
+        raise CsvImportRefusal("Some rows of the Date column hold a time of day and some do not. Give every row a time, or put the "
+                               "times in a Time column.")
+    if any(part[3] for part in parts):
+        raise CsvImportRefusal("The Date column holds times with a time zone. Write the exchange's own times without a zone.")
+    if source_timeframe in {None, "1d"}:
+        raise CsvImportRefusal(f"The Date column holds times of day ({str(tokens[0]).strip()}), and BarSize is Daily. Set BarSize to "
+                               "the size of the bars.")
+    clocks = np.asarray([part[2] for part in parts], dtype=object)
+    return frame.assign(date=np.asarray(names, dtype=object)[codes], time=clocks[codes])
+
+
+def _repeated_rows(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The rows whose key an earlier row has, and for each of them that first row."""
+    order = np.argsort(keys, kind="stable")
+    new = np.r_[True, keys[order][1:] != keys[order][:-1]]
+    first = order[np.maximum.accumulate(np.where(new, np.arange(len(order)), 0))]
+    return order[~new], first[~new]
+
+
+def _repeat_line(frame: pd.DataFrame, repeated: np.ndarray, first: np.ndarray) -> str:
+    """A repeated date and symbol with other prices, by its first example; "" when every repeat is the same row again."""
+    for column, name in (("C", "close"), ("O", "open"), ("H", "high"), ("L", "low"), ("V", "volume")):
+        values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float)
+        other = np.flatnonzero(~((values[repeated] == values[first]) | (np.isnan(values[repeated]) & np.isnan(values[first]))))
+        if other.size:
+            row, one = repeated[other.min()], first[other.min()]
+            when = pd.Timestamp(frame["date"].iloc[one])
+            stamp = when.strftime("%m/%d/%Y" + (" %H:%M" if when != when.normalize() else ""))
+            return (f" {frame['symbol'].iloc[one]} on {stamp} stands twice, {name} {values[one]:.10g} and {values[row]:.10g}; "
+                    "the first is used.")
+    return ""
+
+
+def _import_notes(rows: int, no_close: int, repeats: tuple[int, str] | None, absent: Sequence[str]) -> list[str]:
+    """What the import left out of the file and why. Rows that the person asked to leave out (StartDate, EndDate, NoWeekends,
+    RemoveLatest, the symbol lists) are not named."""
+    repeated, example = repeats or (0, "")
+    why = [text for count, text in ((repeated, f"{repeated:,} repeat{'s' if repeated == 1 else ''} a date and symbol"),
+                                    (no_close, f"{no_close:,} {'has' if no_close == 1 else 'have'} no close")) if count]
+    notes = [f"Read {rows - repeated - no_close:,} of {rows:,} rows: {', '.join(why)}.{example}"] if why else []
+    if absent:
+        notes.append(f"IncludeList names {', '.join(absent[:5])}{', ...' if len(absent) > 5 else ''}, which the file does not have.")
+    return notes
+
+
 _SHARED_CSV_READS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("shared_csv_reads", default=None)
 
 
@@ -609,6 +678,7 @@ def _read_csv_file(
             raise ArtifactValidationError(f"{label} missing columns: {', '.join(missing)}")
         skiprows = 0
         labels = first if header == 0 else None
+        no_close = 0
         if recipe is not None:
             reader = csv.reader(stream, delimiter=separator)
             previous_line = 0
@@ -628,6 +698,7 @@ def _read_csv_file(
                 if valid_date:
                     close_position = columns.index("C")
                     if close_position >= len(row) or not row[close_position].strip():
+                        no_close += 1
                         continue
                     first = row
                     skiprows = row_start
@@ -686,7 +757,10 @@ def _read_csv_file(
     if recipe is not None:
         admitted = frame["C"] if projection else ~_csv_blank(frame["C"])
         if not admitted.all():
+            no_close += int((~admitted.astype(bool)).sum())
             frame = frame.loc[admitted].copy()
+        if no_close:
+            frame.attrs["no_close"] = no_close
     if recipe is not None and not projection:
         for name in ("O", "H", "L"):
             if name not in frame.columns:
@@ -717,8 +791,17 @@ def _read_csv_file(
     return frame
 
 
+def _is_yahoo(settings: Mapping[str, Any]) -> bool:
+    """Whether an Import recipe names Yahoo Finance (``DataSource: Yahoo``)."""
+    return str(settings.get("datasource") or "").split("{")[0].strip().casefold() == "yahoo"
+
+
 def _read_csv_inputs(path: Path, recipe: Mapping[str, Any] | None, *, projection: bool) -> pd.DataFrame:
     settings = _csv_recipe(recipe)
+    if _is_yahoo(settings):
+        from photontest.data import load_saved_yahoo, yahoo_symbols
+
+        return load_saved_yahoo(yahoo_symbols(path)).reset_index()[["date", "symbol", *([] if projection else "OHLCV")]]
     if not path.is_dir() and not settings.get("datapath"):
         return _read_csv_frame(path, recipe, projection=projection)
     if recipe is None:
@@ -748,7 +831,7 @@ def _read_csv_inputs(path: Path, recipe: Mapping[str, Any] | None, *, projection
         file_frame = _read_csv_frame(csvfile, recipe, projection=projection)
         source_order = [key for key in settings if key in {"csvfile", "datapath"}]
         # One symbol across a folder and this file is one instrument, spelled as its first declared source spells it
-        # (native controls c1, c2 in REALTEST_MEASURED_RULES.md).
+        # (controls c1, c2).
         if source_order.index("csvfile") < source_order.index("datapath"):
             spelled = {normalize_csv_symbol(symbol): symbol for symbol in file_frame["symbol"].unique()}
             groups = [[frame.assign(symbol=frame["symbol"].map(lambda symbol: spelled.get(normalize_csv_symbol(symbol), symbol)))
@@ -759,7 +842,11 @@ def _read_csv_inputs(path: Path, recipe: Mapping[str, Any] | None, *, projection
                 lambda symbol: spellings.get(normalize_csv_symbol(symbol), symbol)))])
     # Later declared sources replace overlapping bars, while file-local duplicates
     # still belong to their first authored row and untouched dates remain.
-    return pd.concat([frame for frames in reversed(groups) for frame in frames], ignore_index=True)
+    out = pd.concat([frame for frames in reversed(groups) for frame in frames], ignore_index=True)
+    out.attrs = {name: total for name, total in (
+        ("no_close", sum(frame.attrs.get("no_close", 0) for frames in groups for frame in frames)),
+        ("overlapping_sources", len(groups) > 1)) if total}
+    return out
 
 
 def _apply_csv_import_bounds(frame: pd.DataFrame, settings: Mapping[str, Any]) -> pd.DataFrame:
@@ -791,6 +878,8 @@ def _csv_literal_flag(settings: Mapping[str, Any], key: str) -> bool:
     if value is None:
         return False
     text = str(value).strip().casefold()
+    if text == "partial" and _is_yahoo(settings):
+        return False  # an unfinished bar is never loaded
     if text not in {"true", "false"}:
         raise ArtifactValidationError(f"Import {key} must be literal True or False")
     return text == "true"
@@ -900,7 +989,7 @@ def load_ohlcv_csv(
     if date_format not in {"", "MDY", "DMY"}:
         raise ArtifactValidationError("CSVDateFmt must be MDY or DMY for local CSV imports")
     has_symbol_lists = settings.get("includelist") is not None or settings.get("excludelist") is not None
-    single_file = not settings.get("datapath") and not Path(path).is_dir()
+    single_file = not settings.get("datapath") and not _is_yahoo(settings) and not Path(path).is_dir()
     # Every setting the bars depend on, a keyword winning over the recipe as below. An entry is written only by a
     # full load of the same file and settings that raised nothing (a projection checks less), so a hit skips the
     # checks of _build_ohlcv_frame; SymInfo prices and attributes below apply on every load.
@@ -915,6 +1004,8 @@ def load_ohlcv_csv(
     if cached is not None:
         out, meta = cached
         has_time = bool(meta["has_time"])
+        if meta.get("notes") and not projection:
+            out.attrs["import_notes"] = list(meta["notes"])
         compact_window = _window_dates_only and projection and recipe is not None and has_time
     elif cache_key is None or projection:
         out, has_time, compact_window = _build_ohlcv_frame(
@@ -925,6 +1016,7 @@ def load_ohlcv_csv(
         try:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
+                warnings.simplefilter("ignore", ResourceWarning)  # Python's own clean-up, of whatever ran before
                 out, has_time, compact_window = _build_ohlcv_frame(
                     path, recipe, settings, date_format, bar_times, source_bar_size, projection, _window_dates_only,
                     has_symbol_lists, single_file, holdout_start)
@@ -939,7 +1031,7 @@ def load_ohlcv_csv(
                     module=getattr(module, "__name__", None),
                     registry=None if module is None else vars(module).setdefault("__warningregistry__", {}))
         if not caught:
-            csv_cache.write_cached_frame(cache_key, out, has_time=has_time)
+            csv_cache.write_cached_frame(cache_key, out, has_time=has_time, notes=out.attrs.get("import_notes", ()))
     if compact_window:
         return out
     if not projection and (settings.get("syminfofile") or settings.get("syminfo")):
@@ -989,6 +1081,11 @@ def _build_ohlcv_frame(
     frame = _read_csv_inputs(Path(path), recipe, projection=projection)
     if shares and not projection:
         stat = Path(path).stat()
+    source_timeframe = _normalize_source_bar_size(source_bar_size or settings.get("barsize"))
+    no_close, repeats, absent = frame.attrs.get("no_close", 0), None, []
+    overlapping, rows = frame.attrs.get("overlapping_sources", False), len(frame) + no_close
+    if "time" not in frame.columns and not _is_yahoo(settings):
+        frame = _split_date_times(frame, source_timeframe)
     has_time = "time" in frame.columns
     date_cache_key = None
     cached_time_parse = None
@@ -1001,7 +1098,6 @@ def _build_ohlcv_frame(
         frame["date"] = _normalize_csv_date_tokens(frame["date"], date_format, date_input=settings.get("dateinput"))
     # A recipe already rewrote its dates as ISO text above, and pandas 3.1 applies dayfirst even to ISO text
     day_first = False if recipe is not None else _csv_day_first(frame["date"], date_format, holdout_start)
-    source_timeframe = _normalize_source_bar_size(source_bar_size or settings.get("barsize"))
     deduplicate_on_sort = recipe is not None and not has_symbol_lists and single_file
     compact_window = False
     date_layout = None
@@ -1068,6 +1164,8 @@ def _build_ohlcv_frame(
         by_key = np.argsort(keys, kind="stable")
         repeated = by_key[1:][keys[by_key[1:]] == keys[by_key[:-1]]]
         if repeated.size:
+            if not projection and not overlapping:  # a later source replaces an earlier one's bars on purpose
+                repeats = repeated.size, _repeat_line(frame, *_repeated_rows(keys))
             first = np.ones(len(frame), dtype=bool)
             first[repeated] = False
             frame = frame.loc[first]
@@ -1093,6 +1191,7 @@ def _build_ohlcv_frame(
             frame["symbol"] = symbols.loc[keep].map(includes)
         if frame.empty:
             raise ArtifactValidationError("Import CSV has no matching symbols/bars after list admission")
+        absent = sorted(includes[name] for name in set(includes or {}) - set(symbols.unique()))
     if _csv_literal_flag(settings, "noweekends"):
         frame = frame.loc[frame["date"].dt.day_of_week < 5]
     if _csv_literal_flag(settings, "removelatest") and source_timeframe in {None, "1d"}:
@@ -1122,9 +1221,15 @@ def _build_ohlcv_frame(
                 keep = np.r_[True, sorted_keys[1:] != sorted_keys[:-1]] if len(order) else np.empty(0, dtype=bool)
                 if not keep.all():
                     order = order[keep]
+                    if not projection:
+                        dates_now = pd.Series(np.asarray(dates)[date_codes], index=frame.index)
+                        repeats = len(keep) - len(order), _repeat_line(frame.assign(date=dates_now), *_repeated_rows(keys))
             index = pd.MultiIndex(levels=[dates, symbols], codes=[date_codes[order], symbol_codes[order]],
                                   names=["date", "symbol"], verify_integrity=False)
             out = pd.DataFrame({col: frame[col].array.take(order) for col in ordered}, index=index, copy=False)
+    out.attrs.update({name: frame.attrs[name] for name in ("yahoo_stale", "yahoo_quoted", "yahoo_missing") if name in frame.attrs})
+    if notes := [] if projection else _import_notes(rows, no_close, repeats, absent):
+        out.attrs["import_notes"] = notes
     for col in out.columns:
         if pd.api.types.is_numeric_dtype(out[col]):
             continue
@@ -1148,7 +1253,7 @@ def select_import_csv_recipe(
     recipes = [_csv_recipe(item) for item in source.get("import_sources", [])
                if isinstance(item, Mapping)
                and ("datasource" in _csv_recipe(item) or csv_directives.intersection(_csv_recipe(item)))
-               and re.fullmatch(r'csv\s*(?:\{\s*"[^"{}]+"\s*\})?',
+               and re.fullmatch(r'(?:csv|yahoo)\s*(?:\{\s*"[^"{}]+"\s*\})?',
                                     str(_csv_recipe(item).get("datasource", "CSV")).strip(), re.I)]
     if len(recipes) > 1:
         selected = []
@@ -1182,6 +1287,67 @@ def select_import_csv_recipe(
     if source_path is not None:
         recipe["sourcepath"] = str(source_path)
     return recipe
+
+
+def import_bar_size(source: Path, recipe: Mapping[str, Any], test_size: str | None, *, holdout_start: str | None = None) -> str | None:
+    """The bar size of an Import that does not write one, read from the bars' times: None for a file without bars inside the day, and
+    where ``test_size`` (the Settings BarSize) fits times that name no size by themselves, thin minutes for example."""
+    from photontest.timeframe import bar_size
+    from photontest.user_frame import _longest_symbols
+
+    if not _may_hold_times(source, recipe):
+        return None
+    try:
+        dates = load_ohlcv_csv(source, recipe=recipe, projection=True, source_bar_size="1m", holdout_start=holdout_start)
+    except (ValueError, OSError):
+        return None  # the load of the bars says what is wrong with the file
+    symbols = _longest_symbols(dates)
+    sizes = {bar_size(stamps) for stamps in symbols}
+    if len(sizes) == 1 and (size := sizes.pop()) is not None:
+        return None if size == "1d" else size
+    minutes = pd.Series(np.concatenate([np.diff(times.asi8)[times[1:].normalize() == times[:-1].normalize()]
+                                        for times in (stamps.as_unit("ns") for stamps in symbols)])) / 60e9
+    fits = _SOURCE_TIMEFRAME_DELTAS.get(test_size or "")
+    if minutes.empty or (fits is not None and test_size != "1d" and (minutes % (fits.total_seconds() / 60) == 0).all()):
+        return None
+    common = minutes.value_counts(normalize=True)
+    if common.iloc[0] >= 0.75:
+        raise CsvImportRefusal(f"The bars are {common.index[0]:g} minutes apart. PhotonTest reads bars of 1, 2, 5, 10, 15, 20 and 30 minutes "
+                               "and of 1, 4 and 8 hours.")
+    raise CsvImportRefusal(f"Write BarSize in Import: the bars are {' and '.join(f'{step:g}' for step in sorted(common.index[:2]))} minutes "
+                           "apart.")
+
+
+def import_lines(notes: Iterable[Any], data: pd.DataFrame | None) -> list[str]:
+    """What a run and ``-check`` say about the file of an Import: the bar size read from its times, and the rows left out."""
+    return [*(note.message for note in notes if note.level == "info" and note.path == "_portfolio.import.BarSize"),
+            *(() if data is None else data.attrs.get("import_notes", ()))]
+
+
+def _may_hold_times(source: Path, recipe: Mapping[str, Any]) -> bool:
+    """A look at the start of the file, so that a large daily one is not read once more."""
+    if "time" in str(recipe.get("csvfields") or "").casefold():
+        return True
+    if source.is_dir():
+        source = next((item for item in sorted(source.iterdir()) if item.suffix.casefold() == ".csv"), source)
+    if not source.is_file():
+        return False
+    with source.open("rb") as handle:
+        head = handle.read(65536).decode("utf-8", "replace")
+    return bool(re.search(r"\d:\d\d", head) or re.search(r"\btime\b", head, re.I))
+
+
+def load_import_csv(source: str | Path, source_metadata: Mapping[str, Any], options: Mapping[str, Any],
+                    *, holdout_start: str | None = None) -> pd.DataFrame:
+    """The bars of a script's Import section, by its own recipe."""
+    recipe = {key.casefold(): value for key, value in
+              select_import_csv_recipe({"realtest_source": source_metadata}, data_path=source).items()}
+    fields = (source_metadata.get("execution_settings") or {}).get("raw_fields") or {}
+    recipe.setdefault("dateinput", next((value for key, value in fields.items() if key.casefold() == "dateinput"), "MDY"))
+    imported = source_metadata.get("import_settings") or {}
+    return load_ohlcv_csv(source, recipe=recipe, bar_times=imported.get("bar_times") or options.get("bar_label"),
+                          source_bar_size=(recipe.get("barsize") or imported.get("bar_size") or options.get("flexdata_timeframe")
+                                           or options.get("timeframe")), holdout_start=holdout_start)
 
 
 def _csv_loader_options(
@@ -1805,11 +1971,11 @@ def _with_script_columns(script_options: Mapping[str, Any] | None, given: Mappin
 def _causal_check_off_lines(results: Sequence[Mapping[str, Any]], *, learn: bool = True) -> tuple[str, ...]:
     """The engine's info lines for the RTS notes the CLI and MCP summaries show: ``causal_check = "off"`` and, unless
     ``learn`` is False, the Learn step's notes (handlers named ``learn_...``, for example a row cap or pending
-    labels)."""
+    labels), a weights book that was cut to what the account may hold, and entries lost for want of a next bar."""
     return tuple(dict.fromkeys(str(detail.get('message', '')) for result in results
                                for detail in result.get('build_warning_details') or ()
                                if detail.get('handler') == 'causal_check_off'
-                               or learn and str(detail.get('handler') or '').startswith('learn_')))
+                               or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_cut', 'dropped_entries'))))
 
 
 def _learn_optimize_lines(config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -3007,10 +3173,16 @@ class RTSRunResult:
     refused_entries: list[dict[str, Any]] | None = None
     core_path: str | None = None
     core_fallback: dict[str, Any] | None = None
-    #: B19, only with ``trial_log`` or ``holdout_start``: registry_key, n_trials, n_sharpes, sharpe,
-    #: dsr, dsr_status, holdout_start, holdout_opened.
+    #: Test and Optimize: registry_key, n_trials, n_sharpes, history, n_comparable, sharpe, years, luck_sharpe,
+    #: holdout_start, holdout_opened, holdout_opening, holdout_viewed, holdout_note (``research.tries``, ``.holdout``).
     trial_log: dict[str, Any] | None = None
     notes: tuple[str, ...] = ()
+    #: Test: SPY's closes by bar when the data hold SPY, for the comparison in report.html.
+    spy: pd.Series | None = None
+    #: Optimize only (``cli_results.optimize_report``): plan, tests, score_column and the top rows of ``tables['trials']``.
+    optimize: dict[str, Any] | None = None
+    #: Test only: whether the script or its options set an execution cost other than a plain 0.
+    has_costs: bool | None = None
 
 
 _RTS_DATE_VARIABLES = {'bardate', 'datemonth', 'dateyear', 'day', 'dayofweek'}
@@ -3227,6 +3399,18 @@ def _rts_funding_options(config: Mapping[str, Any], overrides: Mapping[str, Any]
     return merged
 
 
+def _rts_warnings(notes: Sequence[Any], engine_options: Mapping[str, Any] | None,
+                  data: pd.DataFrame) -> tuple[str, ...]:
+    """The importer's warnings, for the run's notes; a ``calendar`` given to the run answers the period-end one.
+    Then the Yahoo symbols whose last close is missing."""
+    from photontest.data import stale_yahoo_note
+
+    stale = stale_yahoo_note(data)
+    return (*(note.message for note in notes if note.level == 'warning'
+              and not ((engine_options or {}).get('calendar') and 'Calendar:' in note.message)),
+            *([stale] if stale else ()))
+
+
 def _rts_default_data_used(notes: Sequence[Any], default_data: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """The default dataset spec when the importer used it (the script authored no source)."""
     used = any(note.path == '_portfolio.data_source' and note.level == 'info' for note in notes)
@@ -3235,6 +3419,8 @@ def _rts_default_data_used(notes: Sequence[Any], default_data: Mapping[str, Any]
 
 def _rts_data_used(config: Mapping[str, Any], data: pd.DataFrame,
                    default_data: Mapping[str, Any] | None) -> dict[str, Any]:
+    from photontest.data import yahoo_symbols
+
     source = str(config.get('data_source'))
     origin = f"default ({default_data['origin']})" if default_data else 'script'
     if len(data) and isinstance(data.index, pd.MultiIndex):
@@ -3249,6 +3435,7 @@ def _rts_data_used(config: Mapping[str, Any], data: pd.DataFrame,
         dates = pd.DatetimeIndex(data.index.get_level_values(0)) if len(data) else pd.DatetimeIndex([])
         symbol_count = int(data.index.get_level_values(1).nunique()) if len(data) else 0
     used = {'source': source, 'origin': origin, 'rows': int(len(data)),
+            **({'prices': 'adjusted for splits and dividends'} if yahoo_symbols(source) else {}),
             'symbols': int(symbol_count),
             'first_bar': str(dates.min()) if len(dates) else None,
             'last_bar': str(dates.max()) if len(dates) else None}
@@ -3264,9 +3451,8 @@ def _rts_data_used(config: Mapping[str, Any], data: pd.DataFrame,
             if first <= label <= last:
                 by_symbol[symbol] = by_symbol.get(symbol, 0) + 1
         used['prices_missing'] = {'total': sum(by_symbol.values()), 'by_symbol': dict(sorted(by_symbol.items()))}
-    path = Path(source)
-    if path.is_file():
-        stat = path.stat()
+    if os.path.isfile(source):  # False for a long symbol list, where Path.is_file raises
+        stat = os.stat(source)
         used.update(size=stat.st_size, mtime=pd.Timestamp(stat.st_mtime, unit='s', tz='UTC').isoformat())
     return used
 
@@ -3298,6 +3484,47 @@ def _rts_output_path(raw: str, source: Path, output_dir: str | Path | None,
         raise ValueError(f'Output path expansion {raw!r} is not supported; use a local file binding')
     path = Path(raw).expanduser()
     return path.resolve() if path.is_absolute() else ((Path(output_dir) if output_dir else source.parent) / path).resolve()
+
+
+def _rts_replace_only_exports(exports: Iterable[tuple[str, Path]], config: Mapping[str, Any],
+                              template: Path | None = None) -> None:
+    """The one rule for every file a script names to write: it replaces only its like, a file that begins as that export
+    does. Checked before anything runs; ``exports`` are (setting, path). A broker file begins as its ``template`` does, but is
+    never the template: that one's second line holds the placeholders."""
+    header, placeholders = template.read_bytes().decode('utf-8-sig').splitlines()[:2] if template else ('', '')
+    names = [name for name, _ in (config.get('scan') or {}).get('columns') or () if not str(name).startswith('_')]
+    # A scan's header or, without one, a row of it: a date, a symbol and numbers. Its settings may leave out the first two.
+    comma, some = (',', '?') if names else ('', '')
+    header_of_scan = re.escape(pd.DataFrame(columns=names).to_csv(index=False).strip()) if names else ''
+    row = ','.join([r'(?:n/a|True|False|-?inf|-?\d[-+.\de]*)'] * len(names))
+    scan = rf'(?:(?:Date,Symbol{comma}){some}{header_of_scan}|(?:\d+/\d+/\d\d[ \d:]*,[^,]+{comma}){some}{row})$'
+    # The columns after these are the script's own, and a test list has more after -optimize.
+    begins = {'SaveTradesAs': ','.join(_RTS_TRADE_COLUMNS) + '|' + ','.join(_RTS_COMPACT_TRADE_COLUMNS),
+              'SavePositionsAs': ','.join(_RTS_POSITION_COLUMNS), 'SaveStatsAs': 'Date,Strategy,', 'SaveTestListAs': 'Test,Name,Dates,',
+              'SaveScanAs': scan, 'OrdersBasket': f'{re.escape(header)}$(?!\n{re.escape(placeholders)}$)',
+              'OrdersText': r'(?:.*\n)*?\*\*\* ORDERS TO PLACE BEFORE THE OPEN OF '}  # its warnings come first
+    for name, path in exports:
+        if path.exists():
+            head = path.read_bytes()[:65536].decode('utf-8', 'replace').replace('\r\n', '\n') if path.is_file() else ' '
+            if head and not re.match(begins[name], head, re.M):
+                raise ValueError(f'{path} is there already and is not a file that {name} writes, so it is left alone. Move it '
+                                 'away or choose another name')
+
+
+def _rts_export_paths(source: Path, config: Mapping[str, Any], names: Sequence[str], output_dir,
+                      bindings: Mapping[str, str | Path], numbered: bool = False) -> dict[str, Path]:
+    """Where the script's own exports go, each checked before anything runs. ``numbered``: stats and trades go to one
+    file per test, which is checked once the number of tests is known."""
+    settings = _rts_fields(config)
+    paths = {name: _rts_output_path(_rts_value(settings, name), source, output_dir, bindings)
+             for name in names if _rts_value(settings, name)}
+    if len(set(paths.values())) != len(paths):
+        raise ValueError('Requested RTS exports must use distinct paths')
+    _rts_replace_only_exports([(name, path) for name, path in paths.items()
+                               if not (numbered and name in {'SaveStatsAs', 'SaveTradesAs'})], config)
+    if str(_rts_value(settings, 'SaveTradesType', 'Full')).casefold() not in {'full', 'compact'}:
+        raise ValueError('SaveTradesType must be Full or Compact')
+    return paths
 
 
 def _rts_date(value: Any) -> str:
@@ -3565,7 +3792,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
                      config: Mapping[str, Any], result_metadata=None, capture=None,
                      session_high=None, account=None) -> dict[str, np.ndarray]:
     """Daily report statistics; ``session_high`` is each intraday session's highest
-    within-session profit, which raises the drawdown peaks (RealTest 2.0.99.30).
+    within-session profit, which raises the drawdown peaks.
     ``account`` is the Combined equity curve when the report has a Combined scope."""
     name, equity, start, trades, members = scope
     count = len(equity)
@@ -3573,7 +3800,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
     arrays['equity'] = equity
     arrays['startequity'][:] = start
     arrays['number'] = np.arange(1, count + 1, dtype=float)
-    from photontest.metrics.calculator import calendar_periods_per_year
+    from photontest.metrics.calculator import bar_returns, calendar_periods_per_year
     # One periods-per-year rule for every metric surface (Wave D2): weekend-trading data is 365.
     arrays['bpy'][:] = calendar_periods_per_year(dates, config.get('engine_options', {}).get('trading_days_per_year', 252))
     compounded = _rts_compounded(config, members)
@@ -3592,7 +3819,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
                   else equity - previous)
         allocation = np.r_[start, start + np.cumsum(profit)[:-1]] if compounded else np.full(count, start)
     arrays['netdlr'] = profit
-    arrays['netpct'] = np.divide(profit, allocation, out=np.zeros(count), where=allocation != 0)
+    arrays['netpct'] = bar_returns(profit, allocation)
     arrays['tweq'] = np.cumprod(1 + arrays['netpct']) * start / float(config.get('initial_capital', 100000)) if compounded else start + np.cumsum(profit)
     own_equity = start + np.cumsum(profit)
     if compounded and np.array_equal(allocation, np.r_[start, own_equity[:-1]]):
@@ -3609,8 +3836,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
         # A session's highest bar mark: its partial profit over the session's fixed allocation.
         high = np.maximum(session_high, profit)
         dollar_high = np.r_[start, dollar_equity[:-1]] + high
-        tw_high = (np.r_[tw_start, arrays['tweq'][:-1]] * (1 + np.divide(high, allocation, out=np.zeros(count),
-                                                                         where=allocation != 0))
+        tw_high = (np.r_[tw_start, arrays['tweq'][:-1]] * (1 + bar_returns(high, allocation))
                    if compounded else dollar_high)
         tw_high = np.maximum(tw_high, arrays['tweq'])
     tw_peak = np.maximum.accumulate(np.r_[tw_start, tw_high])[1:]
@@ -3624,7 +3850,9 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
     # The captured investment book replaces the trade-based estimate below.
     traded_investment = not (capture and 'investment' in capture)
     close = data.C.unstack('symbol').reindex(dates) if traded_investment else None
-    first = min((int(t['entry_date']) for t in trades), default=-1)
+    opened = (metadata or {}).get('realtest_first_entry_date') if (metadata or {}).get('target') else None
+    first = min([int(t['entry_date']) for t in trades]  # a target strategy's first purchase may still be open
+                + ([int(dates.searchsorted(pd.Timestamp(opened)))] if opened else []), default=-1)
     arrays['first'][:] = first + 1
     for trade in trades:
         entry, exit = int(trade['entry_date']), int(trade['exit_date'])
@@ -3687,6 +3915,9 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
         # relative to the Combined equity it compounds in (native stats_comp, stats_comp_daily).
         # A Benchmark has its own account and keeps its own equity.
         exposure_allocation = np.asarray(account, dtype=float)
+    if compounded and metadata is not None and strategies.get(name, {}).get('is_tracker'):
+        # A tracker trades on its own capital, not on the account start its equity is shown from.
+        exposure_allocation = equity - start + float(metadata.get('realtest_start_equity', start))
     if name in strategies and strategies[name].get('allocation_basis') == 'start':
         exposure_allocation = np.full(count, start * float(strategies[name].get('allocation_scale', 1)))
     arrays['exposure'] = np.divide(arrays['invested'], exposure_allocation,
@@ -3799,15 +4030,17 @@ def _rts_csv_table(name, table, custom=False, custom_columns=()):
     table = table.copy()
     def money(value, decimals):
         return f'(${abs(value):.{decimals}f})' if value < 0 else f'${value:.{decimals}f}'
+    def shown(formatter):  # a value that is not available reads n/a, as an empty cell does
+        return lambda value: formatter(value) if np.isfinite(value) else 'n/a'
     if name == 'SaveTradesAs' and 'PctGain' in table:
         for key in ['PctGain', 'PctMFE', 'PctMAE', 'Fraction']:
-            table[key] = table[key].map(lambda v: f'{v * 100:.2f}%')
+            table[key] = table[key].map(shown(lambda v: f'{v * 100:.2f}%'))
         for key in ['Profit', 'Dividends']:
-            table[key] = table[key].map(lambda v: money(v, 2))
-        table['Size'] = table['Size'].map(lambda v: money(v, 0))
+            table[key] = table[key].map(shown(lambda v: money(v, 2)))
+        table['Size'] = table['Size'].map(shown(lambda v: money(v, 0)))
     elif name == 'SaveTradesAs':
         for key in ['QtyIn', 'PriceIn', 'FeesIn', 'QtyOut', 'PriceOut', 'FeesOut', 'ValueIn', 'ValueOut']:
-            table[key] = table[key].map(lambda v: format(v, '.6g'))
+            table[key] = table[key].map(shown(lambda v: format(v, '.6g')))
     elif name == 'SaveStatsAs':
         formats = {'Equity': lambda v: money(v, 2),
                    'Drawdown': lambda v: f'{v * 100:.2f}%',
@@ -3816,13 +4049,13 @@ def _rts_csv_table(name, table, custom=False, custom_columns=()):
                    'Daily': lambda v: format(v * 100, '.2f' if abs(v * 100) >= 1 else '.4f').rstrip('0').rstrip('.') + '%'}
         for column, formatter in formats.items():
             if column in table and (not custom or column not in custom_columns):
-                table[column] = table[column].map(formatter)
+                table[column] = table[column].map(shown(formatter))
     elif name == 'SaveTestListAs' and not custom:
-        table['NetProfit'] = table['NetProfit'].map(lambda v: money(v, 0))
+        table['NetProfit'] = table['NetProfit'].map(shown(lambda v: money(v, 0)))
         for key in ['ROR', 'MaxDD', 'PctWins', 'Expectancy', 'AvgWin', 'AvgLoss', 'AvgExp', 'MaxExp']:
-            table[key] = table[key].map(lambda v: f'{v * 100:.2f}%' if np.isfinite(v) else 'n/a')
+            table[key] = table[key].map(shown(lambda v: f'{v * 100:.2f}%'))
         for key in ['MAR', 'WinLen', 'LossLen', 'ProfitFactor', 'Sharpe']:
-            table[key] = table[key].map(lambda v: f'{v:.2f}' if np.isfinite(v) else 'n/a')
+            table[key] = table[key].map(shown(lambda v: f'{v:.2f}'))
     return table
 
 
@@ -4048,7 +4281,7 @@ def _rts_prepare_test(config, authored, paths):
     _rts_check_closed_equity(config)
     if paths or any(formulas.values()):
         if 'SavePositionsAs' in paths and config.get('engine_options', {}).get('timeframe', '1d') not in {'1d', 'daily'}:
-            raise ValueError('SavePositionsAs on intraday histories is not native-settled (DateIn has no time column)')
+            raise ValueError('SavePositionsAs on intraday histories is not supported (DateIn has no time column)')
         dynamic = [s for s in config['strategies']
                    if _rts_value(source_fields[s['name']], 'Allocation') and s.get('allocation_basis') != 'start']
         # SaveTradesAs Fraction is settled for market entries (wave_v/alloc_dynamic_trades); SavePositionsAs
@@ -4330,6 +4563,7 @@ def _rts_test_tables(config, data, results, capture, paths, formulas, capital):
         positions['DateIn'] = positions['DateIn'].map(_rts_date)
         tables['positions'] = positions
     if 'SaveStatsAs' in paths or 'SaveTestListAs' in paths or any(formulas.values()):
+        report_results = [{**result, 'trades': closed_trades(result)} for result in report_results]
         stat_results, stat_capture, stat_dates = report_results, capture, dates
         stat_data, highs = window, {}
         if any(r.get('is_intraday') for r in results):
@@ -4341,7 +4575,7 @@ def _rts_test_tables(config, data, results, capture, paths, formulas, capital):
         scopes = _rts_scopes(stat_results, config, capital)
         account = next((s[1] for s in scopes if s[0] == 'Combined'), None)
         summary_name = 'Combined' if any(s[0] == 'Combined' for s in scopes) else next(
-            s['name'] for s in config['strategies'] if not s.get('is_tracker'))
+            (s['name'] for s in config['strategies'] if not s.get('is_tracker')), config['strategies'][0]['name'])
         metadata = {result.get('strategy_name'): result for result in stat_results}
         if 'PORTFOLIO' in metadata:
             metadata['Combined'] = metadata['PORTFOLIO']
@@ -4394,10 +4628,9 @@ def _rts_opt_integer(settings, name, default, *, positive=False):
 def _rts_opt_windows(config, data, settings):
     dates = pd.DatetimeIndex(data.index.get_level_values('date').unique()).sort_values()
     options = config.get('engine_options', {})
-    start = pd.Timestamp(options.get('analysis_start') or config.get('start_date') or dates[0])
-    # A date-only end covers that whole day on intraday bars, as the run's own window does.
-    end = _coerce_period_bound(options.get('analysis_end') or config.get('end_date') or dates[-1], end_inclusive=True)
-    dates = dates[(dates >= start) & (dates <= end)]
+    dates = dates[build_period_selected_mask(
+        dates, analysis_start=options.get('analysis_start') or config.get('start_date'),
+        analysis_end=options.get('analysis_end') or config.get('end_date'))]
     if dates.empty:
         raise ValueError('RTS Optimize has no dates in the execution window')
     unit = str(_rts_value(settings, 'OptTimeUnit', 'None')).casefold()
@@ -4419,118 +4652,99 @@ def _rts_opt_windows(config, data, settings):
             for i in range(0, len(first), step)]
 
 
-def _rts_holdout_request(mode, trial_log, holdout_start, open_holdout, reopen):
-    """B19: validate the trial-log and holdout options before any work; None when the holdout is off."""
-    if mode not in {'test', 'optimize'} and (trial_log is not None or holdout_start is not None
-                                             or open_holdout or reopen):
+def _rts_holdout_request(mode, trial_log, holdout_start, open_holdout, reopen, new_project):
+    """Refuse trial-log and holdout options that do not go together, before any work."""
+    from photontest.research.trial_registry import default_registry_path
+    if mode not in {'test', 'optimize'} and (trial_log or holdout_start is not None or open_holdout or reopen or new_project):
         raise ValueError('trial_log and the holdout options apply to Test and Optimize only')
-    if holdout_start is None:
-        if open_holdout or reopen:
-            raise ValueError('open_holdout and reopen need holdout_start')
-        return None
     if reopen and not open_holdout:
         raise ValueError('reopen needs open_holdout="reason"')
-    if open_holdout and trial_log is None:
+    if open_holdout and mode == 'optimize':
+        raise ValueError('open_holdout shows the days set aside to one setup, and Optimize runs many: pick one, then Test it')
+    if open_holdout and trial_log is False:
         raise ValueError('open_holdout needs trial_log: the opening is recorded there')
-    return {'holdout_start': holdout_start, 'open_holdout': open_holdout, 'reopen': bool(reopen)}
+    if open_holdout and default_registry_path() is None:
+        raise ValueError('open_holdout records the opening in the count file, which PHOTONTEST_TRIAL_REGISTRY_PATH=off switches off')
 
 
-def _rts_trial_start(source, source_text, data, config, engine_options, mode, trial_log, holdout):
-    """B19: the run's trial family, identified as a script sweep identifies it (``rts_variants``).
+def _rts_trial_start(index, authored, source, trial_log=None, *, data=None, bindings=None, engine_options=None, book=None):
+    """What a run tries (``rts_variants.research_identity``), the file it counts in (None: no count) and the ``keys`` of its
+    project: the rules of the whole ``book`` when this text is a part of one, its path and its own rules."""
+    from photontest.research.tries import registry_file, script_key
+    from photontest.rts_variants import research_identity
+    identity = research_identity(index, authored, data=data, bindings=bindings, engine_options=engine_options)
+    return {'path': registry_file(trial_log), **identity,
+            'keys': list(dict.fromkeys(filter(None, (book or identity['family'], script_key(source), identity['family']))))}
 
-    The family is the script with every number set to 0 plus the data identity, so number edits,
-    sweeps, Test and Optimize runs of one script count together and a structural edit starts a new
-    family. A configuration is the executed text and files (the sweep's config_hash); an Optimize trial
-    adds its parameter values that differ from the defaults, and its window, strategy or symbol when
-    the optimization splits by them."""
-    if holdout and {**(config.get('engine_options') or {}), **(engine_options or {})}.get('tf_data'):
-        raise ValueError('holdout_start cannot clip a Parent (tf_data) timeframe source; run without a holdout')
-    if trial_log is None:
+
+def _rts_project_holdout(trial, *, start, open_holdout, reopen, new_project):
+    """The days this run leaves out, by its request and its project's record; None when there are none."""
+    from photontest.research.holdout import project_holdout
+    found = project_holdout(trial['keys'], start=start, keep=trial['path'] is not None, new_project=new_project)
+    if open_holdout and found['start'] is None:
+        raise ValueError('Nothing is set aside for this script yet. Set them aside first.')
+    if open_holdout and found['opened'] and not reopen:
+        raise ValueError(f"the days from {found['start']} on were already opened: {'; '.join(found['opened'])}. They are shown "
+                         "again only when that is asked for; that opening is recorded too")
+    if found['start'] is None and found['note'] is None:
         return None
-    from photontest.rts_variants import _data_identity, _numbers, _snapshot, _variant
-    from photontest.research.trial_registry import data_fingerprint, param_space_hash, registry_key, strategy_hash
-    path, parsed, index, files = _snapshot(source, source_text)
-    rows = _numbers(index, path)
-    family = _variant(str(path), parsed.effective_source, files, rows, {row['name']: 0 for row in rows})['files']
-    authored = _variant(str(path), parsed.effective_source, files, rows, {})
-    key = registry_key(strategy_hash=strategy_hash(family), param_space_hash=param_space_hash({'rts': mode}),
-                       objective='Sharpe', data_fingerprint=data_fingerprint(_data_identity(path, parsed, data)))
-    return {'path': Path(trial_log), 'key': key,
-            'config': {'execution': authored['execution_text'], 'files': authored['files']}}
-
-
-def _rts_trial_hash(log, **extra):
-    from photontest.research.trial_registry import strategy_hash
-    return strategy_hash({**log['config'], **{name: value for name, value in extra.items() if value}})
-
-
-def _rts_record_attempts(log, config_hashes):
-    """Count attempts before (Test) or as (Optimize) they run, so failed attempts count in N too."""
-    from photontest.research.trial_registry import TrialRegistry
-    registry = TrialRegistry(log['path'])
-    try:
-        registry.record_trials(log['key'], config_hashes)
-    finally:
-        registry.close()
+    return {**found, 'open_holdout': open_holdout, 'reopen': bool(reopen)}
 
 
 def _rts_sealed_holdout(holdout):
     """The start of a sealed (not opened) holdout: the load cuts it before binding datasets, so a funding month not
     published yet inside the sealed span neither refuses the run nor shows its dates."""
-    return holdout['holdout_start'] if holdout is not None and not holdout.get('open_holdout') else None
+    return holdout['start'] if holdout is not None and not holdout.get('open_holdout') else None
 
 
-def _rts_apply_holdout(data, source, holdout, log):
-    """B19: seal (or deliberately open) the holdout on the loaded frame, before any preparation."""
+def _rts_apply_holdout(data, holdout, log):
+    """Cut (or once open) the days set aside on the loaded frame, before any preparation; the info says so in words."""
     if holdout is None:
         return data, {}
+    if holdout['start'] is None:
+        return data, {'holdout_note': holdout['note']}
     from photontest.research.holdout import apply_holdout
-    return apply_holdout(data, holdout['holdout_start'], open_holdout=holdout['open_holdout'],
-                         reopen=holdout['reopen'], holdout_key=f'rts:{source}',
-                         registry_path=log['path'] if log else None,
-                         config_hash=_rts_trial_hash(log) if log else '')
+    start, opened = holdout['start'], holdout['open_holdout']
+    if opened:  # recorded once the result is ready (run_rts)
+        info = {'holdout_start': start, 'holdout_opened': True, 'holdout_opening': len(holdout['opened']) + 1}
+    else:
+        data, info = apply_holdout(data, start)
+    last = data.index.get_level_values(0).max().date().isoformat()
+    if opened:
+        text = f'This test shows the held-out days alone, {start} to {last}, for this one setup (opening {info["holdout_opening"]}, recorded).'
+    else:
+        text = f'This test stops on {last}: the days from {start} on are set aside.'
+        if holdout['kept'] == start:
+            text += ' They can be opened once, with a reason.'
+            if log['path'] is None:
+                text += ' A run that is not counted stops there too.'
+    if holdout['viewed']:
+        text += f' Already viewed: an earlier run of this script showed days up to {holdout["viewed"]}.'
+    return data, {**info, 'holdout_viewed': holdout['viewed'],
+                  'holdout_note': ' '.join(filter(None, (text, holdout['note'])))}
 
 
-def _rts_trial_returns(results):
-    """Daily returns of a run's account: its PORTFOLIO row, else its first row (as script sweeps read it)."""
-    from photontest.research.optimizer import _curve_to_returns
-    result = next((r for r in results if r.get('strategy_name') == 'PORTFOLIO'), results[0])
-    if result.get('is_intraday'):
-        from photontest.metrics.intraday_aggregation import aggregate_results_to_daily
-        result = aggregate_results_to_daily(result)
-    dates = pd.to_datetime(result.get('daily_dates', result['bar_dates']))
-    equity = pd.Series(result['equity_curve'], index=dates).groupby(dates.normalize()).last()
-    return np.asarray(_curve_to_returns(equity.to_numpy(dtype=float)), dtype=float)
-
-
-def _rts_trial_log(log, holdout_info, completed, returns):
-    """B19 result: honest N, the family's Sharpes and the deflated Sharpe of this run (Test) or its best
-    trial (Optimize). ``completed`` is (config_hash, per-period Sharpe) for each finished configuration."""
-    from photontest.metrics.overfitting import _per_period_sharpe, deflated_sharpe_ratio
-    from photontest.research.trial_registry import TrialRegistry
-    info = {'registry_key': None, 'n_trials': None, 'n_sharpes': None, 'sharpe': None, 'dsr': None,
-            'dsr_status': None, 'holdout_start': holdout_info.get('holdout_start'),
-            'holdout_opened': bool(holdout_info.get('holdout_opened'))}
+def _rts_trial_log(log, holdout_info, tried, finished, book, data=None):
+    """The run's tries: its family's counts, and beside ``book``'s Sharpe what luck alone is expected to reach after that
+    many finished tries over comparable days (at least half of the run's trading days in ``data``). ``tried`` are setups, ``finished`` maps each finished one to its book line.
+    Returns (info, note)."""
+    from photontest.research.tries import log_tries, luck_sharpe
+    info = {'registry_key': None, 'n_trials': None, 'n_sharpes': None, 'history': None, 'n_comparable': None, 'sharpe': None,
+            'years': None, 'luck_sharpe': None, 'holdout_start': holdout_info.get('holdout_start'),
+            'holdout_opened': bool(holdout_info.get('holdout_opened')),
+            **{key: holdout_info.get(key) for key in ('holdout_opening', 'holdout_viewed', 'holdout_note')}}
     if log is None:
-        return info
-    registry = TrialRegistry(log['path'])
-    try:
-        for config_hash, sharpe in completed:
-            registry.record_completed_trial(log['key'], config_hash, {'sharpe': sharpe})
-        sharpes = registry.family_sharpes(log['key'])
-        n_trials = registry.trial_count(log['key'])
-    finally:
-        registry.close()
-    dsr = None
-    # One Sharpe cannot estimate the family's spread, and Sharpes for under half its trials would
-    # understate it: then the DSR is insufficient evidence, never a PSR in disguise.
-    if returns is not None and len(sharpes) >= 2 and 2 * len(sharpes) >= n_trials:
-        dsr = deflated_sharpe_ratio(returns, sharpes, n_trials=n_trials)
-        dsr = float(dsr) if dsr is not None and np.isfinite(dsr) else None
-    info.update(registry_key=log['key'], n_trials=n_trials, n_sharpes=len(sharpes),
-                sharpe=_per_period_sharpe(returns) if returns is not None else None, dsr=dsr,
-                dsr_status='ok' if dsr is not None else 'insufficient_evidence')
-    return info
+        return info, None
+    counts, note = log_tries(log['path'], log['family'], tried, {
+        setup: {key: line.get(key) for key in ('sharpe', 'first_day', 'last_day')} for setup, line in finished.items()},
+        keys=log['keys'], last_day=max((line.get('last_day') or '' for line in finished.values()), default=''),
+        days=[day for day in np.datetime_as_string(np.unique(data.index.levels[0].to_numpy().astype('datetime64[D]')))
+              if book['first_day'] <= day <= book['last_day']] if data is not None and book and book['first_day'] else ())
+    if counts:
+        info.update(counts, registry_key=log['family'], sharpe=book and book['sharpe'], years=book and book['years'])
+        info['luck_sharpe'] = luck_sharpe(info['n_comparable'] or 0, book['years']) if book else None
+    info['count_note'] = note
+    return info, note
 
 
 def _rts_check_learn_candidates(source, authored, input_bindings, defaults, choices, default_data):
@@ -4565,18 +4779,96 @@ def _rts_check_learn_candidates(source, authored, input_bindings, defaults, choi
             raise ValueError(f'Optimize candidate {shown}: ' + '; '.join(errors))
 
 
+def _rts_optimize_choices(authored, mode, *, split):
+    """(defaults, choices) of an Optimize: every parameter's default, and the values of those that vary.
+
+    RealTest varies the parameters marked ``{x}``. So does PhotonTest when the script uses ``{x}`` anywhere, also on
+    a line that a later section replaces. A script that never uses it varies every parameter with several values
+    (a PhotonTest rule); with none, only an Optimize ``split`` by date, strategy or symbol has something to run."""
+    from photontest.rts_import import _parse_rt_parameter_values, _strip_comments
+    marked = '\0' in _strip_comments(re.sub(r'\{\s*x\s*\}', '\0', authored.effective_source, flags=re.I),
+                                     notes_sections=True)
+    defaults, choices = {}, {}
+    # A named Ensemble axis (B26) is spread over copies at import; it is not an optimizer parameter.
+    named_axes = {label.casefold() for ensemble in authored.ensembles for label, _ in ensemble.axes
+                  if not label.startswith('Ensemble(')}
+    for name, declaration in authored.parameters.items():
+        if name.casefold() in named_axes:
+            continue
+        selected = mode != 'defaults' and (not marked or bool(re.search(r'\{x\}', declaration, re.I)))
+        values, defaults[name] = _parse_rt_parameter_values(declaration, expand=selected)
+        if selected and (marked or len(values) > 1):
+            choices[name] = values
+    if not (choices or marked or split or mode == 'defaults'):
+        raise ValueError('Nothing to optimize: every parameter has one value. List the values to try in the '
+                         'Parameters section, for example "Len: 5, 10, 20"')
+    return defaults, choices
+
+
+def _rts_optimize_plan(mode, choices, tests, skipped, *, windows, strategies, symbols):
+    """What an Optimize is about to run, in one line: "9 tests: Len 3 values x Level 3 values"."""
+    def count(number, noun):
+        return f'{number:,} {noun}' + ('' if number == 1 else 's')
+    parts = [f'{name} {count(len(values), "value")}' for name, values in choices.items()]
+    splits = [count(number, noun) for number, noun in (
+        (windows, 'date window'), (strategies, 'strategy block'), (symbols, 'symbol')) if number > 1]
+    how = {'random': 'random picks from ', 'sequential': 'one parameter at a time, '}.get(mode, '') if parts else ''
+    return (f'{count(tests, "test")}: ' + how + (' x '.join(parts) or "the script's own values")
+            + (f', for each of {" x ".join(splits)}' if splits else '')
+            + (f' ({count(skipped, "test")} left out by SkipTestIf)' if skipped else ''))
+
+
+_RTS_TRIAL_COLUMNS = ('rank', 'name', 'strategy', 'symbol', 'dates', 'score', 'net_profit', 'annual_return_pct', 'max_drawdown_pct', 'mar',
+                      'sharpe', 'trades', 'defaults', 'listed')
+
+
+def _rts_score(column, row, book, own):
+    """What a test is judged by: the numbers its line in the trials table shows. A test without a loss or a fall is the
+    best there is, where RealTest's list, and so ``SaveTestListAs``, has 0. ``own``: the script's formula is the score."""
+    value, annual, fall = float(row[column]), book.get('annual_return_pct'), book.get('max_drawdown_pct')
+    if own or column not in {'ProfitFactor', 'ROR', 'MaxDD', 'MAR'}:
+        return value
+    if column == 'ProfitFactor':
+        return np.inf if value == 0 and row['AvgWin'] > 0 else value
+    if annual is None or fall is None:
+        return value
+    return {'ROR': annual / 100, 'MaxDD': -fall / 100, 'MAR': annual / fall if fall else np.inf if annual > 0 else 0.}[column]
+
+
+def _rts_trials_table(ranked, defaults, choices, *, strategies, symbols, dated, listed):
+    """Every test an Optimize ran, best score first. ``defaults`` marks a test of the script's own values; ``listed``
+    is its place in the result list when the script itself sets how that list is sorted or kept."""
+    records = []
+    for rank, (row, score, _, order, book, trial) in enumerate(ranked, 1):
+        annual, drawdown = book.get('annual_return_pct'), book.get('max_drawdown_pct')
+        split = ({'strategy': strategies[order[2]][0], 'symbol': symbols[order[3]]} if len(strategies) > 1 < len(symbols)
+                 else {'name': row['Name']} if len(strategies) * len(symbols) > 1 else {})
+        records.append({
+            'rank': rank, **split, **({'dates': row['Dates']} if dated else {}),
+            **{(f'Parameters.{name}' if name.casefold() in _RTS_TRIAL_COLUMNS else name): trial.config[name]
+               for name in choices},
+            'score': score, 'net_profit': book.get('net_profit'), 'annual_return_pct': annual,
+            'max_drawdown_pct': drawdown, 'mar': annual / drawdown if annual is not None and drawdown else None,
+            'sharpe': book.get('sharpe'), 'trades': book.get('trades'),
+            'defaults': all(trial.config[name] == defaults[name] for name in choices),
+            **({} if listed is None else {'listed': listed.get(order)})})
+    table = pd.DataFrame(records)
+    return table if listed is None else table.astype({'listed': 'Int64'})
+
+
 def _run_rts_optimize(source, authored, config, input_bindings, bindings, output_dir, *, default_data=None,
-                      check_only=False, engine_options=None, trial_log=None, holdout=None):
+                      check_only=False, engine_options=None, trial_log=None, holdout=None, announce=None):
     """RTS Optimize. ``check_only`` (``photontest -check``) stops after the script checks, before any data."""
     from dataclasses import replace
     from itertools import product
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.app_services.domain.models import RunSpec
-    from photontest.rts_import import _parse_rt_parameter_values, _safe_eval_numeric, _safe_numeric_dependencies
-    from photontest.research.optimizer import optimize, optimize_configs, OptimizeResult, OptimizationWorkItem, _select_best
+    from photontest.cli_results import book_line, optimize_report
+    from photontest.rts_import import _safe_eval_numeric, _safe_numeric_dependencies
+    from photontest.rts_variants import setup_hash
+    from photontest.research.optimizer import optimize, optimize_configs, OptimizeResult, OptimizationWorkItem
     from photontest.research.search import SequentialSearcher
     from photontest.research.optimizer import _random_configs
-    from photontest.metrics.overfitting import _per_period_sharpe
 
     settings = _rts_fields(config)
     if authored.source_model.optimization.parameters:
@@ -4588,39 +4880,25 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
             raise ValueError(f'{name} is unsupported in RTS Optimize')
     mode = str(_rts_value(settings, 'OptimizeMode', 'Combinatorial')).casefold()
     if mode not in {'combinatorial', 'random', 'defaults', 'sequential'}:
-        raise ValueError(f'OptimizeMode {_rts_value(settings, "OptimizeMode")!r} is unsupported; native Genetic/mutate is not Photon genetic search')
-    defaults, choices = {}, {}
-    # A named Ensemble axis (B26) is spread over copies at import; it is not an optimizer parameter.
-    named_axes = {label.casefold() for ensemble in authored.ensembles for label, _ in ensemble.axes
-                  if not label.startswith('Ensemble(')}
-    for name, declaration in authored.parameters.items():
-        if name.casefold() in named_axes:
-            continue
-        selected = bool(re.search(r'\{x\}', declaration, re.I)) and mode != 'defaults'
-        values, default = _parse_rt_parameter_values(declaration, expand=selected)
-        defaults[name] = default
-        if selected:
-            choices[name] = values
+        raise ValueError(f'OptimizeMode {_rts_value(settings, "OptimizeMode")!r} is unsupported. Use Combinatorial '
+                         '(every combination, the usual choice), Random (OptIterations random picks), Sequential '
+                         "(one parameter at a time) or Defaults (one test of the script's own values)")
     iterations = _rts_opt_integer(settings, 'OptIterations', 1, positive=True)
     keep = _rts_opt_integer(settings, 'OptKeepBest', 0)
     flags = {name: _rts_flag(settings, name) for name in (
         'OptByStrategy', 'OptBySymbol', 'OptKeepNoTrades', 'OptMultiSaveAs',
         'OptSortResults', 'OptKeepByDate', 'OptKeepBySymbol', 'OptClearResults',
         'OptNoDialog', 'OptSummaryLog')}
+    defaults, choices = _rts_optimize_choices(authored, mode, split=(
+        flags['OptByStrategy'] or flags['OptBySymbol']
+        or str(_rts_value(settings, 'OptTimeUnit', 'None')).casefold() != 'none'))
     if keep and not flags['OptSortResults']:
         raise ValueError('OptKeepBest requires OptSortResults=True; unsorted native retention is not settled')
     config, notes = import_rts(source, file_bindings=input_bindings, mode='optimize',
                                _script=authored, parameter_overrides=defaults, default_data=default_data,
                                read_bars=not check_only, holdout_start=_rts_sealed_holdout(holdout))
-    errors = [f'{n.path}: {n.message}' for n in notes if n.level == 'error']
-    if errors:
-        raise ValueError('; '.join(errors))
-    paths = {name: _rts_output_path(_rts_value(settings, name), source, output_dir, bindings)
-             for name in ('SaveStatsAs', 'SaveTradesAs', 'SaveTestListAs') if _rts_value(settings, name)}
-    if len(set(paths.values())) != len(paths) or source in paths.values() or Path(config['data_source']).resolve() in paths.values():
-        raise ValueError('Requested RTS exports must be distinct and cannot overwrite source/input data')
-    if str(_rts_value(settings, 'SaveTradesType', 'Full')).casefold() not in {'full', 'compact'}:
-        raise ValueError('SaveTradesType must be Full or Compact')
+    paths = _rts_export_paths(source, config, ('SaveStatsAs', 'SaveTradesAs', 'SaveTestListAs'), output_dir, bindings,
+                              numbered=flags['OptMultiSaveAs'])
     report_paths = {'SaveTestListAs': paths.get('SaveTestListAs')}
     if flags['OptMultiSaveAs']:
         report_paths.update({k: v for k, v in paths.items() if k != 'SaveTestListAs'})
@@ -4632,6 +4910,8 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
     score_column = next((name for name in columns if name.casefold() == score_name.casefold()), None)
     if score_column is None:
         raise ValueError(f'OptScoreCol {score_name!r} is not an available Results column')
+    lower = not formulas['Results'] and score_column in {'AvgLoss', 'LossLen'}  # the smallest is the best
+    better = lambda score: -score if lower else score
     skip = _rts_value(settings, 'SkipTestIf')
     if skip is not None:
         dependencies = _safe_numeric_dependencies(skip)
@@ -4656,14 +4936,15 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                    start_date=config.get('start_date') or '1900-01-01',
                    end_date=config.get('end_date') or '2100-01-01', initial_capital=capital, engine_options=options)
     data = load_data(spec, holdout_start=_rts_sealed_holdout(holdout))
-    data, holdout_info = _rts_apply_holdout(data, source, holdout, trial_log)
-    # An opened holdout is one logged look, not another development trial.
-    log = None if holdout_info.get('holdout_opened') else trial_log
-    completed, best_seen = [], [None, None, None]  # B19: best score so far, its returns and its trial
+    data, holdout_info = _rts_apply_holdout(data, holdout, trial_log)
+    log = trial_log if trial_log['path'] else None
+    tried, finished = [], {}
     funding_source = data
     used_default = _rts_default_data_used(notes, default_data)
     rebind_funding = _rts_value(settings, 'Funding') is not None and config['engine_options'].get('accrue_funding')
+    said = import_lines(notes, data)
     data, run_notes = _rts_bind_funding(config, data, used_default)
+    run_notes = (*said, *run_notes)
     engine_options = _rts_funding_options(config, engine_options)
     windows = _rts_opt_windows(config, data, settings)
     # OptByStrategy runs each authored block: an Ensemble block's copies run together (B26).
@@ -4678,17 +4959,31 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
         count = iterations * (sum(map(len, choices.values())) - len(choices) + 1)
     total_count = count * len(windows) * len(strategies) * len(symbols)
     if total_count > 5000:
-        raise ValueError('RTS Optimize exceeds the 5000-trial bound; no truncated optimization was run')
+        raise ValueError(f'RTS Optimize exceeds the 5000-trial bound ({total_count:,} tests), so nothing was run. List '
+                         'fewer values, or mark only the parameters to vary with {x}')
     if skip is not None and mode == 'sequential':
         raise ValueError('Sequential SkipTestIf proposal/score semantics are not yet settled')
+    if mode == 'random':
+        candidates = [dict(defaults)] + [{**defaults, **c} for c in _random_configs(choices, iterations - 1, 0)]
+    elif mode != 'sequential' and choices:
+        names = list(choices)
+        candidates = [{**defaults, **dict(zip(reversed(names), values))}
+                      for values in product(*(choices[n] for n in reversed(names)))]
+    else:
+        candidates = [dict(defaults)]
+    work = [OptimizationWorkItem(i, c) for i, c in enumerate(candidates) if not skip_candidate(c)]
+    split_count, skipped = total_count // count, len(candidates) - len(work)
+    plan = _rts_optimize_plan(mode, choices, (count - skipped) * split_count, skipped * split_count,
+                              windows=len(windows), strategies=len(strategies), symbols=len(symbols))
+    if announce is not None:
+        announce(plan)
     if flags['OptMultiSaveAs']:
-        destinations = [paths['SaveTestListAs']] if 'SaveTestListAs' in paths else []
-        destinations += [base.with_name(f'{base.stem}_{ordinal:04d}{base.suffix}')
-                         for name, base in paths.items() if name != 'SaveTestListAs'
-                         for ordinal in range(1, total_count + 1)]
-        inputs = {source, Path(config['data_source']).resolve(), *(Path(v).resolve() for v in input_bindings.values())}
-        if len(set(destinations)) != len(destinations) or inputs.intersection(destinations):
-            raise ValueError('Generated Multi Save destinations collide with another export or source/input data')
+        destinations = [(name, base.with_name(f'{base.stem}_{ordinal:04d}{base.suffix}'))
+                        for name, base in paths.items() if name != 'SaveTestListAs'
+                        for ordinal in range(1, total_count + 1)]
+        if len({paths.get('SaveTestListAs'), *(path for _, path in destinations)}) != len(destinations) + 1:
+            raise ValueError('Generated Multi Save destinations collide with another export')
+        _rts_replace_only_exports(destinations, config)
     if output_dir is not None and paths:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
     trials, rows, written = [], [], {}
@@ -4724,13 +5019,13 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                     group for group in authored.stats_groups
                     if group.name == strategy[0] and any(e.block == strategy[0] for e in authored.ensembles)])
                 current = {}
-                local_rows, local_returns = [], []
+                local_rows = []
 
                 def identity(candidate):
                     changed = {name: float(value) for name, value in candidate.items() if value != defaults.get(name)}
-                    return _rts_trial_hash(log, parameters=changed,
-                                           window=[start.isoformat(), end.isoformat()] if len(windows) > 1 else None,
-                                           strategy=strategy[0] if strategy is not None else None, symbol=symbol)
+                    return setup_hash(log, parameters=changed,
+                                      window=[start.isoformat(), end.isoformat()] if len(windows) > 1 else None,
+                                      strategy=strategy[0] if strategy is not None else None, symbol=symbol)
                 def build(candidate):
                     candidate_config, candidate_notes = import_rts(source, file_bindings=input_bindings,
                         mode='optimize', _script=script, parameter_overrides=candidate, default_data=default_data,
@@ -4768,20 +5063,16 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                     row = tables['testlist'].iloc[0].to_dict()
                     if strategy is not None or symbol is not None:
                         row['Name'] = str(symbol or strategy[0])
-                    row.update({name: current['config']['parameters'][name] for name in defaults})
-                    score = float(row[score_column])
-                    has_trades = any(r.get('trades') for r in raw if r.get('strategy_name') != 'PORTFOLIO')
-                    order = (wi, len(local_rows), si, yi)
-                    local_rows.append((row, score, has_trades, order))
-                    if trial_log is not None:
-                        returns = _rts_trial_returns(raw)
-                        sharpe = _per_period_sharpe(returns)
-                        if log is not None and sharpe is not None:
-                            completed.append((identity(candidate), sharpe))
-                        keep = bool(np.isfinite(score)) and (best_seen[0] is None or score > best_seen[0])
-                        if keep:
-                            best_seen[0] = score
-                        local_returns.append(returns if keep else None)
+                    book = book_line(raw)
+                    score = _rts_score(score_column, row, book, bool(formulas['Results']))
+                    listed_by, taken = float(row[score_column]), {name.casefold() for name in row}
+                    row.update({f'Parameters.{name}' if name.casefold() in taken else name:
+                                current['config']['parameters'][name] for name in defaults})
+                    has_trades = any(closed_trades(r) for r in raw if r.get('strategy_name') != 'PORTFOLIO')
+                    order = (wi, len(local_rows), si, yi, listed_by)
+                    local_rows.append((row, score, has_trades, order, book))
+                    if log is not None:
+                        finished[identity(candidate)] = local_rows[-1][4]
                     ordinal = len(trials) + len(local_rows)
                     if flags['OptMultiSaveAs']:
                         for name in ('SaveStatsAs', 'SaveTradesAs'):
@@ -4797,7 +5088,7 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                             except OSError as exc:
                                 raise OSError(f'{name} export failed: {exc}; written paths: {list(map(str, written.values()))}') from exc
                             written[f'{name}:{ordinal:04d}'] = target
-                    return {**port, '_rts_score': score}
+                    return {**port, '_rts_score': float(np.clip(better(score), -1e300, 1e300))}
 
                 objective = lambda metrics, view: view['_rts_score']
                 if mode == 'sequential' and choices:
@@ -4805,56 +5096,49 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                     result = optimize(build, cache, choices, objective=objective, method='sequential',
                                       searcher=searcher, initial_capital=capital, result_consumer=consume)
                 else:
-                    if mode == 'random':
-                        candidates = [dict(defaults)] + [{**defaults, **c} for c in _random_configs(choices, iterations - 1, 0)]
-                    elif choices:
-                        names = list(choices)
-                        candidates = [{**defaults, **dict(zip(reversed(names), values))}
-                                      for values in product(*(choices[n] for n in reversed(names)))]
-                    else:
-                        candidates = [dict(defaults)]
-                    work = [OptimizationWorkItem(i, c) for i, c in enumerate(candidates)
-                            if not skip_candidate(c)]
                     result = optimize_configs(build, cache, work, objective=objective,
                         method='random' if mode == 'random' else 'grid', initial_capital=capital, result_consumer=consume)
                 if log is not None:
-                    _rts_record_attempts(log, [identity(t.config) for t in result.trials])
+                    tried.extend(identity(t.config) for t in result.trials)
                 if result.cancelled or result.truncated or any(t.status != 'ok' for t in result.trials):
                     errors = [t.error for t in result.trials if t.status != 'ok']
+                    _rts_trial_log(log, {}, tried, finished, None)  # what ran before the failure was tried too
                     raise RuntimeError(f'RTS Optimize incomplete: {errors}')
                 trial_offset = ((wi * len(strategies) + si) * len(symbols) + yi) * count
                 for trial, record in zip(result.trials, local_rows):
                     trial.trial_id += trial_offset
+                    trial.objective = record[1]
                     trials.append(trial)
                     rows.append((*record, trial))
-                for trial, returns in zip(result.trials, local_returns):
-                    if returns is not None:
-                        best_seen[1:] = [returns, trial]
     if not trials:
         raise ValueError('RTS Optimize has no evaluated trials: all configurations were skipped')
-    best = _select_best(trials, 'max')
-    if best is None:
+    ranked = sorted(rows, key=lambda record: np.inf if np.isnan(record[1]) else -better(record[1]))
+    best = ranked[0][5]
+    if np.isnan(best.objective):
         raise ValueError('RTS Optimize produced no valid score')
     rows.sort(key=lambda record: record[3])
-    visible = []
-    for row, score, has_trades, order, trial in rows:
-        if not has_trades and not flags['OptKeepNoTrades']:
-            continue
-        row['Test'] = f'{len(visible) + 1:04d}'
-        visible.append((row, score, order))
-    visible.reverse()
+    counted = [record for record in rows if record[2] or flags['OptKeepNoTrades']]
+    for number, record in enumerate(counted, 1):
+        record[0]['Test'] = f'{number:04d}'
+
+    def kept(records):
+        """The tests the script's own settings leave: at most OptKeepBest of each date range and symbol."""
+        seen = Counter()
+        for record in records:
+            part = (record[0]['Dates'] if flags['OptKeepByDate'] else '', record[0]['Name'] if flags['OptKeepBySymbol'] else '')
+            seen[part] += 1
+            if not keep or seen[part] <= keep:
+                yield record
+
+    exported = counted[::-1]  # RealTest's list: the newest first, or by its own numbers, where a test without losses has 0
     if flags['OptSortResults']:
-        visible.sort(key=lambda item: item[1] if np.isfinite(item[1]) else -np.inf, reverse=True)
-    if keep:
-        grouped, retained = {}, []
-        for record in visible:
-            row = record[0]
-            partition = (row['Dates'] if flags['OptKeepByDate'] else '', row['Name'] if flags['OptKeepBySymbol'] else '')
-            if grouped.get(partition, 0) < keep:
-                grouped[partition] = grouped.get(partition, 0) + 1
-                retained.append(record)
-        visible = retained
-    table = pd.DataFrame([row for row, _, _ in visible], columns=list(rows[0][0]))
+        exported.sort(key=lambda record: record[3][4] if np.isfinite(record[3][4]) else -np.inf, reverse=True)
+    table = pd.DataFrame([record[0] for record in kept(exported)], columns=list(rows[0][0]))
+    own_list = any(_rts_value(settings, name) is not None for name in ('OptSortResults', 'OptKeepBest', 'OptKeepNoTrades'))
+    chosen = [record for record in ranked if record[2] or flags['OptKeepNoTrades']] if flags['OptSortResults'] else exported
+    trials_table = _rts_trials_table(
+        ranked, defaults, choices, strategies=strategies, symbols=symbols, dated=len(windows) > 1,
+        listed={record[3]: place for place, record in enumerate(kept(chosen), 1)} if own_list else None)
     if 'SaveTestListAs' in paths:
         try:
             _rts_csv_table('SaveTestListAs', table, bool(formulas['Results'])).to_csv(paths['SaveTestListAs'], index=False, na_rep='n/a')
@@ -4864,13 +5148,19 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
     optimization = OptimizeResult(best=best, trials=trials, n_trials=len(trials), direction='max',
                                    method=mode, seed=0, truncated=False, cancelled=False)
     trial_info = None
-    if trial_log is not None or holdout is not None:
-        trial_info = _rts_trial_log(trial_log, holdout_info, completed,
-                                    best_seen[1] if best_seen[2] is best else None)
-    return RTSRunResult(mode='optimize', results=[], tables={'testlist': table}, artifact_paths=written,
-                        optimization=optimization, data_used=_rts_data_used(config, funding_source, used_default), core_path=' + '.join(sorted(core_paths)),
+    if log is not None or holdout is not None:
+        trial_info, count_note = _rts_trial_log(log, holdout_info, tried, finished,
+                                                next(row[4] for row in rows if row[5] is best), funding_source)
+        run_notes = (*filter(None, (trial_info['holdout_note'],)), *run_notes, *filter(None, (count_note,)))
+    return RTSRunResult(mode='optimize', results=[], tables={'testlist': table, 'trials': trials_table},
+                        artifact_paths=written, optimization=optimization,
+                        optimize=optimize_report(trials_table, plan=plan, score_column=score_column,
+                                                 own_score=bool(formulas['Results']), books=[row[4] for row in rows],
+                                                 by_score=_rts_value(settings, 'OptSortResults') is None or flags['OptSortResults']),
+                        data_used=_rts_data_used(config, funding_source, used_default),
+                        core_path=' + '.join(sorted(core_paths)),
                         core_fallback={'requested': 'rust', 'reason': '; '.join(sorted(fallback_reasons))}
-                        if fallback_reasons else None, trial_log=trial_info, notes=(*run_notes, *off_lines))
+                        if fallback_reasons else None, trial_log=trial_info, notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *off_lines))
 
 
 # Settings whose Orders-mode effect is not reproduced: refused when set.
@@ -4890,15 +5180,63 @@ def _rts_orders_day_trade(strategy: Mapping[str, Any]) -> bool:
             and not strategy.get('exit_limit') and not strategy.get('exit_stop'))
 
 
+def _rts_needs_rust(strategies: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> bool:
+    """The script uses something only the Rust core runs."""
+    from photontest.engine.rust.dispatch import fill_cap_groups
+    return bool(options.get('shrink_to_fit') is not None or fill_cap_groups(options)
+                or any(s.get('target_events') for s in strategies))
+
+
+def _rts_close_decisions(strategy: Mapping[str, Any]) -> tuple[set[str], bool]:
+    """What a strategy decides at the close it trades at (entry, exit, target), and whether it decides nothing else."""
+    if strategy.get('position_mode') == 'target':
+        events = set(strategy.get('target_events') or {strategy.get('entry_time') or 'next_open'})
+        return {'target'} if 'this_close' in events else set(), events == {'this_close'}
+    exits = {strategy.get(when) for rule, when in (('exit_rule', 'exit_time'), ('exit_limit', 'exit_limit_time'),
+                                                   ('exit_stop', 'exit_stop_time'))
+             if str(strategy.get(rule) or '0').strip().casefold() not in {'0', 'false'}}
+    decides = {'entry'} if strategy.get('entry_time') == 'this_close' else set()
+    only = bool(decides) and exits <= {'this_close'}
+    if 'this_close' in exits and not _rts_orders_day_trade(strategy):
+        decides.add('exit')
+    return decides, only
+
+
+def _rts_orders_calendar(spec: Any) -> str:
+    """The exchange whose sessions date a sheet: the script's Calendar for its own files, the NYSE for Yahoo prices
+    (a sheet from them is for US stocks) and without a Calendar."""
+    from photontest.data import yahoo_symbols
+
+    return 'NYSE' if yahoo_symbols(spec.data_source) else spec.engine_options.get('calendar') or 'NYSE'
+
+
+def _rts_old_prices(data: pd.DataFrame, spec: Any, end_date: Any) -> tuple[dict[str, pd.Timestamp], pd.Timestamp, pd.Series]:
+    """Symbols without a bar for the last session, with their last dates, and that session: the last completed one with
+    Yahoo prices or a Calendar, else the file's last day. ``end_date`` is the script's own EndDate. The dates are those
+    of the bars the run sees (RemoveLatest may drop the last ones). A symbol that has ended has no old price: its last day is
+    in the third answer."""
+    from photontest import data as prices
+
+    now = prices._utc_now()
+    if str(end_date or 'latest').strip().casefold() != 'latest':  # spec.end_date; for Latest it is the data's last day
+        now = min(now, (pd.Timestamp(spec.end_date) + pd.Timedelta(days=1)).tz_localize('UTC'))
+    last, ended = prices.symbol_ends(data)
+    due = (prices.completed_sessions((now - pd.Timedelta(days=15)).date(), now, _rts_orders_calendar(spec))[-1]
+           if prices.yahoo_symbols(spec.data_source) or spec.engine_options.get('calendar') else last.max())
+    return {str(symbol): day for symbol, day in last[~ended & (last < due)].items()}, due, last[ended]
+
+
 def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_data=None, check_only=False,
-                    engine_options=None):
+                    engine_options=None, account=None):
     """RTS Orders: the RTS Test run plus one synthetic next bar (``engine.orders_mode``),
     written as the native text order list and, with OrdersMode Template, a CSV basket.
     Every refusal is raised before any file is written. ``check_only`` (``photontest
     -check``) stops after the script checks, before any data."""
     from photontest.app_services.adapters.photontest_adapter import load_data
+    from photontest.data import _utc_now
     from photontest.data_sources.symbol_info import read_sym_info_files
     from photontest.engine.orders_mode import next_bar_orders
+    from photontest.engine.rust.dispatch import RustFallbackRefused, WrongCore, python_run_line
     from photontest.orders import realtest_basket as basket
     from photontest.rts_import import _resolve_effective_strategies
 
@@ -4909,8 +5247,7 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     input_bindings = {key: value for key, value in bindings.items() if str(key).casefold() not in outputs}
     config, notes = _import_rts_located(source, index, file_bindings=input_bindings, mode='test',
                                         _script=authored, default_data=default_data, read_bars=not check_only)
-    _raise_rts_refusal(index, [note for note in notes if str(note.path).rsplit('.', 1)[-1].casefold()
-                               not in _RTS_ORDERS_STRATEGY_ELEMENTS], config)
+    _raise_rts_refusal(index, notes, config, default_data, mode='orders', engine_options=engine_options)
     orders_mode = str(_rts_value(settings, 'OrdersMode', 'Text')).strip()
     if orders_mode.casefold() not in {'text', 'template'}:
         raise ValueError(f'RTS Orders: OrdersMode {orders_mode} is not supported (Text or Template)')
@@ -4932,15 +5269,19 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
         raise ValueError(f"RTS Orders: Learn '{learns[0]}' is not available in -orders yet (its models would be "
                          "fitted again on every run); run the script with -test")
     day_trade = {s['name'] for s in strategies if _rts_orders_day_trade(s)}
-    # Native prints a cannot-foresee line for ThisClose entries (thisclose_refused control).
-    this_close = {s['name'] for s in strategies if s.get('entry_time') == 'this_close'}
+    targets = {s['name'] for s in strategies if s.get('position_mode') == 'target'}
+    decides, close_only = {}, set()  # decisions no sheet can know before the coming close
     for s in strategies:
-        if s['name'] not in day_trade and 'this_close' in {
-                s.get('exit_time'), s.get('exit_limit_time'), s.get('exit_stop_time')}:
-            raise ValueError(f"RTS Orders: ThisClose exits cannot be foreseen ({s['name']})")
+        decides[s['name']], only = _rts_close_decisions(s)
+        if only:
+            close_only.add(s['name'])
         if 'next_close' in {s.get('exit_limit_time'), s.get('exit_stop_time')}:
             raise ValueError(f"RTS Orders: NextClose ExitLimit/ExitStop orders are not produced by the "
                              f"Orders engine ({s['name']})")
+    skips = [s['name'] for s in strategies if s.get('entry_time') == 'next_close' and s.get('entry_skip')]
+    if skips and any(decides.values()):  # EntrySkip runs after that close's exits
+        raise ValueError(f"RTS Orders: {skips[0]} enters at the next close and its EntrySkip may depend on what "
+                         f"{next(name for name in decides if decides[name])} does at that same close")
     template = orders_mode.casefold() == 'template'
     if template:
         if not _rts_value(settings, 'OrdersTemplate'):
@@ -4977,41 +5318,90 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
         raise ValueError('RTS operation has no data in the requested interval')
     used_default = _rts_default_data_used(notes, default_data)
     data_used = _rts_data_used(config, data, used_default)
+    old_prices, due, ended = _rts_old_prices(data, spec, _rts_value(settings, 'EndDate'))
+    said = import_lines(notes, data)
     data, run_notes = _rts_bind_funding(config, data, used_default)
+    run_notes = (*said, *run_notes)
     engine_options = _rts_funding_options(config, engine_options)
-    # Without a HolidayList native uses the next weekday, as the engine does; with one the
-    # order date is known before the synthetic bar is built.
-    next_timestamp, early = None, False
-    if holiday_list:
-        last = pd.Timestamp(data.index.get_level_values(0).max())
-        day, early = basket.next_order_date(last, holiday_list, source.parent, input_bindings)
-        next_timestamp = last + (day - last.tz_localize(None).normalize())
-    try:
+    last = pd.Timestamp(data.index.get_level_values(0).max())
+    if last.weekday() >= 5:  # another market's bars: every stock would look as if it had no orders
+        raise ValueError(f'RTS Orders: the prices end on a weekend day, {basket.title_date(last)}, when US stocks have '
+                         'no bar, so their orders cannot be known. Set EndDate to the last session')
+    order_date, early = basket.next_order_date(last, holiday_list, source.parent, input_bindings,
+                                               _rts_orders_calendar(spec))
+    next_timestamp = last + (order_date - last.tz_localize(None).normalize())
+    if account is not None:  # orders.evening: a real account instead of the simulated one
+        engine_options = {**(engine_options or {}), 'seed': account.start(
+            data, strategies, authored.effective_source, last=last, now=_utc_now(), due=due, order_date=order_date,
+            old_prices=old_prices, account_size=spec.initial_capital)}
+        old_prices = {}  # it waits for them, or names them itself
+
+    if raw_file:
+        target = _rts_output_path(raw_file, source, output_dir, bindings)
+    else:
+        folder = Path(output_dir) if output_dir is not None else source.parent / 'Output' / 'Orders'
+        target = (folder / f'{source.stem}_{order_date:%Y%m%d}_orders.txt').resolve()
+    written = {'OrdersText': target.with_suffix('.txt')}
+    if template:
+        written['OrdersBasket'] = target.with_suffix('.csv')
+    _rts_replace_only_exports(written.items(), config, template_path if template else None)
+
+    def run(core, why=None):
+        if core == 'python':
+            print('note:', python_run_line({**spec.engine_options, **(engine_options or {})}, why, 'sheet'), file=sys.stderr, flush=True)
         with next_bar_orders(next_timestamp=next_timestamp, price_entry_children=True) as capture:
-            results = _run_photon(config, {'initial_capital': spec.initial_capital}, data,
-                                   engine_option_overrides=engine_options)
+            return capture, _run_photon(config, {'initial_capital': spec.initial_capital}, data,
+                                        engine_option_overrides={**(engine_options or {}), 'core': core})
+
+    core, core_fallback = str(spec.engine_options.get('core') or 'rust').strip().lower(), None
+    try:
+        try:
+            capture, results = run('rust_only' if core == 'rust' else core)
+        except RustFallbackRefused as exc:  # only the Rust core's own refusal goes to Python
+            if core != 'rust' or isinstance(exc, WrongCore) or _rts_needs_rust(strategies, spec.engine_options):
+                raise
+            reason = str(exc).partition('cannot run this backtest: ')[2] or str(exc)
+            core_fallback = {'requested': 'rust', 'reason': reason}
+            capture, results = run('python', reason)
     except ValueError as exc:
         if str(exc).startswith('Orders: '):  # the engine's child-pricing refusal
             raise ValueError(f'RTS {exc}') from exc
         raise
     orders = capture.orders(results)
-    if orders.undetermined:
-        raise ValueError(f'RTS Orders: undetermined strategies {orders.undetermined}')
-    if not orders.without_bar.empty:
-        raise ValueError('RTS Orders: positions or working orders on symbols without a last bar: '
-                         + ', '.join(sorted(set(orders.without_bar['symbol']))))
+    undetermined = {name: why for name, why in orders.undetermined.items() if name not in close_only}
+    if undetermined:
+        raise ValueError(f'RTS Orders: undetermined strategies {undetermined}')
+    if silent := sorted({*orders.without_bar['symbol']} - (account.halted if account is not None else set())):
+        raise ValueError(f"RTS Orders: positions or working orders on symbols without a last bar: {', '.join(silent)}")
     if _rts_flag(settings, 'OrdersUseQtyIn'):
         # A no-op unless a held symbol had a split (CSV imports carry none).
         splits = next((c for c in data.columns if str(c).casefold() in {'split_ratio', 'split'}), None)
         held = data.index.get_level_values(1).isin(set(orders.positions['symbol']))
         if splits is not None and (data.loc[held, splits].fillna(1) != 1).any():
             raise ValueError('RTS Orders: OrdersUseQtyIn with a split in a held symbol is not supported')
-    order_date = pd.Timestamp(orders.timestamp).tz_localize(None).normalize()
-    exit_kinds = {(e['strategy'], e['symbol']): str(e.get('exit_kind', '')) for e in capture.events
-                  if e['action'] == 'exit' and e['order_type'] == 'market' and e.get('boundary') in {'open', 'close'}}
+    # Why each market exit sells: the Python engine says it with the exit, the Rust core on the trade it closes.
+    closed: dict[tuple[str, str], set[str]] = {}
+    for result in results:
+        final = len(result.get('bar_dates') or ()) - 1
+        for trade in result.get('trades') or ():
+            if trade['exit_date'] == final:
+                closed.setdefault((result.get('strategy_name'), trade['symbol']), set()).add(str(trade['exit_kind']))
+    exit_kinds = {}
+    for e in capture.events:
+        if e['action'] == 'exit' and e['order_type'] == 'market' and not e['synthetic']:
+            kinds = {str(e['exit_kind'])} if e.get('exit_kind') else closed.get((e['strategy'], e['symbol']), set())
+            exit_kinds[e['strategy'], e['symbol'], e['boundary']] = next(iter(kinds)) if len(kinds) == 1 else ''
+    # What the engine did at the made-up close is a guess, not an order. Known orders do not depend on it: the
+    # engine admits and sizes them before that close.
+    known = orders.orders.loc[[
+        row.determined or row.boundary != 'close' or not {row.action, 'target'} & decides.get(row.strategy, set())
+        for row in orders.orders.itertuples()]]
+    if account is not None:
+        known = account.finish(known, exit_kinds)
+    undecided = basket.undecided_at_close(known, orders.targets, strategy_order=names, decides=decides)
     rows = basket.native_orders(
-        orders.orders, strategy_order=names, exit_kinds=exit_kinds, max_entries=max_entries,
-        positions=orders.positions, day_trade=day_trade, this_close=this_close, mkt_as_lmt=mkt_as_lmt)
+        known, strategy_order=names, exit_kinds=exit_kinds, max_entries=max_entries,
+        positions=orders.positions, day_trade=day_trade, targets=targets, mkt_as_lmt=mkt_as_lmt)
     sym_info = {}
     if template:
         paths = [_resolve_import_recipe_path(value, source) for source_block in authored.source_model.import_sources
@@ -5028,31 +5418,35 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     basket.shape_orders(rows, order_date, exchanges=exchanges, early=early)
     table = basket.order_table(rows, order_date, account=spec.initial_capital, extras=extras,
                                first=cells if template else ())
-    text = basket.render_text(rows, order_date, strategy_order=names, account=spec.initial_capital,
-                              max_entries=max_entries, notes=note, comment=comment, this_close=this_close)
-
-    if raw_file:
-        target = _rts_output_path(raw_file, source, output_dir, bindings)
-    else:
-        folder = Path(output_dir) if output_dir is not None else source.parent / 'Output' / 'Orders'
-        target = (folder / f'{source.stem}_{order_date:%Y%m%d}_orders.txt').resolve()
-    written = {'OrdersText': target.with_suffix('.txt')}
-    if template:
-        written['OrdersBasket'] = target.with_suffix('.csv')
-    protected = {source, Path(str(config.get('data_source'))).resolve()}
-    if template:
-        protected.add(Path(template_path).resolve())
-    if protected & {path.resolve() for path in written.values()}:
-        raise ValueError('An RTS export may not overwrite its source, input data or template')
+    # RealTest's controls settle a fixed quantity: % of AccountSize, whatever the account is worth. One that follows
+    # the account's equity shows % of the account at the last close (the made-up bar is the last row).
+    whole = next((r for r in results if r.get('strategy_name') == 'PORTFOLIO'), results[0])
+    bases = {name: float(whole['equity_curve'][-2]) if _rts_compounded(config, [name]) else spec.initial_capital
+             for name in names}
+    if account is not None:
+        account.rows = rows
+    warned = basket.why_no_broker_file(
+        rows, order_date, now=_utc_now(), old_prices=old_prices, due=due, undecided=undecided,
+        groups=config.get('engine_options', {}).get('stats_groups') or {}, cells=cells if template else None)
+    if warned and template:
+        warned[-1] += ' No broker CSV file was written.'
+    gone = basket.held_when_prices_ended(results, ended)
+    run_notes = (*run_notes, *warned, *gone)
+    text = basket.render_text(rows, order_date, strategy_order=names, account=bases, max_entries=max_entries,
+                              notes=note, comment=comment, undecided=undecided, warnings=[*warned, *gone],
+                              simulated=(float(whole['equity_curve'][-2]), last, account is None))
     csv_text = basket.render_basket(header, cells, table) if template else None
     target.parent.mkdir(parents=True, exist_ok=True)
     written['OrdersText'].write_bytes(text.encode('utf-8'))
-    if template:
+    if template and warned:  # a basket could be uploaded as complete, and so could the earlier one it would replace
+        written.pop('OrdersBasket').unlink(missing_ok=True)
+    elif template:
         written['OrdersBasket'].write_bytes(csv_text.encode('utf-8'))
-    return RTSRunResult(mode='orders', results=results, tables={'orders': table}, artifact_paths=written,
+    tables = {'orders': table, **({'undecided_at_close': undecided} if len(undecided) else {})}
+    return RTSRunResult(mode='orders', results=results, tables=tables, artifact_paths=written,
                         data_used=data_used, core_path=results[0].get('core_path', 'python'),
-                        core_fallback=results[0].get('core_fallback'),
-                        notes=(*run_notes, *_causal_check_off_lines(results)))
+                        core_fallback=core_fallback,
+                        notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *_causal_check_off_lines(results)))
 
 
 def _parse_rts_located(source: Path, *, mode: str, file_bindings: Mapping[str, str | Path] | None,
@@ -5100,14 +5494,15 @@ def _import_rts_located(source: Path, index, **kwargs):
         raise refusal_from_exception(index, exc, file=str(source)) from exc
 
 
-def _raise_rts_refusal(index, notes, config: Mapping[str, Any]) -> None:
-    """Refuse a run on importer errors, and on a script that names no data at all."""
-    from photontest.rts_check import RtsRefusal, no_source_diagnostic, refusal_from_notes
-    refusal = refusal_from_notes(index, notes)
-    if refusal is not None:
-        raise refusal
-    if not config.get('data_source'):
-        raise RtsRefusal([no_source_diagnostic(index)])
+def _raise_rts_refusal(index, notes, config: Mapping[str, Any], default_data=None, *, mode: str = 'test',
+                       engine_options: Mapping[str, Any] | None = None) -> None:
+    """Every run starts with what ``-check`` says about the imported script, in its words: all errors at once."""
+    from photontest.rts_check import RtsRefusal, script_diagnostics
+    options = {**(config.get('engine_options') or {}), **_with_script_columns(config.get('engine_options'), engine_options)}
+    errors = [item for item in script_diagnostics(index, notes, {**config, 'engine_options': options}, default_data,
+                                                  mode=mode) if item.severity == 'error']
+    if errors:
+        raise RtsRefusal(errors)
 
 
 def _rts_operation_checks(source: Path, authored, config: dict[str, Any], *, mode: str,
@@ -5119,21 +5514,13 @@ def _rts_operation_checks(source: Path, authored, config: dict[str, Any], *, mod
     """
     settings = _rts_fields(config)
     requests = ['SaveScanAs'] if mode == 'scan' else ['SaveTradesAs', 'SaveStatsAs', 'SavePositionsAs', 'SaveTestListAs']
-    paths = {name: _rts_output_path(_rts_value(settings, name), source, output_dir, file_bindings or {})
-             for name in requests if _rts_value(settings, name)}
-    if len(set(paths.values())) != len(paths):
-        raise ValueError('Requested RTS exports must use distinct paths')
-    if source in paths.values() or Path(str(config.get('data_source'))).resolve() in paths.values():
-        raise ValueError('An RTS export may not overwrite its source or input data')
+    paths = _rts_export_paths(source, config, requests, output_dir, file_bindings or {})
     for name in ('ResultsFile', 'SaveChartsTo'):
         if _rts_value(settings, name):
             raise ValueError(f'{name} is not supported by the standalone RTS operation')
     formulas = source_fields = None
     if mode == 'test':
         formulas, source_fields = _rts_prepare_test(config, authored, paths)
-    trade_type = str(_rts_value(settings, 'SaveTradesType', 'Full')).casefold()
-    if trade_type not in {'full', 'compact'}:
-        raise ValueError('SaveTradesType must be Full or Compact')
     return settings, paths, formulas, source_fields
 
 
@@ -5161,7 +5548,7 @@ def _rts_learn_first_pass(source: Path, text: str, *, mode: str, file_bindings: 
     config, notes = _import_rts_located(source, index, file_bindings=_rts_input_bindings(authored, file_bindings),
                                         mode=mode, _script=authored, default_data=default_data,
                                         holdout_start=_rts_sealed_holdout(holdout))
-    _raise_rts_refusal(index, notes, config)
+    _raise_rts_refusal(index, notes, config, default_data, mode=mode)
     options = _photon_options(config, manifest, overrides)
     names = {name.casefold() for name in trade_primaries(options.get('learn') or ())}
     parameters = config.get('parameters') if isinstance(config.get('parameters'), Mapping) else {}
@@ -5174,6 +5561,16 @@ def _rts_learn_first_pass(source: Path, text: str, *, mode: str, file_bindings: 
     return {'strategies': strategies, 'options': options}
 
 
+def _check_rts_engine_options(engine_options: Mapping[str, Any]) -> None:
+    """Refuse an option no mode reads, before any data is read (the engine would only see it in a Test)."""
+    from photontest.app_services.adapters.photontest_adapter import _ADAPTER_ONLY_ENGINE_OPTION_KEYS
+    from photontest.engine.options import drop_removed_engine_options, reject_unknown_photon_options
+
+    kept, _ = drop_removed_engine_options(dict(engine_options))
+    reject_unknown_photon_options({key: value for key, value in kept.items()
+                                   if key not in _ADAPTER_ONLY_ENGINE_OPTION_KEYS})
+
+
 def run_rts(path: str | Path, *, mode: str = 'test',
             file_bindings: Mapping[str, str | Path] | None = None,
             output_dir: str | Path | None = None,
@@ -5182,14 +5579,19 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             engine_options: Mapping[str, Any] | None = None,
             include_refused_entries: bool = False,
             include_pnl_attribution: bool = False,
-            trial_log: str | Path | None = None,
+            trial_log: str | Path | bool | None = None,
             holdout_start: str | None = None,
             open_holdout: str | None = None,
             reopen: bool = False,
+            new_project: bool = False,
             offset: str | int | None = None,
+            announce: Callable[[str], None] | None = None,
             _loaded_data: pd.DataFrame | None = None,
             _account_size: float | None = None,
-            _parameter_overrides: Mapping[str, int | float] | None = None) -> RTSRunResult:
+            _parameter_overrides: Mapping[str, int | float] | None = None,
+            _book: str | None = None,
+            _costs: Mapping[str, float] | None = None,
+            _account: Any = None) -> RTSRunResult:
     """Execute an authored RTS research operation; loading alone never writes exports.
 
     ``source_text`` runs that text as if it were the file at ``path``: relative
@@ -5199,15 +5601,23 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     ``engine_options`` overrides imported engine options. ``_loaded_data`` is the
     sweep executor's private, binding-checked managed frame, before per-run Funding.
 
-    B19, Test and Optimize only, all off by default: ``trial_log`` (a trial-registry path) counts this
-    run (each Optimize trial) in its script family and reports the deflated Sharpe in
-    ``result.trial_log``. ``holdout_start`` ends the loaded sample the bar before that date, before
-    any preparation; ``open_holdout="reason"`` runs the full range once and records the opening in
-    ``trial_log`` (a second opening needs ``reopen=True``).
+    Test and Optimize count what they try (each Optimize trial) under the script's family in this computer's trial
+    registry, and ``result.trial_log`` says how many tries are recorded and what luck alone is expected to reach after
+    them (``research.tries``). ``trial_log`` is another registry path, or False for a run that is no try of its own.
+    Counting never changes, slows or fails a run.
+
+    ``holdout_start`` sets the days from that date on aside for the script's project (``research.holdout``): this and every
+    later Test, Optimize and research run ends the bar before it, before any preparation, also after a rename or an edit.
+    ``open_holdout="reason"`` (Test only) shows those days alone, once, for this one setup, and records it; a second
+    opening needs ``reopen=True``. ``new_project=True`` starts a project of its own for new rules saved under an old
+    name. There is one date per project, wherever a run counts; with ``trial_log=False`` ``holdout_start`` cuts this run
+    only. Orders and Scan read today's bars and say so.
 
     A script with an ``Offsets:`` section runs as an offset set, and ``offset="m20"`` runs that one offset alone
     (``photontest.rts_offsets``). Each offset's child run comes back here with its private ``_account_size`` and
     ``_parameter_overrides``.
+
+    ``announce`` (Optimize) is called with one line saying what is about to run, before the first test starts.
     """
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.engine.rust.dispatch import fall_back, requested, with_backtest_default
@@ -5215,15 +5625,19 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     if engine_options and 'learn_first_pass_source' in engine_options:   # learn compare (rts_variants.prepare_alone)
         engine_options = dict(engine_options)
         first_pass_text = engine_options.pop('learn_first_pass_source')
+    if engine_options:
+        _check_rts_engine_options(engine_options)
+        include_refused_entries = include_refused_entries or bool(engine_options.get('include_refused_entries'))
+        include_pnl_attribution = include_pnl_attribution or bool(engine_options.get('include_pnl_attribution'))
     if mode in {'test', 'optimize'}:
         engine_options = with_backtest_default(engine_options)
     rust_requested = requested(engine_options)  # Validate even for Scan and Orders.
     if mode == 'scan' and rust_requested:
-        fall_back(engine_options, 'RTS Scan uses the Python scan evaluator')
+        fall_back(engine_options, 'the fast engine runs no scans', 'scan')
     source = Path(path).resolve()
     if mode not in {'test', 'scan', 'optimize', 'orders'}:
         raise ValueError('RTS mode must be test, scan, optimize or orders')
-    holdout = _rts_holdout_request(mode, trial_log, holdout_start, open_holdout, reopen)
+    _rts_holdout_request(mode, trial_log, holdout_start, open_holdout, reopen, new_project)
     authored, index = _parse_rts_located(source, mode=mode, file_bindings=file_bindings,
                                          source_text=source_text)
     if _account_size is None and (offset is not None or authored.offsets is not None):
@@ -5232,23 +5646,47 @@ def run_rts(path: str | Path, *, mode: str = 'test',
                                output_dir=output_dir, source_text=source_text, data=data,
                                engine_options=engine_options, include_refused_entries=include_refused_entries,
                                include_pnl_attribution=include_pnl_attribution,
-                               holdout_flags=trial_log is not None or holdout is not None)
+                               holdout_flags=bool(trial_log or holdout_start or open_holdout or new_project))
     from photontest.rts_check import RtsRefusal, refusal_at, refusal_from_exception, script_default_data
     try:
         default_data = script_default_data(authored, data)
     except ValueError as exc:
         raise refusal_from_exception(index, exc, file=str(source), code='data.default') from exc
+    todays_bars = ()
+    if mode in {'orders', 'scan'}:
+        from photontest.rts_variants import script_holdout
+        if aside := script_holdout(source, index, authored, default_data):
+            todays_bars = (f"This {'order sheet' if mode == 'orders' else 'scan'} reads today's bars, also the days from {aside} on "
+                           "that are set aside for the script's tests.",)
     if mode == 'orders':
-        return _run_rts_orders(source, authored, dict(file_bindings or {}), output_dir, index=index,
-                               default_data=default_data, engine_options=engine_options)
+        sheet = _run_rts_orders(source, authored, dict(file_bindings or {}), output_dir, index=index,
+                                default_data=default_data, engine_options=engine_options, account=_account)
+        return replace(sheet, notes=(*todays_bars, *sheet.notes)) if todays_bars else sheet
     input_bindings = _rts_input_bindings(authored, file_bindings)
+    trial = holdout = None
+    if open_holdout and output_dir is not None:  # before anything runs: an opening whose files cannot be kept is no opening
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=output_dir):
+            pass
+    if mode in {'test', 'optimize'}:
+        trial = _rts_trial_start(index, authored, source, trial_log, data=default_data, bindings=input_bindings,
+                                 engine_options=engine_options, book=_book)
+        holdout = _rts_project_holdout(trial, start=holdout_start, open_holdout=open_holdout, reopen=reopen,
+                                       new_project=new_project)
     with _shared_csv_reads():  # the test-window projection and the bar load read a CSV once
         config, notes = _import_rts_located(source, index, file_bindings=input_bindings, mode=mode,
                                             _script=authored, default_data=default_data,
                                             parameter_overrides=_parameter_overrides, _account_size=_account_size,
                                             holdout_start=_rts_sealed_holdout(holdout))
-        _raise_rts_refusal(index, notes, config)
-        trial = _rts_trial_start(source, source_text, data, config, engine_options, mode, trial_log, holdout)
+        _raise_rts_refusal(index, notes, config, default_data, mode=mode, engine_options=engine_options)
+        if _costs:
+            from photontest.research.cost_ladder import stress_script_costs
+            config, engine_options = stress_script_costs(config, engine_options, **_costs)
+        if open_holdout and holdout['start'] > str((config.get('engine_options') or {}).get('analysis_start') or ''):
+            # Warm indicators, a flat start and statistics of the held-out days alone.
+            engine_options = {**(engine_options or {}), 'analysis_start': holdout['start']}
+        if holdout and holdout['start'] and {**(config.get('engine_options') or {}), **(engine_options or {})}.get('tf_data'):
+            raise ValueError('Days set aside (holdout_start) cannot be cut from a Parent (tf_data) timeframe source yet')
         if mode != 'optimize':
             try:
                 settings, paths, formulas, source_fields = _rts_operation_checks(
@@ -5258,11 +5696,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             except ValueError as exc:
                 raise refusal_from_exception(index, exc, file=str(source)) from exc
             # An opened holdout is one logged look, not another development trial.
-            log = None if trial is None or (holdout or {}).get('open_holdout') else trial
-            config_hash = None
-            if log is not None:
-                config_hash = _rts_trial_hash(log)
-                _rts_record_attempts(log, [config_hash])
+            log = trial if trial and trial['path'] and not open_holdout else None
             spec = _rts_data_spec(config, engine_options)
             try:
                 # Data problems the run finds only by reading bars are data refusals (-check cannot see them).
@@ -5273,16 +5707,22 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     if mode == 'optimize':
         return _run_rts_optimize(source, authored, config, input_bindings, file_bindings or {}, output_dir,
                                  default_data=default_data, engine_options=engine_options,
-                                 trial_log=trial, holdout=holdout)
-    data, holdout_info = _rts_apply_holdout(data, source, holdout, trial)
+                                 trial_log=trial, holdout=holdout, announce=announce)
+    data, holdout_info = _rts_apply_holdout(data, holdout, trial)
+    no_data = 'RTS operation has no data in the requested interval' + (
+        f': the days from {holdout["start"]} on are set aside' if holdout and holdout['start'] and not open_holdout else '')
     if data.empty:
-        raise refusal_at(index, '', 'RTS operation has no data in the requested interval', 'data.no_bars')
+        raise refusal_at(index, '', no_data, 'data.no_bars')
     used_default = _rts_default_data_used(notes, default_data)
     data_used = _rts_data_used(config, data, used_default)
-    run_notes = ()
+    run_notes = (*import_lines(notes, data), *todays_bars)
+    if mode == 'test' and _loaded_data is None and _costs is None:  # a Test someone starts, no repeat (run_variant)
+        from photontest.app_services.services.data_quality import prices_note
+        run_notes = (*filter(None, (prices_note(data),)), *run_notes)
     if mode == 'test' or _rts_value(settings, 'Funding') is not None:
         try:
-            data, run_notes = _rts_bind_funding(config, data, used_default)
+            data, funding_notes = _rts_bind_funding(config, data, used_default)
+            run_notes = (*run_notes, *funding_notes)
         except ValueError as exc:
             raise refusal_at(index, '_portfolio.settings.Funding', str(exc), 'data.funding') from exc
         engine_options = _rts_funding_options(config, engine_options)
@@ -5317,12 +5757,21 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             overrides['learn_first_pass'] = _rts_learn_first_pass(
                 source, first_pass_text, mode=mode, file_bindings=file_bindings, default_data=default_data,
                 holdout=holdout, data=data, manifest={'initial_capital': spec.initial_capital}, overrides=overrides)
-        results = _run_photon(config, {'initial_capital': spec.initial_capital}, data, engine_option_overrides=overrides)
+        from photontest.rts_variants import setup_hash
+        setup = [] if log is None else [setup_hash(log)]
+        try:
+            results = _run_photon(config, {'initial_capital': spec.initial_capital}, data, engine_option_overrides=overrides)
+        except Exception as exc:
+            _rts_trial_log(log, {}, setup, {}, None)  # a run the engine stopped was tried too
+            said, sma = re.subn(r"Unknown function 'sma'.*", "There is no function 'SMA'. Use MA(x, n).", str(exc), flags=re.I | re.S)
+            if sma:  # what most people type first: the right word, with its line
+                raise refusal_from_exception(index, ValueError(said), file=str(source)) from exc
+            raise
         if not results:
             raise RuntimeError('Photon returned no RTS results')
         dates = pd.DatetimeIndex(pd.to_datetime(results[0]['bar_dates']))
         if dates.empty:
-            raise refusal_at(index, '', 'RTS operation has no data in the requested interval', 'data.no_bars')
+            raise refusal_at(index, '', no_data, 'data.no_bars')
         if not any(r.get('is_intraday') for r in results) and (dates != dates.normalize()).any():
             reports = paths  # timed rows on a Daily clock: no settled daily statistics history
         # With return_portfolio a one-strategy book also returns its PORTFOLIO row; the report tables still read the
@@ -5330,34 +5779,48 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         own = [r for r in results if r.get('strategy_name') != 'PORTFOLIO']
         tables = _rts_test_tables(config, data, own if len(own) == 1 else results, capture, reports, formulas,
                                   spec.initial_capital)
-    written = {}
+    written, opening = {}, bool(holdout_info.get('holdout_opened'))
     table_names = {'SaveTradesAs': 'trades', 'SaveStatsAs': 'stats', 'SavePositionsAs': 'positions',
                    'SaveTestListAs': 'testlist', 'SaveScanAs': 'scan'}
     if output_dir is not None and paths:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
-    for name, target in paths.items():
-        try:
-            custom = mode == 'test' and bool(formulas['Graphs' if name == 'SaveStatsAs' else 'Results'])
-            _rts_csv_table(name, tables[table_names[name]], custom,
-                [key for key, _ in formulas['Graphs']] if mode == 'test' else ()).to_csv(target, index=False, na_rep='n/a',
-                header=not (mode == 'scan' and _rts_flag(settings, 'ScanNoHeader')))
-        except OSError as exc:
-            raise OSError(f'{name} export failed: {exc}; written paths: {list(map(str, written.values()))}') from exc
-        written[name] = target
+    # An opening is recorded once every export lies ready beside its place; only then do they get their names.
+    ready = {name: Path(target).with_name(f'.opening-{Path(target).name}') if opening else target for name, target in paths.items()}
+    try:
+        for name, target in paths.items():
+            try:
+                custom = mode == 'test' and bool(formulas['Graphs' if name == 'SaveStatsAs' else 'Results'])
+                _rts_csv_table(name, tables[table_names[name]], custom,
+                    [key for key, _ in formulas['Graphs']] if mode == 'test' else ()).to_csv(ready[name], index=False, na_rep='n/a',
+                    header=not (mode == 'scan' and _rts_flag(settings, 'ScanNoHeader')))
+            except OSError as exc:
+                done = [] if opening else list(map(str, written.values()))
+                raise OSError(f'{name} export failed: {exc}; written paths: {done}') from exc
+            written[name] = target
+        if opening:
+            from photontest.research.holdout import record_opening
+            record_opening(holdout['project'], holdout['start'], str(data.index.get_level_values(0).max()), setup_hash(trial),
+                           open_holdout, reopen)
+            for name, target in written.items():
+                os.replace(ready[name], target)
+    finally:
+        if opening:
+            for file in ready.values():
+                file.unlink(missing_ok=True)
+    from photontest.research.cost_ladder import script_has_costs
     result_authority = next(
         (result for result in results if result.get('strategy_name') == 'PORTFOLIO'),
         results[0] if results else {},
     )
     core_fallback = result_authority.get('core_fallback')
     if mode == 'scan' and rust_requested:
-        core_fallback = {'requested': 'rust', 'reason': 'RTS Scan uses the Python scan evaluator'}
+        core_fallback = {'requested': 'rust', 'reason': 'the fast engine runs no scans'}
     trial_info = None
-    if trial is not None or holdout is not None:
-        from photontest.metrics.overfitting import _per_period_sharpe
-        returns = _rts_trial_returns(results) if trial is not None else None
-        sharpe = _per_period_sharpe(returns) if returns is not None else None
-        completed = [(config_hash, sharpe)] if log is not None and sharpe is not None else []
-        trial_info = _rts_trial_log(trial, holdout_info, completed, returns)
+    if log is not None or holdout is not None:
+        from photontest.cli_results import book_line
+        book = book_line(results) if log is not None else None
+        trial_info, count_note = _rts_trial_log(log, holdout_info, setup, dict.fromkeys(setup, book), book, data)
+        run_notes = (*filter(None, (trial_info['holdout_note'],)), *run_notes, *filter(None, (count_note,)))
     return RTSRunResult(
         mode=mode, results=results, tables=tables, artifact_paths=written, data_used=data_used,
         pnl_attribution=result_authority.get('pnl_attribution'),
@@ -5365,5 +5828,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         core_path=result_authority.get('core_path', 'python'),
         core_fallback=core_fallback,
         trial_log=trial_info,
-        notes=(*run_notes, *_causal_check_off_lines(results)),
+        has_costs=script_has_costs(config, engine_options) if mode == 'test' else None,
+        spy=data['C'].xs('SPY', level='symbol') if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
+        notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *_causal_check_off_lines(results)),
     )

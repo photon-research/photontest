@@ -1,63 +1,23 @@
+// The key numbers of a run in one strip: each value, its change against the baseline run, and the benchmark's
+// value below. Names, rounding and descriptions come from the metric registry, so they read as everywhere else.
+
+import { useMemo } from "react";
 import MetricHelp from "@/components/common/MetricHelp";
-import { BENCHMARK_METRIC_KEYS, benchmarkComparison, benchmarkEdge, benchmarkName, finiteOrNull, VERDICT_CLASS } from "@/utils/benchmarkStats";
-import { metricDelta, normalizeDisplayMetrics, num2, type MetricPolarity } from "@/utils/metricFormat";
+import { BENCHMARK_METRIC_KEYS, benchmarkComparison, benchmarkName, finiteOrNull } from "@/utils/benchmarkStats";
+import { metricDelta, money, normalizeDisplayMetrics } from "@/utils/metricFormat";
 import { FALLBACK_REGISTRY, metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
-import type { BenchmarkMetrics, MetricState, MetricStates } from "@/types/run";
+import { primaryCurve } from "@/utils/normalize";
+import { baselineCaption, baselineTitle, runMetricStates, type BaselineRef } from "@/utils/runBaseline";
+import type { ResultWindow } from "@/utils/resultPeriod";
+import { useWindowMetrics } from "@/stores/periodStats";
+import type { BenchmarkMetrics, MetricState, MetricStates, RunResult } from "@/types/run";
 
-// The headline cards (G2), in this order, with short labels. Format, polarity
-// and description come from the engine metric registry, so a value reads the
-// same as in the full stats table. Funding is the RTS Test's Settings Funding
-// total and shows only when the run charged funding.
-const CARDS: { key: string; label: string }[] = [
-  { key: "NetProfit", label: "Net" },
-  { key: "Funding", label: "Funding" },
-  { key: "CAGR", label: "CAGR" },
-  { key: "MaxDD", label: "Max DD" },
-  { key: "Sharpe", label: "Sharpe" },
-  { key: "MAR", label: "MAR" },
-  { key: "ProfitFactor", label: "PF" },
-  { key: "PctWins", label: "Win" },
-  { key: "Expectancy", label: "Expectancy" },
-  { key: "Trades", label: "Trades" },
-  { key: "AvgExposure", label: "Exposure" },
-];
-
-/** Funding in money with cents: totals are often small next to the account. */
-export const fundingMoney = (v: number): string =>
-  v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-const FUNDING_META = {
-  format: fundingMoney,
-  polarity: "higher" as MetricPolarity,
-  description: "Funding paid (negative) or received (positive) over the run, from Settings Funding.",
-};
-
-// Magnitude bands for "lower-is-better" risk metrics stored as positive
-// percents (Max DD): a mild drawdown stays neutral, only a deep one is red.
-const RISK_WARN_PCT = 10;
-const RISK_BAD_PCT = 25;
-
-function colorClass(value: number, polarity: MetricPolarity): string {
-  if (polarity === "higher") return value > 0 ? "text-positive" : value < 0 ? "text-negative" : "text-slate-200";
-  if (polarity === "lower") {
-    const mag = Math.abs(value);
-    if (mag >= RISK_BAD_PCT) return "text-negative";
-    if (mag >= RISK_WARN_PCT) return "text-warning";
-  }
-  return "text-slate-200";
-}
-
-// Green means "better than the baseline for this metric", whatever its sign.
-function deltaColorClass(improved: boolean | null): string {
-  if (improved === true) return "text-positive";
-  if (improved === false) return "text-negative";
-  return "text-slate-500";
-}
+/** The strip's numbers in order; the full table of statistics leaves them out. */
+export const KEY_NUMBERS = ["CAGR", "MaxDD", "Sharpe", "ProfitFactor", "Trades", "PctWins", "Final Equity"] as const;
 
 export interface StatCardsBaseline {
   metrics: Record<string, number> | null;
   metricStates?: MetricStates | null;
-  funding?: number | null;
   /** "vs 12h ago" or "vs <label>". */
   caption: string;
   /** Tooltip: which run, and why. */
@@ -67,134 +27,116 @@ export interface StatCardsBaseline {
 interface Props {
   metrics: Record<string, number> | null;
   metricStates?: MetricStates | null;
-  /** RTS Test funding total; null or undefined when funding is off. */
-  funding?: number | null;
-  /** The run each card's change is measured against. */
+  /** The run each number's change is measured against. */
   baseline?: StatCardsBaseline | null;
-  /** The benchmark picked after the run, for the same period. */
+  /** The benchmark for the same period. */
   benchmarkMetrics?: BenchmarkMetrics | null;
+  /** The percentages are of the allocation of the run's only strategy, not of the account. */
+  ofAllocation?: boolean;
 }
 
 const BENCH_KEYS = new Set<string>(BENCHMARK_METRIC_KEYS);
 
-const CARD = "flex-shrink-0 rounded-md bg-slate-900 border border-slate-800 px-3 py-2 min-w-[92px]";
-const CARD_LABEL = "text-mini text-slate-500 uppercase tracking-wider whitespace-nowrap";
-
-type Cell = { value: number | undefined; state: MetricState | undefined };
-
-function cell(
-  key: string,
-  display: Record<string, number>,
-  states: MetricStates | null | undefined,
-  funding: number | null | undefined,
-): Cell {
-  if (key === "Funding") return { value: funding ?? undefined, state: undefined };
-  return { value: display[key], state: states?.[key] };
+function shown(value: number | undefined, state: MetricState | undefined, format: (v: number) => string): string {
+  if (state?.status === "positive_infinity") return "∞";
+  return state?.status === "unavailable" || value === undefined ? "—" : format(value);
 }
 
-function shown(c: Cell, format: (v: number) => string): string {
-  if (c.state?.status === "positive_infinity") return "∞";
-  if (c.state?.status === "unavailable" || c.value === undefined) return "—";
-  return format(c.value);
-}
-
-export default function StatCards({ metrics, metricStates, funding, baseline, benchmarkMetrics }: Props) {
+export default function StatCards({ metrics, metricStates, baseline, benchmarkMetrics, ofAllocation }: Props) {
   const registry = useMetricRegistry();
-  if (!metrics) {
-    return (
-      <div className="flex items-center justify-center py-4 text-tiny text-slate-500">
-        No results
-      </div>
-    );
-  }
-
-  // One normalization (legacy MAR rescale) for the run and its baseline, so a
-  // change compares the values the cards show.
+  if (!metrics) return <div className="px-3 py-2 text-tiny text-slate-500">This run saved no numbers</div>;
+  // One normalization for the run and its baseline, so a change compares the values shown.
   const display = normalizeDisplayMetrics(metrics);
-  const baseDisplay = baseline ? normalizeDisplayMetrics(baseline.metrics) : null;
+  const baseDisplay = normalizeDisplayMetrics(baseline?.metrics);
   const benchmark = benchmarkComparison(benchmarkMetrics);
   const benchName = benchmark && (benchmarkName(benchmark.label) || "Benchmark");
-  const correlation = benchmark ? finiteOrNull(benchmarkMetrics?.relative?.Correlation) : null;
-  const correlationHelp = `How closely the run's daily returns move with ${benchName}: 1 is together, 0 is no link, -1 is opposite.`;
-  const fundingOn = funding !== null && funding !== undefined;
+  const start = display["Initial Capital"];
 
   return (
-    <div className="flex gap-2 px-3 py-2 overflow-x-auto" data-testid="stat-cards">
-      {CARDS.filter(({ key }) =>
-        key === "Funding" ? fundingOn : display[key] !== undefined || metricStates?.[key] !== undefined,
-      ).map(({ key, label }) => {
-        const meta = key === "Funding" ? FUNDING_META : registry.byKey.get(key) ?? metricMeta(FALLBACK_REGISTRY, key);
-        const now = cell(key, display, metricStates, funding);
-        const text = shown(now, meta.format);
+    // The last number takes the free place of a narrow page's second row.
+    <div className="grid grid-cols-4 gap-px overflow-hidden rounded border border-slate-800 bg-slate-800 @xl:grid-cols-7" data-testid="stat-cards">
+      {KEY_NUMBERS.map((key) => {
+        const meta = registry.byKey.get(key) ?? metricMeta(FALLBACK_REGISTRY, key);
+        const value = display[key];
+        const state = metricStates?.[key];
+        const text = shown(value, state, meta.format);
 
         let delta: { text: string; className: string } | null = null;
-        if (baseline && baseDisplay) {
-          const was = cell(key, baseDisplay, baseline.metricStates, baseline.funding);
-          const infinite = now.state?.status === "positive_infinity" || was.state?.status === "positive_infinity";
-          if (infinite) {
+        if (baseline?.metrics) {
+          const was = baseDisplay[key];
+          const wasState = baseline.metricStates?.[key];
+          if (state?.status === "positive_infinity" || wasState?.status === "positive_infinity") {
             // No arithmetic with ∞: name the baseline's value instead.
-            const wasText = shown(was, meta.format);
+            const wasText = shown(was, wasState, meta.format);
             if (wasText !== text) delta = { text: `was ${wasText}`, className: "text-slate-500" };
-          } else if (now.state === undefined && was.state === undefined && now.value !== undefined) {
-            const change = metricDelta(key, now.value, was.value);
-            if (change) {
-              const improved =
-                meta.polarity === "higher" ? change.diff > 0 : meta.polarity === "lower" ? change.diff < 0 : null;
-              delta = {
-                text: `${change.diff > 0 ? "+" : "-"}${meta.format(Math.abs(change.diff))}`,
-                className: deltaColorClass(improved),
-              };
-            }
+          } else if (!state && !wasState && value !== undefined) {
+            const change = metricDelta(key, value, was);
+            // Green means better for this number, whatever its sign.
+            if (change && meta.format(Math.abs(change.diff)) !== meta.format(0)) delta = { text: change.text, className: change.improved === null ? "text-slate-500" : change.improved ? "text-positive" : "text-negative" };
           }
         }
 
-        const valueClass =
-          now.state?.status === "positive_infinity"
-            ? "text-positive"
-            : now.state !== undefined || now.value === undefined
-              ? "text-slate-500"
-              : colorClass(now.value, meta.polarity);
-        const bench = benchmark && BENCH_KEYS.has(key)
-          ? finiteOrNull(benchmark.stats[key as keyof typeof benchmark.stats])
-          : undefined;
-        const edge = now.state === undefined ? benchmarkEdge(key, now.value, bench, meta) : null;
-        const tip = meta.description ? `${label}: ${meta.description}` : label;
+        const bench = benchmark && BENCH_KEYS.has(key) ? finiteOrNull(benchmark.stats[key as keyof typeof benchmark.stats]) : undefined;
+        const tip = meta.description ? `${meta.label}: ${meta.description}` : meta.label;
         return (
-          <div
-            key={key}
-            data-kpi={key}
-            title={tip}
-            aria-label={tip}
-            className={CARD}
-          >
-            <div className="text-mini"><MetricHelp label={label} description={meta.description} className={CARD_LABEL} /></div>
-            <div className="flex items-baseline gap-1.5 mt-0.5">
-              <span className={`text-sm font-mono font-semibold ${valueClass}`}>{text}</span>
+          <div key={key} data-kpi={key} title={tip} aria-label={tip} className="min-w-0 bg-slate-900 px-2.5 py-1 last:col-span-2 @xl:last:col-span-1">
+            <MetricHelp label={meta.label} description={meta.description} className="block truncate text-mini text-slate-400" />
+            <div className="flex flex-wrap items-baseline gap-x-1.5">
+              <span className={`text-reg font-semibold tabular-nums ${key === "CAGR" && value && /[1-9]/.test(text) ? (value > 0 ? "text-positive" : "text-negative") : "text-slate-100"}`}>{text}</span>
               {delta && (
-                <span
-                  data-kpi-delta
-                  title={`Change ${baseline?.caption ?? ""}${baseline?.title ? `. ${baseline.title}` : ""}`}
-                  className={`text-mini font-mono ${delta.className}`}
-                >
+                <span data-kpi-delta title={`Change ${baseline?.caption ?? ""}${baseline?.title ? `. ${baseline.title}` : ""}`} className={`text-micro tabular-nums ${delta.className}`}>
                   {delta.text}
                 </span>
               )}
             </div>
             {benchmark && bench !== undefined && (
-              <div data-kpi-benchmark className="mt-0.5 text-mini text-slate-500 whitespace-nowrap">
-                {benchName} <span className="font-mono">{bench === null ? "—" : meta.format(bench)}</span>
-                {edge && <span data-kpi-edge className={`ml-1 font-mono font-semibold ${VERDICT_CLASS[edge.verdict]}`}>{edge.text}</span>}
+              <div data-kpi-benchmark className="truncate text-micro text-slate-500">
+                {benchName} {bench === null ? "—" : meta.format(bench)}
               </div>
             )}
+            {ofAllocation && (key === "CAGR" || key === "MaxDD") && <div data-kpi-of className="truncate text-micro text-slate-400">of its allocation</div>}
+            {key === "Final Equity" && start !== undefined && <div className="truncate text-micro text-slate-500">from {money(start)}</div>}
           </div>
         );
       })}
-      {correlation !== null && (
-        <div data-kpi="Correlation" title={`Correlation: ${correlationHelp}`} className={CARD}>
-          <div className="text-mini"><MetricHelp label="Correlation" description={correlationHelp} className={CARD_LABEL} /></div>
-          <div className="mt-0.5 text-sm font-mono font-semibold text-slate-200">{num2(correlation)}</div>
-          <div className="mt-0.5 text-mini text-slate-500 whitespace-nowrap">with {benchName}</div>
-        </div>
+    </div>
+  );
+}
+
+/** The strip of a run for the chosen period, with the baseline's numbers for the same dates. */
+export function KeyStrip({ run, baseline, window: win, benchmarkMetrics }: {
+  run: RunResult; baseline?: BaselineRef | null; window?: ResultWindow | null; benchmarkMetrics?: BenchmarkMetrics | null;
+}) {
+  const request = win?.request ?? null;
+  const stored = useMemo(() => ({ metrics: run.metrics, metricStates: runMetricStates(run) }), [run]);
+  const period = useWindowMetrics(run.id, request, stored);
+  const baselineStored = useMemo(
+    () => ({ metrics: baseline?.run.metrics ?? null, metricStates: baseline ? runMetricStates(baseline.run) : {} }),
+    [baseline],
+  );
+  // An older run did not save its last balance; its curve has it.
+  const metrics = useMemo(() => {
+    const series = run.equity_series;
+    const curve = series ? primaryCurve(series) : [];
+    const last = curve[win?.i1 ?? curve.length - 1];
+    return !period.metrics || "Final Equity" in period.metrics || typeof last !== "number" ? period.metrics : { ...period.metrics, "Final Equity": last };
+  }, [period.metrics, run.equity_series, win]);
+  const base = useWindowMetrics(baseline?.run.id, request, baselineStored);
+  return (
+    <div className="@container flex-shrink-0 px-3 py-1.5">
+      {period.error ? (
+        <div className="text-tiny text-negative" role="alert">Could not compute the numbers of this period: {period.error}</div>
+      ) : period.loading ? (
+        <div className="text-tiny text-slate-500" data-testid="period-stats-loading">Computing the numbers of {win?.label}…</div>
+      ) : (
+        <StatCards
+          metrics={metrics}
+          metricStates={period.metricStates}
+          ofAllocation={run.equity_series?.of_allocation}
+          baseline={baseline && !base.loading ? { metrics: base.metrics, metricStates: base.metricStates, caption: baselineCaption(baseline), title: baselineTitle(baseline) } : null}
+          // The saved benchmark's numbers are kept for the whole run only.
+          benchmarkMetrics={benchmarkMetrics !== undefined ? benchmarkMetrics : request ? null : run.benchmark_metrics}
+        />
       )}
     </div>
   );

@@ -51,23 +51,19 @@ def test_warn_mode_warns_with_the_same_names() -> None:
         assert not validate_ohlcv_frame(frame, mode="warn")
 
 
-def test_a_refusal_from_a_core_built_from_other_sources_says_so(monkeypatch) -> None:
+def test_a_refusal_is_said_plainly_and_another_core_never_runs(monkeypatch) -> None:
     from photontest import doctor
 
     def refuse(*_args):
         raise dispatch.RustUnsupported("a shape this core cannot run")
 
     monkeypatch.setattr(dispatch, "_run_rust", refuse)
-    monkeypatch.setattr(dispatch, "_stale_note", None)
-    monkeypatch.setattr(doctor, "source_root", lambda: doctor.Path(__file__).resolve().parents[1])
-    monkeypatch.setattr(doctor, "rust_source_digest", lambda _root: "not-the-installed-one")
+    monkeypatch.setattr(doctor, "wrong_core", lambda: None)
     pytest.importorskip("photon_rust_core")
     with pytest.raises(dispatch.RustFallbackRefused) as error:
         dispatch.run([], None, 1.0, {"core": "rust_only"}, lambda *a: None)
-    assert str(error.value).endswith("a shape this core cannot run (the installed Rust core was built from different "
-                                     "sources than rust_core/: run pip install ./rust_core and try again)")
-    monkeypatch.setattr(dispatch, "_stale_note", None)
-    monkeypatch.setattr(doctor, "source_root", lambda: None)  # an installed wheel: nothing to compare
-    with pytest.raises(dispatch.RustFallbackRefused) as error:
-        dispatch.run([], None, 1.0, {"core": "rust_only"}, lambda *a: None)
     assert str(error.value).endswith("a shape this core cannot run")
+    monkeypatch.setattr(doctor, "wrong_core", lambda: ("The installed core is another build", "pip install the-right-one"))
+    with pytest.raises(dispatch.WrongCore) as error:
+        dispatch.run([], None, 1.0, {"core": "rust_only"}, lambda *a: None)
+    assert str(error.value) == "The installed core is another build. Run: pip install the-right-one"

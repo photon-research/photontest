@@ -62,6 +62,12 @@ REALTEST_STRATEGY_ELEMENTS: dict[str, RealTestStrategyElement] = {
         "mapped",
         "Visible/Hidden retain the original and add a tracker; True is a Photon standalone-tracker extension; False/None disable tracking",
     ),
+    "weights": RealTestStrategyElement(
+        "Weights",
+        "mapped",
+        "Photon extension (Rust core): the strategy trades the weights of the Node it names; it stands "
+        "for DynamicSizing: True, QtyType: Weight and the target fields",
+    ),
     "targetnextopen": RealTestStrategyElement(
         "TargetNextOpen",
         "mapped",
@@ -78,7 +84,7 @@ REALTEST_STRATEGY_ELEMENTS: dict[str, RealTestStrategyElement] = {
         "EntrySkipEachBar",
         "mapped",
         "Photon extension: True re-checks EntrySkip on every test-clock bar a resting entry waits (values at the "
-        "previous bar's close) and cancels the order when it holds; RealTest checks EntrySkip once",
+        "previous bar's close) and cancels the order when it holds; without it EntrySkip is checked once",
     ),
     **_entries(
         "unsupported",

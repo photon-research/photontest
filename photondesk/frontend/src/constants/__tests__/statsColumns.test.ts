@@ -16,7 +16,6 @@ import { describe, it, expect } from "vitest";
 
 import {
   STRATEGY_STATS_COLUMNS,
-  STRATEGY_STAT_KEYS,
 } from "../statsColumns";
 import { formatMetric } from "@/utils/metricFormat";
 
@@ -28,8 +27,7 @@ function col(key: string) {
 
 describe("STRATEGY_STATS_COLUMNS (L11) — registry-backed breakdown columns", () => {
   it("exposes the per-strategy stat columns in order", () => {
-    expect(STRATEGY_STATS_COLUMNS.map((c) => c.key)).toEqual(STRATEGY_STAT_KEYS);
-    expect(STRATEGY_STAT_KEYS).toEqual([
+    expect(STRATEGY_STATS_COLUMNS.map((c) => c.key)).toEqual([
       "trades",
       "winRate",
       "totalPnl",

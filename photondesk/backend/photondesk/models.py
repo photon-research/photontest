@@ -108,6 +108,7 @@ class SessionSummary(BaseModel):
     tags: list[str] = []
     favorite: bool = False
     notes: str = ""
+    origin_path: str | None = None  # the .rts file it was opened from
     created_at: str
     updated_at: str
 
@@ -136,6 +137,8 @@ class RunSummary(BaseModel):
     optimization_id: str | None = None
     # "agent" for a run an external agent submitted (POST /api/rts/run).
     source_kind: str | None = None
+    # True for a script run that shows days its script has set aside: they are already viewed.
+    shows_days_set_aside: bool = False
 
 
 class RunListItem(BaseModel):
@@ -202,6 +205,8 @@ class RunOut(BaseModel):
     trades: list[dict] | None = None
     entry_signal_matches: int | None = None
     target: dict | None = None
+    # The account's closed trades: best_five_share (of all winning trades' profit) and costs_paid; null when not known.
+    trade_facts: dict | None = None
     duration_ms: int | None = None
     created_at: str
     logs: list[dict] | None = None
@@ -221,6 +226,8 @@ class RunOut(BaseModel):
     repeats_run_number: int | None = None
     # True when a run request returned this earlier run because nothing changed.
     reused: bool = False
+    # True for a script run that shows days its script has set aside: they are already viewed.
+    shows_days_set_aside: bool = False
     # None for an ordinary backtest; rts_test, rts_optimize, rts_scan or rts_orders otherwise.
     kind: str | None = None
     # RTS runs: {kind, tables: {name: {columns, rows}}, files: [{name, size}], warnings}.
@@ -237,6 +244,9 @@ class RunStart(BaseModel):
     include_pnl_attribution: bool | None = None
     include_refused_entries: bool | None = None
     engine_options: dict | None = None
+    # rts_test only: show the days set aside alone, once, with the reason; reopen allows another look.
+    open_holdout: str | None = None
+    reopen: bool = False
 
 
 class OhlcBar(BaseModel):
@@ -251,6 +261,7 @@ class OhlcBar(BaseModel):
 class RunBarsOut(BaseModel):
     symbol: str
     bars: list[OhlcBar]
+    note: str | None = None
 
 
 class ProbeRequest(BaseModel):
@@ -259,10 +270,14 @@ class ProbeRequest(BaseModel):
 
 
 class ExplainRequest(BaseModel):
-    """One trade entry to explain (X-IDEA-01): strategy, symbol and allocation date."""
+    """One trade entry to explain (X-IDEA-01): strategy, symbol and allocation date.
+
+    ``trade_index`` (into the run's trades) picks one of several entries on that day; without it, the first.
+    """
     strategy: str
     symbol: str
     date: str
+    trade_index: int | None = None
 
 
 class ProbeStrategyOut(BaseModel):

@@ -15,18 +15,7 @@ import math
 from pathlib import Path
 
 from photontest.metrics.calculator import calendar_periods_per_year
-
-
-def _daily_returns(result, start, end):
-    import pandas as pd
-
-    row = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
-    if row.get("is_intraday"):
-        from photontest.metrics.intraday_aggregation import aggregate_results_to_daily
-        row = aggregate_results_to_daily(row)
-    dates = pd.to_datetime(row.get("daily_dates", row["bar_dates"]))
-    equity = pd.Series(row["equity_curve"], index=dates).groupby(dates.normalize()).last()
-    return equity.pct_change().loc[start:end].dropna()
+from photontest.research.rts_walk_forward import _daily_returns
 
 
 def calibrate_sizes(script, targets: Mapping[str, float], *, size_params: Mapping[str, str], start=None, end=None,
@@ -79,7 +68,7 @@ def calibrate_sizes(script, targets: Mapping[str, float], *, size_params: Mappin
         vols = {}
         for unit, (members, _, _) in plan.items():
             result = run_script(script, params=values, keep=members, **run_kwargs)
-            returns = _daily_returns(result, start, end)
+            returns = _daily_returns(result).iloc[1:].loc[start:end]
             vol = float(returns.std() * math.sqrt(calendar_periods_per_year(returns.index)) * 100)
             if not math.isfinite(vol) or vol == 0:
                 raise ValueError(f"Unit {unit!r} has zero or no measured volatility on the window, so its size "

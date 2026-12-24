@@ -263,10 +263,9 @@ def test_photon_run_defaults_to_strict_validation_and_warn_symbol_skip(monkeypat
 def test_data_validation_policy_doc_tracks_current_contract() -> None:
     doc = (ROOT / "docs/reference/DATA_VALIDATION_AND_SYMBOL_SKIP_POLICY.md").read_text(encoding="utf-8")
 
-    assert "run_backtest_advanced_fast" in doc
+    assert "pt.run_backtest`" in doc
     assert "run_backtest_protocol" in doc
     assert 'warn` by default' in doc
-    assert "recon_3way.py" in doc
     assert "strict` with `max_skipped_symbols=0`" in doc
     assert 'attrs["symbols_failed"]' in doc
     assert "tests/test_data_yfinance_synthetic_policy.py" in doc

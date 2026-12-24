@@ -108,11 +108,7 @@ describe("DataExplorerTab", () => {
   it("loads quality on quality tab click", async () => {
     mockedApi.browseCatalog.mockResolvedValue(pageOf([SAMPLE_FILE]));
     mockedApi.checkDataQuality.mockResolvedValue({
-      path: "/data/spy.csv", row_count: 1000, column_count: 2, columns: [],
-      missing_values: {}, duplicate_rows: 0, symbols: [], date_range: null,
-      date_gaps: 0, is_intraday: false,
-      ohlc_sanity: { detected: false, high_lt_low: 0, high_not_max: 0, low_not_min: 0, negative_prices: 0, total_violations: 0 },
-      numeric_stats: {},
+      source: "/data/spy.csv", symbols: 1, bars: 1000, first: "2024-01-02", last: "2025-12-31", wrong: 0, findings: [], columns: {}, notes: [],
     });
     render(<DataExplorerTab />);
     await waitFor(() => screen.getByText("spy.csv"));
@@ -121,6 +117,15 @@ describe("DataExplorerTab", () => {
     await waitFor(() => {
       expect(mockedApi.checkDataQuality).toHaveBeenCalledWith("/data/spy.csv");
     });
+  });
+
+  it("says why a file has no quality report", async () => {
+    mockedApi.browseCatalog.mockResolvedValue(pageOf([SAMPLE_FILE]));
+    mockedApi.checkDataQuality.mockRejectedValue(new Error('400: {"detail":"There is no Close in spy.csv"}'));
+    render(<DataExplorerTab />);
+    fireEvent.click(await screen.findByText("spy.csv"));
+    fireEvent.click(screen.getByRole("tab", { name: "Quality" }));
+    expect(await screen.findByText("There is no Close in spy.csv")).toBeTruthy();
   });
 
   it("renders provider tabs from the providers endpoint", async () => {

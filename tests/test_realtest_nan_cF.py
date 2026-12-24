@@ -59,7 +59,7 @@ def test_native_direct_literal_nan_on_existing_evaluation_paths(formula, expecte
 @pytest.mark.parametrize("operator", ["&", "|", "&&", "||"])
 @pytest.mark.parametrize("normalizer", [normalize_imported_rts_expression, normalize_pt_expr])
 def test_imported_native_rejected_boolean_symbols_fail_clearly(operator, normalizer):
-    with pytest.raises(ValueError, match="RealTest Boolean operator.*native RealTest rejects"):
+    with pytest.raises(ValueError, match="Boolean operator.*no symbolic and/or"):
         normalizer(f"NaN {operator} 1")
 
 
@@ -105,7 +105,7 @@ def test_native_symbol_refusal_also_covers_preserved_output_formulas(tmp_path, s
     from photontest.rts_import import import_rts
     path = tmp_path / "output.rts"
     path.write_text(f"Strategy: Probe\n    EntrySetup: True\n{section}:\n    Obs: C {operator} 1\n")
-    with pytest.raises(ValueError, match="RealTest Boolean operator"):
+    with pytest.raises(ValueError, match="Boolean operator"):
         import_rts(path)
 
 
@@ -205,7 +205,7 @@ def test_imported_constant_or_quantity_is_independent_of_full_rt_preparation(tmp
 
 @pytest.mark.parametrize("formula", ["5 or NaN", "(5 or 7) or NaN"])
 def test_unsettled_numeric_nan_or_refuses_before_a_second_normalization(formula):
-    with pytest.raises(ValueError, match="RealTest numeric/NaN OR.*not settled"):
+    with pytest.raises(ValueError, match="Numeric OR with a missing right side is not supported"):
         normalize_imported_rts_expression(formula)
 
 
@@ -217,7 +217,7 @@ def test_unsettled_numeric_nan_or_is_a_clear_import_error(tmp_path, formula, fie
     setup = formula if field == "EntrySetup" else "True"
     quantity = formula if field == "Quantity" else "10"
     path.write_text(f"Strategy: Probe\n    EntrySetup: {setup}\n    Quantity: {quantity}\n")
-    with pytest.raises(ValueError, match="RealTest numeric/NaN OR.*not settled"):
+    with pytest.raises(ValueError, match="Numeric OR with a missing right side is not supported"):
         import_rts(path)
 
 

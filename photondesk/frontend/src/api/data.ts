@@ -81,30 +81,33 @@ export async function previewDataset(
   );
 }
 
-export interface OhlcSanity {
-  detected: boolean;
-  high_lt_low: number;
-  high_not_max: number;
-  low_not_min: number;
-  negative_prices: number;
-  total_violations: number;
-}
-
+/** What looks wrong in a file's prices, as `photontest data check` says it. `wrong` false: good to know, may be right. */
 export interface QualityReport {
-  path: string;
-  row_count: number;
-  column_count: number;
-  columns: string[];
-  missing_values: Record<string, number>;
-  duplicate_rows: number;
-  symbols: string[];
-  date_range: [string, string] | null;
-  date_gaps: number;
-  is_intraday: boolean;
-  ohlc_sanity: OhlcSanity;
-  numeric_stats: Record<string, { min: number | null; max: number | null; mean: number | null; zeros: number; negative: number }>;
+  source: string;
+  symbols: number;
+  bars: number;
+  first: string;
+  last: string;
+  wrong: number;
+  findings: { title: string; meaning: string; wrong: boolean; count: number; unit: string; rows: { name: string; text: string }[] }[];
+  columns: Record<string, { filled: number; lowest: number | null; highest: number | null; average: number | null }>;
+  notes: string[];
 }
 
 export async function checkDataQuality(path: string): Promise<QualityReport> {
   return apiPost<QualityReport>("/data/quality", { path });
+}
+
+/** Free daily prices saved on this computer; `start` and `end` span all symbols, `behind` has the last day of late ones. */
+export interface YahooPrices {
+  symbols: string[];
+  start: string;
+  end: string;
+  folder: string;
+  behind: Record<string, string>;
+}
+
+/** Download daily Yahoo prices, or bring the saved ones up to date. */
+export async function getYahooPrices(symbols: string[]): Promise<YahooPrices> {
+  return apiPost<YahooPrices>("/data/yahoo", { symbols });
 }

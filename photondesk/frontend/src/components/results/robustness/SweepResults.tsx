@@ -73,11 +73,11 @@ export default function SweepResults({ analysis, written, names, mode, fallback,
           hint="Variants that finished, and those that failed" />
         <Tile testId="profitable" label="Make money" value={tiles.profitable === null ? "—" : `${Math.round(tiles.profitable * 100)}%`}
           hint="Share of finished variants with a positive net profit" tone={tiles.profitable === null ? "text-slate-500" : tiles.profitable >= 0.5 ? "text-positive" : "text-negative"} />
-        <Tile testId="cagr-written" label="CAGR as written" value={fmt("CAGR", writtenCagr)} tone={tone(writtenCagr)}
+        <Tile testId="cagr-written" label="Per year as written" value={fmt("CAGR", writtenCagr)} tone={tone(writtenCagr)}
           hint={reference ? `The script with its written numbers (${reference.label})` : "The sweep did not run the written numbers; run the script to compare"} />
-        <Tile testId="cagr-median" label="Median CAGR" value={fmt("CAGR", tiles.cagrMedian)} tone={tone(tiles.cagrMedian)} hint="Half the variants did better, half worse" />
-        <Tile testId="cagr-worst5" label="Worst 5% CAGR" value={fmt("CAGR", worst5)} tone={tone(worst5)} hint="5 % of the variants did this badly or worse" />
-        <Tile testId="worst-dd" label="Worst Max DD" value={fmt("MaxDD", tiles.worstMaxDD)} tone="text-negative" hint="The deepest drawdown of any variant" />
+        <Tile testId="cagr-median" label="Median per year" value={fmt("CAGR", tiles.cagrMedian)} tone={tone(tiles.cagrMedian)} hint="Half the variants did better, half worse" />
+        <Tile testId="cagr-worst5" label="Worst 5% per year" value={fmt("CAGR", worst5)} tone={tone(worst5)} hint="5 % of the variants did this badly or worse" />
+        <Tile testId="worst-dd" label="Worst fall of any" value={fmt("MaxDD", tiles.worstMaxDD)} tone="text-negative" hint="The deepest drawdown of any variant" />
         {analysis.n_trials !== undefined && (
           <Tile testId="trials" label="Tries counted" value={String(analysis.n_trials)}
             hint="Distinct variants of this script tried on this data so far, in every sweep: the honest number of tries for overfitting checks" />

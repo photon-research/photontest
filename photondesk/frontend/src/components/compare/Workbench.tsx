@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronDown, Star } from "lucide-react";
-import DataTable, { numFmtForUnit, tableMatrix, tableXlsxSheet, type DataColumn } from "@/components/common/DataTable";
+import DataTable, { tableMatrix, tableXlsxSheet, type DataColumn } from "@/components/common/DataTable";
 import ColumnChooser from "./ColumnChooser";
 import PinButton from "./PinButton";
 import PeriodControl, { defaultSplitDate, periodWindow } from "./PeriodControl";
@@ -20,8 +20,10 @@ import { postStats, patchRunLabel } from "@/api/compare";
 import { EQUITY_MODES, distinctRunColors, getScope, useCompareStore, withPinnedFirst, type RowMode, type ValueMode } from "@/stores/compareStore";
 import { paletteFor } from "@/constants/seriesPalette";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { metricColumn } from "@/utils/metricColumn";
 import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
-import { primaryCurve } from "@/utils/normalize";
+import { primaryCurveKey } from "@/utils/resultPeriod";
+import { earned } from "@/utils/returns";
 import { downloadCsv } from "@/utils/csv";
 import { downloadXlsx } from "@/utils/xlsx";
 import { useClickOutside } from "@/hooks/useClickOutside";
@@ -366,8 +368,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
       const meta = metricMeta(registry, key);
       const pinned = key === pinnedMetric;
       const pinButton = <PinButton metricKey={key} label={meta.label} pinned={pinned} />;
-      const numFmt = meta.unit ? numFmtForUnit(meta.unit) : undefined;
-      const fmt = (v: number | null) => (v === null ? "—" : v === Infinity ? "∞" : v === -Infinity ? "-∞" : meta.format(v));
+      const plain = metricColumn<WorkbenchRow>(registry, key, (row) => cellValue(row, key), { headerExtra: pinButton });
       if (valueMode === "delta") {
         const delta = (row: WorkbenchRow): number | null => {
           const base = baselineByPeriod.get(row.period);
@@ -377,32 +378,20 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
           if (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b)) return null;
           return a - b;
         };
+        const change = (row: WorkbenchRow, format: (v: number) => string) => {
+          const d = delta(row);
+          return d === null ? "—" : `${d > 0 ? "+" : d < 0 ? "-" : ""}${format(Math.abs(d))}`;
+        };
         return {
-          key,
+          ...plain,
           label: `Δ ${meta.label}`,
-          title: meta.description,
-          headerExtra: pinButton,
-          numFmt,
+          fileLabel: `Δ ${meta.fileLabel}`,
           value: delta,
-          polarity: meta.polarity,
-          text: (row) => {
-            if (row.isBaseline) return fmt(cellValue(row, key));
-            const d = delta(row);
-            if (d === null) return "—";
-            return `${d > 0 ? "+" : d < 0 ? "-" : ""}${meta.format(Math.abs(d))}`;
-          },
+          text: (row) => (row.isBaseline ? plain.text(row) : change(row, meta.format)),
+          fileText: (row) => (row.isBaseline ? plain.fileText!(row) : change(row, meta.fileFormat)),
         };
       }
-      return {
-        key,
-        label: meta.label,
-        title: meta.description,
-        headerExtra: pinButton,
-        numFmt,
-        value: (row) => cellValue(row, key),
-        polarity: meta.polarity,
-        text: (row) => fmt(cellValue(row, key)),
-      };
+      return plain;
     });
     return [...leading, ...metricCols];
   }, [columns, pinnedMetric, registry, valueMode, baselineByPeriod, period, baselineRunId, baselineSessionId, editingRunId, saveLabel]);
@@ -438,13 +427,15 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
       .filter((ref) => results.has(ref.runId) && !hidden.includes(ref.runId))
       .map((ref) => {
         const result = results.get(ref.runId)!;
+        const series = result.equity_series;
+        const key = series ? primaryCurveKey(series.curves) : null;
         const info = runName(ref.runId);
         return {
           runId: ref.runId,
           label: `${info.name} #${info.number}${info.label ? ` ${info.label}` : ""}`,
           color: colorOf(ref.runId),
           dates: result.equity_series?.dates ?? [],
-          equity: result.equity_series ? primaryCurve(result.equity_series) : [],
+          earned: series && key ? earned(series, key) : { returns: [], added: false },
           focused: ref.runId === focusedRunId,
         };
       }),
@@ -458,10 +449,10 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
       if (hidden.includes(ref.runId)) continue;
       const es = results.get(ref.runId)?.equity_series;
       if (!es) continue;
-      for (const [name, values] of Object.entries(es.curves)) {
+      for (const name of Object.keys(es.curves)) {
         if (!name.toLowerCase().startsWith("benchmark") || seen.has(name)) continue;
         seen.add(name);
-        out.push({ label: name, dates: es.dates, values });
+        out.push({ label: name, dates: es.dates, earned: earned(es, name) });
       }
     }
     return out;
@@ -643,7 +634,9 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
           />
         </section>
 
-        <div className={`grid grid-cols-1 gap-3 ${sidePanel.open ? "xl:grid-cols-[3fr_2fr]" : ""}`}>
+        {/* One below the other where the page is too narrow for both. */}
+        <div className="@container">
+        <div className={`grid grid-cols-1 gap-3 ${sidePanel.open ? "@4xl:grid-cols-[3fr_2fr]" : ""}`}>
           <div className="h-[340px]">
             <EquityChart
               runs={chartRuns}
@@ -672,6 +665,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
               />
             </div>
           )}
+        </div>
         </div>
       </div>
       </>

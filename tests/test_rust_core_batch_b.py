@@ -301,8 +301,13 @@ def test_c16_fill_price_with_allow_missing_bar(qty, entry):
                          qty_price="fill_price", allow_missing_bar=True, setup_score="C / C[2]", **qty, **entry)
     b = AdvancedStrategy(name="b", side="short", entry_setup="C < C[1]", exit_rule="BarsHeld >= 2", max_positions=2,
                          qty_type="percent", quantity=0.1, allow_missing_bar=True)
-    reference, _ = _parity([a, b], frame)
-    assert len(_rows(reference)[0]["trades"]) > 20
+    # The switch now works without a written entry time too (tests/test_user_frame.py), and Rust has no fill-priced size for an entry
+    # that waited: the run goes to Python, with this reason.
+    options = {"timeframe": "1d", "selector_mode": "realtest", "fee_model": "commission", "liquidate_on_end": True}
+    with pytest.raises(RustFallbackRefused, match="FillPrice with AllowMissingBar"):
+        run_backtest([a, b], frame, 100_000.0, {**options, "core": "rust_only"})
+    rows = _rows(run_backtest([a, b], frame, 100_000.0, {**options, "core": "rust"}))
+    assert rows[0]["core_path"] != "rust" and len(rows[0]["trades"]) > 20
 
 
 # ---- C34: StdDev with a window longer than the run -------------------------------------------------------------

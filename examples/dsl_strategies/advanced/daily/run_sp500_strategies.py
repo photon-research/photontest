@@ -19,7 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import numpy as np
 import pandas as pd
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 from photontest.metrics.reporting import calculate_metrics
 
 CACHE_PATH = Path(__file__).resolve().parents[4] / "tests/fixtures/data/sp500_daily_clean.parquet"
@@ -63,7 +63,7 @@ def run_all():
             strat.entry_setup = f"is_in_universe & ({strat.entry_setup})"
         print(f"\nRunning {name}...")
         t0 = time.time()
-        result = run_backtest_advanced_fast(strat, df, initial_capital=CAP, options=OPTS)
+        result = run_backtest(strat, df, initial_capital=CAP, options=OPTS)
         elapsed = time.time() - t0
         m = calculate_metrics(result, periods_per_year=252)
         trades = result["trades"]

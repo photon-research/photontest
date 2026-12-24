@@ -31,16 +31,14 @@ photontest doctor
 photontest reference check
 ```
 
-If you are installing from the beta release folder, add `mcp` to the extras on the local
-PhotonTest wheel in the [beta install guide](../guides/BETA_INSTALL.md).
-
 Your agent starts the server and talks to it over standard input and output.
 
 | Flag | What it does |
 | --- | --- |
 | `--data-root PATH` | A folder the agent may use. Repeat it for more folders. Without it the roots are `./data` and `~/data`. |
-| `--profile rts` | Shows only the 19 tools for script work. Use this for `.rts` work. |
-| `--profile full` | The default. Adds tools for PortfolioConfig runs, data and optimization. |
+| `--profile rts` | Recommended. Shows only the 23 tools for script work. |
+| `--profile full` | What you get without the flag: 77 tools. Adds PortfolioConfig runs, data and optimization. |
+| `--enable-sharing` | Off by default: the agent can prepare a share page (`share_preview`) and you publish it. With it the agent also has `share_upload` and can publish after your yes. |
 | `--permissions` | Use `read_only` to inspect scripts and results or `write_safe` (default) to write scripts. |
 
 ## Register the server with your agent
@@ -78,10 +76,10 @@ essentials without reading this file.
 
 ## Data roots
 
-Paths supplied to the RTS tools for scripts, data files, output folders and file bindings must be
-inside a data root. A path or symlink that leads outside is refused. A script can name inputs of
-its own, such as `Import CSVFile`, `DataValueFile` or `Include`. Review the contents before running
-a script from someone else.
+Scripts, data files, output folders and file bindings must be inside a data root, and so must every
+file a script names itself (`Import CSVFile`, `DataPath`, `DataValueFile`, `Include`, `Save...As`). A path
+or symlink that leads outside is refused, and the refusal names the folder to add with `--data-root`.
+Yahoo and other downloaded prices need no folder. Review a script from someone else before you run it.
 
 ## The RTS loop
 
@@ -93,6 +91,7 @@ a script from someone else.
    100) and `offset`; `truncated: true` means there are more. `describe_dataset` gives the symbols
    and date range of one file; `sampled: true` means it could not scan the whole file, so the range
    may be incomplete. `default_data` shows the data a script without its own data source runs on.
+   `data_check(source, calendar: "NYSE")` says what looks wrong in the prices of a file or script: use it on new data.
 2. **Write.** `write_script(path, source_text)`. New files get normal file permissions.
    `read_script` and `list_scripts` read what is there.
 3. **Check.** `check_script(path)` checks the script without running it. It returns
@@ -114,8 +113,32 @@ a script from someone else.
 `Settings`.
 
 `list_columns` lists the trusted column functions a script can name in `Column(...)`: their outputs, parameters with
-defaults, warm-ups, extra inputs, full-history outputs and, for a weights tree (`docs/guides/WEIGHT_BOOKS.md`), its
-nodes and slots. A tree's parameters are named `<node>__<param>`; pass them in `Column(...)` like any parameter.
+defaults, warm-ups, extra inputs, full-history outputs and, for a weights tree, its nodes and slots; a node that trades at clock times on minute bars
+shows its slot as `{"at": ["09:31", "every 5m 09:35-11:15"], "flat": "11:20"}` (`flat` null: held overnight)
+(`docs/guides/WEIGHT_BOOKS.md`; every block: `docs/reference/WEIGHT_BOOKS_REFERENCE.md`). A tree's parameters are named `<node>__<param>`; pass them in `Column(...)` like any parameter.
+A script can also write the tree itself as `Node:` sections from installed blocks (`Leaf("module:function", ...)`
+for a one-output column; combiners `Sum`, `Priority`, `InverseVol`; node overlays `Rebalance`, `VolTarget`, `DrawdownBrake`, `GrossCap`, `Scale`,
+`WeekdayScale`, `VolRatio`, `DispersionScale`, `AtrGate`; event overlays `Hedge`, `IntervalCap`, `SymbolCaps`,
+`PairNetting`, `MinChange`, `EventWindow`, `StressScale`, `DrawdownLadder`), traded by a
+strategy with the one field `Weights: <Node>`; on minute bars a Node's slot is
+`Slot: Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` and `Settings` needs `Calendar: XNYS` (`docs/RTS_LANGUAGE.md`, Nodes); `check_script`
+names its errors and the sweep tools vary its numbers. A Node may also hold a whole script as its only part
+(`Script("file.rts", Name = value)`, `docs/RTS_LANGUAGE.md` "Scripts as parts"): it runs as a model and adds its
+weights after each close and next open; `check_script` warns when its stops or limits would act only at an event.
+A script that is a weights book itself nests as its Nodes (`<part>__<node>`) instead; an info line of the check says
+which. A weights book's look-ahead check is opt-in in backtests: run once with
+`engine_options: {"check_columns": true}`.
+In live and paper (PhotonLive Pro), `live_get_deployment_runs` lists each event's reasons: a weights node that holds
+its last weights is `weights_node_held:<owner>/<node>`, a failed fold `weights_fold_failed:<owner>`; both are
+recoverable, so `live_get_deployment` still shows the deployment active.
+A column or leaf may also read a dated series that is not a symbol (a volatility index, a spread, a rate) as
+`bars["VIX"]`: declare it in `inputs` and name its file in the run option `series` (`{"VIX": {"path": ..., "at":
+"close" | "open", "stale": "last" | "missing"}}`; `docs/guides/COLUMNS_AND_LEARN.md`, "Dated series that are not
+symbols"). There is no RTS syntax for it yet. A late live value gives the recoverable reason `series_value_stale:<name>`.
+A live futures book (PhotonOMS on IBKR, daily `next_open` target owners) reports its futures faults by root or
+research symbol in the same reasons: `futures_roll_due:<symbol>` (warning) and `futures_roll_overdue:<symbol>`,
+`futures_contracts_conflict:<root>`, `futures_contract_mismatch:<symbol>` (critical; `photontest_live/README.md`,
+"Futures books").
 
 ### Python columns written by the agent (`--python-dir`, off by default)
 
@@ -133,8 +156,8 @@ photontest-mcp --profile rts --data-root /abs/path/project --python-dir /abs/pat
   its error. `delete_column_module(name)` deletes it. Both need `write_safe` or `destructive` and exist only with
   `--python-dir`. `list_columns` marks agent modules `"agent": true`.
 - A rewrite takes effect at once: after every write or delete the next run loads each agent module from its file
-  again, a module that another one imports (`from agent_columns.helpers import ...`) included. The look-ahead checks
-  run on agent modules as on any column. A remembered pass of an agent column covers every module file in the
+  again, a module that another one imports (`from agent_columns.helpers import ...`) included. Look-ahead checks
+  are opt-in in backtests (`causal_check = "on"` on `Column(...)`) and run on agent modules as on any column. A remembered pass of an agent column covers every module file in the
   folder, so any change to any of them, by hand too, makes the next run check again. Runs that use agent modules go
   one at a time.
 - Each `run_rts_script` test (and each stored `sweep_script` or `alone_runs` variant) that uses agent modules keeps
@@ -160,11 +183,14 @@ photontest-mcp --profile rts --data-root /abs/path/project --python-dir /abs/pat
   `fast@9:11` or `data.slowavg@10:20` (the item in lower case, then the line and column of the number). Copy names from this list.
 - `sweep_script(path, numbers: [...], mode: "list" | "pct" | "random", values: {name: [...]},
   workers: 1, engine_options: {"core": "rust_only"})` runs
-  one variant per set of numbers. It returns one short row per variant (`variant_id`, `numbers`,
+  one variant per set of numbers. In `pct` mode a whole number gets whole-number steps, each run once. It returns one short row per variant (`variant_id`, `numbers`,
   `status`, `metrics`, `run_id`), paged with `offset` and `limit` (default 50), the `best` variant
   (highest Sharpe by default, `best_by` changes the metric; a tie keeps the earliest), plus number curves
   and a grid that refer to variants by `variant_id`. Read a variant's trades or equity through its
   `run_id`. Treat `best` as a diagnostic, not a pick: prefer a broad parameter plateau over a narrow peak.
+- `signal_report(path, item=...)` and `robustness_report(path)` return what `pt.signal` and `pt.robust` return, under
+  `report`. With Desk running the report belongs to a run there; `wait=false` returns its `run_id` at once, and the same tool
+  with that `run_id` gives the answers so far.
 - `alone_runs(path)` runs each strategy and StatsGroup on its own, with its caps, and compares it
   with the full book. With one strategy it succeeds and says so in a note.
 
@@ -271,6 +297,8 @@ cannot run faithfully; it does not guess. If a construct is refused, rewrite it 
 ## Research discipline (recommended practices)
 
 These are recommended defaults for serious strategy work, not hard engine rules. Follow them by default, adapt or skip them when the user asks for a quick exploratory check, and state clearly what was skipped (for example "exploratory run: full sample, zero costs").
+
+Before you report a strategy, go through the [review checklist](REVIEW_CHECKLIST.md): ten checks, each with the command that gives the evidence.
 
 1. **Start with a clear hypothesis.** Prefer stating in plain words why the edge should exist (risk premium, flow, microstructure, behavioral) and what would disprove it before tuning numbers.
 2. **Separate development from a sealed holdout.** Set aside a holdout period (for example the newest 20% or last 2 to 4 years) before iterating, and avoid inspecting it during development. Inside development, check across multiple regimes or walk-forward splits (`run_walk_forward`, `run_rolling_oos_test`). Run the sealed holdout once on frozen rules; after looking, avoid re-tuning on it and calling it holdout.

@@ -35,19 +35,19 @@ def test_explicit_timezone_requires_matching_aware_index(source_zone):
     frame = _frame(dates, {"SPY": [100] * len(dates)})
     options = dict(timeframe="5m", bar_label="start", timezone="America/New_York", time_index_guard="off")
     if source_zone in (options["timezone"], None):
-        # On this clock BarTime reads the source label. The 09:35 bars trigger the 09:40 opens. A naive index is
+        # The bars from 09:35 to 09:40 (BarTime 940) trigger the 09:40 opens. A naive index is
         # read as wall times in the declared zone, as on the Python engine (543 row 57(a)).
-        assert _run(frame, options=options, entry_setup="BarTime = 935") == [("SPY", 2), ("SPY", 5)]
+        assert _run(frame, options=options, entry_setup="BarTime = 940") == [("SPY", 2), ("SPY", 5)]
         if source_zone is None:
             python = run_backtest(AdvancedStrategy(name="Example", side="long", exit_rule="BarsHeld >= 1",
                                                    qty_type="shares", quantity=1, max_positions=1,
-                                                   entry_setup="BarTime = 935"),
+                                                   entry_setup="BarTime = 940"),
                                   frame, options={"core": "python", "bar_core": "off", "liquidate_on_end": True,
                                                   **options})
             assert [(trade["symbol"], trade["entry_date"]) for trade in python["trades"]] == [("SPY", 2), ("SPY", 5)]
     else:
         with pytest.raises(RustFallbackRefused, match="timezone.*not supported"):
-            _run(frame, options=options, entry_setup="BarTime = 935")
+            _run(frame, options=options, entry_setup="BarTime = 940")
 
 
 def _extern_frame():

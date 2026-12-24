@@ -1,8 +1,7 @@
 """
-Tests for the UserWarning emitted when intraday data is passed without
-specifying timeframe='...' in options.
+What a run says when intraday data comes without timeframe='...' in the options.
 
-If multiple timestamps share the same calendar date but timeframe='1d', warn.
+Nothing said: one line names the bar size read from the times. timeframe='1d' on such bars: a warning.
 If timeframe is correctly specified, no warning.
 """
 import warnings
@@ -33,23 +32,24 @@ def _simple_strat():
 
 
 def test_intraday_data_without_timeframe_warns():
-    """Intraday data + timeframe='1d' (default) should emit UserWarning."""
     df = _make_1h_df()
     strat = _simple_strat()
-    with pytest.warns(UserWarning, match="[Ii]ntraday data detected"):
-        # No timeframe option → defaults to '1d' → detect_intraday fires warning
+    with pytest.warns(UserWarning, match="read from the bars' times: a bar is 1h long"):
         run_backtest_advanced_fast(strat, df, initial_capital=10000.0,
                                    options={})
+    with pytest.warns(UserWarning, match="the bars come several times a day, but the run takes each for a day"):
+        run_backtest_advanced_fast(strat, df, initial_capital=10000.0,
+                                   options={"timeframe": "1d"})
 
 
 def test_intraday_data_without_timeframe_warns_on_reference_parity_path():
     """
     Even if use_arrays_single=True triggers the single-strategy reference parity
-    early-return path, intraday-vs-timeframe mismatch should still warn.
+    early-return path, the bar size read from the times is still said.
     """
     df = _make_1h_df()
     strat = _simple_strat()
-    with pytest.warns(UserWarning, match="[Ii]ntraday data detected"):
+    with pytest.warns(UserWarning, match="read from the bars' times: a bar is 1h long"):
         run_backtest_advanced_fast(
             strat, df, initial_capital=10000.0, options={"use_arrays_single": True}
         )
@@ -63,7 +63,7 @@ def test_intraday_data_with_correct_timeframe_no_warning():
         warnings.simplefilter("always")
         run_backtest_advanced_fast(strat, df, initial_capital=10000.0,
                                    options={"timeframe": "1h"})
-    intraday_warns = [x for x in w if "Intraday data detected" in str(x.message)]
+    intraday_warns = [x for x in w if "bar" in str(x.message)]
     assert len(intraday_warns) == 0
 
 
@@ -78,7 +78,7 @@ def test_daily_data_no_intraday_warning():
         warnings.simplefilter("always")
         run_backtest_advanced_fast(strat, df, initial_capital=10000.0,
                                    options={})
-    intraday_warns = [x for x in w if "Intraday data detected" in str(x.message)]
+    intraday_warns = [x for x in w if "bar" in str(x.message)]
     assert len(intraday_warns) == 0
 
 

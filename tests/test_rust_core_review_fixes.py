@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 
 from tests.rust_core_reference import python_carry_reference  # noqa: F401
-from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
@@ -36,14 +35,12 @@ def _options(**options):
                 liquidate_on_end=True, bar_core="off") | options
 
 
-def _strict(strategy, frame, options, capital=10_000, python=None):
-    # python: [PY]'s own copy of the strategy (python_close_rule_plus_one)
-    reference = run_backtest(python or strategy, frame, capital, {**options, "core": "python"})
+def _strict(strategy, frame, options, capital=10_000):
+    reference = run_backtest(strategy, frame, capital, {**options, "core": "python"})
     candidate = run_backtest(strategy, frame, capital, {**options, "core": "rust"})
     rows = candidate if isinstance(candidate, list) else [candidate]
     assert all(row.get("core_path") == "rust" and not row.get("core_fallback") for row in rows)
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     return reference, candidate
 
@@ -71,13 +68,9 @@ def test_daily_only_symbol_preserves_imported_economics():
         time_index_guard="off", realtest_data_bindings={"economics": True},
         instrument_metadata_by_symbol={"FINE": {"point_value": 1},
             "ES": {"point_value": 50, "margin": 1000, "tick_size": .25, "asset_class": "futures"}})
-    # KNOWN_BUGS Daily-Intraday-1 case 3 (Rust-only): the ThisClose `BarsHeld >= 1` read on 1/7's last row counts
-    # the closes held before it, none for the 1/6 close entry, so ES closes at 1/8's 104, not at 1/7's 102 ([PY] runs
-    # it as `BarsHeld >= 2` for the strict compare): 1 contract x (104 - 100) x point value 50.
-    plain = run_backtest(strategy, fine, 10_000, {**options, "core": "python"})
-    assert plain["trades"][0]["pnl"] == 100  # [PY] as written: 1/7's close
-    _, candidate = _strict(strategy, fine, options, python=python_close_rule_plus_one([strategy]))
-    assert candidate["trades"][0]["pnl"] == 200
+    # bought at 1/6's close, sold at 1/7's 102: 1 contract x (102 - 100) x point value 50
+    _, candidate = _strict(strategy, fine, options)
+    assert candidate["trades"][0]["pnl"] == 100
     assert candidate["trades"][0]["point_value"] == 50
 
 

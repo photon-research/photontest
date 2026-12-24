@@ -45,7 +45,7 @@ weekly = AdvancedStrategy(
   holds for every strategy clock (Daily, Weekly, Monthly, intraday and named Session clocks). An
   intraday bar belongs to the day of its end instant: a bar that ends at midnight closes the day
   before, and a bar that crosses midnight belongs to the day it ends in.
-- `BarsHeld` counts decision bars for weekly/monthly strategies. Marks, cash, fees, capacity, and
+- `BarsHeld` counts weeks or months for weekly/monthly strategies: the one the exit fills in less the one the entry filled in. Marks, cash, fees, capacity, and
   portfolio equity continue to update on every daily row. Result `strategy_clocks` metadata records
   annualization and incomplete-period diagnostics.
 - Target mode evaluates and may resize a signed position only on the strategy's decision rows.

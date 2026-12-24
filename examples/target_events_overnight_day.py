@@ -37,7 +37,7 @@ def strategy() -> pt.AdvancedStrategy:
 
 
 def main() -> dict:
-    result = pt.run_backtest_advanced_fast(strategy(), demo_data(), initial_capital=100_000, options=dict(OPTIONS))
+    result = pt.run_backtest(strategy(), demo_data(), initial_capital=100_000, options=dict(OPTIONS))
     assert result["core_path"] == "rust"
     fills = result["target"]["external_fills"]
     for fill in fills[:8]:

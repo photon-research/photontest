@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchmarkComparison, benchmarkEdge, benchmarkName, benchmarkVerdict } from "../benchmarkStats";
+import { benchmarkComparison, benchmarkName, benchmarkVerdict } from "../benchmarkStats";
 import type { BenchmarkMetrics } from "@/types/run";
 
 const PAYLOAD: BenchmarkMetrics = {
@@ -66,17 +66,4 @@ describe("benchmarkVerdict", () => {
 
 it("names a benchmark from its label", () => {
   expect(["Benchmark: SPY", "Benchmark (SPY)", "benchmark: ^GSPC", "Benchmark"].map(benchmarkName)).toEqual(["SPY", "SPY", "^GSPC", ""]);
-});
-
-describe("benchmarkEdge", () => {
-  const meta = (polarity: "higher" | "lower") => ({ polarity, format: (v: number) => v.toFixed(1) });
-
-  it("sizes the gap, and says how many times smaller or larger the worst drop is", () => {
-    expect(benchmarkEdge("CAGR", 11.1, 10.4, meta("higher"))).toEqual({ text: "+0.7", verdict: "better" });
-    expect(benchmarkEdge("Sharpe", 0.5, 0.6, meta("higher"))).toEqual({ text: "-0.1", verdict: "worse" });
-    expect(benchmarkEdge("MaxDD", 11.6, 55.2, meta("lower"))).toEqual({ text: "4.8x smaller", verdict: "better" });
-    expect(benchmarkEdge("MaxDD", 20, 10, meta("lower"))).toEqual({ text: "2.0x larger", verdict: "worse" });
-    expect(benchmarkEdge("CAGR", 1.01, 1.02, meta("higher"))).toEqual({ text: "same", verdict: "same" });
-    expect(benchmarkEdge("CAGR", 1, null, meta("higher"))).toBeNull();
-  });
 });

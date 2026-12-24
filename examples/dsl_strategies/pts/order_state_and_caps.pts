@@ -3,9 +3,9 @@ Portfolio: OrderStateAndCaps
 
 Settings:
     AllocatorMode: realtest
-    MaxGrossExposure: 1.00
-    MinNetExposure: -0.25
-    MaxNetExposure: 0.75
+    MaxGrossExposure: 100000
+    MinNetExposure: -25000
+    MaxNetExposure: 75000
 
 Strategy: ScopedOrders
     Side: long
@@ -15,5 +15,6 @@ Strategy: ScopedOrders
     SetupScore: 1
     SetupSkip: OrderSum(1) > 2
     EntrySkip: OrderSum(1) > 3
+    QtyType: shares
     QuantityExpr: 1 + OrderSum(1) * 0
     MaxPositions: 4

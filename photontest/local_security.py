@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hmac
+import ipaddress
+import logging
 from pathlib import Path
+import socket
 from typing import Iterable
+from urllib.parse import urlsplit
+
+_warned_addresses: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,42 @@ class LocalCapabilityPolicy:
         return origin is None or origin in self.allowed_origins
 
 
+def is_this_computer(host: str | None) -> bool:
+    """``localhost`` or a loopback address, by its text alone (no other name counts)."""
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return host == "localhost"
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def check_token_route(url: str, token: str) -> bool:
+    """The one rule before a call with an access token goes to ``url``; returns whether it may use a proxy.
+
+    This computer: never through a proxy. Plain http to a public address is refused, as everybody on the way
+    could read the token. On a private network (home, office, Tailscale) it goes on, with one warning per
+    address and start. A name counts as private when one of its addresses is: a home computer often has a
+    public IPv6 address as well."""
+    parts = urlsplit(url)
+    if is_this_computer(parts.hostname):
+        return False
+    if not token or parts.scheme != "http":
+        return True
+    try:
+        addresses = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(parts.hostname, None)]
+    except OSError:
+        return True  # the call itself reports a name nobody knows
+    if all(address.is_global for address in addresses):
+        raise ValueError(f"access token not sent: http://{parts.hostname} is a public address and plain http is "
+                         "readable on the way; use https or an SSH tunnel to 127.0.0.1")
+    if parts.hostname not in _warned_addresses:
+        _warned_addresses.add(parts.hostname)
+        logging.getLogger(__name__).warning(
+            "the access token goes to %s over plain http: readable on that private network; https avoids it",
+            parts.hostname)
+    return True
+
+
 def resolve_within_roots(path: str | Path, roots: Iterable[str | Path]) -> Path:
     """Resolve ``path`` and refuse traversal or symlink escape from configured roots."""
 
@@ -74,8 +116,9 @@ def resolve_within_roots(path: str | Path, roots: Iterable[str | Path]) -> Path:
     if not resolved_roots or not any(
         resolved == root or root in resolved.parents for root in resolved_roots
     ):
-        raise ValueError(f"Path is outside configured roots: {path}")
+        raise ValueError(f"Path is outside configured roots: {path}. Allowed folders: "
+                         f"{', '.join(map(str, resolved_roots)) or 'none'}")
     return resolved
 
 
-__all__ = ["LocalCapabilityPolicy", "resolve_within_roots"]
+__all__ = ["LocalCapabilityPolicy", "check_token_route", "is_this_computer", "resolve_within_roots"]

@@ -1,3 +1,44 @@
+import type { EquitySeries } from "@/types/run";
+
+/** What a curve earned bar by bar (null: not available), and whether those returns add up instead of compounding. */
+export interface Earned {
+  returns: (number | null)[];
+  added: boolean;
+}
+
+/** A curve's returns as the backend measures them. A benchmark has only its prices. */
+export function earned(series: EquitySeries, key: string): Earned {
+  return { returns: series.returns?.[key] ?? steps(series.curves[key]), added: !!series.added?.includes(key) };
+}
+
+/** Each value over the last one before it; the first is 0. Null where the value is missing. */
+export function steps(values: readonly (number | null)[], added = false): (number | null)[] {
+  let last: number | null = null;
+  return values.map((value) => {
+    const before = last;
+    if (value === null) return null;
+    last = value;
+    return before === null ? 0 : added ? (value - before) / 100 : before ? value / before - 1 : 0;
+  });
+}
+
+/** Growth of 100 over the bars `[i0, i1]`, from the money before the first of them. Null where the return is. */
+export function growth({ returns, added }: Earned, i0 = 0, i1 = returns.length - 1, start = 100): (number | null)[] {
+  let value = start;
+  return returns.slice(i0, i1 + 1).map((r) => (r === null ? null : (value = added ? value + r * 100 : value * (1 + r))));
+}
+
+/** How far `value` is below `peak`, in percent; of the starting 100 when returns add up. */
+export const depth = (value: number, peak: number, added: boolean) => (added ? value - peak : peak > 0 ? (value / peak - 1) * 100 : 0);
+
+/** Percent below the highest value so far of a growth of 100, the 100 included. */
+export function falls(grown: readonly (number | null)[], added = false): (number | null)[] {
+  let peak = 100;
+  return grown.map((value) => (value === null ? null : depth(value, (peak = Math.max(peak, value)), added)));
+}
+
+import { fixed } from "@/utils/metricFormat";
+
 export interface MonthlyReturn {
   year: number;
   month: number;
@@ -18,128 +59,22 @@ export interface HistogramBin {
   count: number;
 }
 
-/** Annualization basis persisted with a run's executed timing contract. */
-export function barsPerYear(timing: {
-  is_intraday?: boolean;
-  bars_per_session?: number;
-  trading_days_per_year?: number;
-}): number {
-  const days = timing.trading_days_per_year;
-  const barsPerSession = timing.bars_per_session;
-  if (timing.is_intraday && Number.isFinite(days) && days! > 0 && Number.isFinite(barsPerSession) && barsPerSession! > 0) {
-    return days! * barsPerSession!;
-  }
-  return Number.isFinite(days) && days! > 0 ? days! : 252;
-}
-
-/** Percentage change series from equity values. */
-export function dailyReturns(equity: number[]): number[] {
-  if (equity.length < 2) return [];
-  const rets: number[] = [];
-  for (let i = 1; i < equity.length; i++) {
-    rets.push(equity[i] / equity[i - 1] - 1);
-  }
-  return rets;
-}
-
-/** Aggregate daily equity into monthly returns. */
-export function monthlyReturns(dates: string[], equity: number[]): MonthlyReturn[] {
-  if (dates.length < 2 || equity.length < 2) return [];
-  const buckets: { year: number; month: number; firstVal: number; lastVal: number }[] = [];
-  let current: (typeof buckets)[0] | null = null;
-
-  for (let i = 0; i < dates.length; i++) {
-    const d = new Date(dates[i]);
-    const y = d.getUTCFullYear();
-    const m = d.getUTCMonth() + 1;
-    if (!current || current.year !== y || current.month !== m) {
-      if (current) buckets.push(current);
-      current = { year: y, month: m, firstVal: equity[i], lastVal: equity[i] };
-    } else {
-      current.lastVal = equity[i];
-    }
-  }
-  if (current) buckets.push(current);
-
-  // Monthly return = lastVal of this month / lastVal of previous month - 1
-  // For the first month, use firstVal of that month as the base
-  const result: MonthlyReturn[] = [];
-  for (let i = 0; i < buckets.length; i++) {
-    const base = i === 0 ? buckets[i].firstVal : buckets[i - 1].lastVal;
-    if (base === 0) continue;
-    result.push({
-      year: buckets[i].year,
-      month: buckets[i].month,
-      ret: buckets[i].lastVal / base - 1,
-    });
-  }
-  return result;
-}
-
 /**
  * Compound monthly returns into a per-year total (X18). The yearly total is the
  * geometric chain of that year's monthly returns — `Π(1 + r) - 1` — so it lines
- * up with the monthly heatmap row it summarizes. Output is ordered by year.
+ * up with the monthly heatmap row it summarizes. A script that does not compound
+ * adds its months up (`added`). Output is ordered by year.
  */
-export function yearlyReturns(monthly: MonthlyReturn[]): YearlyReturn[] {
+export function yearlyReturns(monthly: MonthlyReturn[], added = false): YearlyReturn[] {
   if (monthly.length === 0) return [];
   const byYear = new Map<number, number>();
   for (const m of monthly) {
     const growth = byYear.get(m.year) ?? 1;
-    byYear.set(m.year, growth * (1 + m.ret));
+    byYear.set(m.year, added ? growth + m.ret : growth * (1 + m.ret));
   }
   return [...byYear.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([year, growth]) => ({ year, ret: growth - 1 }));
-}
-
-/** Rolling mean with leading nulls for incomplete windows. */
-export function rollingMean(values: number[], window: number): (number | null)[] {
-  const result: (number | null)[] = [];
-  for (let i = 0; i < values.length; i++) {
-    if (i < window - 1) {
-      result.push(null);
-    } else {
-      let sum = 0;
-      for (let j = i - window + 1; j <= i; j++) sum += values[j];
-      result.push(sum / window);
-    }
-  }
-  return result;
-}
-
-/** Rolling standard deviation with leading nulls. */
-export function rollingStdDev(values: number[], window: number): (number | null)[] {
-  const means = rollingMean(values, window);
-  const result: (number | null)[] = [];
-  for (let i = 0; i < values.length; i++) {
-    const m = means[i];
-    if (m === null) {
-      result.push(null);
-    } else {
-      let sumSq = 0;
-      for (let j = i - window + 1; j <= i; j++) {
-        sumSq += (values[j] - m) ** 2;
-      }
-      result.push(Math.sqrt(sumSq / window));
-    }
-  }
-  return result;
-}
-
-/** Rolling annualized Sharpe ratio. Returns null for incomplete windows and zero-std. */
-export function rollingSharpe(
-  returns: number[],
-  window: number,
-  annFactor: number = Math.sqrt(252),
-): (number | null)[] {
-  const means = rollingMean(returns, window);
-  const stds = rollingStdDev(returns, window);
-  return means.map((m, i) => {
-    const s = stds[i];
-    if (m === null || s === null || s === 0) return null;
-    return (m / s) * annFactor;
-  });
 }
 
 /** Decimals that keep the edges of bins this wide (in percent) apart. */
@@ -182,7 +117,7 @@ export function returnBins(returns: number[], numBins: number = 30): HistogramBi
     const lo = (min + i * width) * 100;
     const hi = lo + width * 100;
     return {
-      label: `${lo.toFixed(digits)}% to ${hi.toFixed(digits)}%`,
+      label: `${fixed(lo, digits)}% to ${fixed(hi, digits)}%`,
       center: lo + (width * 100) / 2,
       width: width * 100,
       count,
@@ -190,35 +125,16 @@ export function returnBins(returns: number[], numBins: number = 30): HistogramBi
   });
 }
 
-/**
- * Monthly returns of the bars `[i0, i1]` (G3 window): each month's last value
- * over the previous month's last value, the first month measured from
- * `opening` (the equity before the window). Compounding every month gives the
- * window's return, `values[i1] / opening - 1`. A month with a missing value, or
- * without a value before it, is left out.
- */
-export function windowMonthlyReturns(
-  dates: string[],
-  values: readonly (number | null)[],
-  i0: number,
-  i1: number,
-  opening: number | null,
-): MonthlyReturn[] {
-  const out: MonthlyReturn[] = [];
-  let previous = opening;
-  let whole = true;
+/** Monthly returns of the bars `[i0, i1]` from bar returns; a month with a missing one, or none on the bar before it, is left out. */
+export function monthlyReturns(dates: string[], { returns, added }: Earned, i0: number, i1: number): MonthlyReturn[] {
+  const months = new Map<string, number | null>();
   for (let i = i0; i <= i1; i += 1) {
-    const value = values[i];
-    if (value === null) whole = false;
-    const year = Number(dates[i].slice(0, 4));
-    const month = Number(dates[i].slice(5, 7));
-    const nextSame = i < i1 && dates[i + 1].slice(0, 7) === dates[i].slice(0, 7);
-    if (nextSame) continue;
-    if (previous && whole && value !== null) out.push({ year, month, ret: value / previous - 1 });
-    previous = value;
-    whole = true;
+    const month = dates[i].slice(0, 7);
+    const total = months.has(month) ? months.get(month)! : i > 0 && returns[i - 1] === null ? null : 0;
+    const ret = returns[i];
+    months.set(month, total === null || ret === null ? null : added ? total + ret : (1 + total) * (1 + ret) - 1);
   }
-  return out;
+  return [...months].filter(([, ret]) => ret !== null).map(([m, ret]) => ({ year: Number(m.slice(0, 4)), month: Number(m.slice(5, 7)), ret: ret! }));
 }
 
 /** The years whose bars in `[i0, i1]` run from the first days of January to the last of December. */
@@ -239,8 +155,8 @@ export function fullYears(dates: string[], i0: number, i1: number): Set<number> 
  * compounded total. The total is null unless every month in `shown` of that
  * year has a return in `monthly`.
  */
-export function monthlyGrid(monthly: MonthlyReturn[], shown: MonthlyReturn[] = monthly): (number | null)[][] {
-  const totals = new Map(yearlyReturns(monthly).map((y) => [y.year, y.ret]));
+export function monthlyGrid(monthly: MonthlyReturn[], shown: MonthlyReturn[] = monthly, added = false): (number | null)[][] {
+  const totals = new Map(yearlyReturns(monthly, added).map((y) => [y.year, y.ret]));
   return [...new Set(shown.map((m) => m.year))].sort((a, b) => a - b).map((year) => {
     const cells: (number | null)[] = new Array(12).fill(null);
     for (const m of monthly) if (m.year === year) cells[m.month - 1] = m.ret;
@@ -265,25 +181,5 @@ export function averageRow(grid: (number | null)[][], full: boolean[]): (number 
   return Array.from({ length: grid[0]?.length ?? 13 }, (_, c) => {
     const cells = grid.filter((_row, r) => c < 12 || full[r]).map((row) => row[c]).filter((v): v is number => v !== null);
     return cells.length ? cells.reduce((sum, v) => sum + v, 0) / cells.length : null;
-  });
-}
-
-/**
- * Whether a script Test's equity moved by money that was no profit: a deposit or
- * a withdrawal. Its accounting keeps each bar's profit without them, so start
- * equity plus profits falls out of step with the equity curve (beyond rounding).
- */
-export function hasCashFlows(
-  equity: number[],
-  accounting: { realtest_start_equity?: number; realtest_period_profit?: (number | null)[] } | null | undefined,
-): boolean {
-  const start = accounting?.realtest_start_equity;
-  const profits = accounting?.realtest_period_profit;
-  if (typeof start !== "number" || !profits || profits.length !== equity.length) return false;
-  const tolerance = Math.max(0.01, Math.abs(start) * 1e-7);
-  let expected = start;
-  return equity.some((value, i) => {
-    expected += profits[i] ?? 0;
-    return Math.abs(value - expected) > tolerance;
   });
 }

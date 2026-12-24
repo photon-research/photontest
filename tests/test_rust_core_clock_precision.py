@@ -16,9 +16,8 @@ import pytest
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
+from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.evalcheck import check_expressions
-from tests.rust_core_reference import daily_last_row_bars_held
 
 pytest.importorskip("photon_rust_core")
 
@@ -31,8 +30,8 @@ BANDS = ["BBTop(10,2)", "BBBot(10,2)", "BBTop(4,1.5)"]
 
 def _frame(timeframe, rows, session_hours=False, seed=5, long_gap=True, anchor=False, day_edges=False):
     # day_edges keeps each day's first and last bar out of the random drops and widens GAP's long gap to whole
-    # days: a Daily clock over hourly bars then has the shapes both cores agree on (Rust's rules for a day
-    # without its last hour or its first bars are Rust-only, KNOWN_BUGS Daily-Intraday-1)
+    # days: a Daily clock over hourly bars then has the shapes both cores agree on (KNOWN_BUGS Daily-Intraday-1: a price
+    # order on a day without its first bars)
     rng = np.random.default_rng(seed)
     if timeframe == "1h" and session_hours:
         days = pd.bdate_range("2023-01-02", periods=rows // 7 + 1)
@@ -130,16 +129,7 @@ def _limit_book(text, clock, session=None):
     return [AdvancedStrategy(**fields)]
 
 
-def _rust_bars(symbol, exit_timestamp, bars_held):
-    """A Rust-only hand value: the trade of `symbol` exiting at `exit_timestamp` reports `bars_held` (KNOWN_BUGS
-    Daily-Intraday-1 case 5: a day without a bar of the symbol does not count; [PY] counts it)."""
-    def selects(piece):
-        stamp = pd.Timestamp(piece["exit_timestamp"])
-        return piece["symbol"] == symbol and (stamp.tz_convert(None) if stamp.tz else stamp) == pd.Timestamp(exit_timestamp)
-    return ExpectedDifference(candidate_values={"bars_held": bars_held}, predicate=selects)
-
-
-def _exact_backtest(text, frame, timeframe, clock, rust_only=(), **options):
+def _exact_backtest(text, frame, timeframe, clock, **options):
     options = {**OFF, "timeframe": timeframe, "allocator_mode": "realtest", "liquidate_on_end": True, **options}
     session = "s" if "sessions" in options else None
     reference = run_backtest(_limit_book(text, clock, session), frame.copy(deep=True), 1e5, dict(options))
@@ -147,16 +137,13 @@ def _exact_backtest(text, frame, timeframe, clock, rust_only=(), **options):
     row = candidate[0] if isinstance(candidate, list) else candidate
     assert row["core_path"] == "rust", row.get("core_fallback")
     assert len(row["trades"]) > 50
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
 
 
 @pytest.mark.parametrize("text", ["EMA(C,10)", "Sum(C,5)", "RSI(5)", "StdDev(C,10)", *BANDS])
 def test_daily_strategy_on_hourly_bars_is_bit_exact(text):
-    # GAP has no bar from 1/14 to 1/18: its 1/13 long holds one close (1/13) when it exits on 1/19's first bar
-    _exact_backtest(text, _frame("1h", 1000, day_edges=True), "1h", "1d",
-                    rust_only=[_rust_bars("GAP", "2022-01-19 00:00", 1)])
+    _exact_backtest(text, _frame("1h", 1000, day_edges=True), "1h", "1d")
 
 
 @pytest.mark.parametrize("text", ["EMA(C,10)", "PercentRank(C,5)", "StdDev(10)", "BBBot(10,2)"])
@@ -167,9 +154,7 @@ def test_weekly_strategy_on_daily_bars_is_bit_exact(text):
 
 @pytest.mark.parametrize("text", ["EMA(C,10)", "Sum(C,5)", "BBTop(10,2)"])
 def test_named_session_strategy_is_bit_exact(text):
-    # GAP's 3/7 long holds only the 3/7 close before its data ends early (exit 3/15 11:00, no GAP bar 3/8 to 3/15)
-    _exact_backtest(text, _frame("1h", 1000, session_hours=True, day_edges=True), "1h", "1d",
-                    sessions={"s": "09:00 - 16:00"}, rust_only=[_rust_bars("GAP", "2023-03-15 11:00", 1)])
+    _exact_backtest(text, _frame("1h", 1000, session_hours=True, day_edges=True), "1h", "1d", sessions={"s": "09:00 - 16:00"})
 
 
 @pytest.mark.parametrize("text", ["MA(C,5)", "ATR(5)", "EMA(C,10)", "Highest(C,5)"])

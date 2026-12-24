@@ -1,5 +1,5 @@
 """Engine batch E2: data-preparation gaps the importer batch exposed, settled against native
-RealTest 2.0.99.22.
+RealTest.
 
 Native cases and answers: docs/plans/core_step_sessions/realtest_settlement_20261005_e2/.
 Data (the cases' prices.csv): 15 Daily bars from 2024-01-02; AAA, CCC from bar 1 and BBB
@@ -195,7 +195,7 @@ def test_min_barnum_counts_match_native(tmp_path, monkeypatch, formula, aaa, bbb
     # g_pr_max2: count 2 on bar 1 is n/a natively; g_pr_alias: a bar-varying Data count.
     ("val: PercentRank(C, Max(2, Min(BarNum, 4)))", "varies by bar in another way"),
     ("lb: min(BarNum, 4)\n    val: PercentRank(C, lb)", "varies by bar in another way"),
-    ("val: EMA(C, min(BarNum, 4))", "not supported: native RealTest evaluates the count per bar"),
+    ("val: EMA(C, min(BarNum, 4))", "not supported: a count that changes per bar"),
 ])
 def test_other_bar_varying_counts_are_refused_at_import(tmp_path, data, message) -> None:
     path = _write(tmp_path, f"\nData:\n    {data}\n\n" + _strategy())

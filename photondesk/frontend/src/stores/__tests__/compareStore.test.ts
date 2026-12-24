@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { distinctRunColors, getScope, MAX_COMPARE_RUNS, NEAR_COLOR_DELTA, runColor, useCompareStore } from "../compareStore";
+import { distinctRunColors, getScope, MAX_COMPARE_RUNS, NEAR_COLOR_DELTA, useCompareStore } from "../compareStore";
 import { deltaE } from "@/utils/colorDistance";
 import { CB_SAFE_PALETTE, SERIES_PALETTE } from "@/constants/seriesPalette";
 
@@ -30,11 +30,11 @@ describe("compareStore (workbench)", () => {
     const s = useCompareStore.getState();
     s.setRuns("g", [ref("a"), ref("b"), ref("c")]);
     const before = useCompareStore.getState().runColors;
-    const colorC = runColor(before, "c", SERIES_PALETTE);
+    const slotC = before.c;
     s.removeRun("g", "a");
     s.toggleRun("g", ref("d"));
     const after = useCompareStore.getState().runColors;
-    expect(runColor(after, "c", SERIES_PALETTE)).toBe(colorC);
+    expect(after.c).toBe(slotC);
     // the new run takes the freed slot rather than colliding
     expect(after.d).toBe(before.a);
   });
@@ -137,7 +137,7 @@ describe("distinctRunColors avoids near-identical hues", () => {
   it("never gives three runs two oranges (slots amber, orange, brown)", () => {
     const amber = SERIES_PALETTE.indexOf("#f59e0b");
     const orange = SERIES_PALETTE.indexOf("#f97316");
-    const brown = SERIES_PALETTE.indexOf("#b45309");
+    const brown = SERIES_PALETTE.indexOf("#a16207");
     expect(deltaE("#f59e0b", "#f97316")).toBeLessThan(NEAR_COLOR_DELTA);
     const colors = [...distinctRunColors({ a: amber, b: orange, c: brown }, ["a", "b", "c"], SERIES_PALETTE).values()];
     expect(colors[0]).toBe("#f59e0b");

@@ -51,6 +51,14 @@ def test_add_and_remove_user_root(app_with_library, tmp_path):
     resp = client.delete(f"/api/library/roots/{root_id}")
     assert resp.status_code == 200
 
+def test_adding_a_folder_again_answers_with_the_one_already_there(app_with_library, tmp_path):
+    client, _, _ = app_with_library
+    folder = tmp_path / "user_strats"
+    folder.mkdir()
+    first = client.post("/api/library/roots", json={"path": str(folder), "label": "User"})
+    again = client.post("/api/library/roots", json={"path": f"{folder}/", "label": "Again"})
+    assert again.status_code == 201 and again.json() == first.json()
+
 def test_delete_builtin_root_forbidden(app_with_library):
     client, _, _ = app_with_library
     resp = client.delete("/api/library/roots/builtin")

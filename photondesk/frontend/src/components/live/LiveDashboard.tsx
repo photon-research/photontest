@@ -71,7 +71,7 @@ export default function LiveDashboard() {
 
   if (view === "overview") {
     return (
-      <div className="h-full flex flex-col">
+      <div data-live-page className="h-full flex flex-col bg-slate-950">
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800 bg-slate-950 flex-shrink-0">
           <span className="text-tiny font-semibold text-slate-300">Live Trading</span>
           {switcher}
@@ -98,7 +98,7 @@ export default function LiveDashboard() {
 
   if (error || (status && !status.available)) {
     return (
-      <div className="h-full flex flex-col">
+      <div data-live-page className="h-full flex flex-col bg-slate-950">
         {daemons.length > 1 && (
           <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800 bg-slate-950 flex-shrink-0">{switcher}</div>
         )}
@@ -126,7 +126,7 @@ export default function LiveDashboard() {
   }
 
   return (
-    <div className="h-full flex flex-col">
+    <div data-live-page className="h-full flex flex-col bg-slate-950">
       {/* Top bar */}
       <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800 bg-slate-950 flex-shrink-0">
         <span className="text-tiny font-semibold text-slate-300">Live Trading</span>

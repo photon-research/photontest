@@ -1,12 +1,7 @@
-"""A Daily clock over hourly bars with liquidate_on_end: the end-of-data liquidation's BarsHeld (KNOWN_BUGS
-Daily-Intraday-1 case 1, no engine change).
+"""A Daily clock over hourly bars with liquidate_on_end: the end-of-data liquidation's BarsHeld.
 
-The closing liquidation on a day's last hour is an exit read during that row: Rust counts the closes held before it
-(native agrees, fixture daily_last_hour_fill), [PY] counts the row's own close too, so the trade's Bars is one lower on
-Rust and an exit formula reading BarsHeld (Commission) reads one day less. `daily_last_row_bars_held` allows exactly
-that Bars difference (an exit on the symbol's last row of its day that is also the day's Daily decision row); every
-other field, the curves and the accounting compare strictly against the Python loop (bar_core="off"). Data ending
-mid-day decides no day on the exit row: both cores count the same, strictly. One symbol S, 24 hourly bars a day from
+The closing liquidation counts the day it fills in less the day of the entry, whatever hour the data ends (native agrees,
+fixture daily_last_hour_fill), in the trade's Bars and in an exit formula reading BarsHeld (Commission). One symbol S, 24 hourly bars a day from
 2022-01-01, close 100 + k; the Daily decision on the first day enters at the 2022-01-02 00:00 open.
 """
 from __future__ import annotations
@@ -18,7 +13,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 pytest.importorskip("photon_rust_core")
 
@@ -64,36 +58,28 @@ def _trade(result):
     return str(dates[t["entry_date"]]), str(dates[t["exit_date"]]), t["exit_kind"], t["bars_held"], t["exit_commission"]
 
 
-def test_last_hour_liquidation_is_the_one_allowed_difference():
+def test_last_hour_liquidation_counts_the_days_after_the_entry():
     frame = _frame()
     reference, candidate = _both(_build(), frame)
-    # four closes held before the 01-06 23:00 row on Rust; [PY] counts that row's close too
+    # bought on 01-02, sold on 01-06
     assert _trade(candidate) == ("2022-01-02 00:00:00", "2022-01-06 23:00:00", "eod", 4, 0.0)
-    assert _trade(reference)[3] == 5
-    assert not compare_results(reference, candidate, kind="case", exact=True).passed
-    case1 = daily_last_row_bars_held(reference, candidate, frame, OPTIONS)
-    assert len(case1) == 1
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=case1)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
 
 
 @pytest.mark.parametrize("fields", [{}, {"commission": COMMISSION}], ids=["plain", "commission"])
 def test_data_ending_mid_day_is_strict(fields):
-    # the last row is 01-06 12:00: no day decides there, so both cores count the four days held (and charge 0.04)
+    # the last row is 01-06 12:00: the same four days (and 0.04 charged)
     frame = _frame(last_hours=13)
     reference, candidate = _both(_build(**fields), frame)
     assert _trade(candidate)[:4] == ("2022-01-02 00:00:00", "2022-01-06 12:00:00", "eod", 4)
-    assert daily_last_row_bars_held(reference, candidate, frame, OPTIONS) == []
     report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
 
 
 def test_last_hour_liquidation_commission_reads_the_days_held_before_the_row():
-    # hand value: Commission 0.01 * BarsHeld on the eod exit, BarsHeld 4 on Rust (0.04); [PY] reads 5 (0.05)
+    # hand value: Commission 0.01 * BarsHeld on the eod exit, BarsHeld 4
     reference, candidate = _both(_build(commission=COMMISSION), _frame())
     assert _trade(candidate) == ("2022-01-02 00:00:00", "2022-01-06 23:00:00", "eod", 4, 0.04)
-    assert _trade(reference)[3:] == (5, 0.05)
-    rust, python = _rows(candidate)[0]["trades"][0], _rows(reference)[0]["trades"][0]
-    assert rust["pnl"] == pytest.approx(python["pnl"] + 0.01, rel=0, abs=1e-9)
-    same = ("entry_date", "exit_date", "entry_price", "exit_price", "shares", "exit_kind", "entry_commission")
-    assert {k: rust[k] for k in same} == {k: python[k] for k in same}
+    report = compare_results(reference, candidate, kind="case", exact=True)
+    assert report.passed, report.text()

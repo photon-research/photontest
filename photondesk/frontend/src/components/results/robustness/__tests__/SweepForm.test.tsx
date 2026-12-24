@@ -31,9 +31,17 @@ describe("SweepForm", () => {
     expect(screen.getByText("9 variants")).toBeTruthy();
     fireEvent.click(screen.getByTestId("sweep-start"));
     expect(onStart).toHaveBeenLastCalledWith({ numbers: ["data.fast@10:17", "data.slow@11:17"], mode: "pct", seed: 1, workers: 2, pct: 20, n: 3 });
-    fireEvent.change(screen.getByLabelText("Steps per number"), { target: { value: "101" } });
+    fireEvent.click(screen.getByLabelText("Vary settings · accountsize"));
+    fireEvent.change(screen.getByLabelText("Steps per number"), { target: { value: "201" } });
     expect(screen.getByText(/too many/)).toBeTruthy();
     expect((screen.getByTestId("sweep-start") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("counts even steps of a small whole number once each", () => {
+    render(<SweepForm numbers={NUMBERS} onStart={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Even steps" }));
+    fireEvent.click(screen.getByLabelText("Vary data · fast"));
+    expect(screen.getByText("5 variants")).toBeTruthy(); // 10 steps of 10 ± 20 % are 8, 9, 10, 11 and 12
   });
 
   it("sends typed values in My values mode and jumps to a number's line", () => {

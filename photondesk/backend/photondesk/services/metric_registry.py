@@ -23,11 +23,11 @@ from typing import Any
 _ENTRIES: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("NetProfit", "Net Profit", "Return", "money", "higher", "Total profit in account currency."),
     ("TotalReturnPct", "Total Return", "Return", "pct", "higher", "Cumulative return over the period."),
-    ("CAGR", "CAGR", "Return", "fraction", "higher", "Compound annual growth rate."),
+    ("CAGR", "Per year", "Return", "fraction", "higher", "Compound annual growth rate."),
     ("ROR", "ROR", "Return", "fraction", "higher", "Annualized rate of return (RealTest ROR)."),
-    ("Final Equity", "Final Equity", "Return", "money", "higher", "Account value at the end of the period."),
+    ("Final Equity", "Account", "Return", "money", "higher", "Account value at the end of the period."),
     ("Initial Capital", "Initial Capital", "Return", "money", "neutral", "Account value at the start of the period."),
-    ("MaxDD", "MaxDD", "Risk", "pct", "lower", "Largest peak-to-trough decline, in percent."),
+    ("MaxDD", "Worst fall", "Risk", "pct", "lower", "Largest peak-to-trough decline, in percent."),
     ("MAR", "MAR", "Risk", "ratio", "higher", "ROR divided by MaxDD."),
     ("Calmar", "Calmar", "Risk", "ratio", "higher", "Annualized return divided by maximum drawdown (same as MAR)."),
     ("Sharpe", "Sharpe", "Risk", "ratio", "higher", "Annualized return per unit of volatility."),
@@ -46,16 +46,16 @@ _ENTRIES: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("MaxExposure", "MaxExp", "Exposure", "pct", "neutral", "Largest gross exposure, percent of equity."),
     ("Trades", "Trades", "Trade", "int", "neutral", "Number of closed trades."),
     ("Trades_per_year", "Trades/Yr", "Trade", "count", "neutral", "Closed trades per year."),
-    ("PctWins", "PctWins", "Trade", "fraction", "higher", "Share of trades that were profitable."),
+    ("PctWins", "Winners", "Trade", "fraction", "higher", "Share of trades that were profitable."),
     ("Expectancy", "Expectancy", "Trade", "pct", "higher", "Average trade result, percent of capital."),
-    ("ProfitFactor", "ProfitFactor", "Trade", "ratio", "higher", "Gross profit divided by gross loss."),
+    ("ProfitFactor", "Profit factor", "Trade", "ratio", "higher", "Gross profit divided by gross loss."),
     ("AvgWin", "AvgWin", "Trade", "pct", "higher", "Average winning trade, percent of capital."),
     ("AvgLoss", "AvgLoss", "Trade", "pct", "lower", "Average losing trade, percent of capital (positive)."),
     ("WinLen", "WinLen", "Trade", "count", "neutral", "Average bars held by winning trades."),
     ("LossLen", "LossLen", "Trade", "count", "neutral", "Average bars held by losing trades."),
     ("TharpSQN", "SQN", "Trade", "ratio", "higher", "Van Tharp System Quality Number."),
-    ("MAE", "MAE", "Trade", "pct", "lower", "Average maximum adverse excursion, percent of capital."),
-    ("MFE", "MFE", "Trade", "pct", "higher", "Average maximum favourable excursion, percent of capital."),
+    ("MAE", "Worst point of a trade", "Trade", "pct", "lower", "The worst point of any single trade, percent of the starting money. Only a run that records best and worst points has it."),
+    ("MFE", "Best point of a trade", "Trade", "pct", "higher", "The best point of any single trade, its exit included, percent of the starting money. Only a run that records best and worst points has it."),
     ("Periods", "Bars", "Trade", "int", "neutral", "Number of bars in the period."),
     ("ROR_1y", "ROR 1y", "Last year", "fraction", "higher", "ROR over the last year."),
     ("MaxDD_1y", "MaxDD 1y", "Last year", "pct", "lower", "MaxDD over the last year."),
@@ -70,6 +70,9 @@ _ENTRIES: tuple[tuple[str, str, str, str, str, str], ...] = (
 )
 
 GROUPS: tuple[str, ...] = ("Return", "Risk", "Exposure", "Trade", "Last year")
+
+
+_RENAMED = {"CAGR", "MaxDD", "PctWins", "MAE", "MFE"}
 
 
 def _engine_descriptions() -> dict[str, str]:
@@ -91,7 +94,8 @@ def metric_registry() -> dict[str, Any]:
             "group": group,
             "unit": unit,
             "good_direction": direction,
-            "description": engine.get(key) or description,
+            # A renamed key number still says its usual name.
+            "description": f"{key}. {engine.get(key) or description}" if key in _RENAMED else engine.get(key) or description,
             "order": order,
         })
     return {"groups": list(GROUPS), "metrics": metrics}

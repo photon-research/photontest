@@ -15,6 +15,9 @@ graft photondesk/backend/photondesk
 graft docs
 graft photondesk/docs
 include photondesk/README.md
+# setup.py copies these into the wheel for the PhotonDesk Library (LIBRARY_SCRIPTS).
+include examples/rts/books/complete_demo.rts examples/rts/books/core_satellite.rts
+include examples/rts/demo/demo_long.rts examples/rts/demo/demo_short.rts
 
 # --- top-level metadata kept in the archive ---
 include LICENSE

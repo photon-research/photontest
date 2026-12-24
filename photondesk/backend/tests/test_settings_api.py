@@ -40,6 +40,9 @@ def test_set_and_clear_default_data_keeps_other_settings(http, settings_file, tm
 
     assert resolve_default_data()["path"] == str(bars)
 
+    yahoo = http.put("/api/settings/default-data", json={"path": "yahoo:SPY, QQQ"}).json()
+    assert yahoo["default_data"] == {"kind": "yahoo", "symbols": ["SPY", "QQQ"]}
+
     cleared = http.put("/api/settings/default-data", json={"path": None}).json()
     assert cleared["default_data"] is None and cleared["effective"] is None
     assert json.loads(settings_file.read_text())["ui"] == {"theme": "light"}

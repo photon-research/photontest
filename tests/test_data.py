@@ -68,7 +68,7 @@ def test_load_csv_missing_columns():
         })
         df.to_csv(tmp.name, index=False)
         
-        with pytest.raises(ValueError, match="Missing required columns"):
+        with pytest.raises(ValueError, match="has no column for the close"):
             load_csv(tmp.name)
     finally:
         os.unlink(tmp.name)

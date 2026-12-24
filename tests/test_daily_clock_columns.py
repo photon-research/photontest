@@ -108,15 +108,9 @@ def _gappy(kind):
     return frame
 
 
-# KNOWN_BUGS Daily-Intraday-1 case 2: on a day a symbol misses its last hours, Python counts no day in BarsHeld and
-# exits a day late; Rust counts the day (the symbol has a close in it), the rule on merit. On such panels Python's
-# reference exits at the first Daily decision after the entry, which is what Rust's BarsHeld >= 1 decides there.
-CASE2_PYTHON_EXIT = {"BarsHeld >= 1": "1"}
-
-
-def _same(frame, entry_setup="flag > 0", options=None, case2=False):
+def _same(frame, entry_setup="flag > 0", options=None):
     pytest.importorskip("photon_rust_core")
-    python = _trades("python", frame, entry_setup, options, "1" if case2 else "BarsHeld >= 1")
+    python = _trades("python", frame, entry_setup, options, "BarsHeld >= 1")
     assert python, "the case must trade"
     assert _trades("rust_only", frame, entry_setup, options) == python
     return python
@@ -124,21 +118,21 @@ def _same(frame, entry_setup="flag > 0", options=None, case2=False):
 
 @pytest.mark.parametrize("kind", ["full", "last_grid_bar", "whole_day", "nan_on_last_bar"])
 def test_rust_matches_python(kind):
-    _same(_gappy(kind), case2=kind == "last_grid_bar")
+    _same(_gappy(kind))
 
 
 @pytest.mark.parametrize("kind", ["full", "last_grid_bar", "whole_day"])
 def test_rust_matches_python_through_a_library_formula(kind):
-    _same(_gappy(kind), "ok & C > 0", {"library": {"ok": "flag > 0.5"}}, case2=kind == "last_grid_bar")
+    _same(_gappy(kind), "ok & C > 0", {"library": {"ok": "flag > 0.5"}})
 
 
 def test_rust_matches_python_on_a_column_named_extra():
     frame = _gappy("last_grid_bar").rename(columns={"flag": "extra"})
-    _same(frame, "extra > 0", case2=True)
+    _same(frame, "extra > 0")
 
 
 def test_rust_matches_python_for_a_daily_value_read_in_arithmetic():
-    _same(_gappy("last_grid_bar"), "flag * C > 50", case2=True)
+    _same(_gappy("last_grid_bar"), "flag * C > 50")
 
 
 @pytest.mark.parametrize("fields", [
@@ -156,8 +150,6 @@ def test_rust_matches_python_in_other_forms(fields, kind):
     for core in ("python", "rust_only"):
         spec = {**dict(name="DailyColumn", side="long", exit_rule="BarsHeld >= 1", decision_timeframe="1d",
                        qty_type="shares", quantity=1, max_positions=5), **fields}
-        if core == "python" and kind == "last_grid_bar":
-            spec["exit_rule"] = CASE2_PYTHON_EXIT.get(spec["exit_rule"], spec["exit_rule"])
         strategy = AdvancedStrategy(**{k: v for k, v in spec.items() if v is not None})
         result = run_backtest(strategy, frame, options={"timeframe": "1h", "core": core})
         assert core == "python" or result["core_path"] == "rust"
@@ -285,16 +277,13 @@ def _rows(dates, timeframe, bar_label, seed=5, flags=None):
     return frame
 
 
-def _both(frame, options, case2=False, **fields):
+def _both(frame, options, **fields):
     pytest.importorskip("photon_rust_core")
     spec = {**dict(name="Round2", side="long", entry_setup="flag > 0", exit_rule="BarsHeld >= 1",
                    decision_timeframe="1d", qty_type="shares", quantity=1, max_positions=5), **fields}
     out = {}
     for core in ("python", "rust_only"):
-        exit_rule = spec["exit_rule"]
-        if case2 and core == "python":
-            exit_rule = CASE2_PYTHON_EXIT.get(exit_rule, exit_rule)
-        strategy = AdvancedStrategy(**{k: v for k, v in {**spec, "exit_rule": exit_rule}.items() if v is not None})
+        strategy = AdvancedStrategy(**{k: v for k, v in spec.items() if v is not None})
         result = run_backtest(strategy, frame, options={**options, "core": core})
         assert core == "python" or result["core_path"] == "rust"
         out[core] = [(t["symbol"], t["entry_date"], t["exit_date"], round(t["entry_price"], 9))
@@ -379,7 +368,7 @@ def test_new_york_session_column_read_matches(bars_per_session):
     frame = _rows(dates, "1h", "end").drop([(dates[13], "BBB"), (dates[20], "BBB")])  # BBB misses two days' last bar
     options = {"timeframe": "1h", "bar_label": "end", **({"bars_per_session": bars_per_session} if bars_per_session
                                                           else {})}
-    python, rust = _both(frame, options, case2=True)
+    python, rust = _both(frame, options)
     assert python and rust == python
 
 

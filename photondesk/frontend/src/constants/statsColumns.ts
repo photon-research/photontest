@@ -36,16 +36,6 @@ export interface StatsColumn {
 // formatters (not a second formatting source).
 // ===========================================================================
 
-/** Stat field keys (StrategyStatsRow) that drive the breakdown columns. */
-export const STRATEGY_STAT_KEYS = [
-  "trades",
-  "winRate",
-  "totalPnl",
-  "avgPnlPct",
-  "profitFactor",
-  "avgBarsHeld",
-] as const;
-
 export const STRATEGY_STATS_COLUMNS: StatsColumn[] = [
   { key: "trades", label: "Trades", format: (v) => formatMetric("Trades", v), higherIsBetter: true },
   // winRate is stored 0-100; PctWins expects a fraction, so scale back to 0-1.

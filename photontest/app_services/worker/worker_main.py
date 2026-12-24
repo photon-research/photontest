@@ -190,6 +190,18 @@ def _rts_result_model(run_id: str, origin_path: str, raw: list):
     return model
 
 
+def search_facts(trial_log: dict | None) -> dict:
+    """What a run says about the search behind it: its ``tries`` in words, and the days its project sets aside."""
+    from photontest.research.tries import tries_words
+    facts = {}
+    if trial_log and trial_log["registry_key"]:
+        text, about = tries_words(trial_log)
+        facts["tries"] = {**trial_log, "text": text, "about": about}
+    if trial_log and trial_log.get("holdout_start"):
+        facts["holdout"] = {key: trial_log[f"holdout_{key}"] for key in ("start", "opened", "opening", "viewed", "note")}
+    return facts
+
+
 def run_rts_workload(spec_path: str, artifact_path: str):
     """Authored RTS Test, Optimize, Scan or Orders through run_rts.
 
@@ -199,48 +211,69 @@ def run_rts_workload(spec_path: str, artifact_path: str):
     paths land in <artifact>/output; paths written elsewhere are only listed.
     """
     import warnings
+    from photontest.engine.rust.dispatch import CoreFallbackWarning
     from photontest.realtest_execution import run_rts
     request = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     kind = request["kind"]
     mode = kind.removeprefix("rts_")
     artifact = Path(artifact_path)
     emit(ProgressEvent(phase="rts", percent=5, message=f"Running RTS {mode}..."))
-    with warnings.catch_warnings(record=True) as caught:
+    messages: list[str] = []
+
+    def say(message, *_args, **_kwargs):  # at once: a fall back to the Python engine can compile for minutes
+        if str(message) not in messages:
+            messages.append(str(message))
+            emit(LogEvent(level="warning", message=str(message)))
+            if isinstance(message, CoreFallbackWarning):  # why this run is slow stands beside its progress, not only in the log
+                emit(ProgressEvent(phase="rts", percent=5, message=str(message)))
+
+    with warnings.catch_warnings():
+        warnings.showwarning = say
         result = run_rts(request["origin_path"], mode=mode,
                          output_dir=request.get("output_dir") or artifact / "output",
                          source_text=request["source_text"], data=request.get("data"),
                          file_bindings=request.get("bindings") or None,
+                         announce=lambda plan: emit(LogEvent(message=plan)),
                          **{
                              name: request[name]
-                             for name in ("include_pnl_attribution", "include_refused_entries", "engine_options")
+                             for name in ("include_pnl_attribution", "include_refused_entries", "engine_options",
+                                          "open_holdout", "reopen")
                              if name in request
                          })
-    messages = list(dict.fromkeys(str(w.message) for w in caught))
     for note in result.notes:
-        emit(LogEvent(message=note))
-    for message in messages:
-        emit(LogEvent(level="warning", message=message))
+        if note not in messages:
+            emit(LogEvent(message=note))
     if mode == "test":
         model = _rts_result_model(artifact.name, request["origin_path"], result.results)
         _atomic_write_text(artifact / "result.json", model.to_json())
     # A Test shows RealTest's results window: the Results row and the stats/Graphs history.
-    frames = {name: frame for name, frame in result.tables.items()
+    # An Optimize shows its ranked tests before the script's own result list.
+    frames = {name: result.tables[name] for name in sorted(result.tables, key=lambda name: name != "trials")
               if mode != "test" or name in ("testlist", "stats")}
+    if "trials" in frames:
+        from photontest.cli_results import shown_score
+        frames["trials"] = frames["trials"].assign(score=frames["trials"]["score"].map(shown_score))
     envelope = {"kind": kind, "tables": {name: _rts_table(frame) for name, frame in frames.items()},
                 "warnings": messages, "data_used": result.data_used,
                 "engine_options": request.get("engine_options") or {},
+                # What a later read of the same bars (trade chart, "Why?") needs besides the script.
+                **{name: request[name] for name in ("data", "bindings") if request.get(name)},
                 "core_path": result.core_path, "core_fallback": result.core_fallback}
     if mode == "test":
         from photontest.cli_results import learn_result
         if learn := learn_result(result.results):
             from photontest.learn.report import learn_table
             envelope["tables"]["learn"] = _rts_table(learn_table(learn))
+    if result.optimize:
+        envelope["optimize"] = result.optimize  # the ranked tests, as the command line and the agent tools show them
     if result.notes:
         envelope["notes"] = list(result.notes)
+    envelope.update(search_facts(result.trial_log))
     if mode == "test":
         # The run header names the data read and the Settings Funding total (as `-test` prints them).
         from photontest.cli import _funding_total
         envelope["funding"] = _funding_total(result.results)
+        envelope["has_costs"] = result.has_costs
     output = (artifact / "output").resolve()
     envelope["external_paths"] = [str(path) for path in result.artifact_paths.values()
                                   if not Path(path).resolve().is_relative_to(output)]

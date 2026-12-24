@@ -1,11 +1,14 @@
 # backend/photondesk/db.py
 """SQLite database setup and connection management."""
 
+import glob
 import hashlib
 import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+
+from photontest.utils.atomic_io import owner_only
 
 
 CURRENT_SCHEMA_VERSION = 9
@@ -270,7 +273,13 @@ _MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS idx_runs_script_commit ON runs(script_commit)",
 ]
 
+# The last day a script run's data reach, read from its saved result. SQLite keeps an index of it up to date by itself, so
+# a question about many runs does not read their results. No schema version: an earlier PhotonDesk opens the file too.
+RUN_LAST_DAY = "CASE WHEN json_valid(result_data) THEN substr(json_extract(result_data, '$.rts.data_used.last_bar'), 1, 10) END"
+SCRIPT_RUN = "kind IN ('rts_test', 'rts_optimize')"
+
 _MAINTENANCE = (
+    f"CREATE INDEX IF NOT EXISTS idx_runs_last_day ON runs(session_id, {RUN_LAST_DAY}) WHERE {SCRIPT_RUN}",
     """UPDATE runs SET
            metric_sharpe = CAST(json_extract(metrics, '$.Sharpe') AS REAL),
            metric_cagr   = CAST(json_extract(metrics, '$.CAGR') AS REAL),
@@ -288,8 +297,12 @@ def _is_expected_migration_error(exc: sqlite3.OperationalError) -> bool:
 
 
 def get_connection(db_path: Path) -> sqlite3.Connection:
-    """Get a SQLite connection with row factory and WAL mode."""
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    """Get a SQLite connection with row factory and WAL mode.
+
+    Autocommit: each statement is its own transaction, so a failed write is undone at once and never keeps the
+    database locked for the other stores. Several writes that belong together start with an explicit BEGIN.
+    """
+    conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     # PRAGMAs must run outside transactions on Python 3.12+
     conn.execute("PRAGMA journal_mode=WAL")
@@ -349,6 +362,9 @@ def init_db(db_path: Path) -> None:
     real migration is backed up first; unknown future/older versions fail closed.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.touch()
+    for file in db_path.parent.glob(f"{glob.escape(db_path.name)}*"):  # SQLite gives its other files the rights of this one
+        owner_only(file)
     existed = db_path.exists() and db_path.stat().st_size > 0
     if existed:
         probe = sqlite3.connect(str(db_path))

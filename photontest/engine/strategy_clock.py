@@ -290,8 +290,8 @@ def _readonly(array: np.ndarray) -> np.ndarray:
 
 
 def _period_keys(dates: pd.DatetimeIndex, bar_size: str) -> list[tuple[int, int]]:
-    if bar_size == "daily":
-        return [(int(date.year), int(date.day_of_year)) for date in dates]
+    if bar_size == "daily":  # the input grid itself: every row decides, so every row is its own bar, also twice on one date
+        return [(row, 0) for row in range(len(dates))]
     if bar_size == "weekly":
         iso = dates.isocalendar()
         return [
@@ -742,6 +742,35 @@ def daily_grid_plans(plans: Any) -> bool:
     return plans is not None and all(daily_grid_plan(plan) for plan in plans)
 
 
+def strategy_bar_numbers(owner: Any, completed: np.ndarray) -> np.ndarray:
+    """(rows, symbols): twice the number of the strategy's own bars a symbol has begun by a row, plus one on a row of a period without
+    a bar of it (or outside every period).
+
+    ``owner`` is the period of each row (-1: outside every period), one column or one per symbol; ``completed`` the rows on
+    which a symbol has a bar. A period begins at its first row. BarsHeld of a position is the bar its exit fills in less the bar its
+    entry filled in: ``numbers[exit] // 2 - numbers[entry] // 2``. For an order that fills later the first is
+    ``(numbers[row] + 1) // 2``: on a day without a bar of the symbol, its next one.
+    """
+    owner = np.asarray(owner, dtype=np.int64)
+    if owner.ndim == 2:
+        numbers = np.empty(completed.shape, dtype=np.int32)
+        columns, which = np.unique(owner, axis=1, return_inverse=True)
+        for k in range(columns.shape[1]):
+            numbers[:, which == k] = strategy_bar_numbers(columns[:, k], completed[:, which == k])
+        return numbers
+    begun, empty = np.zeros(completed.shape, dtype=np.int32), np.ones(completed.shape, dtype=np.bool_)
+    rows = np.flatnonzero(owner >= 0)
+    if len(rows):
+        first = np.flatnonzero(np.r_[True, owner[rows[1:]] != owner[rows[:-1]]])
+        has = np.logical_or.reduceat(completed[rows], first, axis=0)
+        begun[rows[first]] = has
+        empty[rows] = ~np.repeat(has, np.diff(np.r_[first, len(rows)]), axis=0)
+    np.cumsum(begun, axis=0, out=begun)
+    begun *= 2
+    begun += empty
+    return begun
+
+
 def entry_budget_owner_rows(plan: StrategyClockPlan) -> np.ndarray:
     """Owner period of each row for the entry budgets (max_new_entries, StatsGroup MaxEntries).
 
@@ -917,7 +946,7 @@ def aggregate_daily_cache(
         start = int(rows[0])
         for symbol_index, symbol in enumerate(symbols):
             # A symbol that lists or misses days inside the period aggregates over the rows
-            # it actually has (RealTest 2.0.99.22, job 2ca04cb7: a week without its
+            # it actually has (RealTest, job 2ca04cb7: a week without its
             # Friday closes at the symbol's last day); without any row it has no bar.
             observed = rows[np.all(
                 [np.isfinite(matrices[name][rows, symbol_index]) for name in "OHLCV"], axis=0,
@@ -997,7 +1026,7 @@ def _scheduled_period_aggregates(
         if start == end or not complete[period] or single[period]:
             continue
         rows = assigned_rows[start:end]
-        # RealTest 2.0.99.22 (job 4d94b0d5) builds a symbol's Daily (Weekly, Monthly) bar
+        # RealTest (job 4d94b0d5) builds a symbol's Daily (Weekly, Monthly) bar
         # from the base bars it has in the period: the first open, the highest high, the lowest
         # low, the last close and the summed volume; a symbol without any bar there has no
         # period bar. An intraday clock (no RealTest counterpart) needs every base bar.

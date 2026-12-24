@@ -120,7 +120,7 @@ for PhotonTest's own rules.
 | `qty_round` | nonnegative number or expression | Existing global rounding | Prepared step at setup; zero disables strategy rounding |
 | `price_round` | nonnegative number or expression | Existing global rounding | Prepared step at order/fill rounding; explicit value overrides global step |
 | `allow_no_volume` | boolean or `None` | Existing global policy | False blocks flat zero-volume bars; True still requires valid prices |
-| `allow_missing_bar` | boolean or `None` | Existing routing | Explicit policy controls supported missing-bar routing; no fabricated quotes |
+| `allow_missing_bar` | boolean or `None` | `None` | `True`: an entry whose symbol has no bar on the next row waits for the symbol's next bar, with or without a written `entry_time`. Left out, such an entry is dropped, and one notice counts the dropped ones (terminal, a script's notes, the report, the app). No prices are made up |
 
 Price levels take optional directional `price_round_step_ge1` /
 `price_round_step_lt1` first, then PriceRound last; final fill prices round after
@@ -193,7 +193,9 @@ refused.
 `Parameters` name; it must be greater than 0. At import each member's `Quantity` (after its templates are
 merged) becomes `(q) * (B / 100)`, so a script with Budget runs exactly like the same script with each
 Quantity scaled by hand. This works the same for `QtyType` Percent, Value and Shares and for formula
-quantities: a member trades B percent of the size its rule gives on its own.
+quantities: a member trades B percent of the size its rule gives on its own. A target strategy with
+`TargetNextOpen` and `TargetThisClose`, or `Weights`, has both targets scaled; a missing target stays missing
+and a zero stays zero.
 
 Budget scales the authored sizing rule only. The rule keeps its compounding basis (Percent still sizes from
 the book equity), its rounding and its caps. Budget does not reserve a shared pool of capital for the group,
@@ -209,7 +211,7 @@ StatsGroup: DipSleeve
 Import errors: a strategy in two budgeted groups (one member can have one Budget; a group with caps only may
 overlap), Budget on `Combined`, a formula or a value of 0 or less, a member with `StartPercent` or
 `Allocation`, `QtyFinal`, `ExitQty`, `ExitLimitQty` or `ExitStopQty` (share counts Budget would not scale),
-a member without an explicit `Quantity`, a Benchmark member, and a member that is not a Strategy (such as a
+a member without an explicit `Quantity` or targets, a Benchmark member, and a member that is not a Strategy (such as a
 tracker name). Budgets that add up to more than 100 give a warning (a leveraged book is allowed). RealTest
 has no Budget key.
 
@@ -270,7 +272,7 @@ Benchmark-owned fee files are refused.
 
 RTS EndOfTestExits and UseAvailableBars map to the existing terminal/available-bar
 options, with Boolean validation. Daily DaysPerYear supports literal 252/365, explicit
-AccountType supports Margin, and the four interest settings accept literal zero.
+AccountType supports Margin and Cash (a PhotonTest value: buys never borrow), and the four interest settings accept literal zero.
 Nonzero finite positive literals automatically select
 `balances_v1`; they require shared cash, no StartPercent allocation and Compounded
 True on every account strategy. MarginIntPct additionally requires explicit
@@ -278,7 +280,7 @@ AccountType Margin. CashIntPct -1 without RiskFreeRateSym maps to zero. Imported
 average-price cases remain errors. A Margin account (explicit, or the default
 when AccountType is omitted) borrows without a cash floor; an authored MinFreeCash there is an import error.
 CashSameDay and CashNextDay remain errors.
-Bare Cash and literal RiskFreeRate are refused: they are not part of the script language. Explicit zero DaysPerYear
+Literal RiskFreeRate is refused: it is not part of the script language. Explicit zero DaysPerYear
 and explicit hourly DaysPerYear remain errors for statistic-clock reasons; hourly
 imports without DaysPerYear can accrue interest. Daily DaysPerYear 252/365 affects
 statistic annualization only, not the 365.25 interest divisor. Seeded Random remains
@@ -414,7 +416,7 @@ interface; its first-slice restrictions do not describe the entire mixed-clock p
 
 Weekly/monthly strategies calculate unqualified OHLCV, indicators, library formulas, and offsets
 on completed strategy periods. Close decisions execute on the completed period's final base row;
-`next_open` executes on the next available daily row. `BarsHeld` counts strategy decision bars,
+`next_open` executes on the next available daily row. `BarsHeld` counts the strategy's own bars,
 while marks, cash, fees, caps, and portfolio equity remain daily. Target mode evaluates and adjusts
 only on strategy decision rows. The first market-order slice
 rejects stop/limit fields, `CalendarSym`, intraday input, quarterly/yearly clocks, and explicit
@@ -486,8 +488,8 @@ takes no slot and no money and is never retried in that pass. Every placed order
   cancelled or expires; the position and its remainder take one slot.
 - **Release.** A reservation ends at a confirmed cancel or when the order expires (its bar, its
   `entry_order_days` bars, or its calendar days). An order that expires unfilled or is dropped at
-  creation frees its reservations before that bar's `ThisClose` selection. After fills, intrabar
-  exits and re-entry, the release pass re-ranks all `ThisClose` candidates, keeps earlier winners
+  creation frees its reservations before that bar's `ThisClose` selection. When an order was freed
+  that way, a last pass re-ranks all `ThisClose` candidates, keeps earlier winners
   at their original size and queue position, frees displaced orders' reservations and queues
   new winners. An order of a `ThisClose` or `NextClose` strategy can
   still fill at the close, so it is never dead before it. A Daily order on an Hourly script dies
@@ -498,8 +500,11 @@ takes no slot and no money and is never retried in that pass. Every placed order
   order within each and one running reservation book. Admission and sizing still use the
   existing causal bar context; expiry releases reservations only when the owning bar ends.
 - **Opening exits.** A `NextOpen` exit, or a prior close's exit, frees its slot for the orders
-  that fill at that open; an intraday stop or limit exit does not free a slot for that bar's
-  orders. An exit decided at a bar's close never frees a slot earlier than that close.
+  that fill at that open. An exit decided at a bar's close never frees a slot earlier than that close.
+- **Stop and limit exits inside a bar** do not free their slot for that bar's `ThisClose` entries, though the
+  slot is free by then and RealTest takes such an entry. With every slot taken the entry is skipped; the slot is
+  free from the next bar on. This is a known limit under the RealTest rules (every script runs under them), see
+  [LIMITATIONS](../LIMITATIONS.md).
 - **No retry, no carry.** A candidate rejected by a limit is not retried in the same pass, and a
   rejected or expired order is not carried to a later bar.
 - **`MaxEntries`** is a filled-entry budget: only fills count.
@@ -938,7 +943,7 @@ Available in `exit_rule`, `exit_stop`, `exit_limit`, and exit-side `slippage`:
 | Variable | Type | Description |
 |----------|------|-------------|
 | `fill_price` | float | Entry fill price of current position |
-| `bars_held` | int | Bars since entry |
+| `bars_held` | int | Bars since entry, of the strategy's own clock: the bar the exit fills in less the bar the entry filled in |
 | `position_shares` | float | Absolute active position size |
 | `is_exit` | bool | `True` in exit-side fill evaluation, `False` in entry-side fill evaluation |
 | `high_since_entry` | float | Highest `H` seen since entry |
@@ -968,8 +973,8 @@ Exit-only lifecycle variables available in `exit_rule`, `exit_stop`, and `exit_l
 | `fill_qty` | float | Original fill quantity for the active trade |
 | `unrealized_pnl` | float | Live mark-to-market PnL using the formula-bar close and formula-visible `fill_price` |
 | `unrealized_pct` | float | Live signed return ratio on the same basis as `unrealized_pnl`; `0.05` means `+5%` |
-| `mae` | float | Running maximum adverse excursion scalar for the active trade |
-| `mfe` | float | Running maximum favorable excursion scalar for the active trade |
+| `mae` | float | Running maximum adverse excursion scalar for the active trade; a formula that reads it turns its recording on |
+| `mfe` | float | Running maximum favorable excursion scalar for the active trade; recorded like `mae` |
 
 Compatibility aliases accepted in exit context:
 
@@ -1338,10 +1343,10 @@ AdvancedStrategy(
 ### Multi-strategy portfolio
 
 ```python
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 
 strategies = [momentum_long, mr_short]  # AdvancedStrategy instances
-results = run_backtest_advanced_fast(
+results = run_backtest(
     strategies, df,
     initial_capital=100_000,
     options={"fee_model": "commission", "commission_rate": 10.0},
@@ -1483,13 +1488,14 @@ fraction. All default to the OFF/identity value (byte-identical when unset).
 
 | Option | Required | Example |
 |--------|----------|---------|
-| `timeframe` | **yes** | `"5m"`, `"1m"`, `"15m"`, `"1h"` |
+| `timeframe` | say it | `"5m"`, `"1m"`, `"15m"`, `"1h"`. Left out, the run reads it from the bars' times and says so in one line |
+| `bar_label` | for `Hour`, sessions and slower clocks | `"start"` or `"end"`: what a bar's time means |
 | `bars_per_session` | auto | Override auto-lookup (e.g. `78` for 5m equity) |
 | `trading_days_per_year` | auto | Default `252` for equity |
 
 ```python
 options = {"timeframe": "5m", "bars_per_session": 78}
-result = run_backtest_advanced_fast(strategy, df_5m, initial_capital=100_000, options=options)
+result = run_backtest(strategy, df_5m, initial_capital=100_000, options=options)
 ```
 
 ### Intraday bar context variables
@@ -1502,7 +1508,9 @@ result = run_backtest_advanced_fast(strategy, df_5m, initial_capital=100_000, op
 | `SessionLow` | Running low since session start |
 | `SessionVWAP` | Volume-weighted typical price since session start: sum((H+L+C)/3 x V) / sum(V). Bars without volume are skipped; NaN until the session's first volume. Always the typical price, never a vendor `vwap` column (raw while OHLC may be adjusted) |
 | `EndOfDay` | 1 on the scheduled final bar of each session, 0 otherwise |
-| `BarTime` | Numeric time (HHMM), e.g. `930`, `1355` |
+| `BarTime`, `Hour`, `Minute`, `BarDateTime` | The time the bar ends: `BarTime` as `HHMM`, `BarDateTime` as `YYYYMMDDHHMM`. The minute bar from 09:47 to 09:48 has `BarTime` 948, however your data stamps it. Stamps that carry a time zone are read in the zone of the run's `calendar`, or in its `timezone` if it has no calendar. Without a `bar_label` the run cannot know whether a bar's time is its start or its end: it takes the time as it stands and says so in one line |
+| `BarDate`, `DayOfWeek`, `Day`, `DateMonth`, `DateYear` | The date of that same moment: an hourly bar from 23:00 to 24:00 has the next day's date |
+| `SessionMin`, `SessionBar` | Minutes and bars since the session began. These, `RelVol(n)` and the `SameBar` functions count within a day, so they need the bar size and the `bar_label`; without them the run stops and names the setting |
 
 ### Common intraday patterns
 
@@ -1510,6 +1518,9 @@ The default `exit_time` is `next_open`, so an exit rule fills at the open of the
 `EndOfDay == 1` therefore fills at the next session's open. To flatten inside the session, fire one bar earlier with
 `BarsLeft <= 1` (a plain market exit at the open of the last bar), or keep `EndOfDay == 1` and set
 `exit_time="session_close"` (fills at the official close; live it is a MOC order, PhotonOMS books only).
+To keep rule exits at the next open during the day and still leave through the closing auction, set the engine
+options `flatten_bars_before_close: k` and `flatten_exit: "session_close"` (Rust core): what is still held when the
+bar k bars before the close ends sells at the official close (`ENGINE_OPTIONS_QUICK_REF.md`, `flatten_exit`).
 
 ```python
 # Opening range breakout (first-hour entries, flatten EOD)
@@ -1617,12 +1628,19 @@ Set `timeframe` to match the base data. For example, with intraday base data:
 
 ```python
 options = {"timeframe": "5m", "bars_per_session": 78}
-result = run_backtest_advanced_fast(strategy, df_5m, initial_capital=100_000, options=options)
+result = run_backtest(strategy, df_5m, initial_capital=100_000, options=options)
 ```
 
 The engine automatically aggregates base bars to the HTF (or loads separate daily
 data if provided via `tf_data`). A warning is emitted when aggregating intraday to
 daily because auction prices may differ from actual daily data.
+
+With real daily bars supplied (`options["tf_data"] = {"1d": daily_frame}`), `Daily(x)` at lag 1
+or more reads those rows (their own history before the first base bar counts, and their extra
+columns are readable, `Daily(AtrZ)`); `Daily(x, 0)` is still built from the base bars. A
+session after the frame's last row reads missing values. Both cores run it; live reads the
+file each event (and treats today as a session the file has no row for yet). See `docs/reference/MIXED_TIMEFRAME_BACKTESTS.md`, "A daily input beside
+minute bars".
 
 ### Common MTF patterns
 
@@ -1742,7 +1760,7 @@ This RTS section does not configure Photon's benchmark beta policy. Imported
 Benchmark definitions do not derive the ordinary account borrowing/cash-floor
 policy.
 
-### RTS fill values, previous exit levels and assertions (LANG45)
+### RTS fill values, previous exit levels and assertions
 
 `EntryTradeValue` and `ExitTradeValue` map to `entry_trade_value` and
 `exit_trade_value` on ordinary strategies. They execute only after a successful

@@ -8,7 +8,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 core = pytest.importorskip('photon_rust_core')
 if not hasattr(core, 'run_backtest'):
@@ -36,8 +35,7 @@ def test_entry_skip_prices_read_the_python_decision_bar(entry_time, missing, thr
     reference = run_backtest(build(), frame, 10_000., options)
     candidate = run_backtest(build(), frame, 10_000., {**options, 'core': 'rust'})
     assert candidate['core_path'] == 'rust', candidate.get('core_fallback')
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    comparison = compare_results(reference, candidate, kind='case', expected=case1)
+    comparison = compare_results(reference, candidate, kind='case')
     assert comparison.passed, comparison.text()
 
 
@@ -89,6 +87,5 @@ def test_daily_reentry_order_rests_only_when_guard_allows(guard_allows: bool) ->
         if guard_allows:
             assert trades[0]['entry_date'] == 25
             assert trades[0]['entry_price'] == 200.
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, expected=case1)
+    report = compare_results(reference, candidate)
     assert report.passed, report.text()

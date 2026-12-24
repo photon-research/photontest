@@ -1,5 +1,5 @@
 import { apiGet, apiPost, apiPatch, apiDelete } from "./client";
-import type { RunSummary, RunResult, RunListPage, ExtendedMetrics, RunBars, ProbeResult, CodeExport, TradeExplanation, ExecutionPreview, RunKind } from "@/types/run";
+import type { RunSummary, RunResult, RunListPage, ExtendedMetrics, RunBars, ProbeResult, CodeExport, TradeExplanation, ExecutionPreview, RtsTable, RunKind } from "@/types/run";
 
 export interface ListRecentRunsParams {
   limit?: number;
@@ -39,6 +39,11 @@ export interface RunDiff {
   config_diff: { key: string; run_a: unknown; run_b: unknown }[];
 }
 
+/** A whole table of a script run that the run itself leaves out. */
+export async function getRunTable(sessionId: string, runId: string, name: string): Promise<RtsTable> {
+  return apiGet<RtsTable>(`/sessions/${sessionId}/runs/${runId}/tables/${name}`);
+}
+
 /** What an RTS Test records beyond its usual results (each makes the run slower). */
 export interface RunRecordOptions {
   include_pnl_attribution?: boolean;
@@ -49,6 +54,9 @@ export interface RunStartOptions extends RunRecordOptions {
   engine_options?: Record<string, unknown>;
   /** Run even when nothing changed since the last run ("Run again anyway"). */
   rerun?: boolean;
+  /** Show the days set aside, once, for this reason; `reopen` when they were opened before. */
+  open_holdout?: string;
+  reopen?: boolean;
 }
 
 /** Start a run. When nothing changed, the answer is the earlier run (`reused`). */
@@ -143,7 +151,7 @@ export async function getRunBars(
 export async function explainTrade(
   sessionId: string,
   runId: string,
-  body: { strategy: string; symbol: string; date: string },
+  body: { strategy: string; symbol: string; date: string; trade_index?: number },
 ): Promise<TradeExplanation> {
   return apiPost<TradeExplanation>(`/sessions/${sessionId}/runs/${runId}/explain`, body);
 }

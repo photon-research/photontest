@@ -5,10 +5,12 @@ import type { CatalogSort, DataFile, DataPreview, DataProvider, DataSymbols } fr
 import { useTableKeyboardNav } from "@/hooks/useTableKeyboardNav";
 import DataPreviewTable from "./DataPreviewTable";
 import DataQualityPanel from "./DataQualityPanel";
+import GetPrices from "./GetPrices";
 import { useCatalogBrowser } from "./useCatalogBrowser";
 import TabBar from "@/components/common/TabBar";
 import { setDefaultData } from "@/api/settings";
 import { NEW_RTS_EVENT, type NewRtsRequest } from "@/templates/rtsTemplate";
+import { errorText } from "@/utils/libraryFiles";
 
 const DETAIL_TABS = ["info", "preview", "quality"] as const;
 
@@ -46,7 +48,7 @@ export default function DataExplorerTab() {
 
   // Cached data per path
   const [previewCache, setPreviewCache] = useState<Record<string, DataPreview>>({});
-  const [qualityCache, setQualityCache] = useState<Record<string, QualityReport>>({});
+  const [qualityCache, setQualityCache] = useState<Record<string, QualityReport | string>>({}); // a string says why there is none
   const [previewLoading, setPreviewLoading] = useState(false);
   const [qualityLoading, setQualityLoading] = useState(false);
 
@@ -161,8 +163,7 @@ export default function DataExplorerTab() {
       await setDefaultData(f.path);
       setDefaultNote({ path: f.path, ok: true, text: "Default data for RTS scripts without their own data." });
     } catch (e) {
-      const text = e instanceof Error ? e.message : String(e);
-      setDefaultNote({ path: f.path, ok: false, text: /"detail":\s*"([^"]+)"/.exec(text)?.[1] ?? text });
+      setDefaultNote({ path: f.path, ok: false, text: errorText(e) });
     }
   }, []);
 
@@ -183,8 +184,8 @@ export default function DataExplorerTab() {
       if (tab === "quality" && !qualityCache[path]) {
         setQualityLoading(true);
         checkDataQuality(path)
+          .catch(errorText)
           .then((q) => setQualityCache((c) => ({ ...c, [path]: q })))
-          .catch(() => {})
           .finally(() => setQualityLoading(false));
       }
     },
@@ -438,8 +439,9 @@ export default function DataExplorerTab() {
 
       {/* Detail panel */}
       <div className="flex-1 flex flex-col overflow-hidden">
+        <GetPrices />
         {!selected ? (
-          <div className="h-full flex items-center justify-center">
+          <div className="flex-1 flex items-center justify-center">
             <span className="text-tiny text-slate-500">Select a dataset to view details</span>
           </div>
         ) : (
@@ -509,11 +511,11 @@ export default function DataExplorerTab() {
               )}
               {detailTab === "quality" && (
                 qualityLoading ? (
-                  <div className="text-tiny text-slate-500 animate-pulse">Running quality scan...</div>
-                ) : qualityCache[selected.path] ? (
-                  <DataQualityPanel report={qualityCache[selected.path]} />
+                  <div className="text-tiny text-slate-500 animate-pulse">Reading the prices...</div>
+                ) : typeof qualityCache[selected.path] === "object" ? (
+                  <DataQualityPanel report={qualityCache[selected.path] as QualityReport} />
                 ) : (
-                  <div className="text-tiny text-slate-500">No quality data available</div>
+                  <div className="text-tiny text-slate-400">{qualityCache[selected.path] as string | undefined}</div>
                 )
               )}
             </div>

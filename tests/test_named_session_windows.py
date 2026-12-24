@@ -339,7 +339,7 @@ def test_observed_daily_close_keeps_straddling_bar_rejection():
         _daily_clock(frame, '9:30 - 12:00')
 
 
-# Native RealTest 2.0.99.22 controls: bars 10:00..16:00 labelled at bar end, Daily
+# Native RealTest controls: bars 10:00..16:00 labelled at bar end, Daily
 # strategies entering NextOpen. D16 needs day 1 to close on 16:00, D15 on 15:00.
 # Native closes a day at its last observed bar; PhotonTest (1e) only when that bar
 # reaches the declared session end, else the day decides on the next session's

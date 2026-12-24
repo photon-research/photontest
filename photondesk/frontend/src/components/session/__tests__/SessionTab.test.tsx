@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import type { ReactNode } from "react";
+import RecordBox from "@/components/results/RecordBox";
 
 vi.mock("../StrategyEditor", () => ({
   default: () => <div data-testid="strategy-editor" />,
@@ -54,8 +56,12 @@ vi.mock("../EngineOptionsPopover", () => ({
   ),
 }));
 vi.mock("@/components/results/ResultsPanel", () => ({
-  default: (props: { run: unknown; compareSignal?: number }) => (
-    <div data-testid="results-panel" data-run={JSON.stringify(props.run)} data-compare={String(props.compareSignal ?? 0)} />
+  default: (props: { run: unknown; openTab?: { view: string }; details?: ReactNode }) => (
+    <div data-testid="results-panel" data-run={JSON.stringify(props.run)} data-open-tab={props.openTab?.view ?? ""}>
+      {props.details}
+      <RecordBox what="include_pnl_attribution" />
+      <RecordBox what="track_excursions" />
+    </div>
   ),
 }));
 vi.mock("../RunHistoryStrip", () => ({
@@ -196,7 +202,7 @@ beforeEach(() => {
     run_number: 1,
     status: "completed",
     metrics: { Sharpe: 1.42 },
-    equity_series: { dates: [], curves: {}, drawdowns: {} },
+    equity_series: { dates: [], curves: {} },
     trades: [],
     duration_ms: 100,
     created_at: "2026-01-01T00:00:00Z",
@@ -626,7 +632,7 @@ describe("SessionTab", () => {
         ]);
       mockGetRun.mockResolvedValue({
         id: "rAgent", session_id: "s001", run_number: 2, status: "completed",
-        metrics: { Sharpe: 2.1 }, equity_series: { dates: [], curves: {}, drawdowns: {} },
+        metrics: { Sharpe: 2.1 }, equity_series: { dates: [], curves: {} },
         trades: [], duration_ms: 50, created_at: "2026-01-02T00:00:00Z", error_message: null,
       });
       render(<SessionTab sessionId="s001" name="Test" />);
@@ -654,7 +660,7 @@ describe("SessionTab", () => {
       ]);
       mockGetRun.mockImplementation(async (_s: string, runId: string) => ({
         id: runId, session_id: "s001", run_number: runId === "rWanted" ? 1 : 2, status: "completed",
-        metrics: { Sharpe: runId === "rWanted" ? 2.5 : 1.0 }, equity_series: { dates: [], curves: {}, drawdowns: {} },
+        metrics: { Sharpe: runId === "rWanted" ? 2.5 : 1.0 }, equity_series: { dates: [], curves: {} },
         trades: [], duration_ms: 50, created_at: "2026-01-02T00:00:00Z", error_message: null,
       }));
       render(<SessionTab sessionId="s001" name="Test" />);
@@ -698,7 +704,7 @@ describe("SessionTab", () => {
       mockGetRun.mockImplementation((_s: string, runId: string) => {
         const result = {
           id: runId, session_id: "s001", run_number: 1, status: "completed",
-          metrics: { Sharpe: 1 }, equity_series: { dates: [], curves: {}, drawdowns: {} },
+          metrics: { Sharpe: 1 }, equity_series: { dates: [], curves: {} },
           trades: [], duration_ms: 50, created_at: "2026-01-02T00:00:00Z", error_message: null,
         };
         if (runId === "rStart") return Promise.resolve(result);
@@ -784,7 +790,7 @@ describe("SessionTab", () => {
       ]);
       mockGetRun.mockImplementation(async (_s: string, runId: string) => ({
         id: runId, session_id: "s001", run_number: runId === "rPrev" ? 1 : 2, status: "completed",
-        metrics: { Sharpe: runId === "rPrev" ? 0.87 : 1.05 }, equity_series: { dates: [], curves: {}, drawdowns: {} },
+        metrics: { Sharpe: runId === "rPrev" ? 0.87 : 1.05 }, equity_series: { dates: [], curves: {} },
         trades: [], duration_ms: 50, created_at: "2026-01-02T00:00:00Z", error_message: null,
       }));
       render(<SessionTab sessionId="s001" name="Test" />);
@@ -804,7 +810,7 @@ describe("SessionTab", () => {
       ]);
       mockGetRun.mockResolvedValue({
         id: "rOnly", session_id: "s001", run_number: 1, status: "completed",
-        metrics: { Sharpe: 1.0 }, equity_series: { dates: [], curves: {}, drawdowns: {} },
+        metrics: { Sharpe: 1.0 }, equity_series: { dates: [], curves: {} },
         trades: [], duration_ms: 50, created_at: "2026-01-01T00:00:00Z", error_message: null,
       });
       render(<SessionTab sessionId="s001" name="Test" />);
@@ -829,12 +835,11 @@ describe("SessionTab", () => {
     it("collapses the editor zone when Hide editor is clicked", async () => {
       render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("pts-source-editor"));
-      // before: editor has a non-zero height
-      expect(editorPanelWrapper().style.height).not.toBe("0px");
+      expect(editorPanelWrapper().className).not.toBe("hidden");
 
       fireEvent.click(screen.getByRole("button", { name: /hide editor/i }));
 
-      expect(editorPanelWrapper().style.height).toBe("0px");
+      expect(editorPanelWrapper().className).toBe("hidden");
       expect(screen.getByRole("button", { name: /show editor/i })).toBeTruthy();
     });
 
@@ -842,9 +847,9 @@ describe("SessionTab", () => {
       render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("pts-source-editor"));
       fireEvent.click(screen.getByRole("button", { name: /hide editor/i }));
-      expect(editorPanelWrapper().style.height).toBe("0px");
+      expect(editorPanelWrapper().className).toBe("hidden");
       fireEvent.click(screen.getByRole("button", { name: /show editor/i }));
-      expect(editorPanelWrapper().style.height).not.toBe("0px");
+      expect(editorPanelWrapper().className).not.toBe("hidden");
     });
 
     it("persists the focus state per session", async () => {
@@ -858,7 +863,7 @@ describe("SessionTab", () => {
       window.sessionStorage.setItem("photondesk:editor-focus:s001", "1");
       render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("pts-source-editor"));
-      expect(editorPanelWrapper().style.height).toBe("0px");
+      expect(editorPanelWrapper().className).toBe("hidden");
       expect(screen.getByRole("button", { name: /show editor/i })).toBeTruthy();
     });
 
@@ -867,7 +872,7 @@ describe("SessionTab", () => {
       render(<SessionTab sessionId="s002" name="Other" />);
       await waitFor(() => screen.getByTestId("pts-source-editor"));
       // s002 has no persisted focus → editor not collapsed
-      expect(editorPanelWrapper().style.height).not.toBe("0px");
+      expect(editorPanelWrapper().className).not.toBe("hidden");
     });
   });
 
@@ -901,7 +906,7 @@ describe("SessionTab", () => {
       mockGetRun.mockImplementation(async (_s: string, id: string) => ({ ...completed(Number(id.slice(1))), metrics: {}, equity_series: null, trades: [] }));
       const { rerender } = render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("results-panel"));
-      expect(editorWrapper().style.height).not.toBe("0px");
+      expect(editorWrapper().className).not.toBe("hidden");
 
       mockListRuns.mockResolvedValue([...history, completed(4)]);
       await finishRunNumber(4, rerender);
@@ -909,8 +914,8 @@ describe("SessionTab", () => {
       await waitFor(() => expect(getScope(useCompareStore.getState(), sessionScope("s001")).runs.map((r) => r.runId)).toEqual(["r4", "r3", "r2"]));
       expect(getScope(useCompareStore.getState(), sessionScope("s001")).baselineRunId).toBe("r3");
       // No jump to the Runs tab and no fold: the editor stays as the user left it.
-      expect(screen.getByTestId("results-panel").getAttribute("data-compare")).toBe("0");
-      expect(editorWrapper().style.height).not.toBe("0px");
+      expect(screen.getByTestId("results-panel").getAttribute("data-open-tab")).toBe("");
+      expect(editorWrapper().className).not.toBe("hidden");
       expect(window.sessionStorage.getItem("photondesk:editor-focus:s001")).toBeNull();
     });
 
@@ -935,18 +940,18 @@ describe("SessionTab", () => {
       render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("results-panel"));
       fireEvent.keyDown(screen.getByLabelText("Initial capital"), { key: "c" });
-      expect(screen.getByTestId("results-panel").getAttribute("data-compare")).toBe("0");
+      expect(screen.getByTestId("results-panel").getAttribute("data-open-tab")).toBe("");
       fireEvent.keyDown(window, { key: "c" });
-      expect(screen.getByTestId("results-panel").getAttribute("data-compare")).toBe("1");
+      expect(screen.getByTestId("results-panel").getAttribute("data-open-tab")).toBe("runs");
     });
 
     it("Ctrl+E folds and shows the editor", async () => {
       render(<SessionTab sessionId="s001" name="Test" />);
       await waitFor(() => screen.getByTestId("pts-source-editor"));
       fireEvent.keyDown(window, { key: "e", ctrlKey: true });
-      expect(editorWrapper().style.height).toBe("0px");
+      expect(editorWrapper().className).toBe("hidden");
       fireEvent.keyDown(window, { key: "e", ctrlKey: true });
-      expect(editorWrapper().style.height).not.toBe("0px");
+      expect(editorWrapper().className).not.toBe("hidden");
     });
 
     it("reopens a past version read-only, and goes back to the current one", async () => {
@@ -963,7 +968,7 @@ describe("SessionTab", () => {
       await waitFor(() => expect(screen.getByTestId("viewing-version").textContent).toContain("run #1 · ma 30"));
       expect(mockGetRunSource).toHaveBeenCalledWith("r1");
       expect(screen.getByTestId("pts-source-editor").getAttribute("data-value")).toBe("Portfolio: Old version\n");
-      expect(editorWrapper().style.height).not.toBe("0px"); // unfolded to show it
+      expect(editorWrapper().className).not.toBe("hidden"); // unfolded to show it
       fireEvent.click(screen.getByRole("button", { name: "Back to current" }));
       expect(screen.queryByTestId("viewing-version")).toBeNull();
       expect(screen.getByTestId("pts-source-editor").getAttribute("data-value")).toBe("Portfolio: Test\n");
@@ -1030,13 +1035,11 @@ describe("SessionTab with an authored RTS script", () => {
     mockUpdateSessionSource.mockResolvedValue({ ...rtsSession });
   });
 
-  it("shows the script as plain text with Test, and Optimize, Scan and Orders under More, instead of Run", async () => {
+  it("shows the script as plain text with Test, Optimize and Orders buttons instead of Run, Scan only with its section", async () => {
     render(<SessionTab sessionId="s002" name="hold" />);
     await waitFor(() => expect(screen.getByTestId("rts-run-test")).toBeTruthy());
-    expect(screen.queryByTestId("rts-run-optimize")).toBeNull();
-    fireEvent.click(screen.getByTestId("rts-run-more"));
     expect(screen.getByTestId("rts-run-optimize")).toBeTruthy();
-    expect(screen.getByTestId("rts-run-scan")).toBeTruthy();
+    expect(screen.queryByTestId("rts-run-scan")).toBeNull();
     expect(screen.getByTestId("rts-run-orders")).toBeTruthy();
     expect(screen.getByText("/work/scripts/hold.rts")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
@@ -1054,6 +1057,7 @@ describe("SessionTab with an authored RTS script", () => {
     fireEvent.click(screen.getByTestId("edit-source-for-test"));
     expect(screen.getByTestId("rts-save-state").textContent).toBe("Unsaved");
 
+    fireEvent.click(screen.getByTestId("rts-more"));
     fireEvent.click(screen.getByTestId("rts-run-on-save"));
     expect(window.localStorage.getItem("photondesk:rts-run-on-save")).toBe("1");
     const edited = `${rtsSession.source_text}\n# pending edit`;
@@ -1065,7 +1069,49 @@ describe("SessionTab with an authored RTS script", () => {
     window.localStorage.removeItem("photondesk:rts-run-on-save");
   });
 
-  it("records the P&L breakdown and refused entries on the next Test only when ticked", async () => {
+  it("Robustness opens its tab on the newest Test, also from another kind of run", async () => {
+    const row = (id: string, n: number, trades: number | null) => ({ id, session_id: "s002", run_number: n, status: "completed", created_at: "t", trades });
+    mockListRuns.mockResolvedValue([row("test", 1, 3), row("scan", 2, null)]);
+    const result = (id: string) => ({ id, session_id: "s002", run_number: 1, status: "completed", kind: id === "test" ? "rts_test" : "rts_scan",
+      metrics: null, equity_series: null, trades: [], duration_ms: 5, created_at: "t", error_message: null, logs: [],
+      rts: { kind: id === "test" ? "rts_test" : "rts_scan", tables: {}, files: [], warnings: [] } });
+    mockGetRun.mockImplementation(async (_s: string, id: string) => result(id));
+    render(<SessionTab sessionId="s002" name="hold" />);
+    expect(await screen.findByTestId("rts-tables-view")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("rts-robustness"));
+    await waitFor(() => expect(screen.getByTestId("results-panel").getAttribute("data-open-tab")).toBe("robustness"));
+    expect(JSON.parse(screen.getByTestId("results-panel").getAttribute("data-run")!).id).toBe("test");
+  });
+
+  it("too narrow for both, shows the results once there are some and switches with one key", async () => {
+    let measure = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { measure = cb; } observe() {} disconnect() {} });
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    mockListRuns.mockResolvedValue([{ id: "r001", session_id: "s002", run_number: 1, status: "completed", created_at: "t", trades: 0 }]);
+    try {
+      render(<SessionTab sessionId="s002" name="hold" />);
+      const results = await screen.findByTestId("results-panel");
+      act(() => measure());
+      const editor = screen.getByTestId("rts-source-editor").closest("[style]") as HTMLElement;
+      const shown = () => [editor.className !== "hidden", results.closest(".hidden") === null];
+      expect(shown()).toEqual([false, true]);
+      expect(screen.queryByRole("separator", { name: "Editor width" })).toBeNull();
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(shown()).toEqual([true, false]);
+      // A new Test brings its results to the front.
+      fireEvent.click(screen.getByTestId("rts-run-test"));
+      await waitFor(() => expect(shown()).toEqual([false, true]));
+      width.mockReturnValue(1200);
+      act(() => measure());
+      expect(shown()).toEqual([true, true]);
+    } finally {
+      width.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("records more on the next Test only when ticked beside its view", async () => {
+    mockListRuns.mockResolvedValue([{ id: "r001", session_id: "s002", run_number: 1, status: "completed", created_at: "t", trades: 0 }]);
     render(<SessionTab sessionId="s002" name="hold" />);
     await waitFor(() => expect(screen.getByTestId("rts-record-pnl")).toBeTruthy());
     expect(screen.getByTestId("rts-record-pnl").closest("label")!.getAttribute("title")).toMatch(/slower/);
@@ -1086,7 +1132,7 @@ describe("SessionTab with an authored RTS script", () => {
 
   it("persists only RTS engine options and sends the chosen core on the next run", async () => {
     render(<SessionTab sessionId="s002" name="hold" />);
-    await waitFor(() => screen.getByTestId("select-rust-core"));
+    fireEvent.click(await screen.findByTestId("rts-more"));
     fireEvent.click(screen.getByTestId("select-rust-core"));
     await waitFor(() => expect(mockUpdateSession).toHaveBeenCalledWith("s002", { engine_options: { core: "rust" } }));
     expect(mockUpdateSession.mock.calls[0][1]).not.toHaveProperty("portfolio_config");
@@ -1096,11 +1142,10 @@ describe("SessionTab with an authored RTS script", () => {
 
   it("saves pending text as RTS, then starts the chosen operation without validating a config", async () => {
     render(<SessionTab sessionId="s002" name="hold" />);
-    await waitFor(() => expect(screen.getByTestId("rts-run-more")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("rts-run-optimize")).toBeTruthy());
     fireEvent.click(screen.getByTestId("edit-source-for-test"));
-    fireEvent.click(screen.getByTestId("rts-run-more"));
-    fireEvent.click(screen.getByTestId("rts-run-scan"));
-    await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith("s002", "rts_scan", { engine_options: {} }));
+    fireEvent.click(screen.getByTestId("rts-run-optimize"));
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith("s002", "rts_optimize", { engine_options: {} }));
     expect(mockUpdateSessionSource).toHaveBeenCalledWith("s002", {
       source_text: `${rtsSession.source_text}\n# pending edit`,
       source_format: "rts",
@@ -1125,7 +1170,7 @@ describe("SessionTab with an authored RTS script", () => {
     render(<SessionTab sessionId="s002" name="hold" />);
     await waitFor(() => expect(screen.getByTestId("rts-table-testlist")).toBeTruthy());
     expect(screen.queryByTestId("results-panel")).toBeNull();
-    expect(screen.getByText("Optimization results")).toBeTruthy();
+    expect(screen.getByText("The script's own result list")).toBeTruthy();
   });
 
   it("a saved run note reaches the open run and the history strip without a reload", async () => {

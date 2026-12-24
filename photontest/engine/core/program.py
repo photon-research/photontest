@@ -77,8 +77,8 @@ Program = namedtuple("Program", [
     "SELECTOR", "NONRT", "XDEP_IDS", "XDEP_CNT", "SS_MAT",
     "MIN_FREE_CASH", "MAX_NEW_STRAT",
     "F32", "ALLOW_WO", "SAME_BAR_EXIT", "AMB", "ALLOW_RULE_ENTRY_BAR",
-    "AUDIT", "STRICT_HELD", "CHECK_HELD", "EXC", "ALLOC_PREV", "SS_PREV", "EXPR_PRIOR", "GATE_BH", "HAS_MASKS", "DEC_GATE", "HAS_DEC", "DEC", "BH_DEC", "BH_OPEN",
-    "CLOCK_MANAGED", "HAS_EXEC_SRC", "EXEC_SRC", "NC_SCHED", "NC_FREEZE", "HAS_NO_SRC", "NO_SRC", "HAS_ENTRY_SRC",
+    "AUDIT", "STRICT_HELD", "CHECK_HELD", "EXC", "ALLOC_PREV", "SS_PREV", "EXPR_PRIOR", "HAS_DEC", "DEC", "BH_DEC", "OWN_BARS", "BAR_NO",
+    "HAS_EXEC_SRC", "EXEC_SRC", "NC_SCHED", "NC_FREEZE", "HAS_NO_SRC", "NO_SRC", "HAS_ENTRY_SRC",
     "ENTRY_SRC", "OWNER", "SCHED_PRICE", "EXPIRY", "STOP_TIF_DAY", "LIMIT_TIF_DAY", "IB_OVR",
     "DAY_SESSION", "HAS_PLAN", "PLAN_HTF", "HAS_TEST_PLAN", "TEST_HTF",
     "CAT_ON", "CATV", "CAT_MID", "CAT_CAP", "SG_MSC", "MSC", "CAT_IDS", "EG_N", "EG_MEM", "EG_CAP",
@@ -101,7 +101,7 @@ Program = namedtuple("Program", [
     "ROLL_FORMULA", "ROLL_EVENT", "RC_AST", "RC_OPS", "RC_VALS", "RC_CH", "RC_MIDS", "RC_CODE", "RC_CONST", "RC_SNAP", "RT_COST",
     "RED_FLOOR", "XSTOP_KEEP_PREV", "XLIMIT_KEEP_PREV",
     "RTC_FLAGS", "RTC_PRICES", "PNL", "REFUSED", "PNL_DAY", "PNL_START",
-    "PR_DEF_HI", "PR_DEF_LO", "ENTRY_DAY", "SESSION", "GAPS", "STALE", "OWN_DEC", "INTRADAY_DAILY",
+    "PR_DEF_HI", "PR_DEF_LO", "ENTRY_DAY", "SESSION", "GAPS", "STALE",
     "COARSE_CLOCK", "RED_AST", "RED_OPS", "RED_VALS", "RED_CH", "RED_MIDS",
     "RAW_C", "MARK_CLOSE", "MALFORMED",
 ])
@@ -887,8 +887,6 @@ def build_program(loc: dict[str, Any]) -> Program:
     # Clocks
     plans = loc["strategy_clock_plans"]
     maps = loc["strategy_decision_maps"]
-    masks = loc["strategy_decision_masks"]
-    hetero = bool(loc["heterogeneous_strategy_clocks"])
     cm = _ClockMaps(d, n)
     has_dec = np.zeros(s, np.bool_)
     dec = cm.lists(s, np.bool_)
@@ -896,15 +894,11 @@ def build_program(loc: dict[str, Any]) -> Program:
         if maps[si] is not None:
             has_dec[si] = True
             dec[si] = cm.view(maps[si], np.bool_)
-    own_dec = cm.lists(s, np.bool_)  # the row decides its own period (not a D17/Q6 late row), as the loop
-    for si, rows in enumerate(loc["strategy_own_decision_rows"]):
+    own_bars, bar_no = np.zeros(s, np.bool_), cm.lists(s, np.int64)
+    for si, rows in enumerate(loc["own_bar_numbers"]):
         if rows is not None:
-            own_dec[si] = cm.view(rows, np.bool_)
-    gate_bh = masks is not None or hetero
-    dec_gate = (np.asarray(masks, dtype=np.bool_) if masks is not None
-                else np.ones((s, d), np.bool_))
+            own_bars[si], bar_no[si] = True, cm.view(rows, np.int64)
     bh_dec = np.zeros(s, np.bool_)
-    clock_managed = np.zeros(s, np.bool_)
     has_exec, exec_src = np.zeros(s, np.bool_), cm.lists(s, np.int64)
     nc_freeze = np.zeros(s, np.bool_)
     has_no, no_src = np.zeros(s, np.bool_), cm.lists(s, np.int64)
@@ -922,7 +916,6 @@ def build_program(loc: dict[str, Any]) -> Program:
         bar_size = str(getattr(st, "bar_size", "daily"))
         exec_rows = getattr(st, "execution_source_rows", None)
         bh_dec[si] = maps[si] is not None and (exec_rows is not None or bar_size != "daily")
-        clock_managed[si] = plans is not None and (exec_rows is not None or bar_size != "daily")
         # a scheduled NextClose sizes from its decision row's recorded bases; a source row
         # before the start places no order (NC-3)
         nc_freeze[si] = (exec_rows is not None and loc["entry_times"][si] == "next_close"
@@ -1403,9 +1396,8 @@ def build_program(loc: dict[str, Any]) -> Program:
         ALLOC_PREV=bool(loc["alloc_uses_prev_close_equity"]),
         SS_PREV=bool(loc["setupskip_uses_prev_close_equity"]),
         EXPR_PRIOR=loc["exit_order_expr_timing"] == "prior_bar",
-        GATE_BH=gate_bh, HAS_MASKS=masks is not None, DEC_GATE=dec_gate, HAS_DEC=has_dec, DEC=dec, BH_DEC=bh_dec,
-        BH_OPEN=np.asarray(loc["same_cadence_hourly"], dtype=np.bool_),
-        CLOCK_MANAGED=clock_managed, HAS_EXEC_SRC=has_exec, EXEC_SRC=exec_src,
+        HAS_DEC=has_dec, DEC=dec, BH_DEC=bh_dec, OWN_BARS=own_bars, BAR_NO=bar_no,
+        HAS_EXEC_SRC=has_exec, EXEC_SRC=exec_src,
         TGT_WEEKLY_CLOSE=np.asarray([
             plans is not None and plans[si] is not None and plans[si].bar_size in {"weekly", "1w"}
             for si in range(s)
@@ -1417,8 +1409,6 @@ def build_program(loc: dict[str, Any]) -> Program:
         # 8b B: an exit attached to this strategy's intrabar entry reads the opening account with its own fill
         IB_OVR=np.asarray([bool(getattr(st_, "attached_levels_read_account", False)) for st_ in strategies],
                           dtype=np.bool_), HAS_PLAN=has_plan, PLAN_HTF=plan_htf,
-        OWN_DEC=own_dec,
-        INTRADAY_DAILY=np.asarray(loc["intraday_daily_clock"], dtype=np.bool_).copy(),
         COARSE_CLOCK=loc["coarse_strategy_clock"],
         # F2: unclocked intraday Day entry orders and each row's session (zeros: no session change)
         ENTRY_DAY=np.ascontiguousarray(loc["entry_day_rest"], dtype=np.bool_),
@@ -2329,7 +2319,7 @@ _COST_HANDLERS = {
                    "NonFiniteResult", "value"),
     L.H_EXIT_STOP_QTY: ("exit_qty_eval", "fallback_to_full_exit_qty", "attr:exit_stop_qty",
                         "NonFiniteResult", "value"),
-    L.H_EXIT_LIMIT_QTY: ("exit_qty_eval", "fallback_to_full_exit_qty", "attr:exit_limit_qty",
+    L.H_EXIT_LIMIT_QTY: ("exit_qty_eval", "drop_exit_target", "attr:exit_limit_qty",
                          "NonFiniteResult", "value"),
 }
 _GUARD_HANDLERS = {L.H_GUARD_CAP_LONG: "maxlongnetexposure", L.H_GUARD_CAP_SHORT: "maxshortnetexposure"}

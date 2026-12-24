@@ -15,6 +15,8 @@ const { listAnalysisJobs, getMonteCarlo, getWalkForward, listOptimizations } = v
 vi.mock("@/api/runs", () => ({
   getExtendedMetrics,
   getExecutionPreview,
+  getRunTable: vi.fn(),
+  runFileUrl: vi.fn(),
 }));
 vi.mock("@/api/analysis", () => ({
   listAnalysisJobs,
@@ -24,19 +26,6 @@ vi.mock("@/api/analysis", () => ({
 vi.mock("@/api/optimize", () => ({ listOptimizations }));
 const { postStats } = vi.hoisted(() => ({ postStats: vi.fn() }));
 vi.mock("@/api/compare", () => ({ postStats, getMetricRegistry: vi.fn().mockRejectedValue(new Error("offline")) }));
-
-vi.mock("../StatCards", () => ({
-  default: (props: { metrics: unknown; baseline?: unknown; metricStates?: unknown; funding?: unknown; benchmarkMetrics?: unknown }) => (
-    <div
-      data-testid="kpi-cards"
-      data-metrics={JSON.stringify(props.metrics)}
-      data-baseline={JSON.stringify(props.baseline ?? null)}
-      data-metric-states={JSON.stringify(props.metricStates ?? null)}
-      data-funding={JSON.stringify(props.funding ?? null)}
-      data-benchmark={JSON.stringify(props.benchmarkMetrics)}
-    />
-  ),
-}));
 
 vi.mock("../EquityCurve", () => ({
   default: (props: {
@@ -76,7 +65,7 @@ const chart = vi.hoisted(() => (name: string) => ({
     <div data-testid={name} data-run={props.run?.id} data-start={props.window?.start} onClick={() => props.onSelectSymbol?.("AAPL")} />
   ),
 }));
-vi.mock("../ExposureChart", () => chart("exposure-chart"));
+vi.mock("../ExposureChart", () => ({ ExposureLine: chart("exposure-line").default }));
 vi.mock("../MonthlyHeatmap", () => chart("monthly-heatmap"));
 vi.mock("../SymbolBars", () => chart("symbol-bars"));
 vi.mock("../TradeReturns", () => chart("trade-returns"));
@@ -92,11 +81,10 @@ const RUN: RunResult = {
   run_number: 1,
   status: "completed",
   error_message: null,
-  metrics: { Sharpe: 1.42, CAGR: 0.12 },
+  metrics: { Sharpe: 1.42, CAGR: 0.12, Sortino: 1.9 },
   equity_series: {
     dates: ["2020-01-02"],
     curves: { Combined: [100000] },
-    drawdowns: { Combined: [0] },
   },
   trades: [],
   duration_ms: 1500,
@@ -142,22 +130,17 @@ describe("OverviewTab", () => {
     listOptimizations.mockResolvedValue([]);
   });
 
-  it("renders KpiCards with metrics", () => {
-    render(<OverviewTab run={RUN} />);
-    expect(screen.getByTestId("kpi-cards")).toBeTruthy();
-  });
-
   it("renders EquityCurve with equity series", () => {
     render(<OverviewTab run={RUN} />);
     expect(screen.getByTestId("equity-curve")).toBeTruthy();
   });
 
-  it("renders the full per-run stats table below the KPI cards", () => {
+  it("renders the full per-run stats table", () => {
     render(<OverviewTab run={RUN} />);
     expect(screen.getByTestId("full-stats-table")).toBeTruthy();
-    // CAGR comes from the registry (Return group), formatted ×100.
-    expect(screen.getByText("CAGR")).toBeTruthy();
-    expect(screen.getByText("12.00%")).toBeTruthy();
+    expect(screen.getByText("Sortino")).toBeTruthy();
+    // The key numbers stand in the strip above, once on the page.
+    expect(screen.queryByText("1.42")).toBeNull();
   });
 
   // X8: quantified drawdown / underwater stats below the full stats table.
@@ -168,62 +151,18 @@ describe("OverviewTab", () => {
     expect(stats.episodes[0].depthPct).toBeCloseTo(-10, 9);
   });
 
-  it("passes correct metrics to KpiCards", () => {
-    render(<OverviewTab run={RUN} />);
-    const kpi = screen.getByTestId("kpi-cards");
-    const metrics = JSON.parse(kpi.getAttribute("data-metrics") || "null");
-    expect(metrics.Sharpe).toBe(1.42);
-  });
-
-  it("passes persisted metric states from the run receipt to result views", () => {
-    const run = {
-      ...RUN,
-      receipt: {
-        result: {
-          metric_states: { ProfitFactor: { status: "positive_infinity" } },
-        },
-      },
-    };
-    render(<OverviewTab run={run} />);
-    const states = JSON.parse(
-      screen.getByTestId("kpi-cards").getAttribute("data-metric-states") || "null",
-    );
-    expect(states.ProfitFactor.status).toBe("positive_infinity");
+  it("shows a receipt's exceptional metric state", () => {
+    render(<OverviewTab run={{ ...RUN, receipt: { result: { metric_states: { KRatio: { status: "positive_infinity" } } } } }} />);
     expect(screen.getByText("∞")).toBeTruthy();
   });
 
-  // G2: the cards compare with the baseline run; only a pinned one is drawn.
-  it("forwards the baseline run to the cards and draws only a pinned baseline", () => {
-    const before: RunResult = {
-      ...RUN,
-      id: "r0",
-      run_number: 7,
-      metrics: { Sharpe: 1.2 },
-      equity_series: { dates: ["2020-01-02"], curves: { Combined: [99000] } },
-      rts: { kind: "rts_test", tables: {}, files: [], warnings: [], funding: -5, metric_states: { ProfitFactor: { status: "positive_infinity" } } },
-    };
-    const { rerender } = render(<OverviewTab run={RUN} baseline={{ run: before, pinned: false }} />);
-    const cards = () => JSON.parse(screen.getByTestId("kpi-cards").getAttribute("data-baseline") || "null");
+  it("draws a pinned baseline, never just the run before", () => {
+    const before: RunResult = { ...RUN, id: "r0", run_number: 7, equity_series: { dates: ["2020-01-02"], curves: { Combined: [99000] } } };
     const curve = () => JSON.parse(screen.getByTestId("equity-curve").getAttribute("data-baseline") || "null");
-    expect(cards().metrics.Sharpe).toBe(1.2);
-    expect(cards().funding).toBe(-5);
-    expect(cards().metricStates.ProfitFactor.status).toBe("positive_infinity");
-    expect(cards().title).toContain("previous run");
+    const { rerender } = render(<OverviewTab run={RUN} baseline={{ run: before, pinned: false }} />);
     expect(curve()).toBeNull();
     rerender(<OverviewTab run={RUN} baseline={{ run: before, pinned: true }} />);
-    expect(cards().title).toContain("pinned baseline");
-    expect(curve()).toEqual({ name: "Baseline #7", dates: ["2020-01-02"], values: [99000] });
-  });
-
-  it("passes the RTS funding total and the RTS metric states to the cards", () => {
-    render(
-      <OverviewTab
-        run={{ ...RUN, rts: { kind: "rts_test", tables: {}, files: [], warnings: [], funding: -12.5, metric_states: { ProfitFactor: { status: "positive_infinity" } } } }}
-      />,
-    );
-    const cards = screen.getByTestId("kpi-cards");
-    expect(JSON.parse(cards.getAttribute("data-funding") || "null")).toBe(-12.5);
-    expect(JSON.parse(cards.getAttribute("data-metric-states") || "null").ProfitFactor.status).toBe("positive_infinity");
+    expect(curve()).toEqual({ name: "Baseline #7", dates: ["2020-01-02"], values: [99000], earned: { returns: [0], added: false } });
   });
 
   // X14: a click on an equity-curve trade marker bubbles the trade index up via
@@ -281,7 +220,7 @@ describe("OverviewTab", () => {
       expect(getWalkForward).not.toHaveBeenCalled();
     });
 
-    it("sits below the key numbers and links an RTS script's sweeps (G3)", async () => {
+    it("links an RTS script's sweeps (G3)", async () => {
       listAnalysisJobs.mockResolvedValue([
         { job_id: "mc1", type: "monte_carlo", status: "completed", progress: 100, created_at: "2026-01-02" },
       ]);
@@ -295,9 +234,7 @@ describe("OverviewTab", () => {
       const onOpenSweeps = vi.fn();
       render(<OverviewTab run={{ ...RUN, kind: "rts_test" }} onOpenSweeps={onOpenSweeps} />);
 
-      const card = await screen.findByTestId("robustness-card");
-      const cards = screen.getByTestId("kpi-cards");
-      expect(cards.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await screen.findByTestId("robustness-card");
       // An authored RTS run has no portfolio config: no walk-forward or Optimize action.
       expect(screen.getAllByText("Not computed")).toHaveLength(2);
       expect(screen.queryByRole("button", { name: /run walk-forward/i })).toBeNull();
@@ -378,22 +315,10 @@ describe("OverviewTab", () => {
       expect(screen.getByText("4")).toBeTruthy();
     });
 
-    it("merges extended metrics into the KpiCards metrics (recovery factor)", async () => {
-      getExtendedMetrics.mockResolvedValue(EXTENDED);
-      render(<OverviewTab run={RUN} />);
-      await waitFor(() => {
-        const kpi = screen.getByTestId("kpi-cards");
-        const metrics = JSON.parse(kpi.getAttribute("data-metrics") || "null");
-        expect(metrics.RecoveryFactor).toBe(2.34);
-        // The engine-provided metrics are still present and not clobbered.
-        expect(metrics.Sharpe).toBe(1.42);
-      });
-    });
-
     it("still renders the engine metrics when extended metrics fail to load", async () => {
       // Default beforeEach rejects — the table must still show base metrics.
       render(<OverviewTab run={RUN} />);
-      expect(await screen.findByText("CAGR")).toBeTruthy();
+      expect(await screen.findByText("Sortino")).toBeTruthy();
       expect(screen.queryByText("Recovery Factor")).toBeNull();
     });
 
@@ -426,7 +351,7 @@ describe("OverviewTab", () => {
     });
 
     it("never goes outside the shown period and does not shade a fall that fills it", async () => {
-      postStats.mockResolvedValue({ period: "custom", split_date: null, rows: [{ run_id: "r1", metrics: { Sharpe: 1 }, metric_states: {} }] });
+      postStats.mockResolvedValue({ period: "custom", split_date: null, rows: [{ run_id: "r1", metrics: { Sortino: 1 }, metric_states: {} }] });
       const onRangeChange = vi.fn();
       const at = (a: number, b: number) =>
         resolveWindow({ kind: "custom", start: day(a), end: day(b) }, FALLING.equity_series)!;
@@ -440,32 +365,28 @@ describe("OverviewTab", () => {
       expect(screen.queryByRole("button", { name: "Toggle worst falls" })).toBeNull();
       fireEvent.click(screen.getByTestId("drawdown-stats-table"));
       expect(onRangeChange).toHaveBeenCalledTimes(1);
-      await waitFor(() => expect(screen.getByTestId("kpi-cards")).toBeTruthy());
+      await waitFor(() => expect(screen.getByTestId("full-stats-table")).toBeTruthy());
     });
   });
 
   it("hands a picked benchmark's numbers on, and keeps today's rule when nothing was picked", () => {
     const numbers = (id: string, cagr: number) => ({
-      status: "available" as const, benchmark_id: id, benchmark_label: `Benchmark: ${id}`, benchmark: { CAGR: cagr },
+      status: "available" as const, benchmark_id: id, benchmark_label: `Benchmark: ${id}`, benchmark: { Sortino: cagr },
     });
     const run = { ...RUN, benchmark_metrics: numbers("QQQ", 0.07) };
-    const cards = () => screen.getByTestId("kpi-cards").getAttribute("data-benchmark");
     const { rerender } = render(<OverviewTab run={run} />);
-    expect(cards()).toBeNull();
-    expect(screen.getByText("7.00%")).toBeTruthy();
+    expect(screen.getByText("0.07")).toBeTruthy();
     rerender(<OverviewTab run={run} benchmarkMetrics={numbers("SPY", 0.05)} />);
-    expect(JSON.parse(cards()!).benchmark_id).toBe("SPY");
-    expect(screen.getByText("5.00%")).toBeTruthy();
+    expect(screen.getByText("0.05")).toBeTruthy();
     rerender(<OverviewTab run={run} benchmarkMetrics={null} />);
-    expect(cards()).toBe("null");
-    expect(screen.queryByText("7.00%")).toBeNull();
+    expect(screen.queryByText("0.07")).toBeNull();
   });
 
   // G3: a part of the run shows the engine metrics recomputed for its bars.
   describe("results period", () => {
     const LONG: RunResult = {
       ...RUN,
-      metrics: { Sharpe: 1.42, CAGR: 0.12, "Initial Capital": 100000 },
+      metrics: { Sharpe: 1.42, Sortino: 1.9, "Initial Capital": 100000 },
       rts: { kind: "rts_test", tables: {}, files: [], warnings: [], funding: -12.5 },
       equity_series: {
         dates: ["2020-01-02", "2020-01-03", "2020-01-06", "2020-01-07"],
@@ -474,7 +395,7 @@ describe("OverviewTab", () => {
     };
     const statsRow = (run_id: string, sharpe: number) => ({
       run_id, session_id: "s1", period: "Custom", start: "2020-01-06", end: "2020-01-07", bars: 2, changed: [],
-      metrics: { Sharpe: sharpe, CAGR: 0.5, Trades: null }, metric_states: { ProfitFactor: { status: "positive_infinity" } },
+      metrics: { Sharpe: sharpe, Sortino: sharpe * 2, Trades: null }, metric_states: { ProfitFactor: { status: "positive_infinity" } },
     });
 
     beforeEach(() => {
@@ -484,40 +405,27 @@ describe("OverviewTab", () => {
         Promise.resolve({ period: "custom", split_date: null, rows: [statsRow(body.run_ids[0], body.run_ids[0] === "r1" ? 2.5 : 0.7)] }));
     });
 
-    it("asks for the window's stats and shows them on the cards and the stats table", async () => {
-      const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, LONG.equity_series, 100000)!;
+    it("asks for the window's stats and shows them in the stats table", async () => {
+      const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, LONG.equity_series)!;
       render(<OverviewTab run={LONG} window={win} />);
-      await waitFor(() => expect(screen.getByTestId("kpi-cards")).toBeTruthy());
+      expect(await screen.findByText("5.00")).toBeTruthy();
       expect(postStats).toHaveBeenCalledWith({ run_ids: ["r1"], period: "custom", start: "2020-01-06", end: "2020-01-07" });
-      const cards = screen.getByTestId("kpi-cards");
-      expect(JSON.parse(cards.getAttribute("data-metrics")!)).toEqual({ Sharpe: 2.5, CAGR: 0.5 });
-      expect(JSON.parse(cards.getAttribute("data-metric-states")!)).toEqual({ ProfitFactor: { status: "positive_infinity" } });
-      // Funding is a whole-run total: no card in a part of the run.
-      expect(cards.getAttribute("data-funding")).toBe("null");
-      expect(screen.getByText("50.00%")).toBeTruthy();
       // The drawdown table gets the window's bars with the bar before them.
       const dd = JSON.parse(screen.getByTestId("drawdown-stats-table").getAttribute("data-stats")!);
       expect(dd.totalBars).toBe(3);
       expect(dd.episodes[0].peakDate).toBe("2020-01-03");
     });
 
-    it("compares with the baseline's same window", async () => {
-      const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, LONG.equity_series, 100000)!;
-      const base = { run: { ...LONG, id: "r0", run_number: 0 }, pinned: true };
-      render(<OverviewTab run={LONG} window={win} baseline={base} />);
-      await waitFor(() => expect(JSON.parse(screen.getByTestId("kpi-cards").getAttribute("data-baseline")!)?.metrics).toEqual({ Sharpe: 0.7, CAGR: 0.5 }));
-      expect(postStats).toHaveBeenCalledWith({ run_ids: ["r0"], period: "custom", start: "2020-01-06", end: "2020-01-07" });
-    });
-
     it("puts the main charts on the page, all for the shown period", () => {
-      const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, LONG.equity_series, 100000)!;
+      const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, LONG.equity_series)!;
       const onSelectSymbol = vi.fn();
       render(<OverviewTab run={LONG} window={win} onSelectSymbol={onSelectSymbol} />);
       const charts = [...screen.getByTestId("overview-charts").querySelectorAll("[data-testid]")];
-      expect(charts.map((c) => c.getAttribute("data-testid"))).toEqual(["monthly-heatmap", "trade-returns", "exposure-chart", "symbol-bars"]);
+      expect(charts.map((c) => c.getAttribute("data-testid"))).toEqual(["monthly-heatmap", "trade-returns", "symbol-bars"]);
+      charts.push(screen.getByTestId("exposure-line"));
       expect(charts.map((c) => c.getAttribute("data-start"))).toEqual(Array(4).fill("2020-01-06"));
-      expect(charts[2].getAttribute("data-run")).toBe("r1");
-      fireEvent.click(charts[3]);
+      expect(charts[3].getAttribute("data-run")).toBe("r1");
+      fireEvent.click(charts[2]);
       expect(onSelectSymbol).toHaveBeenCalledWith("AAPL");
     });
 
@@ -528,14 +436,14 @@ describe("OverviewTab", () => {
       expect(screen.queryByTestId("overview-charts")).toBeNull();
       // No table that says the equity never fell.
       expect(screen.queryByTestId("drawdown-stats-table")).toBeNull();
-      expect(JSON.parse(screen.getByTestId("kpi-cards").getAttribute("data-metrics")!).Sharpe).toBe(1.42);
+      expect(screen.getByText("1.90")).toBeTruthy();
     });
 
     it("uses the saved metrics for the whole run", () => {
-      const win = resolveWindow({ kind: "all" }, LONG.equity_series, 100000)!;
+      const win = resolveWindow({ kind: "all" }, LONG.equity_series)!;
       render(<OverviewTab run={LONG} window={win} />);
       expect(postStats).not.toHaveBeenCalled();
-      expect(JSON.parse(screen.getByTestId("kpi-cards").getAttribute("data-funding")!)).toBe(-12.5);
+      expect(screen.getByText("1.90")).toBeTruthy();
     });
   });
 });

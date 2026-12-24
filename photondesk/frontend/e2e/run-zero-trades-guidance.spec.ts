@@ -69,12 +69,12 @@ test.describe("0-trades guidance (R-1: N13)", () => {
 
     // The guidance banner is the load-bearing assertion: the run completed with
     // 0 trades, so RunGuidance(kind="empty") renders its "Completed with 0
-    // trades" heading plus the "entry condition never matched" lead.
+    // trades" heading plus what happened.
     await expect(page.getByText("Completed with 0 trades")).toBeVisible({
       timeout: 60000,
     });
     await expect(
-      page.getByText(/entry condition never matched/i),
+      page.getByText(/No entry condition was true on any bar/),
     ).toBeVisible();
 
     // N13: the banner does NOT take over the panel — the result tabs remain

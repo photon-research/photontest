@@ -86,13 +86,17 @@ def test_partial_multi_symbol_load_is_recorded_not_hidden(monkeypatch) -> None:
     assert combined.attrs["symbols_requested"] == ["SPY", "NOPE"]
     assert combined.attrs["symbols_fetched"] == ["SPY"]
     assert combined.attrs["symbols_failed"] == ["NOPE"]
+    # Going on with the others would change rankings and trades, so the list form of load_yfinance stops.
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="no prices for NOPE"):
+        load_yfinance(["SPY", "NOPE"], period="1mo")
 
 
 @pytest.mark.parametrize(
     ("bounds", "expected"),
     [
         ({"start": "2024-01-01"}, {"start": "2024-01-01", "end": None, "period": None}),
-        ({"end": "2024-01-04"}, {"start": None, "end": "2024-01-04", "period": None}),
+        # yfinance would give an end alone only the month before it
+        ({"end": "2024-01-04"}, {"start": "1900-01-01", "end": "2024-01-04", "period": None}),
         ({"start": "2024-01-01", "end": "2024-01-04"},
          {"start": "2024-01-01", "end": "2024-01-04", "period": None}),
         ({}, {"period": "1mo"}),
@@ -248,3 +252,20 @@ def test_load_yfinance_still_rejects_non_positive_prices(monkeypatch) -> None:
     monkeypatch.setattr("photontest.data.yf.Ticker", lambda symbol: _ZeroTicker())
     with pytest.raises(ValueError, match="positive prices"):
         load_yfinance("SPY", start="2024-01-01", end="2024-01-10")
+
+
+def test_todays_unfinished_bar_is_no_daily_bar(monkeypatch) -> None:
+    import photontest.data as data_module
+
+    days = pd.DatetimeIndex(["2024-03-13", "2024-03-14", "2024-03-15"], tz="America/New_York", name="Date")
+
+    class _Ticker:
+        def __init__(self, symbol): pass
+
+        def history(self, **kwargs):
+            return pd.DataFrame({name: 10.0 for name in ("Open", "High", "Low", "Close", "Volume")}, index=days)
+
+    monkeypatch.setattr("photontest.data.yf.Ticker", _Ticker)
+    for now, last in (("2024-03-15 14:00", 14), ("2024-03-15 21:00", 15)):  # 10:00 and 17:00 in New York
+        monkeypatch.setattr(data_module, "_utc_now", lambda now=now: pd.Timestamp(now, tz="UTC"))
+        assert load_yfinance("SPY").index.max().day == last

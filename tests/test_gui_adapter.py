@@ -88,6 +88,24 @@ class TestPhotontestAdapter:
         strategy = create_demo_strategy("CustomName")
         assert strategy.name == "CustomName"
     
+    def test_leftover_cash_keeps_its_profit_and_gets_no_ratio_or_drawdown(self):
+        from photontest.app_services.adapters.photontest_adapter import convert_to_result_model
+        from photontest.app_services.domain.models import RunSpec
+
+        spec = RunSpec(portfolio_name="Test", data_source="demo", start_date="2020-01-01", end_date="2020-01-03",
+                       initial_capital=100.0, engine_options={})
+        rows = [{"strategy_name": "Trend", "initial_capital": 100.0, "equity_curve": [100.0, 110.0, 120.0]},
+                {"strategy_name": "UNALLOCATED_CASH", "initial_capital": 0.0, "equity_curve": [0.0, -2.0, -3.0]}]
+        model = convert_to_result_model("cash", spec, {
+            "equity_curve": [100.0, 108.0, 117.0], "dates": ["2020-01-01", "2020-01-02", "2020-01-03"], "trades": [],
+            "_raw_strategy_results": rows,
+            "_strategy_curves": {f"Strategy: {row['strategy_name']} [alloc]": row["equity_curve"] for row in rows},
+        }, {})
+        assert model.strategy_metrics[-1] == {"name": "UNALLOCATED_CASH", "NetProfit": -3.0}
+        assert set(model.drawdowns) == set(model.equity_curves) == {"Combined", "Strategy: Trend [alloc]"}
+        assert model.leftover_cash == [0.0, -2.0, -3.0]
+        assert model.equity_reconciliation["max_abs_residual"] == 0.0
+
     def test_convert_to_result_model(self):
         """Test result conversion."""
         from photontest.app_services.adapters.photontest_adapter import convert_to_result_model

@@ -21,6 +21,9 @@ export interface DataColumn<R> {
   value?: (row: R) => number | null;
   /** Display text (also used for copy/CSV and for sorting text columns). */
   text: (row: R) => string;
+  /** Header and text of a copied or saved table where they differ from the screen. */
+  fileLabel?: string;
+  fileText?: (row: R) => string;
   /** Optional rich cell content; defaults to `text`. */
   render?: (row: R) => ReactNode;
   /** Gradient direction; "neutral" or undefined means no gradient. */
@@ -111,7 +114,7 @@ export function gradientNorms<R>(rows: R[], column: DataColumn<R>): (number | nu
 
 /** Header row plus text rows, for clipboard (TSV) and CSV export. */
 export function tableMatrix<R>(columns: DataColumn<R>[], rows: R[]): string[][] {
-  return [columns.map((c) => c.label), ...rows.map((row) => columns.map((c) => c.text(row)))];
+  return [columns.map((c) => c.fileLabel ?? c.label), ...rows.map((row) => columns.map((c) => (c.fileText ?? c.text)(row)))];
 }
 
 /** Excel number format for a metric registry unit (values stay as stored). */
@@ -135,11 +138,11 @@ export function numFmtForUnit(unit: MetricUnit | undefined): string | undefined 
 export function tableXlsxSheet<R>(name: string, columns: DataColumn<R>[], rows: R[]): XlsxSheet {
   return {
     name,
-    columns: columns.map((c) => ({ header: c.label, numFmt: c.numFmt })),
+    columns: columns.map((c) => ({ header: c.fileLabel ?? c.label, numFmt: c.numFmt })),
     rows: rows.map((row) =>
       columns.map((c) => {
         const v = c.value?.(row);
-        return typeof v === "number" && Number.isFinite(v) ? v : c.text(row);
+        return typeof v === "number" && Number.isFinite(v) ? v : (c.fileText ?? c.text)(row);
       }),
     ),
   };
@@ -201,12 +204,10 @@ export default function DataTable<R>({
     <div
       ref={containerRef}
       tabIndex={0}
-      role="grid"
-      aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
       className="overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-indigo-500/50"
     >
-      <table className="w-full border-collapse text-tiny">
+      <table role="grid" aria-label={ariaLabel} className="w-full border-collapse text-tiny">
         <thead className="sticky top-0 z-10">
           <tr className="bg-slate-900 border-b border-slate-700">
             {columns.map((column) => {

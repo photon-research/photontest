@@ -12,7 +12,7 @@ reference](../guides/MCP_RTS_WORKFLOW.md) and [RTS language guide](../RTS_LANGUA
 photontest-mcp --profile rts --data-root /abs/path/project
 ```
 
-1) **Find data**: `list_datasets(limit=100, offset=0)`, `describe_dataset(...)`, `default_data()`
+1) **Find data**: `list_datasets(limit=100, offset=0)`, `describe_dataset(...)`, `default_data()`; new data: `data_check(source, calendar="NYSE")`
 2) **Write**: `write_script(path, source_text)`
 3) **Check**: `check_script(path)`; fix every `error` row (each has `line`, `col`, `code`, `message`)
 4) **Run**: `run_rts_script(path, mode="test", data="/abs/path/project/data/bars.parquet", engine_options={"core": "rust_only"})`
@@ -200,7 +200,7 @@ library = {
 engine_options = {"use_library_data_block": True}
 ```
 
-- `PeriodSelected` uses `analysis_start` and `analysis_end` as its date window (or `start_date` and `end_date` when passed as engine aliases). A date-only end includes the whole final day for intraday bars.
+- `PeriodSelected` uses `analysis_start` and `analysis_end` as its date window (or `start_date` and `end_date` when passed as engine aliases). A date-only end includes the whole final day for intraday bars. Only `analysis_start` also moves the first trading day; to end a test, cut the data (see [Test dates](../reference/ENGINE_OPTIONS_QUICK_REF.md#test-dates)).
 - `MarketBreadth` is a fraction. `#avg` skips rows without a valid price or moving average.
 - To keep ranks from a wider universe when loading a subset, compute them across that wider universe and supply the result as a data column.
 - `use_library_data_block=True` copies your `CanTrade` into the compatibility alias `CanTrade_like`.
@@ -249,7 +249,7 @@ For the full architecture, see [`../reference/ENGINE_ARCHITECTURE.md`](../refere
 ## Data sources
 
 - `data_source="demo_etf"` generates synthetic daily bars offline.
-- `data_source="yfinance:SPY,QQQ"` downloads market data from Yahoo Finance and needs the `data` extra.
+- `data_source="yahoo:SPY,QQQ"` (or `yfinance:`) uses free daily Yahoo Finance prices, saved after the first download. It needs the `data` extra.
 - `data_source="/abs/path/project/data/bars.csv"` uses a local file you provide. A Parquet file needs the `data` extra.
 
 Use a saved data file when you need to repeat a backtest on the same input. Examples with
@@ -409,7 +409,7 @@ Supply a daily CSV with the opening and closing prices you want the backtest to 
 from photontest import load_csv
 
 daily_df = load_csv("daily_qqq.csv", symbol="QQQ").set_index("symbol", append=True)
-result = run_backtest_advanced_fast(strategy, intra_df, options={
+result = run_backtest(strategy, intra_df, options={
     "core": "rust_only",
     "timeframe": "5m",
     "tf_data": {"1d": daily_df},
@@ -445,11 +445,11 @@ See the [DSL examples](../../examples/dsl_strategies/README.md) and the [timefra
 ## Robustness & analysis tools (MCP or native)
 
 These operate on an existing completed run:
-- `run_rolling_oos_test(run_id, n_windows=4)` — splits ONE completed run into windows (a quick consistency check, not re-optimization); `run_walk_forward` is its deprecated alias
-- `run_monte_carlo(run_id, n_simulations=1000, seed=...)`
-- `run_sensitivity_analysis(run_id)` — deprecated name: how much of the run's P&L depends on its top and bottom trades
-- `run_regime_analysis(run_id)`
-- `analyze_trade_patterns(run_id)`
+- `run_rolling_oos_test(run_id, n_windows=4)` — splits ONE completed run into windows (a quick consistency check, not re-optimization)
+- `run_monte_carlo(run_id, method="bootstrap", n_simulations=1000, seed=...)` — `bootstrap` redraws the run's returns: the range of end values and drawdowns. `shuffle` reorders its trades: drawdowns only, because the end value cannot change
+- `run_trade_contribution_analysis(run_id=...)` — how much of the run's P&L depends on its best and worst trades
+- `run_regime_analysis(run_id, benchmark="SPY")` — results while the benchmark rose, fell or went sideways. Leave out `benchmark` when the run has a `benchmark_source`
+- `analyze_trade_patterns(run_id)` — results by weekday and month of entry, streaks and holding time
 - `generate_notebook_snippet(run_id)`
 
 ## Optimization and walk-forward testing
@@ -472,6 +472,31 @@ Research-grade, in-process (one shared data cache reused across every trial — 
 
 Native equivalents live in `photontest.research` (`optimizer.optimize`, `walk_forward.walk_forward_optimize`,
 `portfolio_adapter.optimize_portfolio` / `walk_forward_optimize_portfolio`, `metrics.overfitting`).
+
+### Questions about one script's result
+
+```python
+import photontest as pt
+
+result = pt.robust("book.rts", workers=2)  # up to about 60 short runs; the command is: photontest robust book.rts --json
+for answer in result["answers"]:           # settings, costs, day, best_trades, timing, resamples, market, money
+    print(answer["title"], answer["numbers"], answer["look_closer"])
+```
+
+What each answer does and when it says "look closer":
+[Questions about one result](../guides/IMPORT_REALTEST_SCRIPT.md#questions-about-one-result-photontest-extension). `day` is
+there only for a script that names EndOfMonth or EndOfWeek. The nearby settings and the other days count as tries of the script.
+
+### What happened after a formula
+
+```python
+report = pt.signal("book.rts", item="Score", bars=(1, 5, 20))  # the command: photontest signal book.rts --item Score --json
+for answer in report["answers"]:                               # groups or events, path, years, data
+    print(answer["title"], answer["numbers"], answer["look_closer"])
+```
+
+How it measures, and what its error allows for:
+[Signal report](../guides/IMPORT_REALTEST_SCRIPT.md#what-happened-after-a-formula-photontest-extension).
 
 ### Walk-forward for an RTS script with positions carried
 

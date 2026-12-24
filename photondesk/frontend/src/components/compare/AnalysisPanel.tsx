@@ -24,6 +24,8 @@ type GraphDiv = Parameters<typeof Plotly.downloadImage>[0];
 export interface AnalysisItem {
   key: string;
   label: string;
+  /** The name in a saved file, where the screen says it differently. */
+  fileLabel?: string;
   color: string;
   focused: boolean;
   metrics: Record<string, number | null>;
@@ -263,14 +265,14 @@ export default function AnalysisPanel({
     }
     if (state.kind === "metric") {
       const shown = items.filter((i) => plotValue(i, state.metric) !== null);
-      return { headers: ["item", metricMeta(registry, state.metric).label], rows: shown.map((i) => [i.label, plotValue(i, state.metric)]) };
+      return { headers: ["item", metricMeta(registry, state.metric).fileLabel], rows: shown.map((i) => [i.fileLabel ?? i.label, plotValue(i, state.metric)]) };
     }
     const keys = [state.x, state.y, state.size];
     return {
-      headers: ["item", ...keys.map((k) => metricMeta(registry, k).label)],
+      headers: ["item", ...keys.map((k) => metricMeta(registry, k).fileLabel)],
       rows: items
         .filter((i) => plotValue(i, state.x) !== null && plotValue(i, state.y) !== null)
-        .map((i) => [i.label, ...keys.map((k) => plotValue(i, k))]),
+        .map((i) => [i.fileLabel ?? i.label, ...keys.map((k) => plotValue(i, k))]),
     };
   };
 

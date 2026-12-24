@@ -524,6 +524,14 @@ def test_learn_info_notes_reach_the_run_notes_once_like_the_causal_check_off_lin
     assert _causal_check_off_lines([{"build_warning_details": details[2:3]}]) == ()
 
 
+def test_a_cut_weights_book_reaches_the_run_notes():
+    from photontest.realtest_execution import _causal_check_off_lines
+
+    results = [{"build_warning_details": [{"stage": "info", "handler": "weights_cut", "message": "cut to 100 %"}]}] * 2
+    assert _causal_check_off_lines(results) == ("cut to 100 %",)
+    assert _causal_check_off_lines(results, learn=False) == ()  # Optimize: the note would not name its candidate
+
+
 def test_optimize_notes_say_learn_fits_again_for_every_candidate():
     from photontest.realtest_execution import _learn_optimize_lines
 

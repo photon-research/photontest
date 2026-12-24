@@ -84,7 +84,8 @@ Three more settings of `@pt.column`, all optional:
   does not have stops the run with a message that names it. Inputs come from the data file or `extra_matrices`;
   Data items and Library formulas are made later and cannot be inputs, and an input that another column or
   feature provider of the run makes is refused by name. The look-ahead checks cut and change inputs
-  like prices.
+  like prices. An input may also be a dated series that is not a symbol, such as a volatility index or a
+  rate, read as `bars["VIX"]` ([Dated series](#dated-series-that-are-not-symbols)).
 - **`warmup={"fast": 20, "slow": 120}`** gives one warm-up per output, so a short output is not held back by a long
   one. A warm-up function may return such a dict too.
 - **`full_history=True`** (or a list of outputs) says an output reads its history from the start on purpose, for
@@ -193,7 +194,8 @@ Name: Column("module:function", out = "output", key = value, ...)
 - `Column(...)` must be a whole Data item. It is refused inside a formula and in any other section.
 - The first value, in quotes, is the module and the function, joined by a colon.
 - `out = "..."` picks one output when the function has several. You can leave it out when it has one.
-- `causal_check = "off"` turns the look-ahead checks off for this column ([section 6](#6-look-ahead-checks)).
+- `causal_check = "on"` turns the look-ahead checks on for this column in a backtest ([section 6](#6-look-ahead-checks));
+  in backtests they are off by default. `causal_check = "off"` keeps them off explicitly (refused in live and paper).
 - Every other keyword goes to the function. A value is a number, a quoted string, `True` or `False`, a list such
   as `[5, 10]`, or the name of a Parameters item. A Parameters name lets `-optimize` try several values.
 - `out` and `causal_check` are never passed to the function. A keyword the function does not take is an error.
@@ -238,7 +240,7 @@ Strategy: ChannelDip
     Quantity: 30
 ```
 
-Each `Column(...)` item calls the function on its own, so `channel` runs twice here.
+Two `Column(...)` items that name one function with the same parameters share one call, so `channel` runs once here.
 
 ## 5. Warm-up, dates and labels
 
@@ -261,12 +263,56 @@ Each `Column(...)` item calls the function on its own, so `channel` runs twice h
   - A date or symbol that appears twice is an error.
   - A date or symbol that is left out becomes missing values. Dropping empty rows is fine.
 
+### Dated series that are not symbols
+
+Some inputs are one number per date, not per symbol: a volatility index, a spread between futures, an interest
+rate, an exchange rate. Such a series often has more history than the symbols you trade. Declare it like any input
+and say where it is in the run's `series` option:
+
+```text
+@pt.column(outputs="v", inputs=("VIX",))
+def calm(bars):
+    vix = bars["VIX"].reindex(bars.C.index)          # the series on the bar dates
+    return pd.DataFrame({s: (vix < 20).astype(float) for s in bars.C.columns})
+
+options = {"core": "rust_only", "feature_providers": [...],
+           "series": {"VIX": {"path": "vix.parquet"}}}  # or {"values": a pandas Series} in Python
+```
+
+- **What the function sees.** `bars["VIX"]` is a pandas Series, not a dates x symbols table: first the series' own
+  rows before the first bar (any length), then one value per bar row, on the bar dates. Use the whole Series for
+  rolling statistics that need more history than the bars have; `.reindex(bars.C.index)` gives the bar rows only.
+- **The file.** Parquet, or CSV by its suffix, with the columns `date`, `value` and an optional `asof`: the UTC time
+  the value was taken. A date may have several rows, for example a value taken just before the close and the final
+  value later. The newest one taken by the open that the date's bar row was last decided for counts (`at: close`: the
+  next session's open, `at: open`: that day's open; sessions of the run option `calendar`, New York's without one), so
+  a value revised later never changes a past row; if none was taken by then, the first one counts.
+  `pt.write_series_value(path, date, value, asof=None)` adds one row safely (a temporary file, then a rename) and
+  stamps it now when `asof` is left out. Your data job writes the file; PhotonTest never fetches a series.
+- **`at: close`** (the default): a value dated d is known at the close of d and sits on the row of d.
+- **`at: open`**: a value dated d is known before the open of d (for example a futures move measured that
+  morning). It sits on the row before d, whose open target trades at that open. Only a weights book
+  ([weight books](WEIGHT_BOOKS.md)) can read it, and only in a part whose targets trade at that open (the
+  `day` slot): a plain column's values count as known at the close, so it is refused.
+- **`stale: last`** (the default): a date with no value, or a NaN, takes the last value before it. **`stale:
+  missing`**: only a value dated since the previous row counts; otherwise the row is missing, so a rule that
+  needs a fresh value makes no new entry.
+- **Calendars.** Rows are matched by date. A series on another calendar (futures, currencies) fits: each row takes
+  the newest value on or before its date.
+- Refused by name: a name that is both a data column and a series, a file that does not read, a key other than
+  `path`, `values`, `at` and `stale`, the names `O`, `H`, `L`, `C` and `V`, and intraday bars (several rows per
+  day: a daily value is not known on a day's early bars).
+- **Scripts.** An RTS script's `Column(...)` reads a series only when the run options name it (Python, a live
+  config). There is no `Settings:` line for series yet; it will come if users ask for one.
+
 ## 6. Look-ahead checks
 
-A column that peeks at later bars makes a backtest look better than it could ever trade. So PhotonTest tests each
-column before the run uses it. It runs the function again on changed history and compares the values:
+A column that peeks at later bars makes a backtest look better than it could ever trade. PhotonTest can test a
+column before the run uses it by running the function again on changed history and comparing the values:
 
-- **Cut test.** History is cut at three dates: the middle, near the end, and the second-to-last bar. Every value
+- **Cut test.** History is cut at three dates: the middle, near the end, and the second-to-last bar. Where the
+  values do not change at one of them, it is also cut at the last bar before it where they do, so a part that trades at
+  month ends is tested at some. Every value
   up to and including each cut date must match the full run.
 - **Future-change test.** After a date, prices are changed and some later bars are removed. Every value up to that
   date must match.
@@ -276,27 +322,46 @@ column before the run uses it. It runs the function again on changed history and
 Values match when they agree to about nine significant digits. The short-history test asks for about six, because
 rolling statistics round a little differently when history starts later. Two missing values match.
 
-A failure stops the backtest. The message names the column, the test, the symbol and the first date that
-changed, and says what to try: fix the column, raise `warmup`, or set `causal_check = "off"`. If the history is
+In **backtests**, look-ahead checks are **off by default** so ordinary runs do not recompute a column four to five
+times. Turn them on for a column with `causal_check = "on"` (RTS: `Column(..., causal_check = "on")`; Python:
+`pt.Column(..., causal_check="on")` or `pt.weights(..., causal_check="on")`), or for every column and weights book of a
+run with the run option `check_columns: True` (a `causal_check` on an item wins). Learn audits check columns by default.
+In live and paper trading the checks are always on. Activation refuses an explicit `causal_check = "off"`
+([section 21](#21-live-and-paper-trading)). One test runs in a backtest by default: the open-time test (below) of a
+weights book that reads an `at: open` series (three more runs of the book; `causal_check = "off"` skips it).
+
+When enabled, a failure stops the backtest. The message names the column, the test, the symbol and the first date
+that changed, and says what to try: fix the column, raise `warmup`, or set `causal_check = "off"`. If the history is
 too short to run the checks, the run stops and says how many bars it needs.
 
 A function with several outputs is computed once per run for each set of parameters, however many `Column(...)`
-items read its outputs, and its checks rerun it once per changed history, comparing every output the run reads
-(each past its own warm-up; an output no checked `Column(...)` item reads is not compared). A weights tree
-(`WEIGHT_BOOKS.md`) compares all its outputs, its node outputs included. An output declared `full_history` skips only the short-history test; the cut and future-change tests still
-run on it. The run's notes name each such column: `the short-history look-ahead check is skipped for script columns
-'Drawdown' (they read history from the start on purpose: full_history)`.
+items read its outputs, and its checks rerun it once per changed history, comparing every output read by a checked
+`Column(...)` item (each past its own warm-up; an output no checked item reads is not compared). A weights tree
+([reference](../reference/WEIGHT_BOOKS_REFERENCE.md#5-checks)) compares all its outputs, its node outputs included. An output declared
+`full_history` skips only the short-history test; the cut and future-change tests still run on it.
+When the check is on, the run's notes name each such column: `the short-history look-ahead check is skipped for
+script columns 'Drawdown' (they read history from the start on purpose: full_history)`.
 
 A pass is remembered until PhotonTest exits. It holds for the same column file, the same parameters (defaults
 included), the same settings and the same data. If you edit the column's file while PhotonTest runs, the new code
 runs only after you reload the module or restart PhotonTest. The checks run the function about five more times,
-so the first run of a column takes longer. `-optimize` and walk-forward runs check each new parameter set and
+so a checked run of a column takes longer. `-optimize` and walk-forward runs check each new parameter set and
 each new end date again.
 
-To turn the checks off for one column, add `causal_check = "off"`. The run's result then holds an info note
-that names the column: `look-ahead checks are off for script columns 'MomZ' (causal_check = "off")`. `-test`,
-`-optimize` and `-orders` print it as an `info:` line, `--json` lists it under `notes`, and so does the MCP tool
-`run_rts_script`. Use it only for code you have checked another way.
+Setting `causal_check = "off"` explicitly keeps the checks off and adds an info note to the run's result:
+`look-ahead checks are off for script columns 'MomZ' (causal_check = "off")`. `-test`, `-optimize` and `-orders`
+print it as an `info:` line, `--json` lists it under `notes`, and so does the MCP tool `run_rts_script`. Live and
+paper activation refuses `causal_check = "off"`.
+
+**Series.** A series input ([Dated series](#dated-series-that-are-not-symbols)) is cut and changed with the bars in
+the cut and future-change tests. The short-history test shortens the bars only and keeps the series' own rows before
+them, because live trading loads a short window of bars but reads the whole series file. A window over a series on
+another calendar than the bars' can fail it: live would compute it differently from a long backtest. One more test runs for
+an `at: open` series: its value on one row (the first from the middle on whose open targets trade) is made missing,
+then far above and far below every value (so a threshold rule sees it change), and only that row's open targets
+(outputs whose name ends in `_open`) may change. A part whose targets trade at the close, or an event overlay that
+carries the value into one, fails it with `(open-time test)`. The common scale of `t.interval_cap` is such an
+overlay: use `separate=True` in a book that reads an `at: open` series.
 
 What the checks cannot see:
 
@@ -385,7 +450,7 @@ strategy = pt.AdvancedStrategy(
     max_positions=2, qty_type="percent", quantity=0.45,
 )
 mom_z = pt.Column("demo_columns.features:momentum_z", alias="MomZ", lookback=60)
-result = pt.run_backtest_advanced_fast(strategy, data, options={"feature_providers": [mom_z]})
+result = pt.run_backtest(strategy, data, options={"feature_providers": [mom_z]})
 print(pt.summary(result))
 ```
 
@@ -433,6 +498,9 @@ each message.
 | `the returned table has date ...` or `symbol ...` with `that is not in the bars` or `more than once` | The result's labels do not fit the data. | Return tables indexed by the dates and symbols in `bars`. |
 | `the column reads bars.V, but the data has no volume` | The function read volume, and the data has none. | Use data with volume, or do not read `bars.V`. |
 | `look-ahead check failed` with `(cut test)`, `(future-change test)` or `(short-history test)` | The column changed its past values ([section 6](#6-look-ahead-checks)). | Fix the function, raise `warmup`, or set `causal_check = "off"`. |
+| `look-ahead check failed (open-time test)` | A value known only before the next open reaches a target decided at a close. | Read the `at: open` series only in the `day` slot, and give `interval_cap` `separate=True`. |
+| `series 'X': cannot read ...` or `is both a data column and a series` | The series file is missing or unreadable, or its name is taken. | Fix the path, or rename one of the two. |
+| `is known before the open (at: open), so only a weights book's open targets may read it` | A plain column declares an `at: open` series. | Read it in a weights book's `day` slot. |
 | `the look-ahead check needs at least ... bars` | Too little history to run the checks. | Load more history, or set `causal_check = "off"`. |
 | `runs on the test bar size only` | The item is on another clock ([section 9](#9-what-this-release-refuses)). | Move it above `BarSize` and `Session`, or rename it. |
 | `runs on its own ... clock and reads Column` | A strategy on another clock reads the column. | Read it in a strategy on the test's own clock. |
@@ -1157,7 +1225,7 @@ strategy = pt.AdvancedStrategy(
     name="Forecast", side="long", entry_setup="Pred > 0", exit_rule="Pred < 0", setup_score="Pred",
     max_positions=3, qty_type="percent", quantity=0.3,
 )
-result = pt.run_backtest_advanced_fast(strategy, data, options={"feature_providers": [mom_z], "learn": [pred]})
+result = pt.run_backtest(strategy, data, options={"feature_providers": [mom_z], "learn": [pred]})
 print(result["learn"]["items"][0]["pinned"])
 ```
 
@@ -1458,6 +1526,24 @@ bars, and a replay computes it the same way. Its module, and the helper modules 
 approved version, and the deployment runs that saved copy. A changed module is refused at the next start
 (`engine_version_refused`). Refused at activation: `causal_check = "off"` (the look-ahead check is the proof that
 a live value equals the tested one) and a column that reads a provider that runs only in backtests.
+
+**Series.** A live config names each series by an absolute `path` (not `values`); a fresh enable and a deploy refuse
+a file that does not read or has no `asof` column (a restart does not check it). Each event reads the file at its
+decision time: the decision end D (close - 12:20) for a close event, the trigger time for a `pre_open` event. Rows
+taken after that time are ignored, so a later or revised value never changes the event's target; the event's own
+value without an `asof` counts as missing (a history row without one counts as known). When no value for the event's own day was taken in time, the last value is used
+(`stale: missing`: a missing one) and the step trades on with the warning `series_value_stale`; every symbol and
+sleeve trades. In a weights book a series file that does not read holds only the nodes that read it
+(`weights_node_held`); a plain column reading it sees missing values (no entries, no exits from its rule), with the
+warning `series_value_stale`, and the rest trades (a replay of that event reads it as unreadable again, even after the
+file is back). The cycle record (a close event: its frozen
+plan) logs the date, value and `asof` each series gave, and the decision time it read them at; a restart, a
+replay and a bounded-history roll read the series as of that logged time and take the decision row's logged value,
+so a value that arrives later (even one stamped before the decision time) never changes a logged decision. Schedule the data job (for example the paper kit's data-job
+runner) to write the day's value before the trigger.
+
+A daily US equities deployment that names an `at: open` series and no `portfolio_options.calendar` uses `XNYS`, so on
+the last session before a holiday the open event looks for the value of the next session, not of the holiday.
 
 **Learn never trains inside an order run.** A separate command trains the models and publishes them for the
 deployment. Each step only computes the features of its new bars and forecasts them with the published model.

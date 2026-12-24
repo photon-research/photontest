@@ -1,6 +1,6 @@
 # Engine Options Quick Reference
 
-Practical cheat sheet for `engine_options` knobs. For deeper context see [`ENGINE_ARCHITECTURE.md`](ENGINE_ARCHITECTURE.md) and [`../PHOTONTEST_COMPREHENSIVE_OVERVIEW.md`](../PHOTONTEST_COMPREHENSIVE_OVERVIEW.md).
+Practical cheat sheet for `engine_options` knobs. For deeper context see [`ENGINE_ARCHITECTURE.md`](ENGINE_ARCHITECTURE.md).
 
 Unknown Photon option keys raise `ValueError`, including when `strict_exceptions=False`.
 Removed options follow their existing migration rules: values equal to the remaining
@@ -23,7 +23,7 @@ source-statistic semantics stay in the [DSL reference](DSL_REFERENCE.md#portfoli
 
 ```python
 # Photon (default — just omit engine)
-result = run_backtest_advanced_fast(strategies, cache, options={})
+result = pt.run_backtest(strategies, cache, options={})
 
 
 # PortfolioConfig JSON
@@ -36,13 +36,24 @@ result = run_backtest_advanced_fast(strategies, cache, options={})
 
 - **Python strategies**: `run_backtest_protocol(...)` runs them on the same engine with the same options.
 
+## Test dates
+
+- **`analysis_start`**: the first day the test may trade, for example `"2022-01-01"`. Earlier bars only warm up the
+  indicators, and the result starts on this day.
+- **End of the test**: the last bar in the data. Cut the data after the day you want, as in the
+  [Quick start](../guides/QUICK_START.md). In a script, `StartDate` and `EndDate` do both.
+- **`analysis_end`, `start_date`, `end_date`**: only set the `PeriodSelected` formula (`analysis_start` and
+  `analysis_end` win) and the days a Learn item uses. They do not start or stop trading; `pt.run_backtest` warns when
+  `start_date` or `end_date` is set and nothing reads it.
+
 ## Backtest core (`core`)
 
 - **`core`**: `"rust"`, `"rust_only"` or `"python"`. Backtests default to `"rust"`: managed and
   PhotonDesk runs, RTS Test and Optimize, script sweeps, the research optimizers, the CLI, and
-  `run_backtest` / `run_backtest_advanced_fast` when `core` is not set (since 2026-11-25).
-  `"python"` is the reference engine. Scans, Orders, live trading, step sessions and runs with live
-  step inputs always use Python; without `core` they stay on Python with no warning.
+  `pt.run_backtest` when `core` is not set (since 2026-11-25).
+  `"python"` is the reference engine. Scans, step sessions and runs with live
+  step inputs use Python without `core`, with no warning. `-orders` tries Rust first and says when it cannot. Live trading steps on Rust by default
+  (`portfolio_options.core: python` keeps a deployment on Python; since 2026-12-20).
 - **Fallback**: when the Rust core cannot run a backtest exactly (for example Python strategy
   hooks, or `photon_rust_core` not installed), the whole run goes to Python. Nothing is mixed
   inside one run. The run also issues a `CoreFallbackWarning`
@@ -55,7 +66,7 @@ result = run_backtest_advanced_fast(strategies, cache, options={})
   Python scan evaluator. The `-test`/`-optimize` CLI takes `--core rust_only`.
 - **Result fields**: `core_path` is the core that ran (`"rust"` or `"python"`). `core_fallback` is
   `None`, or `{"requested": "rust", "reason": "..."}` after a fallback. An RTS Scan with Rust
-  requested reports the fallback reason "RTS Scan uses the Python scan evaluator". An RTS
+  requested reports the fallback reason "the fast engine runs no scans". An RTS
   Optimize whose trials ran on both cores reports `core_path` `"python + rust"`.
 
 ```python
@@ -85,7 +96,8 @@ after filling. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-phot
 
 ## Intraday / bar grid
 
-- **`timeframe`**: `str` (e.g. `"5m"`, `"1h"`). Required for intraday strategies.
+- **`timeframe`**: `str` (e.g. `"5m"`, `"1h"`). Say it for intraday bars. Left out, a backtest reads it from the bars' times when they make
+  it clear (`photontest.timeframe.bar_size`), and asks for it when they do not, or when a strategy or a formula has a bar size of its own.
 - **`bars_per_session`**: integer override (auto-detected from `timeframe` if not set).
 - **`sessions`**: optional named local-clock session definitions, including definitions carried by portfolio imports. Use this for per-session windows; see [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 - **`trading_days_per_year`**: integer (default `252`). Override for crypto (`365`).
@@ -94,6 +106,19 @@ after filling. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-phot
   calendar: by `session_boundary_time`, in UTC). From the slot before the window no entry fills and working entry orders
   are cancelled. At each window bar's open every held position sells in full as a normal market exit (no `ExitQty`,
   no order hook). Refused on a daily clock, with `session_close` exits and in target mode. Trackers are exempt.
+- **`flatten_exit`**: `"next_open"` (default: the window's market exits above) or `"session_close"` (Rust core
+  only; the Python core refuses it by name). Needs `flatten_bars_before_close`. Rule exits act during the day as
+  usual; the positions still held at the close of the decision bar (the bar that ends `k` bars before the close)
+  leave through the `session_close` route instead of the window's market exits: a decision bar that ends before
+  close - 11:30 sells at the session close (the official `close_auction` print when the data has it, else the last
+  close; live: a MOC), one that ends before close - 3:00 at the next bar's open (live: a market order). A decision
+  bar that ends at or after close - 3:00 is refused, on full and half days (its exit would wait for the next
+  session's open), so on 1-minute bars `k` is at least 4. Once the closing exit is pending, rule exits no longer
+  act on that position, and neither do its exit stop and limit (live cancels them when the MOC goes); a
+  protective stop works until then. A session-close exit still pending when the next session begins (no
+  executable close after the decision) sells at that session's first open, and so does an exit routed to the next
+  bar's open when the symbol has no later bar that day, whatever the strategy's exit time. Refused beside
+  `exit_volume_participation` (the per-bar cap would leave part of the closing exit open overnight). Entries stop from the cutoff as above. Example: `examples/intraday/breakout_auction_close.py`.
 - **`daily_loss_limit`**: fraction `0 < X < 1` (default off). Backtest only, on both cores; live strips it. A seeded Orders run refuses it. The
   reference is the account equity at the prior session's last close (on the first session: the starting capital,
   before its fees), moved by deposits and withdrawals; fees count as losses. From a close with the account equity
@@ -226,7 +251,12 @@ These apply when using the Photon engine (default):
 - **`ambiguity_mode`**: `"default"` | `"stop"` | `"target"` | `"neither"`.
   `.pts` `Settings: Ambiguity` and uniform/template `.rts` `Ambiguity` import
   here. Omitted `.rts` `Ambiguity` imports as `"default"`.
-- **`same_bar_entry_exit`**: `bool` (default `True`).
+- **`same_bar_entry_exit`**: `bool` (default `True`). Whether a position that a limit or stop order opened inside a bar can leave by its
+  own stop or target later in that bar. A position opened at the bar's open always can. One opened at its close never does, whatever
+  this says: the bar's path came before it, so that bar's high and low reach none of its levels and are no part of its
+  `high_since_entry`, `low_since_entry`, `mae` or `mfe`. For an entry inside the bar the path is taken to go on through the entry's
+  price: a limit entry can be stopped out and a stop entry can reach its target; the two exits that need the price to turn back
+  are taken only when the bar's close or `ambiguity_mode` says it did.
 - **`rt_same_bar_entry_exit_policy`**: `"blocked"` (default) |
   `"realtest_bar_path"`. Selects the shared entry-kind/exit-kind and
   Default-ambiguity bar-path contract for same-bar exits after an intrabar
@@ -282,6 +312,15 @@ byte-identical at any worker count (one worker is the serial order).
   rows), clock broadcasts, and the row copies of compilation. Data loading and the
   input identity hash stay serial.
 - None of these settings changes results or the run identity.
+- **`fold_workers`**: `int >= 1` (default `1`). A weights book's fold (`t.column(book)`, `pt.weights`) forks this
+  many worker processes for its leaves; the combiners, overlays, script parts and event overlays stay in the run's
+  process, so results equal the serial fold's. Linux with the fork start method only (elsewhere serial). Live:
+  `portfolio_options.fold_workers`. See `docs/reference/WEIGHT_BOOKS_REFERENCE.md`, "Parallel leaves".
+- **`check_columns`**: `bool` (default `False`). `True` runs the look-ahead check of every script column of the run
+  (`Column(...)` items, weights books and a script's `Node:` sections) that does not set `causal_check` itself. It is
+  the way to check a book written only in a script. A backtest of a weights book that ran without the check says so once
+  in its notes. Live and paper trading always check. See
+  `docs/guides/COLUMNS_AND_LEARN.md`, section 6.
 - `parallel_backend` has been removed; do not set it. `max_workers` and
   `parallel_indicators` are the supported setup controls.
 
@@ -290,7 +329,7 @@ updates and Photon next-bar desired-order output. These are run interfaces, not
 additional `engine_options`; see [engine architecture](ENGINE_ARCHITECTURE.md)
 and the orders interface.
 
-### Live step inputs (live plan L2)
+### Live step inputs
 Run options for a live cycle on the backtest engine (`photontest/engine/step_inputs.py`). Each
 acts inside its own bar on the Python loop; the compiled core runs the bars before the first one.
 A run without them is unchanged. Every timestamp must be a bar of the data before its last bar.
@@ -345,7 +384,7 @@ A run without them is unchanged. Every timestamp must be a bar of the data befor
   signed account-currency amount per fill; negative formula results are allowed credits.
 - **`open_slip_bps`**, **`close_slip_bps`**, **`stop_slip_bps`**, **`limit_slip_bps`**: `float` (default `0.0`). Per-fill-type slippage.
 - **`rt_fillprice_pre_fee`**: `bool` (default `True`).
-- **`rt_default_tick`**: `bool` (default `False`). Set by the RTS importer when a script states no `PriceRound` and supplies no tick metadata: strategies without their own `price_round` round order and fill prices to a default tick size, 0.01 at or above 1 and 0.0001 below, chosen by the price being rounded. Under any step a nonzero price that would round to 0 keeps its unrounded value (warning `sub_tick_price`). Wave D1.
+- **`rt_default_tick`**: `bool` (default `False`). Set by the RTS importer when a script states no `PriceRound` and supplies no tick metadata: strategies without their own `price_round` round order and fill prices to a default tick size, 0.01 at or above 1 and 0.0001 below, chosen by the price being rounded. Under any step a nonzero price that would round to 0 keeps its unrounded value (warning `sub_tick_price`).
 - **`price_round_step_ge1`** / **`price_round_step_lt1`**: `float` (default `0.0`). Global directional order-level rounding step for prices >= 1 / < 1. It is applied before each strategy's `price_round`, which is the final rounding step. Imported `.rts` `PriceRound` is per strategy (scalar or prepared market/Data expression); an omitted value does not infer a uniform `TickSize`. See the Prices row in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).
 - **`qty_round_step`**: `float >= 0` (default `0.0`). Floor-round shares to step.
   Canonical `.rts` import maps uniform scalar `QtyRound` here and maps an omitted
@@ -363,13 +402,12 @@ The removed `working_orders_mode` accepts and ignores `"creation_time"`; `"fill_
 error (see [removed options](#removed-in-0100)).
 - **`entry_order_days`**: `int >= 0` (bars). `0` disables working entry orders.
 - **`working_order_priority`**: `"none"` (default) | `"creation"` | `"score"`. Pending order fill priority.
-- **`fill_latency_bars`** (P2-C3): `int >= 0` (default `0` = off). Delays entry fills by N bars: a
+- **`fill_latency_bars`**: `int >= 0` (default `0` = off). Delays entry fills by N bars: a
   signal/order decided on bar `t` fills on bar `t+N`. **Market** entries defer via a dedicated latent
-  queue and fill at bar `t+N`'s open (Slice 1). **Stop/limit** working orders stay dormant for N bars
-  then trigger/fill normally from bar `t+N` onward (Slice 2); their expiry window
+  queue and fill at bar `t+N`'s open. **Stop/limit** working orders stay dormant for N bars
+  then trigger/fill normally from bar `t+N` onward; their expiry window
   (`entry_order_days`/calendar-days) is extended by N so the order survives its dormancy. Off ⇒
-  byte-identical. (Stop/limit Slice-2 latency took effect after P2-C3 Slice 2; before that only market
-  entries were delayed.)
+  byte-identical.
 
 ### Bar-loop ordering & allocator (Phase C)
 - **`exit_before_alloc`**: `bool` (default `False`). Process stop/limit exits before allocation. C.1.
@@ -430,7 +468,7 @@ signed target-position mode. Engine options:
   > target split are flagged follow-ons (need a product decision / the blended-add path).
   Runs on the Python loop, the Numba core and the Rust core (`core="rust"`).
 
-**Volume participation + spill (P1-C1a / C1b)** — cap fills by a fraction of bar volume:
+**Volume participation + spill** — cap fills by a fraction of bar volume:
 - **`max_volume_participation`**: `float` (default `0.0` = off). Cap each fill at `participation × bar volume`.
 - **`volume_overflow`**: `"truncate"` (default) | `"spill"`. `truncate` (C1a) hard-caps and drops the
   excess. `spill` (C1b) fills the bar's **remaining** participation budget (shared across concurrent
@@ -444,7 +482,7 @@ signed target-position mode. Engine options:
   > max-carry-bars cap is a follow-on). Dynamic-sizing / pyramiding adds use the plain cap, not the
   > spill occupancy budget, in this slice.
 
-**Leverage / buying power (P1-B1 Phase 1)** — let the long book size above 1× cash:
+**Leverage / buying power** — let the long book size above 1× cash:
 - **`enable_leverage`**: `bool` (default `False`). **`max_leverage`**: `float` (default `1.0`;
   non-finite/≤0 ⇒ 1.0). With `enable_leverage` and `max_leverage>1`, a long entry is clipped by
   **remaining buying power** = `equity × max_leverage − current long exposure` (instead of cash), so
@@ -475,7 +513,7 @@ signed target-position mode. Engine options:
   closes); steps above `special_above` (10%) stay unresolved (`dividend_known=False`, cash 0) unless
   `explicit_amounts` gives them.
 
-**Futures roll cost (P4-B3)** — a per-bar cash flow on held positions when a contract rolls (like a
+**Futures roll cost** — a per-bar cash flow on held positions when a contract rolls (like a
 dividend/funding accrual; NOT a fill, never re-bases entry price):
 - **`futures_roll_cost`**: `(D,N)` matrix supplied in `mats` (opt-in **by presence**; dividend cash instead needs `corporate_action_policy`).
   Value at `[t,j]` = signed per-contract roll cost in **price points** (`front_price − back_price`);

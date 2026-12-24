@@ -3,12 +3,13 @@
 
 /** Deployment view tabs a link may name (DeploymentDetail's TABS). */
 export const LINK_TABS: Record<string, string> = {
+  today: "Today",
   status: "Status",
   faults: "Faults",
   reconciliation: "Reconciliation",
-  "paper-results": "Paper results",
+  "paper-results": "Today", // older links: both are in Today's Details now
   account: "Account",
-  sleeves: "Sleeves",
+  sleeves: "Today",
   "audit-log": "Audit log",
 };
 

@@ -11,7 +11,6 @@ from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.strategy_numbers import resolve_strategy_numbers
-from tests.rust_core_reference import daily_last_row_bars_held
 
 pytest.importorskip("photon_rust_core")
 
@@ -42,8 +41,7 @@ def _parity(strategies, frame, options):
     result = run_backtest(strategies, frame, 100000.0, {**options, "core": "rust"})
     port = result[-1] if isinstance(result, list) else result
     assert port["core_path"] == "rust" and not port.get("core_fallback"), port.get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, result, frame, options)  # Daily-Intraday-1 case 1 only
-    comparison = compare_results(reference, result, kind="case", expected=case1)
+    comparison = compare_results(reference, result, kind="case")
     assert comparison.passed, comparison.text()
     rows = reference if isinstance(reference, list) else [reference]
     trades = sum(len(r.get("trades") or []) for r in rows if r.get("strategy_name") != "PORTFOLIO")

@@ -1,6 +1,6 @@
 """Defect C: an entry stop or limit of exactly 0 is a market order natively; Photon drops it.
 
-Native RealTest 2.0.99.22 (EntryLimit/EntryStop doc: 0 means "always enter"). AAA ranks first with
+Native RealTest (EntryLimit/EntryStop doc: 0 means "always enter"). AAA ranks first with
 the tested price, BBB second with a finite order touched on Jan 5; MaxPositions 1; bar O100 H101 L99 C100.
 - 0 is a market order, both legs and both sides: c_limit0_long, c_limit0_short,
   c_stop0_long, c_stop0_short: AAA fills at the Jan 5 open (100); BBB "max positions".

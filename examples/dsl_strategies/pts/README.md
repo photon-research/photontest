@@ -80,8 +80,8 @@ validate_portfolio(source="examples/dsl_strategies/pts/long_short_equity.pts")
 | `CommissionFixed` | `commission_fixed` | float | Fixed per-trade fee ($) |
 | `FeeModel` | `fee_model` | str | `commission` or `price_impact` |
 | `Ambiguity` | `ambiguity_mode` | str | Intrabar stop/limit resolution (`default`, `stop`, `target`, `neither`) |
-| `MaxNetExposure` | `max_net_exposure` | float | Max net exposure (as fraction of capital) |
-| `MaxGrossExposure` | `max_gross_exposure` | float | Max gross exposure |
+| `MaxNetExposure` | `max_net_exposure` | float | Max net exposure, in dollars |
+| `MaxGrossExposure` | `max_gross_exposure` | float | Max gross exposure, in dollars |
 | `AllowOppositeSameSym` | `allow_opposite_same_sym` | bool | Allow long+short on same symbol |
 | `MaxSameSymbolSideAware` | `max_same_symbol_side_aware` | bool | Removed; only `false` is accepted (not implemented by Photon) |
 | `EntryRequireFlatPrevClose` | `entry_require_flat_prev_close` | bool | Require flat at prior close for entry |

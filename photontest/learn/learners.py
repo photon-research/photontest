@@ -52,6 +52,7 @@ from importlib import metadata
 import importlib.util
 import inspect
 import re
+import sys
 from typing import Any, Mapping
 
 import numpy as np
@@ -465,6 +466,12 @@ def _sk_class(name: str, target: str, binary: bool) -> Any:
     cls = getattr(module, attr, None)
     if not isinstance(cls, type):
         raise ValueError(f"model = {name}: module '{module_name}' has no class '{attr}'")
+    # A module also shows what it imports for itself, file classes among them. Building one can already do harm.
+    base = getattr(sys.modules.get("sklearn.base"), "BaseEstimator", None)
+    own = package != "sklearn" and cls.__module__.split(".")[0] == package
+    if not own and not (base and issubclass(cls, base)):
+        raise ValueError(f"model = {name}: {target} is not a model. Use a scikit-learn estimator, or a class of your own "
+                         "module")
     return cls
 
 

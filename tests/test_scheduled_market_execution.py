@@ -1426,7 +1426,7 @@ def test_scheduled_next_open_exit_on_minute_source_with_hourly_test_clock() -> N
 @pytest.mark.parametrize(
     ("exit_time", "exit_timestamp"),
     [
-        ("this_close", pd.Timestamp("2025-01-07 21:00Z")),
+        ("this_close", pd.Timestamp("2025-01-08 21:00Z")),  # bought on 1/7, one day later
         ("next_open", pd.Timestamp("2025-01-08 14:30Z")),
     ],
 )
@@ -2374,8 +2374,8 @@ def test_heterogeneous_exit_rule_uses_each_symbols_own_close() -> None:
     assert trades["B"]["entry_timestamp"] == pd.Timestamp("2025-01-07 08:00Z")
     assert trades["A"]["exit_timestamp"] == pd.Timestamp("2025-01-07 09:30Z")
     assert trades["B"]["exit_timestamp"] == pd.Timestamp("2025-01-07 11:00Z")
-    assert trades["A"]["bars_held"] == 1
-    assert trades["B"]["bars_held"] == 1
+    assert trades["A"]["bars_held"] == 0
+    assert trades["B"]["bars_held"] == 0
 
 
 def test_heterogeneous_next_open_exit_uses_each_symbols_source_close() -> None:

@@ -1,6 +1,6 @@
 """A benchmark picked after the run: one symbol bought and held next to a stored run.
 
-Prices are read locally only (the run's own parquet file, then PhotonData), never downloaded.
+Prices are read locally only (the run's own data file, saved Yahoo prices, then PhotonData), never downloaded.
 The symbol is bought at its first close on or after the buy day, on a day the run has, then held.
 The buy day is the session of the first entry for a run with RealTest accounting, which counts from
 there, and the first session for other runs. Statistics hold the run's starting money up to that
@@ -26,11 +26,13 @@ import pandas as pd
 
 from photondesk.services.bars_service import _COL_MAP, _pick
 from photondesk.services.run_stats import (
+    has_cash_flows,
     StatsInputError,
     _calculate,
     _day,
     intraday_bar_fields,
     primary_curve_key,
+    window_accounting,
     window_indices,
 )
 
@@ -50,6 +52,8 @@ _PHOTONDATA_READS = (
     ("PhotonData", {}),
     ("PhotonData (crypto)", {"market": "crypto"}),
 )
+
+_MAX_CSV_BYTES = 100_000_000
 
 _CACHE_MAX = 16
 _CACHE_SECONDS = 600  # prices added to a local store show up after this
@@ -154,24 +158,43 @@ def _daily_closes(stamps: pd.DatetimeIndex, closes: Any, grid: _Grid) -> pd.Seri
 
 
 def _read_run_file(path: Path, symbol: str, grid: _Grid, looked: list[str]) -> pd.Series | None:
-    """The symbol's closes in the run's own parquet file."""
+    """The symbol's closes in the run's own parquet or CSV file."""
     import pyarrow.parquet as parquet
 
-    names = parquet.read_schema(path).names
+    csv = path.suffix.lower() == ".csv"
+    if csv and path.stat().st_size > _MAX_CSV_BYTES:
+        looked[-1] += " (not read: a CSV file this large takes too long)"
+        return None
+    header = list(pd.read_csv(path, nrows=0).columns) if csv else parquet.read_schema(path).names
+    own = {name: name.casefold() if csv and name.casefold() in ("date", "symbol") else name for name in header}
+    names = list(own.values())
     close = _pick(names, _COL_MAP["close"])
     if close is None or not {"date", "symbol"} <= set(names):
         return None
     dividends = [name for name in names if name.casefold() in _DIVIDEND_COLUMNS]
     splits = [name for name in names if name.casefold() in _SPLIT_COLUMNS]
-    frame = parquet.read_table(
-        path, columns=["date", close, *dividends, *splits], filters=[("symbol", "==", symbol)],
-    ).to_pandas(ignore_metadata=True)
+    if csv:
+        wanted = {"date", "symbol", close, *dividends, *splits}
+        frame = pd.read_csv(path, usecols=lambda name: own[name] in wanted, dtype=str).rename(columns=own)
+        frame = frame[frame["symbol"] == symbol]
+        # 01/02/2020 can be read two ways; only year-first dates are certain.
+        frame["date"] = pd.to_datetime(frame["date"], format="ISO8601")
+    else:
+        frame = parquet.read_table(
+            path, columns=["date", close, *dividends, *splits], filters=[("symbol", "==", symbol)],
+        ).to_pandas(ignore_metadata=True)
     for columns, neutral, what in ((dividends, (0,), "dividends"), (splits, (0, 1), "splits")):
         values = frame[columns].apply(pd.to_numeric, errors="coerce").fillna(0)
         if not values.isin(neutral).all(axis=None):
             looked[-1] += f" (not used: its prices leave out {what})"
             return None
     return _daily_closes(pd.DatetimeIndex(pd.to_datetime(frame["date"])), frame[close], grid)
+
+
+def _read_saved_yahoo(path: Path, grid: _Grid) -> pd.Series:
+    """The closes a Yahoo script reads, adjusted for splits and dividends."""
+    frame = pd.read_parquet(path, columns=["C"])
+    return _daily_closes(pd.DatetimeIndex(frame.index), frame["C"], grid)
 
 
 def _read_photondata(symbol: str, grid: _Grid, options: dict) -> pd.Series:
@@ -198,12 +221,14 @@ def _photondata_missing() -> str | None:
     return None if Path(_DEFAULT_PATH).is_dir() else "PhotonData (no data folder)"
 
 
-def _sources(run: Any, symbol: str, grid: _Grid, looked: list[str]) -> Iterator[tuple[str, pd.Series]]:
-    """Each local source holding the symbol, best first."""
+def _sources(run: Any, symbol: str, grid: _Grid, looked: list[str], own_data: bool) -> Iterator[tuple[str, pd.Series]]:
+    """Each local source holding the symbol, best first; ``own_data``: only the run's own file, when it has one."""
     used = ((run.rts or {}).get("data_used") or {}).get("source")
     source = str(used or (run.portfolio_config or {}).get("data_source") or "")
     if source in ("demo_etf", "demo_intraday"):
         raise _Unavailable(f"This run uses made-up demo prices, so the real {symbol} says nothing about it.")
+    from photontest.data import saved_yahoo_path, yahoo_symbols
+
     path = Path(source).expanduser()
 
     def closes(name: str, read: Any) -> pd.Series | None:
@@ -216,9 +241,17 @@ def _sources(run: Any, symbol: str, grid: _Grid, looked: list[str]) -> Iterator[
             return None
         return found if found is not None and len(found) else None
 
-    if path.suffix.lower() in (".parquet", ".pq") and path.is_file():
+    if path.suffix.lower() in (".parquet", ".pq", ".csv") and path.is_file():
         name = "the run's data file"
         found = closes(name, lambda: _read_run_file(path, symbol, grid, looked))
+        if found is not None:
+            yield name, found
+    if own_data and path.suffix and not yahoo_symbols(source):  # a Yahoo run's own data are the saved prices
+        return
+    saved = saved_yahoo_path(symbol)
+    if saved.is_file():
+        name = "saved Yahoo prices"
+        found = closes(name, lambda: _read_saved_yahoo(saved, grid))
         if found is not None:
             yield name, found
     missing = _photondata_missing()
@@ -242,14 +275,14 @@ def _starting_money(run: Any, curve: np.ndarray) -> float:
     return float(stored if stored is not None else curve[0])
 
 
-def _build_line(run: Any, symbol: str, series: dict, run_curve: np.ndarray) -> _Line:
+def _build_line(run: Any, symbol: str, series: dict, run_curve: np.ndarray, own_data: bool) -> _Line:
     from photontest.metrics.benchmark import project_reference_to_chart
 
     grid = _run_grid(series)
     buy = _buy_session(series, grid)
     looked: list[str] = []
     best: tuple[int, str, pd.Series] | None = None
-    for name, closes in _sources(run, symbol, grid, looked):
+    for name, closes in _sources(run, symbol, grid, looked, own_data):
         count = int(np.isin(grid.days[buy:], closes.index.to_numpy(dtype="datetime64[D]")).sum())
         if best is None or count > best[0]:
             best = count, name, closes
@@ -286,14 +319,14 @@ def _build_line(run: Any, symbol: str, series: dict, run_curve: np.ndarray) -> _
     return _Line(**line, purchase_bar=bar, late=late, curve=curve, known=known)
 
 
-def _line(run: Any, symbol: str, series: dict, run_curve: np.ndarray) -> _Line:
-    key = (run.id, getattr(run, "finished_at", None), symbol, int(time.monotonic() // _CACHE_SECONDS))
+def _line(run: Any, symbol: str, series: dict, run_curve: np.ndarray, own_data: bool) -> _Line:
+    key = (run.id, getattr(run, "finished_at", None), symbol, own_data, int(time.monotonic() // _CACHE_SECONDS))
     with _cache_lock:
         cached = _cache.get(key)
         if cached is not None:
             _cache.move_to_end(key)
             return cached
-    line = _build_line(run, symbol, series, run_curve)
+    line = _build_line(run, symbol, series, run_curve, own_data)
     with _cache_lock:
         _cache[key] = line
         while len(_cache) > _CACHE_MAX:
@@ -346,7 +379,7 @@ def _allocation(line: _Line, accounting: dict, run_curve: np.ndarray) -> np.ndar
 def _stand_in(line: _Line, series: dict, run_curve: np.ndarray) -> tuple[Any, dict]:
     """A run without trades whose equity is the benchmark line, with the run's dates and accounting."""
     stand_series = {key: value for key, value in series.items()
-                    if key not in ("curves", "drawdowns", "exposure", "realtest_accounting")}
+                    if key not in ("curves", "drawdowns", "exposure", "realtest_accounting", "strategy_percent")}
     curve = line.curve
     accounting = series.get("realtest_accounting")
     if accounting:
@@ -357,15 +390,6 @@ def _stand_in(line: _Line, series: dict, run_curve: np.ndarray) -> tuple[Any, di
             "realtest_period_allocation": _allocation(line, accounting, run_curve).tolist(),
         }
     return SimpleNamespace(metrics={"Initial Capital": float(curve[0])}, trades=[]), stand_series
-
-
-def _has_cash_flows(accounting: dict | None, run_curve: np.ndarray) -> bool:
-    """Whether the run's equity moved by money that was no profit: a deposit or a withdrawal."""
-    if not accounting:
-        return False
-    start = float(accounting["realtest_start_equity"])
-    expected = start + np.cumsum(np.asarray(accounting["realtest_period_profit"], dtype=float))
-    return not np.allclose(run_curve, expected, rtol=0, atol=max(0.01, abs(start) * 1e-7))
 
 
 def _correlation(line: _Line, series: dict, run_curve: np.ndarray, i0: int, i1: int) -> float | None:
@@ -404,11 +428,15 @@ def _window_numbers(
     except RunResolutionError as exc:  # a bar size without a yearly scale
         raise _Unavailable(f"Benchmark numbers cannot be calculated for this run: {exc}.") from exc
     numbers = {key: _finite(metrics.get(key)) for key in METRIC_KEYS}
-    if numbers["TotalReturnPct"] is not None:
+    if numbers["NetProfit"] is not None:
         # On the money the run had when the window opened, so both profits compare in dollars.
-        opening = run_curve[i0 - 1] if i0 > 0 else _starting_money(run, run_curve)
-        numbers["NetProfit"] = _finite(opening * numbers["TotalReturnPct"] / 100.0)
-    if _has_cash_flows(series.get("realtest_accounting"), run_curve):
+        def opening(kept, curve, first):  # a run that does not compound measures on its start
+            return (window_accounting(kept, dates, i0, i1, bool(series.get("is_intraday")))["realtest_start_equity"] if kept
+                    else curve[i0 - 1] if i0 > 0 else first)
+        numbers["NetProfit"] = _finite(numbers["NetProfit"] * opening(
+            series.get("realtest_accounting"), run_curve, _starting_money(run, run_curve)) / opening(
+            stand_series.get("realtest_accounting"), line.curve, line.curve[0]))
+    if has_cash_flows(series.get("realtest_accounting"), run_curve):
         # The run also earned on the money added; the benchmark got none of it.
         numbers["NetProfit"] = numbers["TotalReturnPct"] = None
     if series.get("is_intraday") and series.get("realtest_accounting"):
@@ -417,7 +445,8 @@ def _window_numbers(
     return numbers, _correlation(line, series, run_curve, i0, i1)
 
 
-def run_benchmark(run: Any, symbol: str, start: str | None = None, end: str | None = None) -> dict[str, Any]:
+def run_benchmark(run: Any, symbol: str, start: str | None = None, end: str | None = None,
+                  own_data: bool = False) -> dict[str, Any]:
     """``{run_id, symbol, source, equity, benchmark_metrics}`` of one symbol held next to a run.
 
     ``equity`` (null before the purchase and where the symbol has no recent price) comes with the whole run only.
@@ -433,7 +462,7 @@ def run_benchmark(run: Any, symbol: str, start: str | None = None, end: str | No
     numbers: dict[str, float | None] = dict.fromkeys(METRIC_KEYS)
     correlation = None
     try:
-        line = _line(run, symbol, series, run_curve)
+        line = _line(run, symbol, series, run_curve, own_data)
         source = line.source
         if not start and not end and line.purchase_bar is not None:
             equity = [float(value) if known and bar >= line.purchase_bar else None
@@ -443,7 +472,7 @@ def run_benchmark(run: Any, symbol: str, start: str | None = None, end: str | No
             raise _Unavailable("The run has no bars in this period.")
         numbers, correlation = _window_numbers(line, symbol, dates, series, run, run_curve, *window)
         status = "available"
-        if _has_cash_flows(series.get("realtest_accounting"), run_curve):
+        if has_cash_flows(series.get("realtest_accounting"), run_curve):
             diagnostic = (f"This run has deposits or withdrawals and {symbol} gets none, so net profit, total return "
                           "and the line do not compare.")
     except _Unavailable as exc:

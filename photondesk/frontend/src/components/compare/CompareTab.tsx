@@ -214,8 +214,8 @@ export default function CompareTab({ initialSessionId }: Props) {
               >
                 <option value="created_at">Newest</option>
                 <option value="sharpe">Best Sharpe</option>
-                <option value="cagr">Best CAGR</option>
-                <option value="max_dd">Smallest MaxDD</option>
+                <option value="cagr">Best per year</option>
+                <option value="max_dd">Smallest fall</option>
                 <option value="profit_factor">Best PF</option>
               </select>
             )}

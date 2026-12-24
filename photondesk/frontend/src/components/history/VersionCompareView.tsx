@@ -14,7 +14,7 @@ function RunColumn({ label, run }: { label: string; run: VersionRunCards | null 
         {label}{run ? ` · run #${run.run_number}` : ""}
       </div>
       {run ? (
-        <StatCards metrics={run.metrics} metricStates={run.metric_states ?? undefined} funding={run.funding} />
+        <div className="@container p-1.5"><StatCards metrics={run.metrics} metricStates={run.metric_states ?? undefined} /></div>
       ) : (
         <div className="px-2 py-3 text-mini text-slate-500">No Test of this version yet.</div>
       )}

@@ -343,6 +343,8 @@ def compute_photontest_stats_from_results(
                 metrics_input["initial_capital"] = float(eq_t[0])
                 metrics_input["final_equity"] = float(eq_t[-1])
 
+        if metrics_input.get("equity_curve") is not res.get("equity_curve"):
+            metrics_input.pop("equity_curve_percent", None)  # the chosen curve is the base
         stats = calculate_stats(
             metrics_input,
             periods_per_year=periods_per_year,

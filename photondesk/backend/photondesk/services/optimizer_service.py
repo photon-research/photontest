@@ -20,13 +20,11 @@ import copy
 import hashlib
 import json
 import logging
-import os
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from photondesk.config import DATA_DIR
 from photondesk.models import OptimizeSpec, OptimizeParam, SweepParamRange
 from photondesk.services.optimization_store import OptimizationStore, OptimizationOut
 from photondesk.services.run_store import RunStore
@@ -62,16 +60,11 @@ def serialize_overfit_gate(g) -> dict:
 
 
 def _trial_registry(path: Path | None = None):
-    """Open the durable cross-session ``TrialRegistry`` (honest-N store). Lazy import keeps the
-    photontest core out of module scope so the backend boots without it installed."""
-    from photontest.research.trial_registry import TrialRegistry
-    if path is None:
-        path = Path(
-            os.environ.get("PHOTONDESK_TRIAL_REGISTRY_PATH")
-            or os.environ.get("PHOTONTEST_TRIAL_REGISTRY_PATH")
-            or str(DATA_DIR / "trial_registry.db")
-        )
-    return TrialRegistry(path)
+    """Open the durable cross-session ``TrialRegistry`` (honest-N store); None when it is switched off. Lazy import
+    keeps the photontest core out of module scope so the backend boots without it installed."""
+    from photontest.research.trial_registry import TrialRegistry, default_registry_path
+    path = path or default_registry_path()
+    return None if path is None else TrialRegistry(path)
 
 
 # --------------------------------------------------------------------------- param space

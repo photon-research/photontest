@@ -189,8 +189,8 @@ def test_order_key_round_trips_and_refuses_bad_parts() -> None:
                                 "filled_quantity": 0}]}, "unknown symbol"),
         ({"fill_corrections": [{"order_key": "dip|AAA|2024-02-01T00:00:00|entry|sell|market",
                                 "filled_quantity": 0}]}, "side does not fit"),
-        ({"fill_corrections": [{"order_key": "dip|AAA|2024-02-01T00:00:00|entry|buy|stop_limit",
-                                "filled_quantity": 0}]}, "stop-limit orders have no fill correction"),
+        ({"fill_corrections": [{"order_key": "dip|AAA|2024-02-01T00:00:00|exit|sell|stop_limit",
+                                "filled_quantity": 0}]}, "a stop-limit order is an entry"),
         ({"seed": {"bar": "2024-02-01", "positions": [
             {"owner_key": "pop", "symbol": "AAA", "quantity": 5, "entry_ts": "2024-01-30",
              "entry_price": 20.0}]}}, "does not fit"),

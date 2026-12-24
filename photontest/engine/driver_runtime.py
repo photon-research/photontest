@@ -251,28 +251,25 @@ def stale_close_from_columnar(
         for lst in extra_by_sym.values():
             lst.sort()
 
+    def observed_rows(j: int) -> np.ndarray:
+        a, b = int(offsets[j]), int(offsets[j + 1])
+        found = np.asarray(rows[a:b], dtype=np.int64)
+        life = ~np.isnan(c[a:b])
+        if not life.all():  # a row without a close may still hold another price
+            found = found[life | ~np.isnan(o[a:b]) | ~np.isnan(h[a:b]) | ~np.isnan(l[a:b])]
+        extra = extra_by_sym.get(j)
+        return np.union1d(found, np.asarray(extra, dtype=np.int64)) if extra else found
+
     hits: list[tuple[int, int]] = []
     if sessions is None:
         for j in range(n_syms):
             if j in skip:
                 continue
-            a, b = int(offsets[j]), int(offsets[j + 1])
-            obs_rows: np.ndarray
-            if b > a:
-                life = (~np.isnan(o[a:b])) | (~np.isnan(h[a:b])) | (~np.isnan(l[a:b])) | (~np.isnan(c[a:b]))
-                if life.all():
-                    obs_rows = np.asarray(rows[a:b], dtype=np.int64)
-                else:
-                    obs_rows = np.asarray(rows[a:b], dtype=np.int64)[life]
-            else:
-                obs_rows = np.empty(0, dtype=np.int64)
-            extra = extra_by_sym.get(j)
-            if extra:
-                obs_rows = np.union1d(obs_rows, np.asarray(extra, dtype=np.int64))
+            obs_rows = observed_rows(j)
             if obs_rows.size == 0:
                 continue
             # Internal gaps: gap >= DATA_ENDED_SESSIONS + 1 means obs_rows[i] + DATA_ENDED_SESSIONS is a hit
-            if obs_rows.size > 1:
+            if obs_rows[-1] - obs_rows[0] >= obs_rows.size:  # a row is missing
                 gaps = np.diff(obs_rows)
                 gap_idx = np.flatnonzero(gaps > DATA_ENDED_SESSIONS)
                 for idx in gap_idx:
@@ -293,18 +290,7 @@ def stale_close_from_columnar(
         for j in range(n_syms):
             if j in skip:
                 continue
-            a, b = int(offsets[j]), int(offsets[j + 1])
-            if b > a:
-                life = (~np.isnan(o[a:b])) | (~np.isnan(h[a:b])) | (~np.isnan(l[a:b])) | (~np.isnan(c[a:b]))
-                if life.all():
-                    obs_rows = np.asarray(rows[a:b], dtype=np.int64)
-                else:
-                    obs_rows = np.asarray(rows[a:b], dtype=np.int64)[life]
-            else:
-                obs_rows = np.empty(0, dtype=np.int64)
-            extra = extra_by_sym.get(j)
-            if extra:
-                obs_rows = np.union1d(obs_rows, np.asarray(extra, dtype=np.int64))
+            obs_rows = observed_rows(j)
             if obs_rows.size == 0:
                 continue
             obs_sess = np.unique(sess_of_row[obs_rows])

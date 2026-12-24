@@ -23,10 +23,13 @@ test.describe("Primary WCAG 2.1 AA gate", () => {
   test.setTimeout(180_000);
 
   test("first-launch research workspace has no serious or critical violations", async ({
+    api,
     desk,
     page,
   }) => {
+    await api.cleanup();
     await desk.goto();
+    await expect(page.locator('[data-kpi="CAGR"]')).toBeVisible({ timeout: 60_000 });
     await assertNoSeriousViolations(page);
   });
 });

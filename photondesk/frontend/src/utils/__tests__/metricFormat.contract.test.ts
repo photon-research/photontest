@@ -12,7 +12,7 @@ import { normalizeDisplayMetrics } from "../metricFormat";
 // The single source of truth — the same snapshot the backend drift test pins.
 import golden from "../../../../backend/tests/golden/demo_run_shape.json";
 
-const goldenMetrics = golden.metrics as Record<string, number>;
+const goldenMetrics = golden.metrics as Record<string, number | null> as Record<string, number>;
 
 describe("normalizeDisplayMetrics — engine values are the source of truth (B6)", () => {
   it("passes the engine's MAR and Calmar through for the golden run", () => {

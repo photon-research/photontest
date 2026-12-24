@@ -39,7 +39,7 @@ async def test_health_reports_source_version_not_stale_install(client):
 @pytest.mark.asyncio
 async def test_health_reports_engine_warmup(client):
     body = (await client.get("/api/health")).json()
-    assert set(body["engine_warmup"]) == {"state", "seconds", "detail", "background"}
+    assert set(body["engine_warmup"]) == {"state", "seconds", "detail"}
 
 
 @pytest.mark.asyncio

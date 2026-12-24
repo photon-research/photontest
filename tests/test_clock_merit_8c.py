@@ -208,15 +208,13 @@ def _daily_gate(missing, path, monkeypatch=None):
 
 @pytest.mark.parametrize("path", ["off", "auto"])
 def test_daily_next_close_exit_is_not_decided_on_a_day_without_the_symbol_bar(path, monkeypatch):
-    # GAP lacks 1/9: the 1/9 decision (BarsHeld 4 at the 1/10 close) is no decision for GAP; it exits from 1/10's
+    # bought on 1/7: the fourth day after is 1/13, for GAP, which lacks 1/9, 1/14
     trades = _trades(_daily_gate({(9, 9), (9, 10), (9, 11)}, path, monkeypatch))
-    assert [(t[0], t[2]) for t in trades] == [("A", "2025-01-10 11:00:00"), ("GAP", "2025-01-13 11:00:00")]
+    assert [(t[0], t[2]) for t in trades] == [("A", "2025-01-13 11:00:00"), ("GAP", "2025-01-14 11:00:00")]
 
 
-# W5 #6 (KNOWN_BUGS Daily-Intraday-1) Rust-only hand values, (exit timestamp, exit price, Bars) per symbol. A Daily
-# NextClose rule is read during its fill row and counts the day closes held before that row (case 3, as ThisClose):
-# A (closes 1/7, 1/8, 1/9, 1/10) reads 4 on the 1/13 last row, [PY] on 1/10 counting that row's own close. Without
-# GAP's 1/9 the empty day does not count (case 5): GAP reads 4 on 1/14. Bars count the closes before the exit row.
+# Hand values, (exit timestamp, exit price, Bars) per symbol: bought on 1/7, the fourth day after it is 1/13 (a weekend
+# between), and 1/14 for GAP without its 1/9, a day that does not count.
 NEXT_CLOSE_GATE_RUST = {"A": ("2025-01-13 11:00:00", 130.11, 4), "GAP": ("2025-01-13 11:00:00", 130.11, 4)}
 NEXT_CLOSE_GATE_RUST_EMPTY_DAY = {"GAP": ("2025-01-14 11:00:00", 140.11, 4)}
 
@@ -224,40 +222,24 @@ NEXT_CLOSE_GATE_RUST_EMPTY_DAY = {"GAP": ("2025-01-14 11:00:00", 140.11, 4)}
 @pytest.mark.parametrize("missing", [{(9, 9), (9, 10), (9, 11)}, {(9, 9)}])
 def test_rust_gates_a_next_close_source_row_without_the_symbol_bar(missing):
     # the core decided GAP's exit on the 1/9 row (a silent mismatch on main, then refused); P8-F gates it as [PY].
-    # One missing bar keeps the day's bar. W5 #6: [PY] runs the rule as `BarsHeld >= 5` (python_close_rule_plus_one,
-    # case 3) beside Rust's hand-checked exits; A's Bars on the 1/13 last row is one lower on Rust (case 1).
+    # One missing bar keeps the day's bar.
     from photontest.engine.rust.compare import compare_results
-    from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 
     strategy = AdvancedStrategy(name="S", side="long", decision_timeframe="1d", session="s", symbols=["A", "GAP"],
                                 entry_setup="BarDate == 20250106", entry_time="next_open", exit_rule="BarsHeld >= 4",
                                 exit_time="next_close", qty_type="shares", quantity=10, max_positions=10)
     frame = _frame(missing, days=(6, 7, 8, 9, 10, 13, 14))
     options = {"timeframe": "1h", "sessions": {"s": "08:00 - 11:00"}}
-    reference = _run(python_close_rule_plus_one([strategy]), frame, options, "off")
+    reference = _run([strategy], frame, options, "off")
     candidate = _daily_gate(missing, "rust")
     assert candidate["core_path"] == "rust", candidate.get("core_fallback")
     want = {**NEXT_CLOSE_GATE_RUST, **(NEXT_CLOSE_GATE_RUST_EMPTY_DAY if (9, 11) in missing else {})}
     assert len(candidate["trades"]) == 2
     assert {t["symbol"]: (_stamp(t["exit_timestamp"]), round(float(t["exit_price"]), 2), t["bars_held"])
             for t in candidate["trades"]} == want
-    case_1 = daily_last_row_bars_held(reference, candidate, frame, options)
-    python = {t["symbol"]: t for t in reference["trades"]}
-    rust = {t["symbol"]: t for t in candidate["trades"]}
-    if (9, 11) not in missing:  # same exits: strict, with case 1's Bars waiver
-        report = compare_results(reference, candidate, kind="case", expected=case_1)
-        assert report.passed, report.text()
-        assert reference.get("build_warning_details", []) == candidate.get("build_warning_details", [])
-        return
-    # GAP's exit moves by case 5: A stays strict field by field, its Bars one lower on Rust (case 1); the held-position
-    # data-gap warning follows GAP's holding, every other warning is strict.
-    assert any(e.predicate({**rust["A"], "strategy": "S"}) for e in case_1)
-    assert {k: v for k, v in python["A"].items() if k != "bars_held"} == {
-        k: v for k, v in rust["A"].items() if k != "bars_held"}
-    assert python["A"]["bars_held"] == rust["A"]["bars_held"] + 1
-    warnings = [[w for w in row.get("build_warning_details", [])
-                 if not (w["handler"] == "symbol_data_gap" and w["symbol"] == "GAP")] for row in (reference, candidate)]
-    assert warnings[0] == warnings[1]
+    report = compare_results(reference, candidate, kind="case")
+    assert report.passed, report.text()
+    assert reference.get("build_warning_details", []) == candidate.get("build_warning_details", [])
 
 
 def test_rust_fills_a_queued_4h_next_close_exit_at_the_symbol_next_close():
@@ -299,9 +281,10 @@ def _calendar_next_close(clock, gap_days, path):
 # first row and queued the exit to the next period end (silent on main for the last-day cases; the last-week case was
 # refused by the 8c gate)
 @pytest.mark.parametrize("clock,gap_days,gap_exit", [
-    ("1w", ["2025-01-17"], "2025-01-17 12:00:00"),
-    ("1w", [f"2025-01-{d}" for d in range(13, 18)], "2025-01-31 12:00:00"),
-    ("1mo", ["2025-03-31"], "2025-03-31 12:00:00"),
+    ("1w", ["2025-01-24"], "2025-01-24 12:00:00"),  # bought in the week of 1/13, sold at the next one's last close
+    ("1w", [f"2025-01-{d}" for d in range(20, 25)], "2025-01-31 12:00:00"),
+    ("1w", [f"2025-01-{d}" for d in range(13, 18)], "2025-01-31 12:00:00"),  # bought a week later
+    ("1mo", ["2025-04-30"], "2025-04-30 12:00:00"),
 ])
 def test_rust_fills_a_calendar_next_close_exit_at_the_period_last_close(clock, gap_days, gap_exit):
     reference = _calendar_next_close(clock, gap_days, "off")

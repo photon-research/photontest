@@ -560,8 +560,8 @@ def mcp(tmp_path: Path, cli_results: Path):
     from photontest.app_services.services.data_catalog import DataCatalog
     from photontest_mcp.server import PhotonTestMCPServer
 
-    def make(permissions: str = "write_safe"):
-        server = PhotonTestMCPServer(permissions=permissions)
+    def make(permissions: str = "write_safe", sharing: bool = False):
+        server = PhotonTestMCPServer(permissions=permissions, sharing_enabled=sharing)
         server.session._data_catalog = DataCatalog([str(tmp_path)])
         return server
 
@@ -569,7 +569,7 @@ def mcp(tmp_path: Path, cli_results: Path):
 
 
 def test_mcp_share_needs_a_preview_and_sends_exactly_it(mcp, service: dict, cli_results: Path) -> None:
-    server = mcp()
+    server = mcp(sharing=True)
     preview = server.handle_tool_call("share_preview", {"results_dir": str(cli_results), "title": "Agent book"})
     assert preview["success"], preview
     shown = preview["result"]
@@ -594,6 +594,24 @@ def test_mcp_share_needs_a_preview_and_sends_exactly_it(mcp, service: dict, cli_
     assert gone["success"] and service == {}
 
 
+def test_mcp_uploads_only_when_the_server_was_started_for_it(mcp, service: dict, cli_results: Path, monkeypatch) -> None:
+    """Without the switch an agent can prepare a page and nothing more; the user sends it."""
+    import photontest_mcp.server as mcp_server
+
+    server = mcp()
+    assert "share_upload" not in {tool["name"] for tool in server.get_tool_definitions()}
+    shown = server.handle_tool_call("share_preview", {"results_dir": str(cli_results)})["result"]
+    assert "Sent:" in shown["preview"] and "--enable-sharing" in shown["next"] and "photontest share" in shown["next"]
+    answer = server.handle_tool_call("share_upload", {"digest": shown["digest"]})
+    assert not answer["success"] and "--enable-sharing" in answer["error"] and service == {}
+    started = []
+    monkeypatch.setattr(mcp_server, "run_server", lambda **given: started.append(given) or True)
+    monkeypatch.setattr(mcp_server, "run_server_http", lambda *_, **given: started.append(given))
+    for arguments in ([], ["--enable-sharing"], ["--http"], ["--http", "--enable-sharing"]):
+        mcp_server.main(arguments)
+    assert [given["sharing_enabled"] for given in started] == [False, True, False, True]
+
+
 def test_mcp_share_stays_inside_the_data_roots(mcp, service: dict, tmp_path: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside"
     outside.mkdir()
@@ -609,7 +627,7 @@ def test_mcp_share_is_not_offered_read_only(mcp) -> None:
     server = mcp("read_only")
     for tool in ("share_preview", "share_upload", "share_delete"):
         assert not server._is_tool_allowed(tool)
-    assert mcp()._is_tool_allowed("share_upload")
+        assert mcp(sharing=True)._is_tool_allowed(tool)
 
 
 # --- fixes from the code review (2026-12-17) -------------------------------------------------------------------------
@@ -676,6 +694,13 @@ def test_a_tracker_trade_is_not_an_account_trade() -> None:
     run["trades"].append({**run["trades"][0], "pnl": -50.0, "is_tracker": True})
     run["trades"].append({**run["trades"][0], "pnl": -50.0, "account_participating": False})
     assert share.build_payload(share.from_run(run, title="t"))["trades"]["count"] == 2
+
+
+def test_leftover_cash_is_not_shared_as_a_strategy() -> None:
+    run = {"equity_series": {"dates": ["2024-01-01", "2024-01-02"], "curves": {"Combined": [100.0, 110.0]}},
+           "strategy_metrics": [{"name": "Trend", "Sharpe": 1.0}, {"name": "Dip", "Sharpe": 0.5},
+                                {"name": "UNALLOCATED_CASH", "MaxDD": 3e17}]}
+    assert [row["name"] for row in share.from_run(run, title="t").strategies] == ["Trend", "Dip"]
 
 
 def test_a_stale_cli_file_does_not_win(cli_results: Path) -> None:

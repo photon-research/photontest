@@ -3,13 +3,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-import pandas as pd
 import pytest
 
 from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
-from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
+from photontest.engine.rust.compare import compare_results
 
 pytest.importorskip("photon_rust_core")
 
@@ -18,13 +16,11 @@ def _items(result):
     return result if isinstance(result, list) else [result]
 
 
-def _run(seed, family, case3=False):
-    # case3: [PY] runs the close-time `BarsHeld >= k` as k + 1 (KNOWN_BUGS Daily-Intraday-1 case 3)
+def _run(seed, family):
     strategies, frame, options, capital = corpus.coarse_case(seed, family)
     candidate = run_backtest(strategies, frame, capital, {**options, "core": "rust"})
-    python = python_close_rule_plus_one(strategies) if case3 else strategies
-    reference = run_backtest(python, frame, capital, {**options, "core": "python"})
-    return reference, candidate, daily_last_row_bars_held(reference, candidate, frame, options)
+    reference = run_backtest(strategies, frame, capital, {**options, "core": "python"})
+    return reference, candidate
 
 
 def test_tracker_open_at_end_skips_its_trade_pnl_identity():
@@ -44,28 +40,19 @@ def test_tracker_open_at_end_skips_its_trade_pnl_identity():
         assert "c0: trade PnL identity unavailable with open positions" in report.accounting_skipped
 
 
-# Rust-only hand values (KNOWN_BUGS Daily-Intraday-1): the first ThisClose `BarsHeld >= 2` exit (case 3: the read
-# on a day's last row counts the closes held before it, so the exit is a day after [PY]'s), and a long of D01, whose
-# Daily data ends on 1/17, liquidated on 1/21 after no close held (case 5: [PY] counts 1/20 and 1/21).
-CASE3_EXIT = {(0, "close"): ("c0", "2025-01-14"), (6, "mixed"): ("c1", "2025-01-13")}
-CASE5_BARS = {(6, "windows"): ("c1", "D01", "2025-01-17 11:00", 0)}
-
+# Hand values: the first trade that a ThisClose `BarsHeld >= 2` ends, and the day of its exit.
+CLOSE_EXIT = {(0, "close"): ("c0", "2025-01-13"), (6, "mixed"): ("c1", "2025-01-10")}
 
 @pytest.mark.parametrize("seed,family", [(1, "gaps"), (0, "close"), (6, "mixed"), (6, "windows")])
 def test_coarse_close_entry_sizing_matches_python_exactly(seed, family):
     # Python sizes a ThisClose percent order on a Daily-only symbol at the pre-close published mark (the Daily open,
     # carried; kernel _cand_order/_anchor) and clips to cash at that price; the core sized at the Daily close.
-    reference, candidate, case1 = _run(seed, family, case3=(seed, family) in CASE3_EXIT)
+    reference, candidate = _run(seed, family)
     assert all(row["core_path"] == "rust" for row in _items(candidate)), _items(candidate)[0].get("core_fallback")
-    rust_only = []
-    if (seed, family) in CASE5_BARS:
-        name, symbol, entry, bars = CASE5_BARS[seed, family]
-        rust_only.append(ExpectedDifference(candidate_values={"bars_held": bars}, strategy=name, symbol=symbol,
-                                            entry_timestamp=pd.Timestamp(entry, tz="UTC")))
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
-    if (seed, family) in CASE3_EXIT:
-        name, day = CASE3_EXIT[seed, family]
+    if (seed, family) in CLOSE_EXIT:
+        name, day = CLOSE_EXIT[seed, family]
         _, _, options, _ = corpus.coarse_case(seed, family)
         trade = next(row for row in _items(candidate) if row.get("strategy_name") == name)["trades"][0]
         close = options["tf_data"]["1d"].xs(trade["symbol"], level=1)["C"]
@@ -78,9 +65,9 @@ def test_tracker_only_event_row_after_the_real_last_row_runs_on_rust():
     # gaps seed 23: Daily trackers beside a real fine strategy whose last fine slot is missing, so a tracker-only
     # Daily close event row trails the real strategies' last row. The core runs the real strategies' end-of-data
     # effects on their last row as Python (driver real_eod_row); more shapes in test_rust_core_real_eod_row.py.
-    reference, candidate, case1 = _run(23, "gaps")
+    reference, candidate = _run(23, "gaps")
     assert all(row["core_path"] == "rust" for row in _items(candidate)), _items(candidate)[0].get("core_fallback")
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=case1)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
 
 
@@ -96,6 +83,5 @@ def test_coarse_close_entry_cash_clip_matches_python_exactly():
     assert all(row["core_path"] == "rust" for row in _items(candidate)), _items(candidate)[0].get("core_fallback")
     fractions = [trade["fraction"] for row in _items(reference) for trade in row.get("trades") or []]
     assert any(f < 0.5 for f in fractions), fractions  # the cash clip binds
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=case1)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()

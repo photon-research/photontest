@@ -106,6 +106,7 @@ def _quoted_location(source_text: str, message: str) -> tuple[int, int, int]:
 def check_realtest_script(body: RealTestCheckRequest) -> dict:
     """``photontest -check`` on editor text: errors and warnings with line and column."""
     from photontest.rts_check import check_rts
+    from photondesk.routes.runs import _get_session_store, script_bindings
 
     if body.path:
         path = Path(body.path).expanduser()
@@ -115,7 +116,11 @@ def check_realtest_script(body: RealTestCheckRequest) -> dict:
         path = Path(tempfile.gettempdir()) / "photondesk-check" / "script.rts"  # never written
     path = path.resolve()
     try:
-        found = [d.to_dict() for d in check_rts(path, source_text=body.source_text) if d.severity != "info"]
+        session = _get_session_store().find_by_origin_path(body.path) if body.path else None
+        files = script_bindings(session, body.source_text) if session else None
+        found = [d.to_dict() for d in check_rts(path, source_text=body.source_text, file_bindings=files)
+                 if d.severity != "info"]
+        found.sort(key=lambda item: item["severity"] != "error")  # warnings never hide an error
     except Exception as exc:  # the checker must never break the editor
         line, col, end_col = _quoted_location(body.source_text, str(exc))
         found = [{

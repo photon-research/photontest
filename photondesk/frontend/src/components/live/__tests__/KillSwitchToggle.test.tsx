@@ -30,13 +30,13 @@ describe("KillSwitchToggle", () => {
     render(<KillSwitchToggle />);
     fireEvent.click(screen.getByText("Kill Switch Off"));
     expect(screen.getByText("Activate Kill Switch?")).toBeTruthy();
+    expect(screen.getByText(/open positions stay open/)).toBeTruthy();
   });
 
-  it("states that kill-switch control is protected by the loopback capability", () => {
+  it("says that scheduled exits stop too and how to get out", () => {
     render(<KillSwitchToggle />);
     fireEvent.click(screen.getByText("Kill Switch Off"));
-    expect(screen.getByText(/loopback capability-protected/)).toBeTruthy();
-    expect(screen.getByText(/prevents non-dry-run order submissions/)).toBeTruthy();
+    expect(screen.getByText(/Scheduled exits stop too.*flatten each deployment/)).toBeTruthy();
   });
 
   it("shows active state when kill switch is on", () => {

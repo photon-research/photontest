@@ -1,7 +1,7 @@
 // Strategies tab of one run: the strategy drill-down (engine statistics per
 // strategy, charts, year × strategy returns) plus a detail pane for the clicked
 // strategy with its engine stats and its trades. Strategy correlation lives in
-// the Correlation tab and the per-symbol table in the Symbols tab (G4).
+// the Correlation and By symbol views.
 
 import { useEffect, useMemo, useState } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
@@ -9,13 +9,13 @@ import { Segmented } from "@/components/compare/WorkbenchCharts";
 import { cachedPeriods } from "@/components/compare/runDataCache";
 import StrategyView, { strategyCurveKey, type StrategyRow } from "@/components/strategies/StrategyView";
 import TradesTab from "./TradesTab";
-import { paletteFor } from "@/constants/seriesPalette";
-import { strategyColor, useCompareStore } from "@/stores/compareStore";
-import { useSettingsStore } from "@/stores/settingsStore";
-import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
+import { useStrategyColors } from "@/hooks/useStrategyColors";
+import { metricMeta, notRecorded, useMetricRegistry } from "@/utils/metricRegistry";
 import { num2 } from "@/utils/metricFormat";
 import type { RunResult } from "@/types/run";
 import { labelInWindow } from "@/components/strategies/StrategyView";
+import { earned, type Earned } from "@/utils/returns";
+import { percentBaseLabel } from "@/utils/strategyStats";
 import { tradeInWindow, type ResultWindow } from "@/utils/resultPeriod";
 import type { RunPeriods } from "@/types/compare";
 
@@ -29,11 +29,12 @@ interface Props {
 
 const STRATEGY_CURVE = /^Strategy: (.*) \[alloc\]$/;
 
-export function strategyCurves(run: RunResult): Record<string, number[]> {
-  const out: Record<string, number[]> = {};
-  for (const [key, values] of Object.entries(run.equity_series?.curves ?? {})) {
+/** What each strategy earned, on the money it sizes from. */
+export function strategyReturns(run: RunResult): Record<string, Earned> {
+  const out: Record<string, Earned> = {};
+  for (const key of Object.keys(run.equity_series?.curves ?? {})) {
     const m = STRATEGY_CURVE.exec(key);
-    if (m) out[m[1]] = values;
+    if (m) out[m[1]] = earned(run.equity_series!, key);
   }
   return out;
 }
@@ -45,7 +46,7 @@ export default function StrategiesTab({ run, onSelectStrategy, window: win }: Pr
     [win],
   );
   const [focus, setFocus] = useState<{ strategy: string; row: StrategyRow } | null>(null);
-  const curves = useMemo(() => strategyCurves(run), [run]);
+  const curves = useMemo(() => strategyReturns(run), [run]);
   const strategyCount = Object.keys(curves).length;
   const trades = run.trades ?? [];
 
@@ -99,7 +100,7 @@ function StrategyDetail({
     [run.trades, strategy, win],
   );
   const groups = useMemo(() => {
-    const known = registry.metrics.filter((m) => row.metrics[m.key] !== undefined || row.states[m.key]);
+    const known = registry.metrics.filter((m) => (row.metrics[m.key] !== undefined || row.states[m.key]) && !notRecorded(m.key, row.metrics[m.key]));
     return registry.groups
       .map((group) => ({ group, metrics: known.filter((m) => m.group === group) }))
       .filter((g) => g.metrics.length > 0);
@@ -118,7 +119,7 @@ function StrategyDetail({
         <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: row.color }} />
         <h3 className="text-tiny font-semibold text-slate-200">{strategy}</h3>
         <span className="text-mini text-slate-500">
-          {row.period} · {row.source === "engine" ? "engine values saved with the run" : "engine metrics recomputed for this window"} · {strategyTrades.length} trades
+          {row.period} · {row.source === "engine" ? "engine values saved with the run" : "engine metrics recomputed for this window"} · {strategyTrades.length.toLocaleString()} trades
         </span>
         <div className="ml-auto flex items-center gap-1.5">
           <Segmented
@@ -177,11 +178,9 @@ interface YearRow {
   values: Record<string, number | null>;
 }
 
-/** Year × strategy returns (percent of each strategy's own allocated equity). */
+/** Year × strategy returns, on the money each strategy sizes from. */
 function YearStrategyTable({ run, names, window: w }: { run: RunResult; names: string[]; window: { start: string; end: string } | null }) {
-  const colorBlindSafe = useSettingsStore((s) => s.colorBlindSafe);
-  const palette = paletteFor(colorBlindSafe);
-  const strategyColors = useCompareStore((s) => s.strategyColors);
+  const strategyColor = useStrategyColors(run.session_id, names);
   const [data, setData] = useState<RunPeriods | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -211,7 +210,7 @@ function YearStrategyTable({ run, names, window: w }: { run: RunResult; names: s
         text: (r) => pct(r.values[name]),
         render: (r) => <span>{pct(r.values[name])}</span>,
       })),
-      { key: "__book", label: "Portfolio", value: (r) => r.values.__book, polarity: "higher", text: (r) => pct(r.values.__book), className: "font-semibold" },
+      { key: "__book", label: "Account", value: (r) => r.values.__book, polarity: "higher", text: (r) => pct(r.values.__book), className: "font-semibold" },
     ];
   }, [names]);
 
@@ -219,11 +218,11 @@ function YearStrategyTable({ run, names, window: w }: { run: RunResult; names: s
     <section className="rounded border border-slate-800 bg-slate-900/40" data-testid="year-strategy-table">
       <header className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800">
         <h3 className="text-tiny font-semibold text-slate-200">Year × strategy return %</h3>
-        <span className="text-mini text-slate-500">each strategy on its own allocated equity · gradient per column</span>
+        <span className="text-mini text-slate-500">{percentBaseLabel(run.equity_series)} · gradient per column</span>
         <span className="ml-auto flex items-center gap-2">
           {names.map((n) => (
             <span key={n} className="inline-flex items-center gap-1 text-mini text-slate-400">
-              <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: strategyColor(strategyColors, n, palette) }} />
+              <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: strategyColor(n) }} />
               {n}
             </span>
           ))}

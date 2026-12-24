@@ -204,7 +204,7 @@ async def test_extended_metrics_success(client, stores, session_id):
     # (-12.0 == 12% drawdown), PctWins DECIMAL fraction (0.55). The previous
     # fixture masked the units bug by storing MaxDD as a decimal (-0.12) and
     # PctWins as a percent (55.0), which only matched the (wrong) old math.
-    metrics = {"CAGR": 0.15, "Sharpe": 1.2, "MaxDD": -12.0, "PctWins": 0.55, "ProfitFactor": 1.8}
+    metrics = {"CAGR": 0.15, "TotalReturnPct": 6.0, "Sharpe": 1.2, "MaxDD": -12.0, "PctWins": 0.55, "ProfitFactor": 1.8}
     equity_series = {
         "dates": ["2020-01-01", "2020-02-01", "2020-03-01", "2020-04-01"],
         "curves": {"Portfolio": [100000, 103000, 101000, 106000]},
@@ -227,7 +227,7 @@ async def test_extended_metrics_success(client, stores, session_id):
         "max_consecutive_wins",
         "max_consecutive_losses",
     }
-    # Recovery factor is the 6% equity gain divided by the 12% drawdown.
+    # Recovery factor is the 6% total return divided by the 12% drawdown.
     assert abs(data["recovery_factor"] - 0.5) < 0.01
 
 

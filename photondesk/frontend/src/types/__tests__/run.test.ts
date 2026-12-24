@@ -29,7 +29,6 @@ describe("run types", () => {
       equity_series: {
         dates: ["2020-01-01"],
         curves: { Combined: [100000] },
-        drawdowns: { Combined: [0] },
       },
       trades: [],
       duration_ms: 1500,

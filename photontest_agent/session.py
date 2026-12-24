@@ -21,6 +21,7 @@ from photontest.app_services.services.portfolio_store import get_portfolio_store
 from photontest.app_services.services.data_quality import UniverseStore, SymbolUniverse
 from photontest.app_services.services.run_spec_builder import build_run_spec_from_portfolio
 from photontest.local_security import resolve_within_roots
+from photontest.result_helpers import strategy_answer
 from photontest.app_services.services.engine_options_schema import sanitize_engine_options, normalize_engine_name
 from photontest.app_services.adapters.photontest_adapter import (
     validate_portfolio_config,
@@ -139,18 +140,11 @@ def _resolve_objective(objective: str):
 # fingerprint), then thread the accumulated count into the gate as n_trials_override.
 
 
-def _default_trial_registry_path() -> Path:
-    """The one honest-N registry the CLI and PhotonDesk also use
-    (~/.local/share/photondesk/trial_registry.db unless overridden)."""
-    from photontest.research.cli import _default_registry_path
-
-    return _default_registry_path()
-
-
-def _open_trial_registry(path: Path):
-    """Open the durable TrialRegistry at ``path`` (lazy import keeps the core optional for boot)."""
-    from photontest.research.trial_registry import TrialRegistry
-    return TrialRegistry(path)
+def _open_trial_registry(path: Optional[str]):
+    """The TrialRegistry at ``path``, else the one the CLI and PhotonDesk also use; in memory when that is switched off
+    (lazy import keeps the core optional for boot)."""
+    from photontest.research.trial_registry import TrialRegistry, default_registry_path
+    return TrialRegistry(default_registry_path() if path is None else path)
 
 
 def _strategy_identity(config) -> dict:
@@ -235,13 +229,6 @@ class AgentSession:
         # BOUNDED (LRU, _OPTIMIZE_CACHE_MAX_ENTRIES) + volatile: cleared on process restart, never
         # shared across sessions. Eviction only forces a re-run, never a wrong verdict (fail-soft).
         self._optimize_cache = _BoundedLRUCache(_OPTIMIZE_CACHE_MAX_ENTRIES)
-        # Durable honest-N store path (R1.3). Resolved lazily on first use so a missing core/registry
-        # never blocks session construction; opened per-call (sqlite connection is short-lived).
-        self._trial_registry_path = Path(
-            self.config.trial_registry_path
-            if self.config.trial_registry_path is not None
-            else _default_trial_registry_path()
-        )
 
     # --- Data tools ---
     def list_datasets(self, pattern: str = "*") -> List[Dict[str, Any]]:
@@ -873,7 +860,8 @@ class AgentSession:
             return {}
         out = dict(result.portfolio_metrics)
         if result.strategy_metrics and len(result.strategy_metrics) > 1:
-            out["_strategy_metrics"] = result.strategy_metrics
+            answer = strategy_answer(result.strategy_metrics, result.strategy_percent)
+            out.update(_strategy_metrics=answer["strategies"], _percentages=answer["percentages"])
         return out
 
     def get_run_logs(self, run_id: str, limit: Optional[int] = 500) -> List[str]:
@@ -1046,7 +1034,7 @@ class AgentSession:
                     out_dir = Path.home() / ".local" / "share" / "photontest_gui" / "reports"
                 out_dir.mkdir(parents=True, exist_ok=True)
                 output_path = str(out_dir / f"report_{run_id[:8]}.html")
-            Path(output_path).write_text(html)
+            Path(output_path).write_text(html, encoding="utf-8")
             out = {"path": output_path}
             if return_html:
                 out["html"] = html[:2000] + "..." if len(html) > 2000 else html
@@ -1163,29 +1151,39 @@ class AgentSession:
     # Deprecated alias (honest relabel -> run_rolling_oos_test).
     run_walk_forward = run_rolling_oos_test
 
-    def run_monte_carlo(self, run_id: str, n_simulations: int = 1000, seed: Optional[int] = None) -> Dict[str, Any]:
-        """Run Monte Carlo simulation on a completed backtest.
-        Shuffles trade order to show equity path sensitivity."""
+    def run_monte_carlo(self, run_id: str, n_simulations: int = 1000, seed: Optional[int] = None,
+                        method: str = "bootstrap") -> Dict[str, Any]:
+        """Monte Carlo on a completed backtest.
+
+        ``bootstrap`` redraws the run's returns with replacement: how far the end value and the worst drawdown could
+        vary. ``shuffle`` reorders its trades: the end value never moves, so only the drawdown is reported."""
         result = self.get_run_result(run_id)
         if not result:
             return {"error": f"Run {run_id} not found or incomplete"}
         try:
-            from photontest.app_services.services.monte_carlo import run_trade_shuffle_monte_carlo
+            from photontest.app_services.services.monte_carlo import (
+                run_returns_bootstrap_monte_carlo, run_trade_shuffle_monte_carlo,
+            )
+            simulate = {"bootstrap": run_returns_bootstrap_monte_carlo, "shuffle": run_trade_shuffle_monte_carlo}
+            if method not in simulate:
+                return {"error": f"method must be bootstrap or shuffle, not {method!r}"}
             initial_capital = (result.portfolio_metrics or {}).get("Initial Capital")
             if initial_capital is None:
                 return {"error": f"Run {run_id} has no recorded Initial Capital"}
-            mc = run_trade_shuffle_monte_carlo(
+            mc = simulate[method](
                 result, n_simulations=n_simulations, initial_capital=float(initial_capital), seed=seed,
             )
             out = {
                 "n_simulations": mc.n_simulations,
                 "method": mc.method,
                 "original_final": mc.original_final,
-                "median_final": mc.median_final,
-                "pct_5": mc.pct_5,
-                "pct_95": mc.pct_95,
-                "pct_profitable": mc.pct_profitable,
-                "pct_beat_original": mc.pct_beat_original,
+                **({} if method == "shuffle" else {
+                    "median_final": mc.median_final,
+                    "pct_5": mc.pct_5,
+                    "pct_95": mc.pct_95,
+                    "pct_profitable": mc.pct_profitable,
+                    "pct_beat_original": mc.pct_beat_original,
+                }),
                 "prob_of_ruin": mc.prob_of_ruin,
                 "expected_max_dd": mc.expected_max_dd,
                 "max_dd_pct_95": mc.max_dd_pct_95,
@@ -1206,11 +1204,10 @@ class AgentSession:
             return {"error": f"Monte Carlo simulation failed: {e}"}
 
     def run_sensitivity_analysis(self, run_id: str) -> Dict[str, Any]:
-        """DEPRECATED alias retained for back-compat — use run_trade_contribution_analysis.
+        """The older name of ``run_trade_contribution_analysis(run_id=...)``."""
+        return self.run_trade_contribution_analysis(run_id=run_id)
 
-        This is the OLD mislabeled "sensitivity" tool (top/bottom-trade dependency on a completed
-        run_id). The honest lucky-trade-removal probe over a STORED OptimizeResult is now
-        run_trade_contribution_analysis; "sensitivity" proper is compute_sensitivity_surface."""
+    def _run_trade_contribution(self, run_id: str) -> Dict[str, Any]:
         result = self.get_run_result(run_id)
         if not result:
             return {"error": f"Run {run_id} not found or incomplete"}
@@ -1232,20 +1229,35 @@ class AgentSession:
                 "removal_impact": sa.removal_impact[:5],  # Top 5 impacts
             }
         except Exception as e:
-            return {"error": f"Sensitivity analysis failed: {e}"}
+            return {"error": f"Trade contribution failed: {e}"}
 
-    def run_regime_analysis(self, run_id: str) -> Dict[str, Any]:
-        """Run regime analysis to see performance in different market conditions.
-        
-        Detects bull/bear/sideways and high/low volatility regimes and shows
-        how the strategy performed in each.
+    def run_regime_analysis(self, run_id: str, benchmark: Optional[str] = None) -> Dict[str, Any]:
+        """How the strategy did while a benchmark was rising (bull), falling (bear) or flat (sideways).
+
+        ``benchmark`` is a Yahoo symbol such as ``SPY``. Without it the run's own benchmark curve is used.
         """
         result = self.get_run_result(run_id)
         if not result:
             return {"error": f"Run {run_id} not found or incomplete"}
         try:
+            from photontest.app_services.adapters import photontest_adapter
             from photontest.app_services.services.regime_analysis import run_regime_analysis as do_regime
-            ra = do_regime(result)
+
+            label = benchmark or next((k for k in result.equity_curves if k.startswith("Benchmark: ")), None)
+            if label is None:
+                return {"error": "This run has no benchmark prices. Call run_regime_analysis again with "
+                                 "benchmark='SPY' (or another Yahoo symbol)."}
+            prices = result.equity_curves.get(label)
+            if benchmark:
+                contract = result.temporal_contract or {}
+                found = photontest_adapter.compute_benchmark_equity(
+                    benchmark, result.equity_dates, session_labels=result.session_labels,
+                    is_intraday=contract.get("is_intraday"), bars_per_session=contract.get("bars_per_session"),
+                    session_policy=result.session_policy)
+                prices = found.get("equity")
+                if not prices:
+                    return {"error": f"No benchmark prices for {benchmark}: {found.get('diagnostic')}"}
+            ra = do_regime(result, prices)
             # Summarize performance by regime
             perf_summary = []
             for p in ra.performance:
@@ -1261,9 +1273,10 @@ class AgentSession:
             # Summarize periods
             period_summary = [
                 {"regime": p.regime.value, "start": p.start_date, "end": p.end_date, "days": p.days}
-                for p in ra.periods[:10]  # First 10 periods
+                for p in ra.periods[-10:]
             ]
             return {
+                "benchmark": label,
                 "total_pnl": ra.total_pnl,
                 "n_periods": len(ra.periods),
                 "performance_by_regime": perf_summary,
@@ -1559,7 +1572,7 @@ class AgentSession:
                 config, param_space, objective, data_source, start_date, end_date)
             if key is None:
                 return self._honest_trial_count(res)
-            registry = _open_trial_registry(self._trial_registry_path)
+            registry = _open_trial_registry(self.config.trial_registry_path)
             try:
                 trials = list(getattr(res, "trials", []) or [])
                 config_hashes = [strategy_hash(dict(getattr(t, "config", None) or {})) for t in trials]
@@ -1684,10 +1697,12 @@ class AgentSession:
         optimization_id: Optional[str] = None,
         *,
         top_k: int = 5,
+        run_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Lucky-trade removal on a STORED OptimizeResult's best trial (Task 8c).
+        """How much of a result rests on a few lucky trades. Give ``run_id`` or ``optimization_id``.
 
-        The honest RENAME of the old mislabeled ``run_sensitivity_analysis``: drop the ``top_k``
+        ``run_id``: a finished run's P&L without its best and worst trades.
+        ``optimization_id``: on the STORED OptimizeResult's best trial, drop the ``top_k``
         largest positive per-period contributors from the best trial's captured returns and
         re-measure the objective (per-period Sharpe), to detect a result carried by a handful of
         lucky periods. ``fragile`` when the objective collapses past a threshold. This per-period
@@ -1695,6 +1710,10 @@ class AgentSession:
         import numpy as np
         from photontest.metrics.overfitting import _per_period_sharpe
 
+        if bool(run_id) == bool(optimization_id):
+            return {"error": "Give either run_id (a finished run) or optimization_id (from run_optimize)."}
+        if run_id:
+            return self._run_trade_contribution(run_id)
         res, err = self._resolve_optimize_result(optimization_id)
         if err is not None:
             return err
@@ -1940,21 +1959,20 @@ class AgentSession:
             return {"error": f"Notebook export failed: {e}"}
 
     def analyze_trade_patterns(self, run_id: str) -> Dict[str, Any]:
-        """Analyze trade patterns (time of day, streaks, holding periods)."""
+        """Analyze trade patterns (weekday and month of entry, streaks, holding periods)."""
         result = self.get_run_result(run_id)
         if not result or not result.trades:
             return {"error": f"Run {run_id} not found or has no trades"}
         try:
             from photontest.app_services.services.trade_patterns import run_pattern_analysis
-            analysis = run_pattern_analysis(result.trades)
+            analysis = run_pattern_analysis(result.trades, result.equity_dates)
             # Time patterns
             time_summary = {}
             for key, tp in analysis.time_patterns.items():
                 time_summary[key] = {
                     "best": tp.best_period,
-                    "best_pnl": tp.best_pnl,
                     "worst": tp.worst_period,
-                    "worst_pnl": tp.worst_pnl,
+                    "values": tp.values,
                 }
             return {
                 "total_trades": analysis.total_trades,

@@ -15,24 +15,28 @@ describe("RunGuidance", () => {
   it("renders 0-trades guidance for a completed run that produced no trades", () => {
     render(<RunGuidance kind="empty" logs={[]} />);
     expect(screen.getByText(/0 trades/i)).toBeTruthy();
-    // Actionable hint about the entry condition never matching.
     expect(screen.getAllByText(/entry condition/i).length).toBeGreaterThan(0);
   });
 
-  it("says the entry condition never matched when the persisted count is zero", () => {
-    render(<RunGuidance kind="empty" logs={[]} entrySignalMatches={0} />);
-    expect(screen.getByText(/entry condition never matched/i)).toBeTruthy();
+  it("says that no condition was true, and the next step for a portfolio and for a script", () => {
+    const onSignal = vi.fn();
+    const { rerender } = render(<RunGuidance kind="empty" logs={[]} entrySignalMatches={0} onProbe={() => {}} />);
+    expect(screen.getByText("No entry condition was true on any bar of the test, so nothing was bought.")).toBeTruthy();
+    expect(screen.getByText(/Next: loosen one entry condition at a time, and count how often it is true/)).toBeTruthy();
+    rerender(<RunGuidance kind="empty" logs={[]} entrySignalMatches={0} rtsRunId="r1" onSignal={onSignal} />);
+    fireEvent.click(screen.getByRole("button", { name: "open Signal" }));
+    expect(onSignal).toHaveBeenCalled();
   });
 
-  it("says signals matched but orders were not filled or accepted when the count is positive", () => {
-    render(<RunGuidance kind="empty" logs={[]} entrySignalMatches={3} />);
-    expect(screen.getByText(/signals matched but no orders were filled or accepted/i)).toBeTruthy();
-    expect(screen.queryByText(/entry condition never matched/i)).toBeNull();
+  it("says how often the conditions were true when no order was filled", () => {
+    render(<RunGuidance kind="empty" logs={[]} entrySignalMatches={1300} rtsRunId="r1" />);
+    expect(screen.getByText("The entry conditions were true 1,300 times, but no order was filled.")).toBeTruthy();
+    expect(screen.getByText(/Trades, Refused entries/)).toBeTruthy();
   });
 
-  it("keeps the legacy wording when the persisted count is absent", () => {
+  it("does not guess why when an older run did not count", () => {
     render(<RunGuidance kind="empty" logs={[]} />);
-    expect(screen.getByText(/entry condition never matched/i)).toBeTruthy();
+    expect(screen.getByText("No position was opened.")).toBeTruthy();
   });
 
   it("surfaces engine warnings from the run logs", () => {
@@ -61,20 +65,9 @@ describe("RunGuidance", () => {
     expect(screen.queryByText(/Expression Reference/)).toBeNull();
   });
 
-  it("references the Expression Reference and does not render a dead Probe link when unwired", () => {
-    render(<RunGuidance kind="empty" logs={[]} />);
-    expect(screen.getByText(/Expression Reference/i)).toBeTruthy();
-    // Without an onProbe handler, mention Probe as "coming soon" — no dead link.
-    expect(screen.getByText(/coming soon/i)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: /count entry signals/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /count entry signals/i })).toBeNull();
-  });
-
   it("renders a one-click Probe button and calls onProbe when wired (X25)", () => {
     const onProbe = vi.fn();
     render(<RunGuidance kind="empty" logs={[]} onProbe={onProbe} />);
-    // No more "coming soon" placeholder once the action is wired.
-    expect(screen.queryByText(/coming soon/i)).toBeNull();
     const btn = screen.getByRole("button", { name: /count entry signals/i });
     fireEvent.click(btn);
     expect(onProbe).toHaveBeenCalled();

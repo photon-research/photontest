@@ -19,10 +19,10 @@ Settings:
     EntryFeeRate: 0.0005
     ExitFeeRate: 0.0005
     CommissionFixed: 1.0
-    FeeModel: price_impact
-    # Portfolio risk limits
-    MaxNetExposure: 1.2
-    MaxGrossExposure: 1.8
+    FeeModel: commission
+    # Portfolio risk limits, in dollars: 120% and 180% of the starting capital
+    MaxNetExposure: 600000
+    MaxGrossExposure: 900000
     AllowOppositeSameSym: true
     # Same-symbol cap uses the supported non-side-aware behavior.
     MaxSameSymbolSideAware: false

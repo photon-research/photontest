@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { useAnalysisStore } from "@/stores/analysisStore";
 import MCConfidenceBandChart from "./MCConfidenceBandChart";
 import MCHistogramChart from "./MCHistogramChart";
@@ -8,20 +9,18 @@ import WFWindowsTable from "./WFWindowsTable";
 import WFEfficiencyCard from "./WFEfficiencyCard";
 import type { RunResult } from "@/types/run";
 import type { MCMethod } from "@/types/analysis";
-import TabBar from "@/components/common/TabBar";
 import { Segmented } from "@/components/compare/WorkbenchCharts";
 
 interface Props {
   run: RunResult;
+  /** Monte Carlo or walk-forward. */
+  section: "mc" | "wf";
 }
 
-type Section = "mc" | "wf";
-const SECTIONS: readonly Section[] = ["mc", "wf"];
 /** The one walk-forward entry: fixed parameters (rolling OOS) or re-optimised per window (WFO). */
 type WalkForwardMode = "fixed" | "reoptimize";
 
-export default function AnalysisTab({ run }: Props) {
-  const [section, setSection] = useState<Section>("mc");
+export default function AnalysisTab({ run, section }: Props) {
   const [wfMode, setWfMode] = useState<WalkForwardMode>("fixed");
   const [mcMethod, setMcMethod] = useState<MCMethod>("trade_shuffle");
   const [mcN, setMcN] = useState(1000);
@@ -78,16 +77,7 @@ export default function AnalysisTab({ run }: Props) {
   const wfStale = !!wfResult?.run_id && wfResult.run_id !== run.id;
 
   return (
-    <div className="h-full overflow-y-auto p-3">
-      <TabBar
-        tabs={run.kind?.startsWith("rts_") ? SECTIONS.slice(0, 1) : SECTIONS}
-        value={section}
-        onChange={setSection}
-        ariaLabel="Analysis"
-        label={(s) => (s === "mc" ? "Monte Carlo" : "Walk-forward")}
-        className="mb-3 border-b border-slate-800"
-      />
-
+    <div className="p-3">
       {/* Monte Carlo section */}
       {section === "mc" && (
         <div className="space-y-4">
@@ -188,15 +178,15 @@ export default function AnalysisTab({ run }: Props) {
                   <div className="flex flex-wrap gap-5 text-tiny text-slate-400">
                     {Object.entries(mcResult.risk_of_ruin).map(([threshold, probability]) => (
                       <div key={threshold}>
-                        Drawdown ≥ {(Number(threshold) * 100).toFixed(0)}%: {" "}
-                        <span className="text-slate-200">{(probability * 100).toFixed(1)}%</span>
+                        Drawdown ≥ {fixed(Number(threshold) * 100, 0)}%: {" "}
+                        <span className="text-slate-200">{fixed(probability * 100, 1)}%</span>
                       </div>
                     ))}
                     {mcResult.lag1_autocorr_mean !== undefined && (
                       <div>
                         Mean lag-1 autocorrelation: {" "}
                         <span className="text-slate-200">
-                          {mcResult.lag1_autocorr_mean.toFixed(3)}
+                          {fixed(mcResult.lag1_autocorr_mean, 3)}
                         </span>
                       </div>
                     )}
@@ -217,8 +207,8 @@ export default function AnalysisTab({ run }: Props) {
                       metricName={{ max_dd: "Max DD", final_return: "Final return" }[metric] ?? metric}
                       format={(v) =>
                         metric === "max_dd" || metric === "final_return"
-                          ? `${(v * 100).toFixed(1)}%`
-                          : v.toFixed(2)
+                          ? `${fixed(v * 100, 1)}%`
+                          : fixed(v, 2)
                       }
                     />
                   ))}

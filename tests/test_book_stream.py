@@ -1,7 +1,7 @@
 """Book stream export: the four plain files a combiner reads, built from a finished run result.
 
-Every case here is hand-built: a synthetic (date, symbol) panel and hand-written trade records, so
-no engine, Rust core or numba is needed. ``_problems`` is a local reimplementation of the
+Every case but the mixed runs is hand-built: a synthetic (date, symbol) panel and hand-written trade
+records, so no engine, Rust core or numba is needed. ``_problems`` is a local reimplementation of the
 combiner's acceptance check (PhotonTest must not depend on the combiner package), and every stream
 these tests produce must pass it.
 """
@@ -12,6 +12,7 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -47,7 +48,8 @@ def _problems(directory: Path) -> list[str]:
     for f in rows["fills"]:
         if f["session"] not in known:
             out.append(f"a fill on {f['session']}, which daily.csv has no row for")
-        if Decimal(f["price"]) <= 0:
+        settled = f["reducing"] == "true" and f["event"] == "other"  # a delisting may pay nothing
+        if Decimal(f["price"]) < 0 or (Decimal(f["price"]) == 0 and not settled):
             out.append(f"{f['session']} {f['symbol']}: a fill price of {f['price']}")
         if Decimal(f["qty"]) == 0:
             out.append(f"{f['session']} {f['symbol']}: a fill of no quantity")
@@ -448,3 +450,174 @@ def test_meta_cannot_contradict_the_files():
         book_stream_tables(_results([_long_aaa()]), _panel(), meta={"capital": "1.0"})
     stream = book_stream_tables(_results([_long_aaa()]), _panel(), meta={"commit": "abc1234"})
     assert stream["meta"]["commit"] == "abc1234"
+
+
+# --- a weights book beside rules ----------------------------------------------------------------
+
+
+def _mixed_run() -> tuple[list[dict], pd.DataFrame]:
+    """Rules and a long and short weights book on the same symbols, with costs; one symbol stops trading."""
+    pytest.importorskip("photon_rust_core")
+    import photontest as pt
+    from photontest import tree as t
+    from photontest.data_sources.public_demo import daily_demo
+
+    data = daily_demo("2021-01-04", "2021-06-30")
+    dates, symbols = (data.index.get_level_values(level) for level in (0, 1))
+    data = data[~((symbols == "IWM") & (dates > "2021-05-03"))]
+
+    def trend(bars):
+        up = bars.C > bars.C.rolling(20).mean()
+        return up * 0.2 - ~up * 0.1
+
+    def strong(bars):
+        place = (bars.C - bars.L) / (bars.H - bars.L)
+        return (place.rank(axis=1) == 3) * 0.3
+
+    book = pt.weights("Core", t.book(t.node("trend", t.leaf(trend, warmup=20), slot="close_to_close"),
+                                     t.node("night", t.leaf(strong), slot="overnight")), trackers=True)
+    rules = pt.AdvancedStrategy(name="Dip", side="long", entry_setup="C < MA(C, 10)", exit_rule="bars_held >= 5",
+                                max_positions=2, qty_type="percent", quantity=0.1)
+    options = {"core": "rust_only", "fee_model": "commission", "commission_rate": 5.0, "slippage_bps": 3.0}
+    return pt.run_backtest_advanced_fast([book, rules], data, initial_capital=1e6, options=options), data
+
+
+def test_a_mixed_run_ends_at_the_runs_own_positions_cash_and_fees(tmp_path):
+    results, data = _mixed_run()
+    account = results[-1]
+    assert account["trades"] and account["target"]["external_fills"]
+    write_book_stream(results, data, tmp_path / "stream")
+    assert _problems(tmp_path / "stream") == []
+
+    stream = book_stream_tables(results, data)
+    summary, last = account["account_summary"], stream["daily"].iloc[-1]
+    fills = stream["fills"].astype({"qty": float, "price": float, "cost": float})
+    ended = stream["positions"][stream["positions"]["session"] == last["session"]].astype({"qty": float, "mark": float})
+    assert set(ended["symbol"]) == {"SPY", "QQQ"}  # IWM stopped trading and was closed
+    assert (ended["qty"] * ended["mark"]).sum() == pytest.approx(summary["position_mark_value"], abs=0.01)
+    paid = (fills["qty"] * fills["price"]).sum() + fills["cost"].sum()
+    assert 1e6 - paid == pytest.approx(summary["free_cash"], abs=0.01)
+    assert float(last["fees"]) == pytest.approx(fills["cost"].sum())
+
+    book = {(f["session"], f["symbol"], f["event"]) for f in stream["fills"].to_dict("records")}
+    dates = [str(pd.Timestamp(day).date()) for day in account["bar_dates"]]
+    events = {"next_open": "open_auction", "this_close": "close_auction"}
+    assert {(dates[f["bar_index"]], f["symbol"], events[f["execution_boundary"]])
+            for f in account["target"]["external_fills"]} <= book
+
+
+def _weights_fill(bar: int, quantity: float, boundary: str = "this_close", **extra) -> dict:
+    return {"symbol": "AAA", "bar_index": bar, "signed_quantity": quantity, "execution_price": 10.0,
+            "formula_price": 10.0, "commission": 0.5, "execution_boundary": boundary, "point_value": 1.0,
+            "record_type": "target_external_fill", **extra}
+
+
+def _weights_rows(fills: list[dict], other: list[dict] = (), labels=None) -> list[dict]:
+    return fills_table([], _panel(), pd.to_datetime(SESSIONS), session_labels=labels,
+                       target={"external_fills": fills, "fills": list(other)}).to_dict("records")
+
+
+def test_a_weights_fill_only_reduces_when_it_does_not_cross_zero():
+    rows = _weights_rows(
+        [_weights_fill(0, 10.0), _weights_fill(1, -4.0), _weights_fill(1, -16.0, "next_open"), _weights_fill(2, 5.0)],
+        [_weights_fill(3, 5.0, "data_ended", record_type=None),
+         _weights_fill(0, 10.0, record_type="target_attribution_fill")])  # the same shares by strategy: not counted
+    assert [(f["session"][-2:], f["qty"], f["event"], f["reducing"]) for f in rows] == [
+        ("02", "10", "close_auction", "false"), ("03", "-16", "open_auction", "false"),
+        ("03", "-4", "close_auction", "false"), ("06", "5", "close_auction", "true"), ("07", "5", "other", "true")]
+
+
+def test_no_fill_of_an_intraday_run_is_an_auction():
+    labels = [20250102, 20250102, 20250103, 20250103]
+    fills = [_weights_fill(bar, 1.0, boundary) for bar in range(4) for boundary in ("next_open", "this_close")]
+    assert {row["event"] for row in _weights_rows(fills, labels=labels)} == {"other"}
+    rule = _long_aaa(entry_date=0, entry_price=9.0, raw_entry_price=9.0, exit_date=1, exit_price=11.0,
+                     raw_exit_price=11.0)  # a session's first open and its last close
+    rows = fills_table([rule], _panel(), pd.to_datetime(SESSIONS), session_labels=labels)
+    assert list(rows["event"]) == ["other", "other"]
+
+
+def test_fractional_weights_fills_end_flat():
+    rows = _weights_rows([_weights_fill(bar, 1 / 3) for bar in range(3)] + [_weights_fill(3, -1.0)])
+    assert sum(Decimal(row["qty"]) for row in rows) == ZERO and rows[-1]["reducing"] == "true"
+
+
+def _ends_right(results, data, tmp_path) -> list[dict]:
+    """The export is accepted and ends at the account's cash and positions; its fills."""
+    account = results[-1] if isinstance(results, list) else results
+    write_book_stream([account], data, tmp_path / "stream")
+    assert _problems(tmp_path / "stream") == []
+    stream, summary = book_stream_tables([account], data), account["account_summary"]
+    fills = stream["fills"].astype({"qty": float, "price": float, "cost": float})
+    assert summary["initial_equity"] - (fills["qty"] * fills["price"]).sum() - fills["cost"].sum() == pytest.approx(
+        summary["free_cash"], abs=0.05)
+    held = stream["positions"][stream["positions"]["session"] == stream["daily"].iloc[-1]["session"]]
+    assert (held["qty"].astype(float) * held["mark"].astype(float)).sum() == pytest.approx(
+        summary["position_mark_value"], abs=0.05)
+    return stream["fills"].to_dict("records")
+
+
+def test_a_minute_run_is_exported_by_its_sessions(tmp_path):
+    pytest.importorskip("photon_rust_core")
+    import photontest as pt
+    from photontest import tree as t
+    from photontest.data_sources.public_demo import intraday_demo
+
+    data = intraday_demo("2024-02-20", "2024-02-23")
+    rules = pt.AdvancedStrategy(name="Rules", side="long", entry_setup="C > O", exit_rule="bars_held >= 5",
+                                max_positions=1, qty_type="percent", quantity=0.2)
+    part = pt.weights("Part", t.book(t.node("n", t.leaf(lambda bars: bars.C.notna() * 0.1),
+                                            slot=t.times("09:35", "15:50"))))
+    # trades at every bar's close, the session's last one too
+    every = pt.weights("Every", t.book(t.node("n", t.leaf(lambda bars: bars.C * 0 + 0.1 * (
+        np.arange(len(bars.C)) % 2)[:, None]), slot="close_to_close")))
+    options = {"core": "rust_only", "calendar": "XNYS", "bar_label": "start"}
+    for number, strategies in enumerate(([rules], [rules, part], [every])):
+        results = pt.run_backtest_advanced_fast(strategies, data, initial_capital=1e6, options=options)
+        fills = _ends_right(results, data, tmp_path / str(number))
+        assert {fill["session"] for fill in fills} == {"2024-02-20", "2024-02-21", "2024-02-22", "2024-02-23"}
+        assert {fill["event"] for fill in fills} == {"other"}
+
+
+def test_a_forced_sale_on_the_last_bar_follows_that_bars_buy(tmp_path):
+    pytest.importorskip("photon_rust_core")
+    import photontest as pt
+    from photontest import tree as t
+    from photontest.data_sources.public_demo import daily_demo
+
+    data = daily_demo("2024-01-02", "2024-01-12")
+    last = data.index.get_level_values(0).max()
+    book = t.book(t.node("n", t.leaf(lambda bars: (bars.C > 0) * (0.1 + 0.2 * (bars.C.index == last)[:, None])),
+                         slot="close_to_close"))
+    results = pt.run_backtest_advanced_fast(pt.weights("Core", book), data, initial_capital=1e6,
+                                            options={"core": "rust_only", "liquidate_on_end": True})
+    fills = [fill for fill in _ends_right(results, data, tmp_path) if fill["symbol"] == "SPY"][-2:]
+    assert [(fill["qty"][0] == "-", fill["event"], fill["reducing"]) for fill in fills] == [
+        (False, "close_auction", "false"), (True, "other", "true")]
+
+
+@pytest.mark.parametrize("rules", [False, True])
+def test_a_delisting_that_pays_nothing_is_exported(tmp_path, rules):
+    pytest.importorskip("photon_rust_core")
+    import photontest as pt
+    from photontest import tree as t
+    from photontest.data_sources.public_demo import daily_demo
+
+    data = daily_demo("2024-01-02", "2024-02-09")
+    dates, symbols = (data.index.get_level_values(level) for level in (0, 1))
+    data = data[~((symbols == "IWM") & (dates > "2024-01-19"))]
+    strategy = (pt.AdvancedStrategy(name="Rules", side="long", entry_setup="C > 0", exit_rule="bars_held >= 100",
+                                    max_positions=3, qty_type="percent", quantity=0.2) if rules else
+                pt.weights("Core", t.book(t.node("n", t.leaf(lambda bars: bars.C.notna() * 0.2), slot="close_to_close"))))
+    options = {"core": "rust_only", "liquidate_on_end": rules, "instrument_metadata_by_symbol": {
+        "IWM": {"price_currency": "USD", "point_value": 1, "delist_date": "2024-01-22", "delist_price": 0.0}}}
+    results = pt.run_backtest_advanced_fast(strategy, data, initial_capital=1e6, options=options)
+    paid = [(fill["price"], fill["reducing"]) for fill in _ends_right(results, data, tmp_path) if fill["symbol"] == "IWM"]
+    assert paid[-1] == ("0.0", "true")
+
+
+def test_a_fill_at_zero_that_is_no_settlement_is_refused():
+    with pytest.raises(ValueError, match="fill price of 0"):
+        _weights_rows([_weights_fill(0, 1.0, execution_price=0.0)])
+    with pytest.raises(ValueError, match="fill price of 0"):
+        fills_table([_long_aaa(exit_price=0.0)], _panel(), pd.to_datetime(SESSIONS))

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, PanelTopClose, PanelTopOpen, Undo2, Play } from "lucide-react";
+import { ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, Undo2, Play } from "lucide-react";
 import DataSourcePicker from "./DataSourcePicker";
 import EngineOptionsPopover from "./EngineOptionsPopover";
 import SourceStatusBadge from "./SourceStatusBadge";
@@ -53,7 +53,8 @@ interface Props {
    */
   onToggleFocus?: () => void;
   /** X24: whether the editor zone is currently collapsed (focus mode on). */
-  editorCollapsed?: boolean;
+  /** What the toggle shows next. */
+  toggleLabel?: string;
 }
 
 export default function EditorToolbar({
@@ -88,7 +89,7 @@ export default function EditorToolbar({
   onToggleOptimize,
   optimizeVisible,
   onToggleFocus,
-  editorCollapsed = false,
+  toggleLabel = "Hide editor",
 }: Props) {
   const [configExpanded, setConfigExpanded] = useState(true);
 
@@ -186,16 +187,11 @@ export default function EditorToolbar({
         {onToggleFocus && (
           <button
             onClick={onToggleFocus}
-            aria-pressed={editorCollapsed}
-            title={editorCollapsed ? "Show the editor (Ctrl+E)" : "Hide the editor so results fill the tab (Ctrl+E)"}
-            className={`px-2 py-0.5 text-mini font-medium rounded cursor-pointer inline-flex items-center gap-1 ${
-              editorCollapsed
-                ? "bg-indigo-600 text-white"
-                : "bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700"
-            }`}
+            title={`${toggleLabel} (Ctrl+E)`}
+            className="px-2 py-0.5 text-mini font-medium rounded cursor-pointer inline-flex items-center gap-1 bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700"
           >
-            {editorCollapsed ? <PanelTopOpen size={11} /> : <PanelTopClose size={11} />}
-            {editorCollapsed ? "Show editor" : "Hide editor"}
+            {toggleLabel === "Hide editor" ? <PanelLeftClose size={11} /> : <PanelLeftOpen size={11} />}
+            {toggleLabel}
           </button>
         )}
 

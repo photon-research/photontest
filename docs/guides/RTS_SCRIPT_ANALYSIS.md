@@ -33,7 +33,7 @@ It keeps Data, Library and templates, and trims group membership to the remainin
 strategies. Runs that cannot resolve references after isolation remain failed rows.
 Missed trades are entries present alone and absent from the full book, compared
 by entry timestamp, symbol and strategy (including repeated entries). If the full
-run has W4-A refused-entry evidence for the same setup, the row carries its reason,
+run has refused-entry evidence for the same setup, the row carries its reason,
 reason code and cap owner; otherwise its reason is `earlier trades differed`.
 Refusal dates refer to the allocation opportunity bar, so they match the entry date; no signal-day shift is inferred.
 

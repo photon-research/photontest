@@ -16,6 +16,7 @@ BAR_ALIGNED_RESULT_KEYS = frozenset(
         "equity_curve",
         "equity_curve_alloc",
         "equity_curve_alloc_net",
+        "equity_curve_percent",
         "portfolio_equity_curve",
         "position_history",
         "gross_exposure_frac",
@@ -139,6 +140,8 @@ def slice_economic_result(
             )
     sliced["initial_capital"] = opening_capital
     sliced["final_equity"] = sample_equity[-1]
+    if lo > 0 and result.get("equity_curve_percent") is not None:
+        sliced["percent_start"] = result["equity_curve_percent"][lo - 1]
     sliced["sample_returns_from_initial_capital"] = True
     sliced["source_bar_offset"] = int(result.get("source_bar_offset") or 0) + lo
     sliced["sample_bar_range"] = [lo, hi]

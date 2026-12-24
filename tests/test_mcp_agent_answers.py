@@ -198,7 +198,7 @@ def test_write_script_new_file_gets_the_usual_mode(server, root):
 
 def test_rts_profile_shows_and_allows_only_script_tools(root, monkeypatch):
     monkeypatch.setattr(DeskBridge, 'discover', lambda: None)
-    rts = PhotonTestMCPServer(profile='rts')
+    rts = PhotonTestMCPServer(profile='rts', sharing_enabled=True)
     assert {tool['name'] for tool in rts.get_tool_definitions()} == RTS_PROFILE_TOOLS
     refused = rts.handle_tool_call('list_portfolios', {})
     assert not refused['success'] and 'profile=rts' in refused['error']
@@ -219,3 +219,154 @@ def test_compact_expression_reference_is_small(server):
     assert len(json.dumps(reference, separators=(',', ':'))) < 10_000
     assert 'MA(period) or MA(series, period)' in reference['functions']
     assert 'language_guide' in reference['applies_to']
+
+
+def test_the_docs_state_the_tool_counts_and_list_every_script_tool():
+    import re
+    from pathlib import Path
+    docs = Path(__file__).resolve().parents[1] / 'docs'
+    script, every = len(RTS_PROFILE_TOOLS), sum(not tool['name'].startswith('live_') for tool in TOOL_DEFINITIONS)
+    guide, workflow = (docs / 'agent/AGENTS.md').read_text(), (docs / 'guides/MCP_RTS_WORKFLOW.md').read_text()
+    assert f'only the {script} tools' in guide and f'without the flag: {every} tools' in guide
+    assert f'shows the {script} tools below' in workflow and f'shows all {every}\ntools' in workflow
+    assert set(re.findall(r'^\| `(\w+)` \|', workflow.split('With `--python-dir')[0], re.M)) == RTS_PROFILE_TOOLS
+
+
+@pytest.mark.parametrize('desk', [False, True])
+@pytest.mark.parametrize('name,args', [('run_rts_script', {}), ('check_script', {}), ('sweep_script', {}),
+                                       ('alone_runs', {})])
+def test_a_data_override_outside_the_roots_goes_nowhere(server, root, tmp_path_factory, monkeypatch, desk, name, args):
+    outside = tmp_path_factory.mktemp('private') / 'bars.csv'
+    outside.write_text((root / 'bars.csv').read_text())
+    sent = []
+
+    class Bridge:
+        def request(self, *call):
+            sent.append(call)
+            raise AssertionError(f'sent to Desk: {call}')
+    monkeypatch.setattr(DeskBridge, 'discover', lambda: Bridge() if desk else None)
+    given = {'kind': 'csv', 'path': str(outside)}
+    for data in (str(outside), given, json.dumps(given)):
+        response = server.handle_tool_call(name, {'path': str(root / 'trend.rts'), 'data': data, **args})
+        assert not response['success'] and 'outside configured roots' in response['error'], (data, response)
+    assert sent == []
+
+
+def test_alone_runs_takes_no_undocumented_path(server, root):
+    response = server.handle_tool_call('alone_runs', {'path': str(root / 'trend.rts'),
+                                                      'file_bindings': {'bars.csv': '/elsewhere/private/bars.csv'}})
+    assert not response['success'] and 'no argument file_bindings' in response['error']
+
+
+def test_a_data_source_file_outside_the_roots_is_refused_and_providers_pass(server, tmp_path_factory, monkeypatch):
+    outside = tmp_path_factory.mktemp('private') / 'bars.csv'
+    outside.write_text('date,symbol,close\n')
+    seen = []
+    monkeypatch.setattr(server.session, 'start_run', lambda **given: seen.append(given['data_source']) or 'r')
+    request = {'portfolio_name': 'p', 'start_date': '2020-01-01', 'end_date': '2021-01-01'}
+    refused = server.handle_tool_call('start_run', {**request, 'data_source': str(outside)})
+    assert not refused['success'] and 'outside configured roots' in refused['error'] and seen == []
+    call(server, 'start_run', **request, data_source='yahoo:SPY,BRK-B')
+    assert seen == ['yahoo:SPY,BRK-B']
+
+
+@pytest.mark.parametrize('options', [
+    {'tf_data': {'1h': '{file}'}}, {'tf_data': {'1h': '{folder}'}}, {'learn_export_path': '{folder}/new.txt'},
+    {'data_definitions': {'X': {'value_file': '../elsewhere/x.txt'}}}])
+def test_files_named_in_engine_options_or_a_portfolio_must_be_inside_the_roots(server, root, tmp_path_factory,
+                                                                               monkeypatch, options):
+    folder = tmp_path_factory.mktemp('private')
+    outside, inside = ({**json.loads(json.dumps(options).replace('{file}', f'{place}/hourly.csv')
+                                     .replace('{folder}', str(place)))} for place in (folder, root))
+    ran = []
+    monkeypatch.setattr(server.session, 'start_run', lambda **given: ran.append(given) or 'r')
+    request = {'portfolio_name': 'p', 'data_source': 'yahoo:SPY', 'start_date': '2020-01-01', 'end_date': '2021-01-01'}
+    config = {'name': 'p', 'strategies': [{'name': 'A', 'entry_setup': 'C > O / 2'}]}
+
+    def refused(**extra):
+        answer = server.handle_tool_call('start_run', {**request, **extra})
+        return not answer['success'] and 'outside configured roots' in answer['error']
+
+    assert refused(engine_options=outside)
+    assert refused(portfolio_config_json=json.dumps({**config, 'engine_options': outside}))
+    assert refused(data_source=None, portfolio_config_json=json.dumps({**config, 'data_source': f'{folder}/bars.csv'}))
+    from photontest.app_services.domain.portfolio_config import PortfolioConfig
+    monkeypatch.setattr(server.session, 'get_portfolio',
+                        lambda name: PortfolioConfig.from_dict({**config, 'engine_options': outside}))
+    assert refused() and ran == []
+    monkeypatch.setattr(server.session, 'get_portfolio', lambda name: None)
+    if 'data_definitions' not in options:
+        call(server, 'start_run', **request, engine_options={**inside, 'timeframe': '1d', 'tf_data2': 'flexdata'})
+        assert len(ran) == 1
+
+
+def test_a_data_override_inside_the_roots_or_from_a_provider_is_passed_on(root):
+    from photontest_mcp.script_tools import data_override
+    inside, roots = str(root / 'bars.csv'), [str(root)]
+    assert data_override(inside, roots) == inside
+    assert data_override(json.dumps({'kind': 'csv', 'path': inside}), roots) == {'kind': 'csv', 'path': inside}
+    for provider in ('yahoo:SPY', {'kind': 'flexdata', 'universe': 'sp500'}, None):
+        assert data_override(provider, roots) == provider
+
+
+def test_what_python_cleans_up_during_a_run_is_no_warning_of_the_script(server, root, monkeypatch):
+    """Python reports a database that something else left open whenever its collector runs, also in the middle of a run."""
+    import warnings
+
+    from photontest import realtest_execution
+
+    run = realtest_execution.run_rts
+
+    def cleaned_up(*args, **kwargs):
+        warnings.warn('unclosed database in <sqlite3.Connection object>', ResourceWarning, stacklevel=1)
+        warnings.warn('a warning about the data', UserWarning, stacklevel=1)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(realtest_execution, 'run_rts', cleaned_up)
+    script = root / 'clean.rts'
+    script.write_text('Settings:\n    DataFile: bars.csv\n    BarSize: Daily\nScan:\n    Last: C\n')
+    warned = call(server, 'run_rts_script', path=str(script), mode='scan')['warnings']
+    assert 'a warning about the data' in warned and not [text for text in warned if 'unclosed' in text]
+
+
+@pytest.mark.parametrize('mode', ['scan', 'optimize', 'test'])
+def test_the_answer_is_the_same_with_and_without_desk(server, root, tmp_path, monkeypatch, mode):
+    """Notes, warnings, prices, engine, ranked tests and the first matches of a scan: one place builds them."""
+    from photontest.app_services.worker.worker_main import run_rts_workload
+
+    script = root / 'both.rts'
+    script.write_text("""Settings:
+    DataFile: bars.csv
+    BarSize: Daily
+Parameters:
+    Len: 3, 5
+Strategy: A
+    Side: Long
+    EntrySetup: C > MA(C, Len) and EndOfMonth
+    ExitRule: BarsHeld > 3
+Scan:
+    Last: C
+    MonthEnd: EndOfMonth
+""")
+    monkeypatch.setattr(DeskBridge, 'discover', lambda: None)
+    here = call(server, 'run_rts_script', path=str(script), mode=mode)
+
+    request = {'kind': f'rts_{mode}', 'origin_path': str(script), 'source_text': script.read_text()}
+    (tmp_path / 'spec.json').write_text(json.dumps(request))
+    run_rts_workload(str(tmp_path / 'spec.json'), str(tmp_path))
+    stored = {'id': 'r1', 'session_id': 's1', 'status': 'completed', 'metrics': {},
+              'rts': json.loads((tmp_path / 'rts.json').read_text())}
+    bridge = DeskBridge.__new__(DeskBridge)
+    monkeypatch.setattr(bridge, 'request', lambda method, path, body=None: stored, raising=False)
+    monkeypatch.setattr(bridge, 'run_link', lambda run: 'link', raising=False)
+    monkeypatch.setattr(DeskBridge, 'discover', lambda: bridge)
+    desk = call(server, 'run_rts_script', path=str(script), mode=mode, wait=True)
+    here['notes'] = [note for note in here['notes'] if 'counts the tests' not in note]  # said once per computer
+    for key in ('core_path', 'core_fallback', 'data_used', 'warnings', 'warnings_total', 'notes'):
+        assert desk[key] == here[key], key
+    assert any('Calendar' in note for note in desk['notes'])  # month ends without a Calendar
+    assert desk.get('optimize') == here.get('optimize') and (mode != 'optimize' or desk['optimize']['top'])
+    assert call(server, 'get_rts_run', run_id='r1', part='status')['notes'] == here['notes']
+    if mode == 'scan':
+        assert desk['scan'] == here['scan'] and len(here['scan']['rows']) == 50 < here['scan']['total']
+        assert set(here['scan']['rows'][0]) == {'Date', 'Symbol', 'Last', 'MonthEnd'} and 'SaveScanAs' in here['scan']['note']

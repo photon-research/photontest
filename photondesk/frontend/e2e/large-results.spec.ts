@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "./fixtures";
+import { expect, SIMPLE_MOMENTUM, test } from "./fixtures";
 
 const TRADE_COUNT = 10_000;
 const EQUITY_POINT_COUNT = 50_000;
@@ -54,7 +54,9 @@ test.describe("Large result budgets", () => {
     await api.cleanup();
   });
 
-  test("combined result remains bounded and interactive", async ({ desk, page }, testInfo) => {
+  test("combined result remains bounded and interactive", async ({ api, desk, page }, testInfo) => {
+    const session = await api.createSession({ name: "Large Result" });
+    await api.updateSession(session.id, { portfolio_config: SIMPLE_MOMENTUM, data_source: "demo_etf" });
     const run = largeCompletedRun();
     const wirePayload = JSON.stringify(run);
     const payloadHash = createHash("sha256").update(wirePayload).digest("hex");
@@ -72,6 +74,7 @@ test.describe("Large result budgets", () => {
     });
 
     await desk.goto();
+    await desk.openSessionFromSidebar(session.id);
     const renderStarted = performance.now();
     await page.getByTestId("run-backtest").click();
     await expect(page.getByText("1.25", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
@@ -86,7 +89,7 @@ test.describe("Large result budgets", () => {
 
     const interactionStarted = performance.now();
     await page.getByPlaceholder("Filter symbol...").fill("SYM04242");
-    await expect(page.getByText("1 / 10000")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("1 / 10,000")).toBeVisible({ timeout: 5_000 });
     const filterMs = performance.now() - interactionStarted;
 
     expect(firstResultMs).toBeLessThan(20_000);

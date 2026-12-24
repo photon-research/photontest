@@ -25,6 +25,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from photontest.utils.atomic_io import owner_only
+
 from photondesk.config import DATA_DIR
 
 log = logging.getLogger(__name__)
@@ -123,11 +125,11 @@ def _locate(path: Path, roots=()) -> tuple[Path, Path, str]:
 
 
 def _init(repo: Path, root: Path) -> None:
-    if repo.is_dir():
-        return
-    repo.parent.mkdir(parents=True, exist_ok=True)
-    _git(repo.parent, "init", "--bare", "--quiet", "--template=", "--initial-branch=main", str(repo))
-    (repo / "description").write_text(f"PhotonDesk script history of {root}\n", encoding="utf-8")
+    if not repo.is_dir():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        _git(repo.parent, "init", "--bare", "--quiet", "--template=", "--initial-branch=main", str(repo))
+        (repo / "description").write_text(f"PhotonDesk script history of {root}\n", encoding="utf-8")
+    owner_only(repo)
 
 
 def _existing(path: Path) -> tuple[Path, str] | None:

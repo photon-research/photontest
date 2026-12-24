@@ -117,17 +117,36 @@ describe("PaperResultsPanel", () => {
   it("renders served producer-derived totals without fabricated returns or cross-currency sums", async () => {
     (api.getPaperResults as ReturnType<typeof vi.fn>).mockResolvedValue(paper);
     render(<PaperResultsPanel deploymentId="dep-demo" />);
-    expect(await screen.findByText(paper.returns_unavailable)).toBeTruthy();
-    expect(screen.getByText("66.67 bps")).toBeTruthy();
+    expect(await screen.findByText("66.67 bps")).toBeTruthy();
     expect(screen.getByTestId("paper-trust").textContent).toBe(
-      "Trust: 3 report days · 0 MATCH / 2 MISMATCH / 1 NOT_PROVEN · 3 exact-replay days · 2 position-mismatch days · 0 missed runs · 0 halt days");
+      "3 report days: 0 agree with the backtest, 2 differ, 1 not proven · 3 replayed exactly · 2 with other positions · 0 waiting for data · missed runs not known · 0 unreadable reports · 0 halt days");
     expect(screen.getByText("0.6 EUR; 0.3 USD")).toBeTruthy();
     expect(screen.getByText("-1 USD; -0.5 USDT")).toBeTruthy();
     expect(screen.queryByTestId("chart")).toBeNull();
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(2);
-    const table = screen.getByRole("grid", { name: "Paper results by day" });
+    const table = screen.getByRole("grid", { name: "Daily reports" });
     expect(within(table).getAllByRole("row")).toHaveLength(4);
-    expect(within(table).getAllByText("NOT_PROVEN")).toHaveLength(4);
+    expect(within(table).getAllByText("Not proven")).toHaveLength(4);
     expect(within(table).getAllByText("0.2 EUR; 0.1 USD")).toHaveLength(3);
+  });
+
+  it("shows a day without its data as waiting, not as a missed run", async () => {
+    const waiting = { ...paper.days[0], date: "2026-10-06", status: "Waiting for data", coverage: null,
+      fill_groups: null, missed_partial_groups: null, mean_slippage_bps: null, fees: [], funding: [] };
+    (api.getPaperResults as ReturnType<typeof vi.fn>).mockResolvedValue({ ...paper, days: [...paper.days, waiting],
+      trust: { ...paper.trust, waiting_days: 1, missed_runs: 0 } });
+    render(<PaperResultsPanel deploymentId="dep-demo" />);
+    const row = (await screen.findByText("Waiting for data")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("2026-10-06")).toBeTruthy();
+    expect(within(row).queryByText("0")).toBeNull();
+    expect(screen.getByTestId("paper-trust").textContent).toContain("1 waiting for data · 0 missed runs");
+  });
+
+  it("shows the missed runs and the waiting day before the first report", async () => {
+    (api.getPaperResults as ReturnType<typeof vi.fn>).mockResolvedValue({ ...paper, days: [],
+      totals: { ...paper.totals, report_days: 0 }, trust: { ...paper.trust, report_days: 0, waiting_days: 1, missed_runs: 3 } });
+    render(<PaperResultsPanel deploymentId="dep-demo" />);
+    expect(await screen.findByText(/No daily reports yet/)).toBeTruthy();
+    expect(screen.getByTestId("paper-trust").textContent).toContain("1 waiting for data · 3 missed runs");
   });
 });

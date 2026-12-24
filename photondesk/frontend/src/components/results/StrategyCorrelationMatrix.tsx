@@ -1,10 +1,11 @@
 import { useMemo } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { correlationMatrix } from "@/utils/strategyStats";
 import { divergingBg } from "@/utils/gradient";
 
 interface Props {
-  /** Per-strategy equity curves, keyed by strategy name. */
-  curvesByName: Record<string, number[]>;
+  /** Aligned returns, keyed by strategy name. */
+  returnsByName: Record<string, (number | null)[]>;
   /** A cell click names its pair (the diagonal is not a pair). */
   onPick?: (a: string, b: string) => void;
   /** The pair to mark. */
@@ -29,10 +30,10 @@ function correlationDirection(value: number): string {
   return "near zero";
 }
 
-export default function StrategyCorrelationMatrix({ curvesByName, onPick, selected }: Props) {
+export default function StrategyCorrelationMatrix({ returnsByName, onPick, selected }: Props) {
   const { names, matrix } = useMemo(
-    () => correlationMatrix(curvesByName),
-    [curvesByName],
+    () => correlationMatrix(returnsByName),
+    [returnsByName],
   );
 
   if (names.length < 2) {
@@ -79,7 +80,7 @@ export default function StrategyCorrelationMatrix({ curvesByName, onPick, select
                     onClick={pickable ? () => onPick!(rowName, colName) : undefined}
                     className={`px-3 py-2 text-right font-mono text-slate-200 border-r border-slate-700/40 last:border-r-0 ${pickable ? "cursor-pointer hover:outline hover:outline-1 hover:outline-indigo-400" : ""} ${marked ? "outline outline-2 outline-indigo-400" : ""}`}
                     style={{ backgroundColor: divergingBg(value) }}
-                    aria-label={`${rowName} vs ${colName}: ${value.toFixed(2)} (${correlationDirection(value)})`}
+                    aria-label={`${rowName} vs ${colName}: ${fixed(value, 2)} (${correlationDirection(value)})`}
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <span
@@ -89,7 +90,7 @@ export default function StrategyCorrelationMatrix({ curvesByName, onPick, select
                       >
                         {correlationGlyph(value)}
                       </span>
-                      <span>{value.toFixed(2)}</span>
+                      <span>{fixed(value, 2)}</span>
                     </span>
                   </td>
                 );

@@ -2,7 +2,7 @@ name: Platforms
 
 # Installs PhotonTest the way users do, on Windows, macOS and Linux, and checks that it works: the installer
 # (install.ps1 as `irm | iex` runs it, install.sh as `curl | sh` runs it) on wheels built here, then doctor, the sample
-# book, the reference pack, a PhotonDesk backtest, an MCP session and the PhotonDesk icon. Scripts and PhotonDesk data
+# book, the reference pack, a PhotonDesk backtest, its page in a browser, an MCP session and the PhotonDesk icon. Scripts and PhotonDesk data
 # live in a folder with non-ASCII letters, as on many European Windows accounts.
 # Free in the public repository. In the private development repository it runs only when asked (a manual run, or a
 # push to the ci/platforms branch): private runner minutes cost money, macOS ones most.
@@ -30,15 +30,16 @@ jobs:
       github.repository == 'photon-research/photontest' || github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/ci/platforms'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Windows x64, os: windows-latest }
-          - { name: macOS Apple Silicon, os: macos-latest }
-          - { name: macOS Intel, os: macos-15-intel }
-          - { name: Linux x64, os: ubuntu-latest }
+        # The private repository pays for each minute: Windows and one Mac.
+        include: >-
+          ${{ fromJSON(github.repository == 'photon-research/photontest' && '[
+          {"name": "Windows x64", "os": "windows-latest"}, {"name": "macOS Apple Silicon", "os": "macos-latest"},
+          {"name": "macOS Intel", "os": "macos-15-intel"}, {"name": "Linux x64", "os": "ubuntu-latest"}]' || '[
+          {"name": "Windows x64", "os": "windows-latest"}, {"name": "macOS Apple Silicon", "os": "macos-latest"}]') }}
     defaults:
       run:
         shell: bash
@@ -94,6 +95,17 @@ jobs:
           photontest reference check
       - name: PhotonDesk runs a backtest
         run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py desk'
+      - name: PhotonDesk in a browser (sign-in, a Test, the Live page of a copy that has one)
+        run: |
+          uv pip install -q --python "$TOOL_PYTHON" playwright
+          "$TOOL_PYTHON" .github/scripts/platform_smoke.py page
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: page ${{ matrix.name }}
+          path: platform-page.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: The MCP server answers
         run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py mcp'
       - name: The PhotonDesk icon
@@ -107,4 +119,5 @@ jobs:
             "tests/test_quickstart.py::test_report_opens_where_there_is_a_screen" \
             "tests/test_quickstart.py::test_partial_year_labels_name_the_dates" \
             tests/test_photondesk_runtime_discovery.py \
+            tests/test_photondesk_sign_in.py \
             "tests/test_mcp_scripts.py::test_desk_discovery_on_windows_never_signals_the_desk"

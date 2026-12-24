@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from photontest import AdvancedStrategy, load_yfinance, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, load_yfinance, run_backtest
 
 
 ENGINE_OPTIONS = {"engine": "photon"}
@@ -106,7 +106,7 @@ def run_strategy_backtest(
         df = load_yfinance(symbol, period=period)
         print(f"Loaded {len(df)} days of data")
 
-        results = run_backtest_advanced_fast(
+        results = run_backtest(
             strategy,
             df,
             initial_capital=initial_capital,
@@ -215,7 +215,7 @@ def demonstrate_parameter_sensitivity():
         )
 
         try:
-            results = run_backtest_advanced_fast(
+            results = run_backtest(
                 strategy,
                 df,
                 initial_capital=50000.0,

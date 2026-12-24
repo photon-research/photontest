@@ -44,10 +44,13 @@ export default defineConfig({
       injectRegister: false,
       workbox: {
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-        globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
-        navigateFallback: "index.html",
-        // Don't cache API/WS calls — the app needs a live backend
-        navigateFallbackDenylist: [/^\/api/, /^\/ws/],
+        // The page itself always comes from the server: its answer sets the launch
+        // cookie, so a cached page after a restart gets 403 from every call.
+        globPatterns: ["**/*.{js,css,svg,png,ico,woff2}"],
+        navigateFallback: null,
+        // A new worker takes over at once, so one that still caches the page is gone after one load.
+        skipWaiting: true,
+        clientsClaim: true,
         runtimeCaching: [
           {
             urlPattern: /^\/api\//,

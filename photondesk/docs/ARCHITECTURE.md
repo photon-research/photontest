@@ -168,9 +168,10 @@ App
     │       │   │   └── ExpressionField # CodeMirror with photontest-lang
     │       │   ├── RawJsonEditor       # Raw JSON mode
     │       │   ├── RunProgressBar      # WebSocket progress (0-100%)
-    │       │   ├── RunHistoryStrip     # Scrollable run pills
-    │       │   └── ResultsPanel        # Metrics + equity curve + trades
-    │       │       └── TradesTable
+    │       │   └── ResultsPanel        # Beside the editor (ResizablePanel)
+    │       │       ├── RunHeader       # Period, benchmark; Details: runs, data, core, notes, log
+    │       │       ├── KeyStrip        # The seven key numbers, seen from every tab
+    │       │       └── TabBar + views  # Six tabs and their views (src/utils/resultViews.ts)
     │       ├── CompareTab              # Cross-session comparison
     │       │   └── RunDiffView         # Config/metrics diff
     │       ├── DataExplorerTab         # Data catalog browser

@@ -14,7 +14,6 @@ from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from tests.core_corpus_inputs import corporate_action_inputs
-from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 
 pytest.importorskip("photon_rust_core")
 
@@ -28,27 +27,23 @@ def _trades(result):
             for trade in row.get("trades") or ()]
 
 
-def _clocked(builder, seed, family, extra, case3):
-    """A managed-clock or coarse corpus case with the volume options, strict on Rust (no fallback) and equal to Python
-    (Daily-Intraday-1 cases 1 and 3 as the corpus tests take them)."""
+def _clocked(builder, seed, family, extra):
+    """A managed-clock or coarse corpus case with the volume options, strict on Rust (no fallback) and equal to Python."""
     fn = getattr(corpus, builder)
     strategies, frame, options, capital = fn(seed) if family is None else fn(seed, family)
     options = {**options, **extra}
     with corporate_action_inputs():
         candidate = run_backtest(strategies, frame, capital, {**options, "core": "rust_only"})
-        python = python_close_rule_plus_one(strategies) if case3 else strategies
-        reference = run_backtest(python, frame, capital, {**options, "core": "python"})
+        reference = run_backtest(strategies, frame, capital, {**options, "core": "python"})
     assert all(row.get("core_path") == "rust" and not row.get("core_fallback") for row in _items(candidate))
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     return reference, candidate, (strategies, frame, options, capital)
 
 
 # --- (a) managed clocks and Daily-only (coarse) symbols --------------------------------------------------------------
 
-CLOCKED = [("hetero_session_case", 0, None, True), ("coarse_case", 0, "windows", False),
-           ("coarse_case", 2, "close", False), ("coarse_case", 6, "mixed", True)]
+CLOCKED = [("hetero_session_case", 0, None), ("coarse_case", 0, "windows"), ("coarse_case", 2, "close"), ("coarse_case", 6, "mixed")]
 VOLUME = [{"max_volume_participation": 0.002}, {"exit_volume_participation": 0.0005},
           {"max_volume_participation": 0.002, "exit_volume_participation": 0.0005},
           {"slippage_model": "sqrt_impact", "slippage_model_coef": 0.05},
@@ -56,9 +51,9 @@ VOLUME = [{"max_volume_participation": 0.002}, {"exit_volume_participation": 0.0
 
 
 @pytest.mark.parametrize("extra", VOLUME, ids=["entry", "exit", "both", "sqrt_impact", "spill"])
-@pytest.mark.parametrize("builder,seed,family,case3", CLOCKED)
-def test_participation_on_managed_clocks_and_coarse_symbols(builder, seed, family, case3, extra):
-    reference, _, (strategies, frame, options, capital) = _clocked(builder, seed, family, extra, case3)
+@pytest.mark.parametrize("builder,seed,family", CLOCKED)
+def test_participation_on_managed_clocks_and_coarse_symbols(builder, seed, family, extra):
+    reference, _, (strategies, frame, options, capital) = _clocked(builder, seed, family, extra)
     # the cap (the impact) binds: the run differs from the same run without it
     plain = {key: value for key, value in options.items() if key not in extra}
     with corporate_action_inputs():

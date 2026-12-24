@@ -7,6 +7,7 @@ from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
                     stdout, stderr = process.communicate()
                     raise RuntimeError(f"launcher exited early:\n{stdout}\n{stderr}")
                 try:
-                    if _status(opener, urllib.request.Request(origin + "/")) == 200:
+                    if _status(opener, urllib.request.Request(origin + "/")) == 403:  # it answers, and asks who is there
                         break
                 except OSError:
                     pass
@@ -71,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 raise RuntimeError("launcher did not become healthy")
 
+            code = re.search(r"start code: (\S+)", Path(data_dir, "start.html").read_text(encoding="utf-8"))[1]
+            assert _status(opener, urllib.request.Request(origin + "/start", data=f"code={code}".encode())) == 200
+            assert _status(opener, urllib.request.Request(origin + "/")) == 200
             bare = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             assert _status(
                 bare, urllib.request.Request(origin + "/api/health")

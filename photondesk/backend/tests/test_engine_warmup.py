@@ -3,8 +3,16 @@
 import sys
 import time
 
+import pytest
+
 from photondesk.services import engine_warmup as module
 from photondesk.services.engine_warmup import EngineWarmup
+
+
+@pytest.fixture(autouse=True)
+def _no_rust_core(monkeypatch):
+    """The warm-up runs at the start only without the Rust core."""
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
 
 
 def _wait(warmup: EngineWarmup, timeout: float = 30.0) -> None:
@@ -92,27 +100,20 @@ def test_stop_kills_a_running_warmup(monkeypatch):
     assert len(calls) == 1  # no full warm-up after a stop
 
 
-def test_with_the_rust_core_only_python_core_runs_need_the_warmup(monkeypatch):
-    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
-    warmup = EngineWarmup()
-    assert warmup.background and warmup.snapshot()["background"] is True
-    assert not warmup.needed_for(None) and not warmup.needed_for({"core": "rust"})
-    assert warmup.needed_for({"core": "python"})
-
-
-def test_without_the_rust_core_every_run_needs_the_warmup(monkeypatch):
-    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
-    warmup = EngineWarmup()
-    assert not warmup.background and warmup.snapshot()["background"] is False
-    assert warmup.needed_for(None) and warmup.needed_for({"core": "rust"})
-
-
-def test_background_warmup_runs_at_the_lowest_priority(monkeypatch):
+def test_with_the_rust_core_nothing_compiles_at_the_start(monkeypatch):
     monkeypatch.setenv("PHOTONDESK_PREWARM", "1")
     monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
-    calls = _fake_command(monkeypatch, "pass", check_code="import os; print(os.nice(0))")
+    calls = _fake_command(monkeypatch, "pass")
     warmup = EngineWarmup()
     warmup.start()
-    _wait(warmup)
-    assert [c[-1] for c in calls] == ["--check"]
-    assert warmup.snapshot()["detail"] == "19"
+    assert warmup.snapshot()["state"] == "off" and calls == []
+    # Only a run that asks for the Python engine says it may compile.
+    assert warmup.run_note(None) is None and warmup.run_note({"core": "rust"}) is None
+    assert "compiles on its first run" in warmup.run_note({"core": "python"})
+
+
+def test_without_the_rust_core_every_run_during_the_warmup_says_so():
+    warmup = EngineWarmup()
+    assert warmup.run_note(None) is None
+    warmup.state = "running"
+    assert "warm-up still running" in warmup.run_note(None) and warmup.run_note({"core": "rust"})

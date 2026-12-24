@@ -95,17 +95,9 @@ async def _start(session_id, body, kind):
                     engine_options=body.engine_options)
                 if used is not None and used == saved_rts['data_used']:
                     # Saved Desk trades can use bar indices; Alone compares entry dates.
-                    from numbers import Real
+                    from photontest.result_helpers import dated_trades
                     calendar = (full.equity_series or {}).get('bar_dates') or (full.equity_series or {}).get('dates') or []
-                    trades = []
-                    for raw in full.trades or []:
-                        trade = dict(raw)
-                        for key in ('entry_date', 'exit_date'):
-                            value = trade.get(key)
-                            if isinstance(value, Real) and int(value) == value and 0 <= int(value) < len(calendar):
-                                trade[key] = calendar[int(value)]
-                        trades.append(trade)
-                    plan['portfolio'] = {'status': 'completed', 'trades': trades}
+                    plan['portfolio'] = {'status': 'completed', 'trades': dated_trades(full.trades or [], calendar)}
                     plan['refused_entries'] = refused
                     plan['jobs'] = [job for job in plan['jobs'] if job['unit']['kind'] != 'portfolio']
     except (OSError, ValueError) as exc:

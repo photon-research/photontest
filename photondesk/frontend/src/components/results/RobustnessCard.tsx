@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { getMonteCarlo, getWalkForward, listAnalysisJobs } from "@/api/analysis";
 import { listOptimizations } from "@/api/optimize";
 import type { MonteCarloResult, WalkForwardResult } from "@/types/analysis";
@@ -122,7 +123,7 @@ export default function RobustnessCard({ run, onOpenAnalysis, onOpenOptimize, on
               <div>{finalReturnRank === undefined ? "Final return rank unavailable" : `${ordinal(finalReturnRank)} percentile`}</div>
               {ruin.length > 0
                 ? ruin.map(([threshold, probability]) => (
-                    <div key={threshold}>{(Number(threshold) * 100).toFixed(0)}% DD: {(probability * 100).toFixed(1)}%</div>
+                    <div key={threshold}>{fixed(Number(threshold) * 100, 0)}% DD: {fixed(probability * 100, 1)}%</div>
                   ))
                 : <div className="text-slate-500">Risk of ruin unavailable</div>}
             </div>
@@ -133,9 +134,9 @@ export default function RobustnessCard({ run, onOpenAnalysis, onOpenOptimize, on
           <div className="text-mini font-medium text-slate-400">OOS efficiency</div>
           {wfoEfficiency != null || fixedEfficiency.length > 0 ? (
             <div className="mt-1 text-mini text-slate-300 space-y-0.5">
-              {wfoEfficiency != null && <div>WFO mean: {wfoEfficiency.toFixed(2)}</div>}
+              {wfoEfficiency != null && <div>WFO mean: {fixed(wfoEfficiency, 2)}</div>}
               {fixedEfficiency.map(([metric, value]) => (
-                <div key={metric}>{metric}: {(value * 100).toFixed(1)}%</div>
+                <div key={metric}>{metric}: {fixed(value * 100, 1)}%</div>
               ))}
             </div>
           ) : <Missing action={rts ? undefined : "Run walk-forward"} onClick={onOpenAnalysis} />}

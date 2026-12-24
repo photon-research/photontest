@@ -84,7 +84,7 @@ def test_invalid_max_setups_raises(expression) -> None:
 @pytest.mark.parametrize("formula, equivalent", [
     # The formulas read the completed bar ([1]): a next-open fill cannot read its own bar's close (P7-L M1).
     ("0.01 * Sqrt(C[1])", "0.01 * pow(C[1], 0.5)"),
-    ("clamp(C[1] * 0.001, 0.01, 0.05)", "min(max(C[1] * 0.001, 0.01), 0.05)"),
+    ("clamp(C[1] * 0.001, 0.01, 0.05)", "rt_min(rt_max(C[1] * 0.001, 0.01), 0.05)"),
     ("nz(C[1], 0) * 0.0001", "0.0001 * C[1]"),
     ("0.001 * Avg(C, 20)[1]", None),
 ])

@@ -43,6 +43,11 @@ so a live cycle is "advance one bar, read the orders"; the run options
 ``seed``, ``fill_corrections`` and ``account_value`` (``engine.step_inputs``)
 carry reality into it.
 
+A live step or its replay on the Rust core (the private run option ``_live_step``, set only by
+``photontest_live.cycle_log.step_options``) gets a slim ``result``: one row of ``strategy_name``, ``bar_dates``,
+``engine_warning_details``, ``fallback_events``, ``allocator_trace`` (None) and ``core_path``; the orders, book and
+seed are in the capture. Every other run, step inputs or not, returns the full result.
+
 Stage 5 close inputs (``engine.step_inputs``): with ``close_decision_bar`` the
 result's ``close_decisions`` holds that bar's close-phase decisions (columns
 ``_CLOSE_DECISION_COLUMNS``, one row per owner, symbol and action; exits carry the
@@ -53,8 +58,9 @@ quantity 0); it is empty otherwise. With ``close_settlements``,
 (applied or failed) and ``reason``. Neither adds rows to ``orders``.
 
 A stop-limit entry is one row: ``order_type="stop_limit"`` with both
-``stop_price`` and ``limit_price``, key type ``stop_limit`` (fill corrections
-refuse that key; live cannot place it).
+``stop_price`` and ``limit_price``, key type ``stop_limit``. Live sends it on a
+PhotonOMS route for one bar; its fill corrections keep that key and cap the leg the
+fill resolved to (a broker fill on a bar that missed the trigger books as the limit).
 
 ``price_entry_children`` (RTS Orders only, default off) adds the same-day
 ExitStop/ExitLimit children of each resting stop or limit entry row: one row per
@@ -156,6 +162,19 @@ class NextBarOrders:
     # The close_decision_bar's close-phase decisions (engine.step_inputs); empty without it.
     close_decisions: pd.DataFrame = field(
         default_factory=lambda: pd.DataFrame(columns=_CLOSE_DECISION_COLUMNS))
+    # A live weights step's blocks, one per weights column (``photontest.tree._live``); None otherwise.
+    weights: dict[str, Any] | None = None
+    # A live step's series inputs: {name: facts} (``OrdersCapture.series``); None without series.
+    series: dict[str, Any] | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickled (a live checkpoint) without ``weights`` or ``series`` when there are none, so other books' state
+        is unchanged."""
+        state = dict(self.__dict__)
+        for name in ("weights", "series"):
+            if state.get(name) is None:
+                state.pop(name, None)
+        return state
 
 
 def _wall(ts: pd.Timestamp) -> pd.Timestamp:
@@ -510,6 +529,13 @@ class OrdersCapture:
         self.feature_values: dict[str, Any] | None = None
         self.close_events: list[dict[str, Any]] = []  # close decisions and settlement legs
         self.settlement_input = False
+        # A live weights step (``photontest.columns``): each weights column's block, and per reading alias the
+        # decision rows its owners are reduce-only on (the Rust glue's ``target_reduce_only``).
+        self.weights: dict[str, dict[str, Any]] = {}
+        self.weights_reduce_only: dict[str, list[str]] = {}
+        # A live step's series inputs (``photontest.series``): per name the decision row's facts (date, value, asof
+        # used and whether it was stale).
+        self.series: dict[str, dict[str, Any]] = {}
 
     def prepare(self, strategies: Any, data: Any, options: dict[str, Any] | None) -> tuple[pd.DataFrame, dict[str, Any]]:
         from photontest.engine.run import coerce_strategies
@@ -722,6 +748,8 @@ class OrdersCapture:
             targets=_targets(book, orders),
             feature_values=self.feature_values,
             close_decisions=close_decisions,
+            weights=self.weights or None,
+            series=self.series or None,
         )
 
 

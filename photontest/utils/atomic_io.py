@@ -3,12 +3,32 @@
 All writes go to a temp file first, then atomically rename to target.
 This prevents partial writes from corrupting data.
 """
+import contextlib
 import json
 import tempfile
 import os
 from pathlib import Path
 from typing import Any, Union
 import pandas as pd
+
+
+def owner_only(path: Path) -> None:
+    """Let only its owner read ``path``: a file, or a folder and with it all it holds. A disk without such rights, and
+    Windows, where the rights of the user's folder decide, stay as they are."""
+    with contextlib.suppress(OSError):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+
+
+def write_private(path: Path, data: Union[str, bytes]) -> None:
+    """Replace ``path`` in one step by a file that only its owner can read (``mkstemp`` makes it so)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data.encode("utf-8") if isinstance(data, str) else data)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def atomic_write_json(path: Union[str, Path], data: Any, indent: int = 2) -> None:

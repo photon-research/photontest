@@ -10,7 +10,7 @@
 // THE metric-units contract (F1b). Verified against real stored runs, not just
 // the spec note. Three unit families, plus a DERIVED family:
 //
-//   DECIMAL fraction → display ×100 (`pctFromFraction` / `pctWinRate`)
+//   DECIMAL fraction → display ×100 (`pctFromFraction` / `keyPctFromFraction`)
 //     CAGR, ROR, PctWins
 //
 //   ALREADY a percent → display as-is, append "%" (`pctRaw` / `expectancy`)
@@ -54,21 +54,32 @@ export interface MetricMeta {
 // per-strategy breakdown in StrategiesTab, L11) compose these rather than
 // re-rolling `toFixed`/`toLocaleString` so units stay consistent everywhere.
 
+/** A number that rounds to nothing has no sign: "0.0", never "-0.0". */
+const unsignedZero = (text: string): string => (/[1-9∞NI]/.test(text) ? text : text.replace(/^[-−]/, ""));
+/** `toFixed` for a number on screen. */
+export const fixed = (v: number, digits: number): string => unsignedZero(v.toFixed(digits));
+
 /** Decimal fraction shown as a percent (×100). */
-export const pctFromFraction = (v: number): string => `${(v * 100).toFixed(2)}%`;
+export const pctFromFraction = (v: number): string => `${fixed(v * 100, 2)}%`;
 /** Value that is already a percent — append "%" only. */
-export const pctRaw = (v: number): string => `${v.toFixed(2)}%`;
-/** Win-rate fraction shown as a percent with one decimal. */
-export const pctWinRate = (v: number): string => `${(v * 100).toFixed(1)}%`;
+export const pctRaw = (v: number): string => `${fixed(v, 2)}%`;
+/** The key numbers (per year, worst fall, winners) read the same everywhere: one decimal. */
+export const keyPctFromFraction = (v: number): string => `${fixed(v * 100, 1)}%`;
+export const keyPctRaw = (v: number): string => `${fixed(v, 1)}%`;
 /** Plain ratio / score with two decimals. */
-export const num2 = (v: number): string => v.toFixed(2);
+export const num2 = (v: number): string => fixed(v, 2);
 /** Plain count / value with one decimal (e.g. trades-per-year, bars held). */
-export const num1 = (v: number): string => v.toFixed(1);
-/** Whole-number count. */
-export const int = (v: number): string => String(Math.round(v));
+export const num1 = (v: number): string => fixed(v, 1);
+/** Whole-number count, with separators; `plainInt` is the same for a saved file. */
+export const int = (v: number): string => unsignedZero(Math.round(v).toLocaleString());
+export const plainInt = (v: number): string => String(Math.round(v));
 /** Currency-ish value (equity, capital, net profit). */
 export const money = (v: number): string =>
-  v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  unsignedZero(v.toLocaleString(undefined, { maximumFractionDigits: 0 }));
+
+/** Money with cents: funding totals are often small next to the account, and parts must add up. */
+export const moneyCents = (v: number): string =>
+  unsignedZero(v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
 /** Price display that keeps meaningful precision for FX and fractional assets. */
 export const price = (v: number): string =>
@@ -81,7 +92,7 @@ export const price = (v: number): string =>
  * KpiCards multiplied by 100 ("69.524%") and report.ts dropped the unit
  * entirely ("0.70") — both wrong/inconsistent. This is the one true form.
  */
-const expectancy = (v: number): string => `${v.toFixed(2)}%`;
+const expectancy = (v: number): string => `${fixed(v, 2)}%`;
 
 // ---- registry ------------------------------------------------------------
 
@@ -92,13 +103,13 @@ export const METRIC_META: Record<string, MetricMeta> = {
   // ---------------- Return ----------------
   NetProfit: { label: "Net Profit", format: money, polarity: "higher", group: "Return", desc: "Total profit in account currency after all trades. Higher is better." },
   TotalReturnPct: { label: "Total Return", format: pctRaw, polarity: "higher", group: "Return", desc: "Cumulative return over the whole backtest, as a percent of starting capital. Higher is better." },
-  CAGR: { label: "CAGR", format: pctFromFraction, polarity: "higher", group: "Return", desc: "Compound annual growth rate — the equivalent yearly return that produces the final equity. Higher is better." },
-  ROR: { label: "ROR", format: pctFromFraction, polarity: "higher", group: "Return", desc: "Annualized rate of return. Higher is better." },
-  "Final Equity": { label: "Final Equity", format: money, polarity: "higher", group: "Return", desc: "Account value at the end of the backtest. Higher is better." },
+  CAGR: { label: "Per year", format: keyPctFromFraction, polarity: "higher", group: "Return", desc: "CAGR, compound annual growth rate — the equivalent yearly return that produces the final equity. Higher is better." },
+  ROR: { label: "ROR", format: keyPctFromFraction, polarity: "higher", group: "Return", desc: "Annualized rate of return. Higher is better." },
+  "Final Equity": { label: "Account", format: money, polarity: "higher", group: "Return", desc: "Account value at the end of the backtest. Higher is better." },
   "Initial Capital": { label: "Initial Capital", format: money, polarity: "neutral", group: "Return", desc: "Starting account value the backtest was sized against." },
 
   // ---------------- Risk ----------------
-  MaxDD: { label: "MaxDD", format: pctRaw, polarity: "lower", group: "Risk", desc: "Maximum drawdown — the largest peak-to-trough equity decline, as a percent. Lower (shallower) is better." },
+  MaxDD: { label: "Worst fall", format: keyPctRaw, polarity: "lower", group: "Risk", desc: "MaxDD, maximum drawdown — the largest peak-to-trough equity decline, as a percent. Lower (shallower) is better." },
   MAR: { label: "MAR", format: num2, polarity: "higher", group: "Risk", desc: "MAR ratio — annualized return divided by maximum drawdown. Higher means more return per unit of worst-case loss." },
   Calmar: { label: "Calmar", format: num2, polarity: "higher", group: "Risk", desc: "Calmar ratio — annualized return divided by maximum drawdown. Higher is better." },
   Volatility: { label: "Volatility", format: pctRaw, polarity: "lower", group: "Risk", desc: "Annualized standard deviation of returns — how much equity swings around. Lower is steadier." },
@@ -116,16 +127,16 @@ export const METRIC_META: Record<string, MetricMeta> = {
   // ---------------- Trade ----------------
   Trades: { label: "Trades", format: int, polarity: "neutral", group: "Trade", desc: "Total number of closed trades. Too few makes other stats unreliable." },
   Trades_per_year: { label: "Trades/Yr", format: num1, polarity: "neutral", group: "Trade", desc: "Average number of trades per year — a sense of how active the strategy is." },
-  PctWins: { label: "PctWins", format: pctWinRate, polarity: "higher", group: "Trade", desc: "Share of trades that were profitable. Higher is better, but a high win rate with tiny wins can still lose money." },
+  PctWins: { label: "Winners", format: keyPctFromFraction, polarity: "higher", group: "Trade", desc: "PctWins, the share of trades that were profitable. Higher is better, but a high win rate with tiny wins can still lose money." },
   Expectancy: { label: "Expectancy", format: expectancy, polarity: "higher", group: "Trade", desc: "Average profit per trade as a percent of capital risked. Positive and higher is better." },
   AvgWin: { label: "AvgWin", format: pctRaw, polarity: "higher", group: "Trade", desc: "Average return of winning trades, as a percent. Higher is better." },
   AvgLoss: { label: "AvgLoss", format: pctRaw, polarity: "lower", group: "Trade", desc: "Average return of losing trades, as a percent. Smaller magnitude is better." },
-  WinLen: { label: "WinLen", format: num2, polarity: "neutral", group: "Trade", desc: "Average number of bars a winning trade is held." },
-  LossLen: { label: "LossLen", format: num2, polarity: "neutral", group: "Trade", desc: "Average number of bars a losing trade is held." },
-  ProfitFactor: { label: "ProfitFactor", format: num2, polarity: "higher", group: "Trade", desc: "Gross profit divided by gross loss. Above 1 is profitable; higher is better." },
+  WinLen: { label: "WinLen", format: num1, polarity: "neutral", group: "Trade", desc: "Average number of bars a winning trade is held." },
+  LossLen: { label: "LossLen", format: num1, polarity: "neutral", group: "Trade", desc: "Average number of bars a losing trade is held." },
+  ProfitFactor: { label: "Profit factor", format: num2, polarity: "higher", group: "Trade", desc: "Gross profit divided by gross loss. Above 1 is profitable; higher is better." },
   TharpSQN: { label: "SQN", format: num2, polarity: "higher", group: "Trade", desc: "System Quality Number (Van Tharp) — expectancy scaled by trade count and consistency. Higher is better." },
-  MAE: { label: "MAE", format: pctRaw, polarity: "lower", group: "Trade", desc: "Maximum Adverse Excursion — the worst unrealized drawdown inside trades. Lower magnitude is better." },
-  MFE: { label: "MFE", format: pctRaw, polarity: "higher", group: "Trade", desc: "Maximum Favorable Excursion — the best unrealized gain inside trades. Higher is better." },
+  MAE: { label: "Worst point of a trade", format: pctRaw, polarity: "lower", group: "Trade", desc: "MAE. The worst point of any single trade, percent of the starting money." },
+  MFE: { label: "Best point of a trade", format: pctRaw, polarity: "higher", group: "Trade", desc: "MFE. The best point of any single trade, its exit included, percent of the starting money." },
   MaxConsecWins: { label: "Max Consec. Wins", format: int, polarity: "neutral", group: "Trade", desc: "Longest streak of consecutive winning trades. Context for streak risk — not good/bad on its own." },
   MaxConsecLosses: { label: "Max Consec. Losses", format: int, polarity: "lower", group: "Trade", desc: "Longest streak of consecutive losing trades — the worst losing run you would have had to sit through. Shorter is easier to stomach." },
   Periods: { label: "Bars", format: int, polarity: "neutral", group: "Trade", desc: "Number of bars/periods in the backtest." },
@@ -152,11 +163,6 @@ export function metricLabel(key: string): string {
 /** Polarity for a metric key (defaults to neutral for unknown keys). */
 export function metricPolarity(key: string): MetricPolarity {
   return METRIC_META[key]?.polarity ?? "neutral";
-}
-
-/** Plain-English explanation for a metric key ("" for unknown keys). */
-export function metricDesc(key: string): string {
-  return METRIC_META[key]?.desc ?? "";
 }
 
 // ---- run-to-run deltas (X9) ----------------------------------------------

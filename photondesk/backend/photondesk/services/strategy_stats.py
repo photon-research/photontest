@@ -5,7 +5,9 @@ run (``result_data.strategy_metrics``). A date window (IS, OOS, a year) slices
 the stored strategy curve, trades and position counts and recomputes with the
 engine's per-strategy function
 (``photontest_adapter.calculate_strategy_metrics``), so the full window equals
-the saved values. Window rules match ``run_stats``: the bar before the window
+the saved values. Percentages are on the money the strategy sizes its trades
+from, saved with the run (``equity_series.strategy_percent``; a run without it
+is older and used an equal share of the account). Window rules match ``run_stats``: the bar before the window
 opens it, and a trade belongs to the window it exits in.
 
 Two columns are derived here rather than by the engine:
@@ -34,7 +36,10 @@ from photondesk.services.run_stats import (
     exposure_values,
     intraday_bar_fields,
     primary_curve_key,
+    run_periods_per_year,
+    window_accounting,
     window_indices,
+    window_percent,
 )
 
 STRATEGY_PREFIX = "Strategy: "
@@ -99,6 +104,7 @@ def _window_slice(curve: list, i0: int, i1: int) -> list[float]:
 def _calculate(run: Any, data: dict, name: str, curve: list, series: dict,
                dates: list, i0: int, i1: int) -> tuple[dict, dict]:
     from photontest.app_services.adapters.photontest_adapter import calculate_strategy_metrics
+    from photontest.metrics.calculator import REALTEST_ACCOUNTING_KEYS
 
     saved = _saved_by_name(data, "strategy_metrics").get(name) or {}
     offset = i0 - 1 if i0 > 0 else 0
@@ -128,9 +134,15 @@ def _calculate(run: Any, data: dict, name: str, curve: list, series: dict,
         "bars_per_session": series.get("bars_per_session"),
         "timeframe": series.get("timeframe"),
         "trading_days_per_year": series.get("trading_days_per_year") or 252,
+        "annualization_periods_per_year": run_periods_per_year(series, dates),
     }
     if series.get("is_intraday"):
         results.update(intraday_bar_fields(series, offset, i1 + 1))
+    percent = (series.get("strategy_percent") or {}).get(strategy_curve_key(name)) or {}
+    results.update(window_percent(percent, i0, i1))
+    if percent.get("realtest_period_profit"):
+        results.update(window_accounting({key: percent[key] for key in REALTEST_ACCOUNTING_KEYS if key in percent},
+                                         dates, i0, i1, bool(series.get("is_intraday"))))
     stored_exposure = (data.get("exposure") or {}).get(strategy_curve_key(name))
     if not stored_exposure:
         return calculate_strategy_metrics(results, initial)
@@ -156,6 +168,8 @@ def _calculate(run: Any, data: dict, name: str, curve: list, series: dict,
                 states[key] = exposure_states[key]
             else:
                 states.pop(key, None)
+    if series.get("daily_values"):
+        metrics["MaxExposure"] = None  # as in run_stats
     return metrics, states
 
 
@@ -165,7 +179,8 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
     Returns ``{start, end, bars, saved, portfolio, strategies}``; each strategy
     item is ``{strategy, metrics, metric_states, source, contribution,
     corr_to_book}``. ``source`` is ``"engine"`` for the saved full-run values
-    and ``"window"`` for a recomputed window.
+    and ``"window"`` for a recomputed window. An account that held money no strategy
+    owns ends with one item for it: ``strategy`` None and only its NetProfit.
     """
     series = run.equity_series or {}
     dates = list(series.get("dates") or [])
@@ -192,8 +207,10 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
     saved_states = _saved_by_name(data, "strategy_metric_states")
     book_curve = _window_slice(curves[book_key], i0, i1)
     book_profit = (portfolio.get("metrics") or {}).get("NetProfit")
+    placed = 0.0  # deposits that went into a strategy
     for name in strategy_names(run, data):
         curve = curves.get(strategy_curve_key(name))
+        percent = (series.get("strategy_percent") or {}).get(strategy_curve_key(name)) or {}
         if full:
             metrics = {k: v for k, v in (saved_metrics.get(name) or {}).items() if k != "name"}
             states = dict((saved_states.get(name) or {}).get("states") or {})
@@ -215,6 +232,8 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
         else:
             metrics, states, source = None, {}, "missing"
         profit = (metrics or {}).get("NetProfit")
+        if isinstance(profit, (int, float)) and metrics.get("Final Equity") is not None:
+            placed += metrics["Final Equity"] - metrics["Initial Capital"] - profit
         contribution = None
         if isinstance(profit, (int, float)) and isinstance(book_profit, (int, float)) and book_profit != 0:
             contribution = round(float(profit) / float(book_profit) * 100.0, 6)
@@ -224,13 +243,27 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
             "metric_states": states,
             "source": source,
             "contribution": contribution,
-            "corr_to_book": _correlation(_window_slice(curve, i0, i1), book_curve) if curve else None,
+            "corr_to_book": _correlation(window_percent(percent, i0, i1).get("equity_curve_percent") or _window_slice(curve, i0, i1),
+                                         book_curve) if curve else None,
+        })
+    leftover = data.get("leftover_cash")
+    if leftover and isinstance(book_profit, (int, float)):
+        stored_initial = (run.metrics or {}).get("Initial Capital") if i0 == 0 else None
+        opening = float(stored_initial if stored_initial is not None else book_curve[0])
+        # A deposit that no strategy got raises the leftover cash too, but nobody earned it.
+        deposits = book_curve[-1] - opening - float(book_profit) - placed
+        profit = float(leftover[i1]) - float(leftover[max(i0 - 1, 0)]) - deposits
+        out["strategies"].append({
+            "strategy": None, "metrics": {"NetProfit": profit}, "metric_states": {},
+            "source": "window",
+            "contribution": round(profit / float(book_profit) * 100.0, 6) if book_profit else None,
+            "corr_to_book": None,
         })
     return out
 
 
 def strategy_exposure(run: Any, data: dict) -> dict[str, Any]:
-    """Gross exposure per bar (percent of the strategy's own equity) per strategy.
+    """Gross exposure per bar (percent of the money it sizes from) per strategy.
 
     Uses the engine's exposure function on the same inputs as the run path's
     per-strategy metrics, so each series' mean equals that strategy's
@@ -267,10 +300,13 @@ def strategy_exposure(run: Any, data: dict) -> dict[str, Any]:
 
 
 def strategy_openings(run: Any, data: dict) -> dict[str, float]:
-    """Opening capital per stored strategy curve, for period returns."""
+    """Opening value per stored strategy curve, for period returns."""
     out: dict[str, float] = {}
     for name, metrics in _saved_by_name(data, "strategy_metrics").items():
         initial = metrics.get("Initial Capital")
         if isinstance(initial, (int, float)):
             out[strategy_curve_key(name)] = float(initial)
+    for key, item in ((run.equity_series or {}).get("strategy_percent") or {}).items():
+        if item.get("equity_curve_percent"):
+            out[key] = float(item["percent_start"])
     return out

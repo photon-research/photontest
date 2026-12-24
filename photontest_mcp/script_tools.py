@@ -1,10 +1,13 @@
 """RTS files in the agent's existing configured data roots."""
+from datetime import datetime
+import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
 import re
 
+from photontest.app_services.services.data_catalog import DataCatalog
 from photontest.local_security import resolve_within_roots
 
 
@@ -20,6 +23,128 @@ def script_path(path, roots):
     if candidate.suffix.lower() != '.rts':
         raise ValueError('Script path must end in .rts')
     return candidate
+
+
+def data_override(data, roots):
+    """A tool's data override with its local path resolved inside the data roots, whether it is given as text, as an
+    object or as that object in JSON text. ``yahoo:SPY`` names a provider, not a path."""
+    from photontest.data import yahoo_symbols
+
+    if isinstance(data, str) and data.strip().startswith('{'):
+        data = json.loads(data)
+    if isinstance(data, dict):
+        return {**data, 'path': str(resolve_within_roots(data['path'], roots))} if data.get('path') else data
+    if not data or yahoo_symbols(data):
+        return data
+    return str(resolve_within_roots(data, roots))
+
+
+def check_named_paths(value, roots, key=''):
+    """Refuse a file or folder outside ``roots`` anywhere inside engine options or a portfolio (``tf_data``, a
+    ``..._path``, a data file). Provider names and formulas are no paths."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            check_named_paths(item, roots, str(name).lower())
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            check_named_paths(item, roots, key)
+    elif isinstance(value, (str, Path)) and str(value).strip() and '\n' not in str(value):
+        path = Path(str(value)).expanduser()
+        if (key.endswith(('path', 'file')) or path.is_absolute() or '..' in path.parts
+                or path.suffix.lower() in DataCatalog.SUPPORTED_FORMATS):
+            resolve_within_roots(path, roots)
+
+
+# Where a path may start inside a value: /x, ~/x, ../x or C:/x, also after a word like csv: or a list's name.
+_ROOTED = re.compile(r'(?<![\w/)\].~])(?:~\w*|\.\.)?/(?=[^\s/])|(?<!\w)[A-Za-z]:/')
+
+
+def _named(text, base):
+    """The path ``text`` names from ``base``, or None for a formula or a plain word: it counts when it or its folder
+    exists. What follows a path after a space (another file, a list's name) is not part of it."""
+    words = text.split(' ')
+    longest = len(words) if _ROOTED.match(text) or '/..' in text else 1
+    for size in range(longest):
+        try:
+            path = base / Path(' '.join(words[:len(words) - size])).expanduser()
+            if path.exists() or size == 0 and path.parent.exists() and path.parent != Path(path.anchor):
+                return path
+        except (OSError, RuntimeError, ValueError):  # no name of a file
+            continue
+    return None
+
+
+def check_script_names(path, text, roots, bindings=(), output_dir=None):
+    """The one check of the files a script uses: each file or folder it names, in its Includes too, to read or to write,
+    lies in ``roots``. ``text`` is what runs under ``path``'s name; a name in ``bindings`` stands for its bound file."""
+    from photontest.realtest_execution import _rts_output_path
+    from photontest.rts_import import _expand_rts_path, _read_rts_text, _strip_comments
+
+    waiting, seen, names = [(Path(path), text)], set(), []
+    folders = {Path(output_dir)} if output_dir else set()
+    while waiting:
+        file, text = waiting.pop()
+        seen.add(file)
+        text = _read_rts_text(file)[0] if text is None else text
+        for line in _strip_comments(text, notes_sections=True).splitlines():
+            key, value = re.match(r'(?:\s*([\w.]+)\s*:)?(.*)', line).groups()
+            if re.fullmatch(r'save\w+as|ordersfile', key or '', re.I):  # where the run writes it, there yet or not
+                try:
+                    written = _rts_output_path(value, Path(path), output_dir, dict(bindings))
+                except ValueError:  # a Windows path without a binding: the run refuses it
+                    continue
+                _inside(written, file, roots)
+                continue
+            pieces = {piece.strip() for piece in re.split(r'[",\'{}()\[\]=]', value)} - {'/'}  # a / between two formulas
+            pieces = (pieces | {value.strip().strip('"')}) - {'', *bindings}
+            pieces = {_expand_rts_path(piece, file, datetime.now(), strict=False) for piece in pieces}
+            pieces |= {piece[start.start():] for piece in pieces for start in _ROOTED.finditer(piece)}
+            for piece in pieces:
+                names.append((file, piece))
+                found = _named(piece, file.parent)
+                if found and found.is_dir():
+                    folders.add(found)  # a DataPath, from which other names may count
+                if found and found.is_file() and found not in seen and re.match(r'\s*\w*include\s*:', line, re.I):
+                    _inside(found, file, roots)
+                    waiting.append((found, None))
+    for file, piece in names:
+        for base in (file.parent, *folders):
+            if found := _named(piece, base):
+                _inside(found, file, roots)
+
+
+def _inside(path, file, roots):
+    try:
+        resolve_within_roots(path, roots)
+    except ValueError as exc:
+        real = path.resolve()
+        folder = str(real if real.is_dir() else real.parent)
+        refusal = ValueError(f'{exc} ({file.name} names it). To allow it, start the server with --data-root {folder} too')
+        refusal.folder = folder
+        raise refusal from exc
+
+
+SCAN_ROWS = 50
+
+
+def run_facts(rts):
+    """What an agent must know about a script run besides its numbers, from the run as the worker keeps it: the engine,
+    the prices, notes, warnings, tries, an Optimize's ranked tests and the first matches of a Scan. PhotonDesk's runs
+    and those of this server answer with it."""
+    facts = {'core_path': rts.get('core_path'), 'core_fallback': rts.get('core_fallback'), 'data_used': rts.get('data_used')}
+    facts.update((key, rts[key]) for key in ('notes', 'tries', 'holdout', 'optimize') if rts.get(key))
+    warnings = rts.get('warnings') or []
+    # At most 20 distinct engine warnings, each cut to 300 characters.
+    facts.update(warnings=[message[:300] for message in warnings[:20]], warnings_total=len(warnings))
+    tables = rts.get('tables') or {}
+    facts['tables'] = {name: len(table['rows']) for name, table in tables.items()}
+    if scan := tables.get('scan'):
+        rows = [dict(zip(scan['columns'], row)) for row in scan['rows'][:SCAN_ROWS]]
+        facts['scan'] = {'rows': rows, 'total': len(scan['rows'])}
+        if len(rows) < len(scan['rows']):
+            facts['scan']['note'] = (f'The first {len(rows)} of {len(scan["rows"])} matches. For all of them add SaveScanAs: '
+                                     'matches.csv to Settings and read that file, or narrow the dates or the Filter.')
+    return facts
 
 
 def script_tool(name, args, roots):
@@ -98,10 +223,8 @@ def script_tool(name, args, roots):
             record_quietly(path, 'agent', roots=roots)
         return {'path': str(path), 'bytes_written': len(encoded)}
     if name == 'check_script':
-        data = args.get('data')
-        if isinstance(data, str):
-            data = str(resolve_within_roots(data, roots))
-        rows = check_rts(path, source_text=args.get('source_text'), mode=args.get('mode', 'test'), data=data)
+        rows = check_rts(path, source_text=args.get('source_text'), mode=args.get('mode', 'test'),
+                         data=args.get('data'))
         include_info = str(args.get('include_info', False)).strip().lower() in {'1', 'true', 'yes', 'on'}
         shown = [row for row in rows if include_info or row.severity != 'info']
         # The checked file is named once; a row keeps its file only when it points elsewhere (an Include).

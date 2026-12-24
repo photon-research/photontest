@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
 
+from photontest.result_helpers import strategy_answer
 from photondesk.models import RunLabelUpdate, StatsRequest
 from photondesk.services.metric_registry import metric_registry
 from photondesk.services.run_benchmark import SYMBOL_PATTERN, run_benchmark
@@ -160,14 +161,15 @@ def get_run_benchmark(
     symbol: str = Query(pattern=SYMBOL_PATTERN),
     start: str | None = Query(None, pattern=_DATE_PATTERN),
     end: str | None = Query(None, pattern=_DATE_PATTERN),
+    own_data: bool = False,
 ):
-    """One symbol bought and held next to a run, from local prices only.
+    """One symbol bought and held next to a run, from local prices only (``own_data``: no other store than the run's own data).
 
     ``equity`` comes with the whole run (no dates). A symbol or period without prices answers
     ``unavailable`` with the reason in ``diagnostic``."""
     run = _completed_run(_get_run_store(), run_id)
     try:
-        return run_benchmark(run, symbol, start, end)
+        return run_benchmark(run, symbol, start, end, own_data)
     except StatsInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -185,7 +187,7 @@ def get_run_exposure(run_id: str):
 
 @router.get("/runs/{run_id}/strategy-exposure")
 def get_strategy_exposure(run_id: str):
-    """Gross exposure per bar per strategy, in percent of the strategy's equity."""
+    """Gross exposure per bar per strategy, in percent of the money the strategy sizes from."""
     store = _get_run_store()
     run = _completed_run(store, run_id)
     try:
@@ -199,8 +201,9 @@ def get_strategy_exposure(run_id: str):
 def get_strategy_metrics(run_id: str):
     """The metrics of each strategy saved with a run (target trackers included), or [] when none were saved."""
     store = _get_run_store()
-    _completed_run(store, run_id)
-    return {"run_id": run_id, "strategies": store.get_strategy_data(run_id).get("strategy_metrics") or []}
+    run = _completed_run(store, run_id)
+    return {"run_id": run_id, **strategy_answer(store.get_strategy_data(run_id).get("strategy_metrics"),
+                                                (run.equity_series or {}).get("strategy_percent"))}
 
 
 @router.get("/runs/{run_id}/pnl-attribution")

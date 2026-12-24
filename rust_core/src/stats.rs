@@ -68,6 +68,7 @@ pub struct Native {
 #[derive(Clone, Copy)]
 pub enum Scope<'a> { Account, Members(&'a [usize]), Group(usize) }
 
+#[derive(Clone)]
 pub struct Statistics {
     /// The settled values after each row (statistics read periods back): the starting values and a ring of rows,
     /// strategies then the account then the groups.

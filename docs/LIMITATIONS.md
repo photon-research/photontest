@@ -1,16 +1,43 @@
 # PhotonTest limitations
 
-PhotonTest is a reproducible multi-strategy research engine with bounded
-RealTest migration support. It is not a drop-in RealTest replacement and is not
-a generally certified live-trading product.
+## Can I trade my style with this?
 
-**Backtest beta (2026-11).** The beta covers backtesting only. Live and paper trading are not part
-of it. The supported installs are Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Linux x86-64,
-with Python 3.12 and the prebuilt Rust core. Each is checked on real machines in CI through its one-line
-installer (doctor, the sample book, a PhotonDesk run, the MCP server). Live trading stays on Linux servers.
-Backtests run on the Rust core by default
-and fall back to the Python engine, with a `CoreFallbackWarning`, when the Rust core cannot run them.
-Python-engine runs compile on first use (several minutes, more than 6 GB in our check).
+"Good" means you can research it well today. "Usable" means it works, but you do part of the work yourself.
+
+| Style | Today | What to know |
+|---|---|---|
+| Stocks, held for days or weeks | **Good** | Free Yahoo prices leave out companies that disappeared, so old results look too good. Bring data that includes them |
+| ETF rotation and allocation | **Good** | Ready weighting by equal risk. No other portfolio optimiser and no after-tax results |
+| Crypto, spot and perpetuals | **Good** | Ready data is from Binance. No coin-margined contracts and no cross margin |
+| Machine learning | **Good** | Models train walk-forward inside a script. No view of which inputs matter |
+| Futures trend | **Good** | Uses continuous contracts and can charge a cost at each roll. It does not simulate the two trades of a roll |
+| Long/short stocks and ranking | Usable | One borrow rate for all shorts on the fast engine. No report by rank group or by factor |
+| Stocks during the day | Usable | Bars of 1 minute or longer. Some rules run only on the slower Python engine |
+| Earnings and other events | Usable | You supply the event dates. No event study tool |
+| Pairs | Usable | You write each pair by hand. Nothing links the two orders, so one side can fill alone |
+| Quick tests without code | Usable | You write a short script. There is no point-and-click rule builder |
+| Futures carry and spreads | Weak | Prices below zero are refused, and there is no ready next-contract data |
+| Non-US stocks and currencies | Weak | One currency per account. No currency conversion |
+| Bonds | No | Bond ETFs work like any ETF |
+| Options | No | No option chains, expiry or assignment |
+| Ticks and order books | No | The shortest bar is 1 minute |
+
+**Live and paper trading** needs PhotonLive Pro, a separate paid product. It trades US stocks and ETFs on Alpaca,
+Binance USD-M perpetuals and, through PhotonOMS, Interactive Brokers. It does not trade crypto spot. Futures go through
+Interactive Brokers, for strategies that hold target positions and trade at the next open, and you roll the contracts
+yourself. All live limits are in the documentation that comes with PhotonLive Pro.
+
+**A backtest is only as good as its data and costs.** Your data must be right about splits, dividends, index membership
+and trading hours. PhotonTest is not a drop-in RealTest replacement: it runs a [documented part](PHOTONTEST_AND_REALTEST.md) of that script language by its own rules.
+
+**Computers and Python versions** are in [Supported platforms](SUPPORTED_PLATFORMS.md).
+
+## The detailed limits
+
+For people who need the exact rule. Search this page for the setting or function you use.
+
+Backtests run on the Rust core. When it cannot run something, PhotonTest uses the slower Python engine and says so
+with a `CoreFallbackWarning`. With `core="rust_only"` the run stops instead.
 
 The bundled demo is deterministic synthetic data. It is redistributable and
 works offline, but it is not market history, point-in-time evidence, a current
@@ -22,88 +49,6 @@ subset of the RealTest script language with its own rules, listed in
 [PhotonTest and RealTest-style scripts](PHOTONTEST_AND_REALTEST.md). It makes no claim
 that a script gives the same numbers in any other tool.
 
-Research results do not authorize broker submission. Live execution uses the
-scheduled-batch contract with either a dedicated broker account per deployment or
-one named PhotonOMS book per deployment; several books can share one broker account
-through PhotonOMS, which owns the cross-book coordination. Local
-adapter coverage does not activate a deployment: each one starts on paper or
-demo, and real money is the operator's own decision, with a commercial license
-and the live terms accepted.
-
-The live engine path steps completed bars and sends NextOpen market orders and
-Intraday stop/limit orders. Equity entries use DAY time in force. On auction-capable
-PhotonOMS equities books, pre-open reductions use MOO until open minus 3:30
-(09:26:30 New York); pre-close reductions use MOC until close minus 11:30 (15:48:30,
-half days from their real close). Later reductions use ordinary market orders.
-PhotonOMS equity targets and stops use book reduce-only protection, including
-fill-time targets and daily re-pricing.
-
-US-equity books on 1 to 30-minute bars run live on Alpaca (direct or a PhotonOMS book): one event per completed bar,
-Alpaca bars, resting entries kept working at the broker across events, and `session_close` exits as MOC orders on
-PhotonOMS books only (live README, "Intraday equity books"). Broker stops and targets (`exit_stop`, `exit_limit`)
-also need a PhotonOMS book: the direct Alpaca adapter has no protective order capability, so such a deployment is
-disabled at load. Not live yet: 20-minute and hourly equity bars,
-extended-hours bars, events triggered by a fill, MOC or OPG orders on the direct Alpaca adapter, close entries
-on intraday books, scale-out targets and partial stops (an intraday `exit_stop` or `exit_limit` sized by `exit_stop_qty`,
-`exit_limit_qty` or `exit_qty`: activation refuses it on every live book, daily ones too; use a rule exit with
-`exit_qty`), and stop-limit entries (entry stop with entry limit: activation refuses two literal prices; a
-bar whose formulas price both drops that entry by name, `stop_limit_entry_unsupported`).
-A one-bar order re-issued every bar is cancelled and sent again at each event.
-
-Each live step runs on the Python engine by default. `portfolio_options.core: rust`
-makes a deployment step on the Rust core instead (not pinned). A Rust book never reruns
-an event on Python (DECISIONS 576): enable and deploy refuse a book the Rust core cannot
-run (a book that enters at the close is tried in its close-event shape too), and an
-event the Rust core still refuses or fails on fails its step (`engine_cycle_failed`,
-reduce-only, nothing sent), except two missed-open refusals (an exit fill beyond
-the model, or an addition, while an exit waits): those halt the book as
-`engine_core_ambiguous_fill` (H-68 ruling (c)). Its opening (warm-up, seed) runs on
-Rust too. Target-mode owners step on Rust as on Python (FIFO legs, lots and planner maps in the
-seed, live fill feedback). A book that enters at the close steps on Rust too: its close decision
-step, close settlements and deferred exit fills run there as on Python. Previews stay on Python. Script memory is not
-usable live yet: `AtEntry`, `BarsSinceEntry` and `BarsSinceExit` are refused in Orders
-mode, and `ValueWhen`, `HighestSince`, `LowestSince` and `BarsSince(cond)` need the Rust
-core, while previews and fallback events run on Python.
-
-A split PhotonOMS books on a held equities symbol holds that symbol (`split_pending`,
-Degraded, paged once per hold): PhotonTest sends and cancels nothing on it, so the
-position has no protective order and no model exit until the operator flattens the
-deployment or re-warms it once it holds none of the symbol. No stop is rescaled to
-post-split units yet. The rest of the book trades.
-
-Known live sizing difference: a NextOpen entry sized from `OwnEquity` or RTDD can get a different
-share count in live than in the backtest. An extra filled share stays at the
-broker, outside the model, until the exit.
-
-ThisClose and NextClose market exits require an auction-capable adapter and a
-pre-close schedule trigger. That close event applies actual fills to a provisional
-step over today's forming bar and discards the step without committing the session
-or its fill feedback. It retains today's resting exit prices. A book whose strategies
-enter ThisClose with a market order also decides its entries on the forming row and
-sends one net MOC per symbol (it needs the forming-data contract; see the live
-README). Still refused at activation: limit-on-close entries, NextClose entries,
-and close-timed stop/limit exits. A resting limit or stop entry keeps working through the
-pre-close event until the close; other ordinary orders are canceled there. In a book that
-also enters at the close, the close event cancels its resting entries first (they work from
-the open to about 15:47; a level touched only after that is a backtest fill and a live miss). A
-provisional close that differs from the final close can leave model/broker drift:
-it is reported and never bought back. Fills after the MOC cutoff are exited at the
-next open.
-
-Short sleeves run the same way: a DAY sell-limit entry and, for a same-day exit, a
-MOC buy-to-cover from the close event. Easy-to-borrow and venue short-sale rules are
-the broker's (PhotonOMS refuses new shorts in names Alpaca can't borrow easily; the
-batch skips that entry and continues). PhotonTest itself checks neither shortability
-nor the short-sale restriction (Rule 201).
-
-A dynamic complete-panel strategy (for example one selecting the daily top 30 by
-25-day traded notional) resolves its event-local Binance universe on the scheduled
-path; a simultaneous static symbol list for it is rejected. Missing or stale
-optional point-in-time market-cap enrichment narrows affected entry eligibility
-but must not block reductions or protection. Installed-host and ordinary-run
-evidence is operational state, not a code claim.
-
-See the [beta install guide](guides/BETA_INSTALL.md) for supported platforms.
 For diagnostics, run `photontest support support.zip` or use **Settings → Support**
 in PhotonDesk. It creates a bounded, redacted local archive and never uploads it
 automatically. `photontest-support` remains an equivalent direct entry point.
@@ -114,17 +59,32 @@ disposable terminal runs by default (`PHOTONDESK_MAX_RETAINED_RUNS` changes the
 limit). Active, favorited, journaled, annotated, analyzed, sweep, and optimization
 runs are protected. Operators can preview or perform conservative cleanup with
 `POST /api/runs/reclaim?keep_latest=N&dry_run=true|false`.
-## Backtest beta known limits
+
+### Known limits and issues
 
 **Known limits:**
 
 - Funding on hourly formulas reads the rate hour by hour.
 - Hedge sizes from the whole portfolio, so small differences earlier in the run can move later hedge trades.
 - An ExitRule reading portfolio state across a symbol gap uses the symbol's last close.
+- An `ExitRule` that sells at the next open and reads the account (`S.Equity`, `OwnEquity`, an exposure, a drawdown) sees the account
+  at that open, after the sales before it, not at the close when the rule decided.
+- A stop or limit exit inside a bar does not free its slot for a `ThisClose` entry on the same bar. When `MaxPositions` of the strategy
+  or its StatsGroup is reached, that entry is skipped; RealTest takes it. This happens in every script and in Python runs with
+  `selector_mode` or `allocator_mode: "realtest"`, on both engines. To see it, run with `include_refused_entries: true`: the skipped entry
+  is listed with `max_positions` and is not among the trades. Entries at the next open are not affected, and one more position in `MaxPositions` also takes the entry.
 - Stored ATR warm-up starts one bar later than a literal count of the window.
 - An hourly order at a symbol's last bar before a gap is dropped.
 - If the whole data grid lacks a day's last hour, a Daily strategy's limit or stop exit Commission reads
   the previous day's value for that fill.
+
+- A `session_close` exit rule decided on a bar where a close-qualified partial `exit_stop` or `exit_limit` also
+  fills reads the position as it stood before that fill (`ExitNum`, shares), on both cores: the rule is evaluated
+  first. A partial close-qualified level on the session's last bar sells its part and the
+  queued session close sells the rest at the same close. A target whose quantity formula fails is dropped
+  with a warning (the stop stays); a leg sized to 0 never takes the bar from the other leg. With a lot
+  step a part leg sells whole lots rounded down, so a half stop on 1 lot sizes 0 and never fires: the last lot
+  stays until another exit.
 
 **Known issues**
 
@@ -139,14 +99,34 @@ runs are protected. Operators can preview or perform conservative cleanup with
   It never breaches a cap.
 - In target books on the Python engine, a working remainder may fail to hold its StatsGroup slot.
 - Event-timed targets (`target_events`, one target owner trading at the open and at the close) run on the
-  Rust core only: the Python engine and previews refuse them by name, and a run the Rust core cannot take stops
+  Rust core only: the Python engine refuses them by name, and a run the Rust core cannot take stops
   instead of falling back. Orders runs take them on Rust; live and paper trading take them through the close route
-  with `portfolio_options.core: rust` (the close decided on the forming bar, one MOC per symbol); open flips of
-  target owners (the new side at the open) are not supported live yet. No StatsGroup `MaxNewPositions` over such an
-  owner. RTS spells it `TargetNextOpen` and `TargetThisClose`. A backtest's close event decides on the bar's final
+  with `portfolio_options.core: rust` (the close decided on the forming bar, one MOC per symbol), open flips of
+  target owners (the new side at the open) included. No StatsGroup `MaxNewPositions` over such an
+  owner. RTS spells it `TargetNextOpen` and `TargetThisClose` (`Weights:` for a `Node:`). A backtest's close event decides on the bar's final
   close (`docs/reference/TARGET_POSITION_MODE.md`).
+- A weights sleeve (`pt.weights`) takes daily bars, or finer ones with decision times (backtests only;
+  `docs/reference/WEIGHT_BOOKS_REFERENCE.md`, "Decision times", with what is refused there).
+- A whole script as a part of a weights book (`Script(...)`, `t.script`) is a model valued at each close: its stop and
+  limit orders and intraday exits act in the book only at the next open or close (run the script side by side to
+  trade them as orders). It stands at the book's level only, runs on the Rust core on daily bars, and refuses
+  Offsets, Learn, run-time data files and list membership formulas (`InList`, `ListNum`, `#ByListNum`). `DynamicSizing`
+  (target) scripts run as models like any other; their target at the next open is planned at the decision close and
+  valued there. A pure weights script (Nodes and one strategy that trades its root unmodified) nests as its Nodes
+  instead of running; its `StartDate` and `AccountSize` are not used. A weights script with its own strategy settings
+  (costs, caps, `MaxPerTurn`, drift bands, other strategies) runs as a model, and then may not hold `Script(...)` parts
+  in its own Nodes (`docs/RTS_LANGUAGE.md`, "Scripts as parts").
+  One edge stays: when the book's data ends exactly on a known delisting's last bar, the next-session row the last
+  row's open is computed on copies the delisted symbol too, so its settlement on that last bar does not show in the
+  last row's holdings until a later row loads.
 - On the Rust core a StatsGroup with caps cannot hold a target sleeve and an ordinary (order-mode, rules) sleeve
   together, nor a target tracker; such a run is refused by name. Give each kind its own group, or cap the account.
+- Target books with FuturesMargin run on the Rust core only: the Python engine refuses FuturesMargin on a target
+  strategy (and beside a rules sleeve with collateral its target cash check reads the plain cash, not the futures
+  free cash), the Numba bar core refuses target mode with futures margin, and Orders runs and live trading refuse it.
+  A supplied roll-cost matrix charges target slots on every core; an authored `RollCost` on a target strategy runs on
+  the Rust core only (the Python engine refuses it). Roll costs are not added to the target trade episodes
+  (`docs/reference/TARGET_POSITION_MODE.md`, "Futures").
 - On the Rust core a target tracker's formula cannot read the book (its position, equity or the account); a universe
   membership column (`is_in_universe`) gates target owners only, so it is refused beside an ordinary strategy.
 - `event_realism` runs on both cores for its fill blocks (halts, LULD pauses, no shares to borrow, SSR). The Rust
@@ -156,16 +136,14 @@ runs are protected. Operators can preview or perform conservative cleanup with
 
 **Malformed bars.** With `data_validation_mode` set to `warn` or `off`, a malformed bar (partial or
 non-positive prices, high below low, open or close outside the range) is still read by formulas on every core.
-Since 11-25 no core fills at it, and held positions are valued at the last valid close. `strict` (the default)
+No core fills at it, and held positions are valued at the last valid close. `strict` (the default)
 refuses such data.
 
 **Negative prices** (for example oil futures in April 2020) are treated as malformed bars on every core.
 
 **Sharpe basis.** Sharpe uses a 365-day basis for crypto.
 
-**Paper and live trading** are not part of this beta.
-
-## Calendar values without a declared calendar
+### Calendar values without a declared calendar
 
 Period ends (`EndOfWeek`/`Month`/`Quarter`/`Year`) never read later rows. Without a
 `calendar` they follow a Monday-to-Friday schedule (every day with `market: crypto`), so
@@ -176,7 +154,19 @@ with `bar_label` places bars by timestamp instead. Declare `calendar` (and `bar_
 for intraday data) to get holidays, early closes and missing bars right. An RTS script can
 declare it with `Settings Calendar: NYSE` (a PhotonTest extension).
 
-## Bounded portfolio-context limitations
+Three words have two meanings, one alone and one beside a formula that needs a clock (`Hour`, `Extern(~Daily, ...)`, a Data item of another size):
+
+- `SessionBarNum` on bars around the clock stamped at their end, without a calendar: alone, the bar that ends at midnight counts to the
+  next day; beside a clock it counts to the day it closes. `EndOfDay` and `BarsLeft` place that bar like `SessionBarNum` alone. Way
+  around: declare `calendar: "24/7"` and `timezone: "UTC"`, or stamp the bars at their start.
+- `TradingDayOfMonth` in the data's first, partial month: alone it counts from the first bar, beside a clock from the month's start. Way
+  around: start the data at a month's beginning.
+- `NthOfMonth(n)`: the same first month, the same way around.
+
+`BarTime` inside a wrapper (`Hourly(BarTime)`, `Daily(BarTime)`) is not the end of that hour or day but the stamp of its first bar. Way
+around: `Extern(~Hourly, BarTime)`.
+
+### Bounded portfolio-context limitations
 
 `GreedyScoring` remains unsupported. Cross-universe correlation functions support
 prepared data filters, but runtime `SetupScore` filters such as
@@ -193,7 +183,7 @@ its meaning differs from the cumulative order reducer.
 
 Benchmark beta is a single-benchmark first version with optional explicit symbol overrides. It is not a multi-factor optimizer, covariance optimizer, or turnover optimizer. Missing required beta blocks risk increases. Live support means deterministic planning and risk evaluation from broker truth; it does not expand the separately documented broker authorization boundary.
 
-## RTS language boundaries
+### RTS language boundaries
 
 Reduce accepts a Boolean or finite non-negative dollar floor and requires
 `selector_mode="realtest"` for any enabled value; sequential, turns and global
@@ -206,7 +196,7 @@ path, retaining signed account netting. RTS/StatsGroup symbol caps retain gross
 notional semantics. Numeric RTS literals/resolved parameters are supported;
 Reduce never makes an order bigger.
 
-The imported LANG1 subset adds effective-source composition, dotted/reserved item
+RTS import adds effective-source composition, dotted/reserved item
 rules, bounded context and symbol constants, static SymRef, callable Library
 arguments and selected available-bar forms. Library arguments retain caller
 values; unsupported captured nonlinear/window/item-scope forms refuse. Missing
@@ -219,13 +209,13 @@ DateDisplay and otherwise refuse. PhotonTest supports
 ordered `InList`/`ListNum`/`#ByListNum` via the shared supplied membership payload;
 dynamic/noninteger selectors remain refused. Other unsupported shapes are refused.
 
-### Imported StratData
+#### Imported StratData
 
 Imported RTS `StratData` has bounded, research-only support through the loop.
 With `bar_core="auto"`, the compiled core uses its existing Unsupported route;
 no new execution mode or live support is added.
 
-### Catalog datasets (`StoreValue`)
+#### Catalog datasets (`StoreValue`)
 
 `StoreValue(name, field)` binds a PhotonData catalog dataset on the data's own bars, which must be the test clock:
 a test clock coarser than the data's bars (`Settings BarSize: Daily` on hourly data) is refused at import and
@@ -273,7 +263,7 @@ the test clock, and a supplied timeframe source (a CSV Parent recipe, `tf_data`)
 record covering exactly that bar becomes a missing price bar (no fill, held at its last price, the 5-session
 `data_ended` close); a shortened session-tail bar is always one. This deliberately differs from a bar absent from
 the data: the market bar existed, so its volume, funding rate and other columns stay on that row (volume formulas
-read it, and a held position's funding is charged at the carried price). `-check` reads no bars, so it cannot
+read it, and a held position's funding is charged at the carried price). `-check` reads no dataset, so it cannot
 count the missing bars; Test, Optimize and PhotonDesk runs report them. A frame bound once is reused only on the
 same source clock. The frozen-fixture runner refuses `Prices:` (its manifest data is trade bars only). Live and
 paper trading refuse a portfolio with `Prices:` or `StoreValue` at activation and at a version switch, from the
@@ -318,7 +308,7 @@ without MinOrder (a step such as 0.001 is exact).
 - Every catalog dataset with its kind, cadence, `max_age`, fields and freshness:
   [DATASETS.generated.md](reference/DATASETS.generated.md).
 
-### 10-minute crypto panels: memory and time
+#### 10-minute crypto panels: memory and time
 
 Measured on 2026-11-26 on the laptop PhotonData store (Binance USD-M perpetuals, bars from 2019-12-31 to 2026-09-11,
 the coins with the most 5m rows, read with `sync: False`): an RTS `BarSize: 10-Minute` test on the PhotonData default
@@ -345,7 +335,7 @@ other load.
   engine work (building the engine's inputs without keeping the whole long frame) and a PhotonData read that does not
   join and sort the whole panel at once.
 
-## Mixed-clock RTS research additions
+### Mixed-clock RTS research additions
 
 Named templates, supported Allocation and shared Compounded sizing, OrderPrice
 and FillPrice sizing, per-strategy rounding/bar policies and group MaxEntries
@@ -454,18 +444,18 @@ holding-time recipe remains refused despite support for ordinary Daily BarDate.
 Orders mode uses explicit per-bar stale_symbols to retain positions through a
 reported data failure. It generates no orders for a stale symbol. Every result lists
 early endings and explicit delisting confirmation. An ending without a delisting
-record for its last date (Q5, owner default 2026-11-16) is not an exit: the engine
+record for its last date is not an exit: the engine
 cannot know at that bar that no later bar comes, so the position stays open at its
 last close (keeping its cash, exposure and slot), no exit or stop can fill after it,
 and it closes at the test's end like every other open position. It warns “data ended
 early, not a known delisting”; the held position's exit-rule, level and Slippage warnings
 on the empty rows after it are reported once each, not per row. A `schedule_conservative` maintenance exit queued on
-such a position stays queued (blocking new exposure) to the test's end (G3). Without `rt_source_lifecycle` a wholly missing bar
-inside the data (a gap) carries the last close too (G4): a held position is valued at it,
+such a position stays queued (blocking new exposure) to the test's end. Without `rt_source_lifecycle` a wholly missing bar
+inside the data (a gap) carries the last close too: a held position is valued at it,
 nothing fills there, and one `DataCoverageWarning` names the symbol and the gap's first and
 last date; a partly missing bar (a missing close on a bar with prices) still fails closed.
 Data that stops (an ending or a gap, with or without the lifecycle) does not hold a position
-forever (1d, 2026-11-17): once a held symbol has had no bar for 5 consecutive sessions, the
+forever: once a held symbol has had no bar for 5 consecutive sessions, the
 position closes at its carried last close with exit reason `data_ended`, freeing cash, slot,
 category and exposure caps; commission and close slippage apply as at end of data (T.Reason 5).
 A bar before the 5th session keeps it an ordinary gap. Sessions are counted as they pass: on
@@ -476,7 +466,7 @@ Every grid session counts, so on a mixed calendar (a stock beside crypto or a fo
 one daily grid) a market closure of 5 grid sessions also closes it. Working entry orders stay;
 a Daily-only symbol on an intraday test is not counted, a declared live feed gap (Orders
 `stale_symbols`) lives through its row, and the synthetic Orders bar closes nothing. The Rust
-core closes it the same way, from the same session table (P7-Y).
+core closes it the same way, from the same session table.
 A DelistDate equal to the last data date makes the ending known: it
 settles on that bar's close with `end_of_data` (a date-mismatched DelistDate does
 not). The Python and Rust cores apply the same rule.
@@ -488,16 +478,13 @@ Eligible StepSession continuation uses the core, but live-input replay tails,
 target-program continuation, diagnostics and unsupported shapes keep the loop.
 
 A Daily market fill on hourly data uses the open that is available when the order
-executes, never a later open of the same day. The former open Photon defects in attached entry-day Daily stop history and
-managed same-cadence Hourly holding-period NextOpen exits are fixed. See the
-[changelog](../CHANGELOG.md).
+executes, never a later open of the same day.
 
-F6 speed variants, oracle selector inputs, dead controls and old spellings are
-removed; use the [migration table](reference/ENGINE_OPTIONS_QUICK_REF.md#removed-in-0100).
+Some old options and spellings were removed in 0.10.0; use the [migration table](reference/ENGINE_OPTIONS_QUICK_REF.md#removed-in-0100).
 The explicit RTS-selector refusal applies to direct simulation calls as well as the
 public run path.
 
-## Local RTS CSV imports
+### Local RTS CSV imports
 
 Local CSV recipes support positional/headerless input, decimal/delimiter options,
 ordered literal/TXT/CSV lists, nonrecursive folders, weekend filtering, daily
@@ -511,16 +498,14 @@ Import Earliest/Latest defaults are not emulated. Tagged file-list membership is
 supported for the ordinal/tagged subset. Full support is in
 [PhotonTest and RealTest-style scripts](PHOTONTEST_AND_REALTEST.md).
 
-## RTS research workflow boundaries
+### RTS research workflow boundaries
 
 Imported RTS **Test**, **Optimize**, regular **Scan**, **Orders** and authored CSV
 exports run through the Python `run_rts` API, the `photontest -test` / `-scan` /
 `-optimize` / `-orders` CLI and the PhotonDesk RTS session buttons, which call the
 same `run_rts` in the managed worker. AgentSession and MCP managed backtest APIs
 continue to load and execute imported backtest configurations only. Python
-optimizer, scan, and walk-forward APIs remain separate research interfaces. The
-bounded direct and managed backtest comparisons are recorded in the program
-acceptance report.
+optimizer, scan, and walk-forward APIs remain separate research interfaces.
 
 Continuous RTS walk-forward with portfolio/capital carry remains refused;
 the existing Python walk-forward implementation is unchanged. TradeList playback
@@ -535,8 +520,13 @@ day-trade MOC pattern, held price exits and OCA groups, order ids, HolidayList
 files and `us_auto` with early closes, OrderNote/OrderExtra/OrdersComment,
 OrdersMktAsLmtPct, OrdersUseQtyIn without splits, custom ExchangeMap and
 SymInfo exchange/currency, the `dlr`/`frac`/`allhours` tokens, Text, IB,
-Chartist and custom templates. A ThisClose entry prints a
-cannot-foresee line. Refused before any file is written: ThisClose exits,
+Chartist and custom templates. What a strategy decides at the coming close (a ThisClose
+entry or exit, a target set at ThisClose) is not known when the sheet is written: the
+sheet starts with an INCOMPLETE line, prints a cannot-foresee line and ends with
+a list of those strategies, symbols and held shares. No CSV basket is written for an
+incomplete sheet, nor for one on old prices (Yahoo prices, or a script with a `Calendar`,
+that lack the last session). Without a HolidayList the sheet is for the next NYSE session, or with your own price file the next one of the script's `Calendar`.
+Refused before any file is written: orders in Yahoo symbols that are no US stock or ETF,
 OrdersNetLiq, OrdersFreeCash, strategy-level OrdersFile/OrdersTemplate,
 Rebalance and OrderClerk modes, OrdersLiveData, futures and non-US mappings,
 SymChangeList, the `nocomma` token, OrderNote/OrderExtra values with commas,
@@ -548,13 +538,13 @@ The explicit CSV RollCost case remains a refusal because observed roll evidence 
 
 `ExcludeIf` remains refused: evaluated at each symbol's final imported bar, it
 would remove that symbol's whole history, so future prices would determine earlier
-eligibility. A future-perturbation regression preserves this refusal.
+eligibility.
 
 CSI provider exports remain unsupported without a real `futuresinfo.txt` and
 matching export pair. Supplied-file futures metadata and supported authored
 futures economics do not establish CSI acquisition or export parity.
 
-## Offset sets (RTS `Offsets:` and `run_offset_set`)
+### Offset sets (RTS `Offsets:` and `run_offset_set`)
 
 - **Two combine conventions.** `photontest.sleeves.run_sleeves` (daily Binance Vision sleeves) adds account marks
   per shifted session date; `run_offset_set` and the RTS `Offsets:` section combine on the real UTC clock with a
@@ -596,7 +586,7 @@ futures economics do not establish CSI acquisition or export parity.
   offset holds its own folded copy of the bars, and offsets run one after another. The fold aggregates 50 symbols at a
   time.
 
-## Supplied stock data and new runtime economics
+### Supplied stock data and new runtime economics
 
 Explicit SymInfo/EventList files and ordered lists are supported for the
 bounded numeric/text/group subsets. They do not establish historical PIT
@@ -607,29 +597,14 @@ After-close announcements move to the next physical bar. Conflicting events, mis
 remain refused.
 
 Daily `S.Invested`, `S.LongInv` and `S.ShortInv` are completed-owner snapshots;
-`S.Dividends` is signed current-date cash. `T.Dividends` is refused. Fill-value
-producers, previous exits, signed futures collateral, authored roll costs and new
-simulation costs/caps are not promoted to live and refuse before allocation on
-both flat and held books. Assert provides a headless Stop boundary;
+`S.Dividends` is signed current-date cash. `T.Dividends` is refused. Assert provides a headless Stop boundary;
 interactive dialogs and a Data assertion are not supported.
 
-## Script columns (`Column`)
+### Script columns (`Column`)
 
 `Column(...)` Data items and `pt.Column(...)` let trusted outside code make a named column before the bar loop
 ([guide](guides/COLUMNS_AND_LEARN.md)).
 
-- **Live and paper.** A script column runs in live and paper like any feature provider: each step computes it
-  again from the logged bars, and replay does the same. Activation refuses a column with `causal_check = "off"`.
-  The column's module and the local modules it imports run from the deployment version's saved copy, so an edit
-  to them takes effect only through a new deploy. Compiled code cannot be saved as source: the version records
-  the file hash of every native extension file in the column's top-level package (local or installed, for
-  example a Python wrapper with a native helper), and a changed or moved file stops that deployment
-  (`engine_version_refused`) until the approved build is back or the change is deployed. After a restart, that
-  deploy needs the running version's session checkpoint (saved at each step): without it the deploy is refused
-  and names the way out (put the approved files back from the version's saved copy, restart, let one event step,
-  install the change again, restart, deploy). Columns from an
-  installed package are also pinned by the package version. A portfolio file's own `engine_options` are not run options: declare the columns in the
-  deployment's options, as for any feature provider.
 - **Refused, with a message that names the column:** a `Column` item under a `BarSize` or `Session` other than
   the test's own, or whose name starts with a clock word (`Daily`, `Weekly` and so on); in a script whose Data
   section uses clocks, another Data item that reads a column; a strategy on another clock that reads a column;
@@ -657,27 +632,11 @@ interactive dialogs and a Data assertion are not supported.
   fall back to Python to repeat it.
 - **Examples.** The example packages in `examples/columns/` are in the source checkout only.
 
-## Learn forecasts (`Learn`)
+### Learn forecasts (`Learn`)
 
 `Learn(...)` Data items and `pt.Learn(...)` train a model walk-forward on a script's own formulas and make a column
 of its forecasts before the bar loop ([guide](guides/COLUMNS_AND_LEARN.md#11-learn-a-forecast-as-a-column)).
 
-- **Live and paper.** Daily scripts only: activation refuses a `Learn` item under an intraday test clock, a
-  spec the engine refuses (for example `trees` without LightGBM), and a spec that may fit a model other than
-  `ridge`, `logistic` and `trees` (its `model`, or with a `budget` and no `model` any model of the budget's list,
-  so `budget = thorough` without a model). The deployment's version pins the learner
-  library versions (NumPy, and LightGBM for `trees`); a changed one stops that deployment
-  (`engine_version_refused`). Activation and a deploy refuse a strategy whose read of a Learn item has no fixed
-  number of bars (`EMA(Pred, 5)`, `Pred[BarsHeld]`, a Data item with a clock). An owner that reads a stale fit
-  (`learn_fit_stale`) gets no new entries, at the
-  next open or in the closing auction; the engine chose its entries before that block, so in a shared slot the
-  other owner is not chosen again on that bar (fewer trades, never an unapproved one). Owners are found by a name
-  scan of their formulas, so an owner that only mentions an alias is blocked too. A version switch is refused
-  while a kept owner with a position or orders reads a Learn item whose spec changes, and while the new version
-  has no published fit (the fit is started; deploy again when it is written). An engine upgrade of a Learn book
-  makes a new version, so it needs its own fit first. A symbol that joins the panel mid-run has no Learn values
-  before its join bar, and pooled fits leave out its history until the next refit; the parity tool reports these
-  cells.
 - **Refused, with a message that names the item:** `-scan`, `-orders` and offset sets (`Offsets:`); a `Learn` under a
   `BarSize` or `Session` other than the test's own, or whose name starts with a clock word; a feature that reads,
   directly or through other items, `FwdRet`, `FwdVol`, `Barrier`, `UntilTrue`, `#OnePerSym`, another `Learn`, `Extern(...)`, a

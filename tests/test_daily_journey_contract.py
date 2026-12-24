@@ -5,8 +5,7 @@ itself is one symbol and one long-only strategy — so nothing exercised the jou
 whole with long+short, both capital modes, limits, working orders, costs, delisting and
 final liquidation.
 
-`docs/reference/DAILY_JOURNEY_CONTRACT_MATRIX.md` records where each contract lives and
-establishes that all eight are implemented in the engine. This file is therefore coverage
+All eight are implemented in the engine. This file is therefore coverage
 only: **no engine change belongs here**, and anything that looks like a behaviour bug gets
 a failing case written and reported rather than fixed in passing.
 

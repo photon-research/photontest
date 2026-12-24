@@ -7,16 +7,18 @@ paged with offset/limit. Full trades and equity live in each variant's stored ru
 from pathlib import Path
 import contextlib
 import time
+from urllib.error import HTTPError
 from urllib.parse import quote
 
-from photontest_mcp.script_tools import script_path
+from photontest_mcp.script_tools import check_script_names, script_path
 
 SCRIPT_PATH_PROPERTY = {'type': 'string', 'description': 'An .rts script path inside the data roots, '
                         'e.g. /abs/root/trend.rts (with source_text it only anchors relative paths)'}
 DATA_PROPERTY = {
     'type': ['string', 'object'],
     'description': 'Data for a script without its own DataFile or Import: a CSV or parquet path inside the data '
-                   'roots (e.g. /abs/root/bars.csv with date,symbol,open,high,low,close,volume columns) or '
+                   'roots (e.g. /abs/root/bars.csv with date,symbol,open,high,low,close,volume columns), '
+                   'yahoo:SPY,QQQ for free daily prices (downloaded once and saved) or '
                    '{"kind": "csv"|"parquet"|"flexdata", "path": ..., "symbols": [...]}. Omit to use the '
                    "script's own data or the default data."}
 PROPERTIES = {
@@ -64,6 +66,29 @@ DEFINITIONS = [
      'is nothing to compare: the answer says so. Uses Desk when running.',
      'parameters': {'type': 'object', 'properties': {**PROPERTIES,
          'portfolio_run_id': {'type': 'string', 'description': 'Desk only: an existing full-book run to compare'}}}},
+]
+_REPORT_PROPERTIES = {
+    **{key: PROPERTIES[key] for key in ('path', 'source_text', 'data', 'engine_options', 'wait', 'wait_s')},
+    'bindings': {'type': 'object', 'description': 'Files for names the script uses: {"source path": "local path inside the data roots"}'},
+    'run_id': {'type': 'string', 'description': 'Desk only: a script Test instead of path; the report uses what that run kept. '
+               'Also the way to ask for a report that was still running'}}
+DEFINITIONS += [
+    {'name': 'robustness_report', 'description': 'Questions about one result: nearby settings (and whether the early best stayed good), higher costs, '
+     'another day of the month or week, without the best trades, the same holdings some days later, resampled days, market exposure, how much money fits. Each answer has numbers, how it was made and look_closer (a reason or null); there is '
+     'no grade. Up to about 60 short runs; nearby settings and other days count as tries. With Desk running, wait=false returns at once with run_id: '
+     'call again with that run_id for the answers so far.',
+     'parameters': {'type': 'object', 'properties': {**_REPORT_PROPERTIES, 'workers': {**PROPERTIES['workers'], 'default': 2},
+         'benchmark': {'type': 'string', 'description': "A symbol of the script's data (default: SPY, else the script's own Benchmark)"},
+         'vary': {'type': 'array', 'items': {'type': 'string'},
+                  'description': 'Numbers to move (list_numbers or Parameter names) instead of the lengths and limits found'},
+         'copies': {'type': 'integer', 'minimum': 1, 'maximum': 1000, 'default': 50, 'description': 'Nearby settings to run at most'}}}},
+    {'name': 'signal_report', 'description': "What prices did after a script's formula: rank groups for a number (SetupScore), an event "
+     'comparison for a condition (EntrySetup), with errors that allow for overlapping outcomes, the cost, each year and what was '
+     'missing. Refuses a formula that reads later bars. With Desk running, wait=false returns at once with run_id.',
+     'parameters': {'type': 'object', 'properties': {**_REPORT_PROPERTIES,
+         'item': {'type': 'string', 'description': 'A Data or Library item, or STRATEGY.SetupScore or STRATEGY.EntrySetup (default: '
+                  'the first SetupScore, else the first EntrySetup)'},
+         'bars': {'type': 'array', 'items': {'type': 'integer', 'minimum': 1}, 'description': 'Bars ahead to measure (default: 1, 5, 20)'}}}},
 ]
 # The few metrics each variant row carries; get_rts_run(run_id, part="metrics") has all of them.
 ROW_METRICS = ('NetProfit', 'CAGR', 'MaxDD', 'Sharpe', 'MAR', 'Trades')
@@ -160,13 +185,78 @@ def _thin_fan(fan, points=60):
             'percentiles': {q: [values[i] for i in keep] for q, values in fan['percentiles'].items()}}
 
 
+def report_tool(name, args, roots, agent_script=None):
+    """``robustness_report`` and ``signal_report``: ``pt.robust`` or ``pt.signal`` as Python returns it, under ``report``. With Desk
+    the report belongs to a run there (a new Test, or ``run_id``), so the owner sees both."""
+    import photontest as pt
+    from photontest.app_services.services.engine_options_schema import sanitize_engine_options
+    from photontest.local_security import resolve_within_roots
+    from photontest_mcp.desk_bridge import DeskBridge, refusal
+    from photontest_mcp.script_tools import data_override
+    from photontest_mcp.server import AGENT_RUN_LOCK
+
+    kind = {'robustness_report': 'robust', 'signal_report': 'signal'}[name]
+    own = next(tool for tool in DEFINITIONS if tool['name'] == name)['parameters']['properties'].keys()
+    if unknown := sorted(set(args) - own):
+        raise ValueError(f'{name} has no argument {", ".join(unknown)}')
+    wait_s = float(args.get('wait_s', 600)) if args.get('wait', True) else 0
+    if not 0 <= wait_s <= 600:
+        raise ValueError('wait_s must be between 0 and 600')
+    request = {key: args[key] for key in own - _REPORT_PROPERTIES.keys() if args.get(key) is not None}
+    bridge, run_id = DeskBridge.discover(), args.get('run_id')
+
+    def ask(method, route, payload=None, missing=False):
+        try:
+            return bridge.request(method, route, payload)
+        except HTTPError as exc:
+            if missing and exc.code == 404:
+                return None
+            raise refusal(name, exc) from exc
+
+    if run_id:
+        if bridge is None:
+            raise ValueError('run_id requires a running Desk; give the script path instead')
+        if given := sorted(set(args) & {'path', 'source_text', 'data', 'engine_options', 'bindings'}):
+            raise ValueError(f'run_id already names the script and its inputs; leave out {", ".join(given)}')
+        run = ask('GET', '/api/rts/runs/' + quote(str(run_id), safe=''))
+    else:
+        if not args.get('path') and args.get('source_text') is None:
+            raise ValueError('Provide path, source_text or run_id')
+        path, text = script_path(args.get('path') or Path(roots[0]) / 'agent.rts', roots), args.get('source_text')
+        options, _, errors = sanitize_engine_options(args.get('engine_options') or {}, fill_defaults=False)
+        if errors:
+            raise ValueError(f'Invalid engine_options: {errors}')
+        data = data_override(args.get('data'), roots)
+        bindings = {str(source): str(resolve_within_roots(local, roots)) for source, local in (args.get('bindings') or {}).items()}
+        agent = agent_script is not None and agent_script(path, text)
+        if bridge is None or agent:
+            with AGENT_RUN_LOCK if agent else contextlib.nullcontext():  # agent-module runs go one at a time
+                if agent:
+                    from photontest.columns import forget_agent_modules
+                    forget_agent_modules()
+                report = getattr(pt, kind)(path, source_text=text, data=data, engine_options=options or None,
+                                           file_bindings=bindings or None, **request)
+            return {'desk_running': bridge is not None, 'status': 'completed', 'report': report}
+        run = ask('POST', '/api/rts/run', {
+            'path': str(path), 'source_text': text, 'mode': 'test', 'data': data, 'bindings': bindings,
+            'engine_options': options or None, 'origin': 'agent'})
+    url = f"/api/sessions/{quote(run['session_id'], safe='')}/runs/{quote(run['id'], safe='')}/reports/{kind}"
+    deadline = time.monotonic() + wait_s
+    # Asking again with the run alone: the report there is, whatever its settings.
+    job = (ask('GET', url, missing=True) if run_id and not request else None) or ask('POST', url, request)
+    while job['status'] in {'pending', 'running'} and time.monotonic() < deadline:
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+        job = ask('GET', url)
+    return {'desk_running': True, 'run_id': run['id'], 'session_id': run['session_id'], 'desk_url': bridge.run_link(run),
+            **{key: job[key] for key in ('status', 'message', 'differs', 'error', 'report')}}
+
+
 def variant_tool(name, args, roots, session=None, agent_script=None):
     """``agent_script(path, text)`` True: the script (Includes expanded) names an agent column module
     (``--python-dir``), which runs only in this process, so the runs stay here even when Desk runs, a Desk session is
     refused, and each stored variant run keeps saved copies of the modules."""
     from photontest.rts_variants import list_numbers, prepare_sweep, prepare_alone, execute_plan
     from photontest_mcp.desk_bridge import DeskBridge
-    from photontest.local_security import resolve_within_roots
 
     wait_s = float(args.get('wait_s', 600))
     if not 0 <= wait_s <= 600:
@@ -183,6 +273,7 @@ def variant_tool(name, args, roots, session=None, agent_script=None):
         text = session.get('source_text')
         if session.get('source_format') != 'rts':
             raise ValueError('An RTS session is required')
+        check_script_names(path, text, roots)
     else:
         if not args.get('path') and args.get('source_text') is None:
             raise ValueError('Provide path, source_text or session_id')
@@ -197,8 +288,6 @@ def variant_tool(name, args, roots, session=None, agent_script=None):
         bridge = None
     options = {key: value for key, value in args.items()
                if key not in {'path', 'source_text', 'session_id', 'wait', 'wait_s', 'best_by'} | _PAGED}
-    if isinstance(options.get('data'), str):
-        options['data'] = str(resolve_within_roots(options['data'], roots))
     if name == 'list_numbers':
         if bridge and session_id:
             return bridge.request('GET', '/api/sessions/' + quote(session_id, safe='') + '/script-numbers')
@@ -206,6 +295,10 @@ def variant_tool(name, args, roots, session=None, agent_script=None):
         return {'file': str(path), 'numbers': [{key: value for key, value in row.items()
                                                 if key != 'file' or value != str(path)}
                                                for row in list_numbers(path, source_text=text)]}
+    # Only the documented arguments: prepare_alone also takes file bindings, whose paths nothing here checks.
+    documented = next(tool for tool in DEFINITIONS if tool['name'] == name)['parameters']['properties']
+    if unknown := sorted(set(options) - set(documented)):
+        raise ValueError(f'{name} has no argument {", ".join(unknown)}')
     if bridge:
         if not session_id:
             from photontest.rts_variants import _read

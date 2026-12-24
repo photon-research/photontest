@@ -17,8 +17,8 @@ interface Props {
   onPick?: (number: number) => void;
 }
 
-const fmtPct = (v: number): string => `${v.toFixed(2)}%`;
-const fmtBars = (v: number): string => `${v} bar${v === 1 ? "" : "s"}`;
+const fmtPct = (v: number): string => `${v.toFixed(1)}%`;
+const fmtBars = (v: number): string => `${v.toLocaleString()} bar${v === 1 ? "" : "s"}`;
 
 interface EpisodeRow extends DrawdownEpisode {
   rowKey: string;
@@ -92,12 +92,6 @@ export default function DrawdownStatsTable({ stats, onPick }: Props) {
 
   const summaries: Summary[] = [
     {
-      testid: "dd-max-drawdown",
-      label: "Worst Drawdown",
-      value: fmtPct(stats.maxDrawdownPct),
-      desc: "Deepest peak-to-trough decline over the whole series.",
-    },
-    {
       testid: "dd-longest",
       label: "Longest Drawdown",
       value: fmtBars(stats.longestDrawdownBars),
@@ -112,7 +106,7 @@ export default function DrawdownStatsTable({ stats, onPick }: Props) {
     {
       testid: "dd-time-in-drawdown",
       label: "Time in Drawdown",
-      value: `${stats.timeInDrawdownBars} / ${stats.totalBars} (${stats.timeInDrawdownPct.toFixed(1)}%)`,
+      value: `${stats.timeInDrawdownBars.toLocaleString()} / ${stats.totalBars.toLocaleString()} (${stats.timeInDrawdownPct.toFixed(1)}%)`,
       desc: "Bars spent below the running peak, as a count and share of the series.",
     },
   ];

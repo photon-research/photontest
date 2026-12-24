@@ -30,7 +30,7 @@ def _synthetic_data() -> pd.DataFrame:
 
 
 def test_library_main_prints_calculated_metrics(monkeypatch, capsys):
-    import photontest.engine_advanced_fast as engine_module
+    import photontest
     import examples.strategy_library._common as common
 
     def fake_run(*args, **kwargs):
@@ -42,7 +42,7 @@ def test_library_main_prints_calculated_metrics(monkeypatch, capsys):
         }
 
     monkeypatch.setattr(common, "load_yfinance_data", lambda *args, **kwargs: _synthetic_data())
-    monkeypatch.setattr(engine_module, "run_backtest_advanced_fast", fake_run)
+    monkeypatch.setattr(photontest, "run_backtest", fake_run)
 
     runpy.run_path(
         str(ROOT / "examples" / "strategy_library" / "mean_reversion" / "rsi_oversold_long.py"),

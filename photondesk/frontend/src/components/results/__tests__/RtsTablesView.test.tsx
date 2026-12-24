@@ -7,7 +7,9 @@ vi.mock("react-plotly.js/factory", () => ({
   },
 }));
 vi.mock("plotly.js-cartesian-dist-min", () => ({ default: {} }));
-import RtsTablesView from "../RtsTablesView";
+const getRunTable = vi.hoisted(() => vi.fn());
+vi.mock("@/api/runs", async (original) => ({ ...(await original<typeof import("@/api/runs")>()), getRunTable }));
+import RtsTablesView, { ScriptResults, StatsHistory } from "../RtsTablesView";
 import type { RunResult } from "@/types/run";
 
 function run(rts: RunResult["rts"]): RunResult {
@@ -22,7 +24,6 @@ describe("RtsTablesView", () => {
   it("shows the table in executor order with nulls blank, and the run's files as downloads", () => {
     render(
       <RtsTablesView
-        sessionId="s1"
         run={run({
           kind: "rts_scan",
           tables: { scan: { columns: ["Date", "Symbol", "Value"], rows: [["2025-01-09", "BBB", 3], ["2025-01-08", "AAA", null]] } },
@@ -45,10 +46,18 @@ describe("RtsTablesView", () => {
     expect(screen.getByText("late data")).toBeTruthy();
   });
 
+  it("says what an Optimize's percentages are of when that is not the account", () => {
+    const table = { columns: ["rank", "annual_return_pct"], rows: [[1, 22.05]] };
+    const rts = { kind: "rts_optimize" as const, tables: { trials: table, testlist: table }, files: [], warnings: [] };
+    const { rerender } = render(<RtsTablesView run={run({ ...rts, optimize: { percentages: "of its allocation" } })} />);
+    expect(screen.getAllByText(/percentages are of its allocation/)).toHaveLength(1);
+    rerender(<RtsTablesView run={run({ ...rts, optimize: {} })} />);
+    expect(screen.queryByText(/percentages are/)).toBeNull();
+  });
+
   it("shows the order list inline above the order table, and paths written outside the run", () => {
     render(
       <RtsTablesView
-        sessionId="s1"
         run={run({
           kind: "rts_orders",
           tables: { orders: { columns: ["act", "qty", "sym"], rows: [["BUY", 100, "AAA"]] } },
@@ -67,68 +76,58 @@ describe("RtsTablesView", () => {
     expect(screen.getByTestId("rts-external-paths").textContent).toContain("/srv/orders/today.txt");
   });
 
-  it("a Test shows its Results row, the authored Graphs and the stats history on demand", async () => {
-    render(
-      <RtsTablesView
-        sessionId="s1"
-        run={run({
-          kind: "rts_test",
-          tables: {
-            testlist: { columns: ["Test", "Name", "Last"], rows: [["0001", "demo", 10105]] },
-            stats: {
-              columns: ["Date", "Strategy", "Eq", "Equity", "Drawdown", "Daily"],
-              rows: [
-                ["1/6/25", "Hold", 2500, 2500, 0, 0], ["1/6/25", "Combined", 10000, 10000, 0, 0],
-                ["1/7/25", "Hold", 2510, 2510, 0, 0.004], ["1/7/25", "Combined", 10010, 10010, 0, 0.001],
-              ],
-            },
-          },
-          files: [],
-          warnings: [],
-        })}
-      />,
-    );
+  const STATS = {
+    columns: ["Date", "Strategy", "Eq", "Equity", "Drawdown", "Daily"],
+    rows: [
+      ["1/6/25", "Hold", 2500, 2500, 0, 0], ["1/6/25", "Combined", 10000, 10000, 0, 0],
+      ["1/7/25", "Hold", 2510, 2510, 0, 0.004], ["1/7/25", "Combined", 10010, 10010, 0, 0.001],
+    ],
+  };
+  const DEFAULTS = ["Test", "Name", "Dates", "Periods", "NetProfit", "Comp", "ROR", "MaxDD", "MAR", "Trades", "PctWins", "Expectancy",
+    "AvgWin", "AvgLoss", "WinLen", "LossLen", "ProfitFactor", "Sharpe", "AvgExp", "MaxExp"];
+  const test = (tables: NonNullable<RunResult["rts"]>["tables"]) => run({ kind: "rts_test", tables, files: [], warnings: [] });
+
+  it("a Test shows the script's own Results columns and Graphs", async () => {
+    getRunTable.mockResolvedValue(STATS);
+    render(<ScriptResults run={test({
+      testlist: { columns: ["Test", "Name", "Last"], rows: [["0001", "demo", 10105]] }, stats: { ...STATS, rows: [], row_count: 4 } })} />);
     expect(screen.getByRole("grid", { name: "Test results" })).toBeTruthy();
-    const chart = await screen.findByTestId("plotly-chart");
-    const traces = JSON.parse(chart.getAttribute("data-traces")!);
-    expect(traces.map((t: { name: string }) => t.name)).toEqual(["Hold", "Combined"]);
+    const traces = JSON.parse((await screen.findByTestId("plotly-chart")).getAttribute("data-traces")!);
+    expect(traces.map((t: { name: string }) => t.name)).toEqual(["Hold", "Account"]);
     expect(traces[1].x).toEqual(["2025-01-06", "2025-01-07"]);
     expect(traces[1].y).toEqual([10000, 10010]);
     expect(screen.getAllByTestId("plotly-chart")).toHaveLength(1);
-    expect(screen.queryByRole("grid", { name: "Stats history" })).toBeNull();
+  });
+
+  it("a script without Results and Graphs shows neither and asks for no rows", () => {
+    getRunTable.mockClear();
+    const { container } = render(<ScriptResults run={test({ testlist: { columns: DEFAULTS, rows: [] },
+      stats: { columns: ["Date", "Strategy", "Equity", "Drawdown", "Daily"], rows: [], row_count: 9 } })} />);
+    expect(container.innerHTML).toBe("");
+    expect(getRunTable).not.toHaveBeenCalled();
+  });
+
+  it("the stats history is fetched when it is opened", async () => {
+    getRunTable.mockClear().mockResolvedValue(STATS);
+    render(<StatsHistory run={test({ stats: { ...STATS, rows: [], row_count: 36764 } })} />);
     const history = screen.getByTestId("rts-stats-history") as HTMLDetailsElement;
+    expect(history.textContent).toContain("36,764 rows");
+    expect(getRunTable).not.toHaveBeenCalled();
     history.open = true;
     fireEvent(history, new Event("toggle"));
-    expect(await screen.findByRole("grid", { name: "Stats history" })).toBeTruthy();
+    expect(within(await screen.findByRole("grid", { name: "Stats history" })).getAllByRole("row")).toHaveLength(5);
+    expect(getRunTable).toHaveBeenCalledExactlyOnceWith("s1", "r1", "stats");
   });
 
   it("a Test with Learn items shows the Learn skill table below its Results row", () => {
-    render(
-      <RtsTablesView
-        sessionId="s1"
-        run={run({
-          kind: "rts_test",
-          tables: {
-            testlist: { columns: ["Test", "Name"], rows: [["0001", "demo"]] },
-            learn: {
-              columns: ["learn", "period", "metric", "dates", "value", "se", "baselines", "pinned"],
-              rows: [
-                ["Pred", "all", "rank_corr", 153, 0.248, 0.031, "best single feature 0.1 (model 0.2 on the same rows)", "Learn(target = FwdRet(5), features = [IBS], model = ridge)"],
-                ["Pred", "2023", "rank_corr", 0, null, null, null, null],
-              ],
-            },
-          },
-          files: [],
-          warnings: [],
-        })}
-      />,
-    );
+    render(<ScriptResults run={test({
+      testlist: { columns: ["Test", "Name"], rows: [["0001", "demo"]] },
+      learn: { columns: ["learn", "period", "value"], rows: [["Pred", "all", 0.248], ["Pred", "2023", null]] },
+    })} />);
     const grid = screen.getByRole("grid", { name: "Learn skill" });
-    const results = screen.getByRole("grid", { name: "Test results" });
-    expect(results.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("grid", { name: "Test results" }).compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const rows = within(grid).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell").map((c) => c.textContent));
-    expect(rows[0].slice(0, 5)).toEqual(["Pred", "all", "rank_corr", "153", "0.248"]);
-    expect(rows[1].slice(4)).toEqual(["", "", "", ""]);
+    expect(rows).toEqual([["Pred", "all", "0.248"], ["Pred", "2023", ""]]);
   });
 
   const NUMBERS = [123456.789123, 1000, 12.3456789, -0.00012345678, 0.5, 20250109];
@@ -136,7 +135,6 @@ describe("RtsTablesView", () => {
   it("rounds long decimals on screen and keeps the full value on hover", () => {
     render(
       <RtsTablesView
-        sessionId="s1"
         run={run({
           kind: "rts_scan",
           tables: { scan: { columns: ["Value", "Text"], rows: [...NUMBERS.map((n) => [n, "x"]), [null, "0001.23456789"], [null, "2025-01-09"]] } },
@@ -156,7 +154,6 @@ describe("RtsTablesView", () => {
   it("an Orders run keeps every digit", () => {
     render(
       <RtsTablesView
-        sessionId="s1"
         run={run({
           kind: "rts_orders",
           tables: { orders: { columns: ["Price"], rows: NUMBERS.map((n) => [n]) } },
@@ -170,17 +167,14 @@ describe("RtsTablesView", () => {
   });
 
   it("renders nothing for a run without RTS output", () => {
-    const { container } = render(<RtsTablesView sessionId="s1" run={run(null)} />);
+    const { container } = render(<RtsTablesView run={run(null)} />);
     expect(container.innerHTML).toBe("");
   });
 
-  it("names an Optimize/Scan/Orders run in the address bar, but leaves a Test to its results panel (G5)", () => {
+  it("names an Optimize, Scan or Orders run in the address bar (G5)", () => {
     window.history.replaceState(null, "", "/?session=s1&run=old&tab=trades");
     const scan = { kind: "rts_scan" as const, tables: {}, files: [], warnings: [] };
-    const { unmount } = render(<RtsTablesView sessionId="s1" run={{ ...run(scan), id: "r9" }} />);
-    expect(window.location.search).toBe("?session=s1&run=r9");
-    unmount();
-    render(<RtsTablesView sessionId="s1" run={run({ ...scan, kind: "rts_test" })} />);
+    render(<RtsTablesView run={{ ...run(scan), id: "r9" }} />);
     expect(window.location.search).toBe("?session=s1&run=r9");
   });
 });

@@ -21,7 +21,7 @@ _OWNER_AUTHOR_NAME = "Photon Research"
 _OWNER_AUTHOR_EMAIL = "photonresearchhq@gmail.com"
 _OWNER_REPO_URL = "https://github.com/photon-research/photontest"
 _OWNER_HOMEPAGE_URL = "https://photonresearch.dev/photontest"
-_OWNER_VERSION = "0.10.6"
+_OWNER_VERSION = "0.11.0"
 # ---------------------------------------------------------------------
 
 

@@ -68,6 +68,7 @@ export default function RunsCompareTab({ sessionId, sessionName = "Run", runs, o
     createdAt: r.created_at,
     isBaseline: r.id === baselineId,
     fromAgent: r.source_kind === "agent",
+    daysAside: r.shows_days_set_aside,
     favorite: favorites[r.id] ?? r.favorite ?? false,
     batch: runBatch(r),
   }));

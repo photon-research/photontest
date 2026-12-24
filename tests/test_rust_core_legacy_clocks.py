@@ -110,3 +110,35 @@ def test_missing_days_keep_the_earlier_route():
     row = out[0] if isinstance(out, list) else out
     assert row["core_path"] == "python"
     assert "strategy clock 1mo on a 1d test" in row["core_fallback"]["reason"]
+
+
+@pytest.mark.parametrize("selector", ["sequential", "realtest"])
+def test_a_later_missing_day_leaves_earlier_weekly_rows_unchanged(selector):
+    """A missing day moves the whole run off the legacy plan onto the core's own Weekly clock; the rows before it must
+    not move. Both routes size a sequential Weekly entry at its decision close (it sized at the fill price on the
+    core's own clock: a later missing bar changed earlier entry sizes)."""
+    frame = _frame(rows=160)
+    build = lambda: [_strategy(bar_size="weekly", entry_setup="C < C[1]", exit_rule="BarsHeld >= 2", max_positions=3,
+                               qty_type="percent", quantity=0.3)]
+    options = {**OPTIONS, "core": "rust_only", "selector_mode": selector}
+    if selector == "sequential":
+        options.pop("allocator_mode")
+    whole = run_backtest(build(), frame, 1e5, options)
+    dates = frame.index.get_level_values(0)
+    for hole_row in (60, 120):
+        day = pd.bdate_range("2024-01-02", periods=160)[hole_row]
+        cut = run_backtest(build(), frame.loc[~((frame.index.get_level_values(1) == "GAP") & (dates == day))], 1e5,
+                           options)
+        assert cut["core_path"] == "rust"
+        np.testing.assert_array_equal(np.asarray(cut["equity_curve"])[:hole_row],
+                                      np.asarray(whole["equity_curve"])[:hole_row])
+        before = lambda result: sorted((t["entry_date"], t["symbol"], t["shares"]) for t in result["trades"]
+                                       if t["entry_date"] < hole_row)
+        assert before(cut) == before(whole) and len(before(whole)) > 0
+    # the Python engine (one plan for both frames) sizes those entries the same way
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reference = run_backtest(build(), frame.loc[~((frame.index.get_level_values(1) == "GAP") & (dates == day))],
+                                 1e5, {**options, "core": "python"})
+    np.testing.assert_allclose(np.asarray(reference["equity_curve"])[:hole_row],
+                               np.asarray(cut["equity_curve"])[:hole_row], rtol=1e-12)

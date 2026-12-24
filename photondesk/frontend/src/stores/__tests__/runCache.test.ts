@@ -26,7 +26,7 @@ function completedRun(id: string): RunResult {
     status: "completed",
     error_message: null,
     metrics: { Sharpe: 1 },
-    equity_series: { dates: [], curves: {}, drawdowns: {} },
+    equity_series: { dates: [], curves: {} },
     trades: [],
     logs: [],
     duration_ms: 10,

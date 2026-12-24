@@ -23,11 +23,18 @@ Gotchas:
         attrs and warn on partial failure so callers do not have to infer skipped
         symbols from logs alone.
 """
+from functools import lru_cache
 import hashlib
+import os
+import sys
+import tempfile
+import time
 import pandas as pd
 import numpy as np
-from typing import Optional, Union, List
+from pathlib import Path
+from typing import Callable, Mapping, Optional, Union, List
 from datetime import datetime, timedelta
+from urllib.parse import quote
 import warnings
 import logging
 
@@ -88,6 +95,40 @@ def normalize_ohlcv_columns(df: pd.DataFrame, *, copy: bool = True) -> pd.DataFr
     return normalized.rename(columns=rename)
 
 
+def _read_price_csv(path: str, *, symbols: bool, csv_date_format: Optional[str] = None) -> pd.DataFrame:
+    """A CSV of prices with its columns named ``date``, ``symbol`` (for several symbols), O, H, L, C and V, and real dates. A file
+    that lacks one is refused by what it lacks and what it has."""
+    from photontest.user_frame import DATE_NAMES, SYMBOL_NAMES, column_named, number_dates
+
+    name = os.path.basename(str(path))
+    with open(path, "rb") as handle:
+        given = pd.read_csv(handle)
+    if len(given.columns) == 1 and ";" in str(given.columns[0]):
+        raise ValueError(f"{name} separates its columns with semicolons. Save it with commas, or read it in an Import section with "
+                         "CSVDelim: Semicolon")
+    df = normalize_ohlcv_columns(given)
+    wanted = {"date": DATE_NAMES, **({"symbol": SYMBOL_NAMES} if symbols else {})}
+    df = df.rename(columns={found: plain for plain, names in wanted.items() if plain not in df.columns
+                            and (found := column_named(df.columns, names)) is not None})
+    words = {"date": "date", "symbol": "symbol", "O": "open", "H": "high", "L": "low", "C": "close"}
+    missing = [word for column, word in words.items() if column not in df.columns and (symbols or column != "symbol")]
+    if missing:
+        raise ValueError(f"{name} has no column for the {', the '.join(missing)}. A price file needs Date, Open, High, Low and Close, and "
+                         f"Symbol when it holds several symbols; this one has {', '.join(map(str, given.columns))}")
+    if "V" not in df.columns:
+        df["V"] = 0
+    if pd.api.types.is_numeric_dtype(df["date"]):
+        return df.assign(date=number_dates(pd.Index(df["date"])))
+    try:
+        df["date"] = (pd.to_datetime(df["date"]) if csv_date_format is None else
+                      pd.to_datetime(df["date"], format="mixed", dayfirst=csv_date_format == "DMY"))
+    except ValueError as error:
+        if "timezone" not in str(error).lower():
+            raise
+        raise ValueError(f"the dates of {name} hold times with a time zone. Write the exchange's own times without a zone") from None
+    return df
+
+
 def load_csv(path: str, symbol: Optional[str] = None, *,
              csv_date_format: Optional[str] = None) -> pd.DataFrame:
     """
@@ -101,42 +142,14 @@ def load_csv(path: str, symbol: Optional[str] = None, *,
     Returns:
         DataFrame with datetime index and OHLCV columns
     """
-    with open(path, "rb") as handle:
-        df = pd.read_csv(handle)
-    df = normalize_ohlcv_columns(df)
-    
-    # Ensure required columns exist
-    required_cols = ['date', 'O', 'H', 'L', 'C']
-    missing_cols = [col for col in required_cols if col not in df.columns]
-    if missing_cols:
-        raise ValueError(f"Missing required columns: {missing_cols}")
-    
-    # Convert date to datetime and set as index
-    if csv_date_format is None:
-        df['date'] = pd.to_datetime(df['date'])
-    else:
-        date_format = str(csv_date_format).strip().upper()
-        if date_format not in {'MDY', 'DMY'}:
+    if csv_date_format is not None:
+        csv_date_format = str(csv_date_format).strip().upper()
+        if csv_date_format not in {'MDY', 'DMY'}:
             raise ValueError('CSVDateFmt must be MDY or DMY for local CSV imports')
-        df['date'] = pd.to_datetime(df['date'], format='mixed', dayfirst=date_format == 'DMY')
-    df = df.set_index('date').sort_index()
-    
-    # Add symbol column if provided or derive from filename
-    if symbol is None:
-        import os
-        symbol = os.path.splitext(os.path.basename(path))[0]
-    df['symbol'] = symbol
-    
-    # Ensure volume column exists
-    if 'V' not in df.columns:
-        df['V'] = 0
-    
+    df = _read_price_csv(path, symbols=False, csv_date_format=csv_date_format).set_index('date').sort_index()
+    df['symbol'] = symbol if symbol is not None else os.path.splitext(os.path.basename(path))[0]
+
     # Standardize required OHLCV column names but KEEP any additional columns.
-    for col in ['O', 'H', 'L', 'C']:
-        if col not in df.columns:
-            raise ValueError(f"Missing required column '{col}'")
-    if 'V' not in df.columns:
-        df['V'] = 0
     base_cols = ['symbol', 'O', 'H', 'L', 'C', 'V']
     extra_cols = [c for c in df.columns if c not in base_cols and c != 'symbol']
     return df[base_cols + extra_cols]
@@ -147,8 +160,8 @@ def _widen_yahoo_bar_ranges(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
 
     Yahoo's adjusted daily bars carry a few such bars (SPY and QQQ have three between 2007 and 2012), and one of
     them used to reject the whole download. The bar's high becomes the largest and its low the smallest of its own
-    O, H, L and C: same-bar data only, so no look-ahead, and the open and close are never changed. Every repaired
-    bar is named in the warning. Bars with missing, non-finite or non-positive prices are left for the validator.
+    O, H, L and C: same-bar data only, so no look-ahead, and the open and close are never changed. Repaired
+    bars are named in the warning; float rounding is repaired without one. Bars with missing, non-finite or non-positive prices are left for the validator.
     """
     prices = df[['O', 'H', 'L', 'C']].apply(pd.to_numeric, errors='coerce')
     usable = np.isfinite(prices).all(axis=1) & (prices > 0).all(axis=1)
@@ -166,20 +179,140 @@ def _widen_yahoo_bar_ranges(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
     message = (
         f"load_yfinance({symbol}): {len(rows)} Yahoo bar(s) had the open or close outside the high-low range "
-        f"({shown}{more}; largest gap {100 * float(gap.max()):.3g}%"
-        f"{', rounding size' if float(gap.max()) < 1e-6 else ''}). Their high and low were widened to cover "
+        f"({shown}{more}; largest gap {100 * float(gap.max()):.3g}%). Their high and low were widened to cover "
         f"the open and close; the rest of the data is unchanged."
     )
-    warnings.warn(message, UserWarning, stacklevel=3)
-    logger.warning(message)
+    if float(gap.max()) > 1e-6:  # float rounding of the adjusted prices is not worth a notice
+        warnings.warn(message, UserWarning, stacklevel=3)
+        logger.warning(message)
     df = df.copy()
     df.loc[bad, 'H'] = top[bad]
     df.loc[bad, 'L'] = bottom[bad]
     return df
 
 
+#: What a loaded Yahoo frame says about its bars, for a run's notes (``stale_yahoo_note``).
+YAHOO_ATTRS = ("yahoo_stale", "yahoo_quoted", "yahoo_missing")
+#: For how long a day that Yahoo's list lacks is asked for.
+YAHOO_WAIT = pd.Timedelta(days=15)
+
+
+@lru_cache(maxsize=64)  # asked once a symbol
+def _new_york_sessions(start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
+    """The closes of the New York sessions from ``start`` to ``end``, by day."""
+    import pandas_market_calendars as mcal
+
+    return mcal.get_calendar("NYSE").schedule(start, end)["market_close"]
+
+
+@lru_cache(maxsize=None)
+def _yahoo_zone(symbol: str) -> str:
+    """The time zone of the symbol's exchange, for a download of several symbols, which does not say it."""
+    ticker = yf.Ticker(symbol)
+    ticker.history(period="5d")
+    return ticker.history_metadata["exchangeTimezoneName"]
+
+
+def _quote_time(meta: Mapping) -> pd.Timestamp:
+    when = meta["regularMarketTime"]
+    when = pd.Timestamp(when, unit="s", tz="UTC") if isinstance(when, (int, float)) else pd.Timestamp(when)
+    return when.tz_convert("America/New_York")
+
+
+def _quoted_last_bar(ticker, day: pd.Timestamp) -> list[float] | None:
+    """The newest bar as traded, with the last price of its session as close. Only when the quote is about that very session: its
+    time is at or after the close, its high, low and volume are the bar's, and its price lies between them."""
+    bar, meta = ticker.history(period="5d", interval="1d", auto_adjust=False).iloc[-1], ticker.history_metadata
+    when = _quote_time(meta)
+    close = _new_york_sessions(day, day)
+    price, high, low = (float(meta[f"regularMarket{name}"]) for name in ("Price", "DayHigh", "DayLow"))
+    near = max(0.006, 1e-6 * price)  # the quote is rounded
+    same = (meta["exchangeTimezoneName"] == "America/New_York" and meta["instrumentType"] in {"EQUITY", "ETF", "INDEX"}
+            and bar.name.tz_localize(None).normalize() == when.tz_localize(None).normalize() == day
+            and len(close) == 1 and when >= close.iloc[0] and pd.isna(bar["Close"])
+            and abs(high - bar["High"]) <= near and abs(low - bar["Low"]) <= near and low - near <= price <= high + near
+            and abs(meta["regularMarketVolume"] - bar["Volume"]) <= 0.01 * bar["Volume"])
+    return [*bar[["Open", "High", "Low"]].astype(float), price, float(bar["Volume"])] if same else None
+
+
+def days_without_close(df: pd.DataFrame, symbol: str, zone: Optional[str] = None, known: Optional[pd.Index] = None) -> List[pd.Timestamp]:
+    """The days of ``df`` (O, H, L, C, V by day) without a close: bars that lack it, and sessions of the last two weeks that lack the
+    whole bar. Only New York's calendar is known here, so an exchange elsewhere has no such session. ``zone`` is the exchange's time
+    zone when the download says it; ``known`` are days that need no such proof."""
+    prices = ["O", "H", "L", "C"]
+    listed, whole = df.index[df[[*prices, "V"]].notna().any(axis=1)], df.index[df[prices].notna().all(axis=1)]
+    if not len(listed) or not len(whole):
+        return []
+    newest = pd.Timestamp(listed[-1])
+    gone = _new_york_sessions(max(newest - YAHOO_WAIT, pd.Timestamp(whole[0])), newest).index.difference(whole).difference(listed)
+    unsure = gone if known is None else gone.difference(known)
+    if len(unsure) and zone is None:
+        try:
+            zone = _yahoo_zone(symbol)
+        except Exception:  # Yahoo does not answer: a day too many is said rather than one too few
+            zone = "America/New_York"
+    if len(unsure) and zone not in {"America/New_York", "America/Chicago"}:
+        gone = gone.difference(unsure)
+    return sorted({*listed.difference(whole), *gone})
+
+
+def fill_yahoo_closes(df: pd.DataFrame, symbol: str, kept: Optional[pd.DataFrame] = None, zone: Optional[str] = None) -> pd.DataFrame:
+    """``df`` (O, H, L, C, V by day) with the bars whose close Yahoo's daily list lacks (``days_without_close``).
+
+    Before the open of 2026-12-23 the list had every US bar of the day before without its close, and after the open it had none
+    of that day at all. Such a bar comes from ``kept``, what this computer read before, and the newest one else from the quote
+    (``_quoted_last_bar``). ``attrs["yahoo_quoted"]`` names these days with their closes, and ``attrs["yahoo_missing"]`` the days
+    before the newest bar that stay out."""
+    days = days_without_close(df, symbol, zone, None if kept is None else kept.index)
+    if not days:
+        return df
+    prices, quoted, missing = ["O", "H", "L", "C"], {}, []
+    df, whole, newest = df.copy(), df.index[df[prices].notna().all(axis=1)], df.index[df[[*prices, "V"]].notna().any(axis=1)][-1]
+    for day in days:
+        bar, before = None, whole[whole < day][-1:]
+        if kept is not None and day in kept.index and len(before) and before[0] in kept.index:  # a later dividend moved both
+            bar = [*(kept.loc[day, prices] * (df.at[before[0], "C"] / kept.at[before[0], "C"])), kept.at[day, "V"]]
+        for _ in range(2 if day == newest and not bar else 0):  # Yahoo now and then answers with nothing
+            try:
+                bar = bar or _quoted_last_bar(yf.Ticker(symbol), day)
+            except Exception:  # no internet, or an answer of another shape: the close stays missing
+                pass
+        if bar:
+            df.loc[day, [*prices, "V"]] = bar
+            quoted[str(day.date())] = float(bar[3])
+        elif day != newest:
+            missing.append(str(day.date()))
+    df = df.sort_index()
+    df.attrs.update({name: value for name, value in (("yahoo_quoted", quoted), ("yahoo_missing", missing)) if value})
+    return df
+
+
+def yahoo_quoted_note(quoted: Mapping[str, Mapping[str, float]]) -> str | None:
+    """In words, for a run's notes: the closes ``fill_yahoo_closes`` found elsewhere, ``{symbol: {day: close}}``."""
+    days = {day for closes in quoted.values() for day in closes}
+    names = [f"{symbol} {close:g}" for symbol, closes in quoted.items() for close in closes.values()]
+    return (f"Yahoo Finance's daily list lacks the close of {' and '.join(sorted(days))}. Used instead, from its quote or an earlier "
+            f"download: {', '.join(names[:10])}" + (f" and {len(names) - 10} more" if len(names) > 10 else "")) if names else None
+
+
+def yahoo_missing_note(missing: Mapping[str, List[str]]) -> str | None:
+    """In words: the days ``fill_yahoo_closes`` had to leave out, ``{symbol: [day]}``."""
+    days, symbols = sorted({day for gone in missing.values() for day in gone}), [symbol for symbol, gone in missing.items() if gone]
+    short = lambda names: ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return (f"Yahoo Finance has no close of {short(days)} for {short(symbols)}, so there is no bar of it, and on the next day C[1] reads "
+            "the day before it") if days else None
+
+
+def yahoo_close_moved(symbol: str, day: str, was: tuple[float, float], now: tuple[float, float]) -> str | None:
+    """What to say when the real close came and is another than the quoted one; ``was`` and ``now`` are (open, close) of the
+    day, since a later dividend moves both."""
+    real = now[1] * was[0] / now[0]
+    return (f"Yahoo Finance's close of {symbol} on {day} came as {real:.2f}; until now {was[1]:.2f} from its quote was used."
+            if abs(real - was[1]) > 0.011 else None)
+
+
 def load_yfinance(
-    symbol: str, 
+    symbol: Union[str, List[str]],
     start: Optional[Union[str, datetime]] = None,
     end: Optional[Union[str, datetime]] = None,
     period: str = "1y",
@@ -195,22 +328,40 @@ def load_yfinance(
     Load OHLCV data from Yahoo Finance using yfinance
 
     Args:
-        symbol: Stock/crypto symbol (e.g., "AAPL", "BTC-USD")
+        symbol: Stock/crypto symbol (e.g., "AAPL", "BTC-USD"), or a list of symbols
         start: Start date (YYYY-MM-DD format or datetime object)
-        end: End date (YYYY-MM-DD format or datetime object)
+        end: End date (YYYY-MM-DD format or datetime object); Yahoo leaves the end day itself out
         period: Period to download (1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 5y, 10y, ytd, max)
         interval: Data interval (1m, 2m, 5m, 15m, 30m, 60m, 90m, 1h, 1d, 5d, 1wk, 1mo, 3mo)
         
     Returns:
-        DataFrame with datetime index and OHLCV columns
+        One symbol: DataFrame with datetime index and OHLCV columns. A list: the (date, symbol) frame of
+        ``load_yfinance_multiple``.
     """
+    if not isinstance(symbol, str):
+        frame = load_yfinance_multiple(symbol, start, end, period, interval, allow_synthetic)
+        if missing := frame.attrs["symbols_failed"]:  # running on the others would change rankings and trades
+            raise ValueError(f"Yahoo Finance has no prices for {', '.join(map(str, missing))}. Check the spelling, take "
+                             "it out of the list, or use load_yfinance_multiple to go on without it.")
+        return frame
+    df = _yfinance_bars(symbol, start, end, period, interval, allow_synthetic)
+    if interval == "1d":  # today's unfinished bar is no daily bar
+        df = df.loc[df.index.tz_localize(None).normalize() <= _finished_day()(df)]
+    validate_ohlcv_frame(df, context=f"load_yfinance({symbol})")
+    return df
+
+
+def _yfinance_bars(symbol, start, end, period, interval, allow_synthetic, kept=None) -> pd.DataFrame:
+    """``load_yfinance``'s bars for one symbol, before the price checks. ``kept``: see ``fill_yahoo_closes``."""
     fetch_error: Optional[Exception] = None
     # Create ticker object and attempt download
     try:
         ticker = yf.Ticker(symbol)
         if start is not None or end is not None:
-            # period=None: yfinance otherwise ignores an end-only bound.
-            df = ticker.history(start=start, end=end, period=None, interval=interval)
+            # yfinance gives an end alone only the month before it. Ask for the daily history up to it (Yahoo refuses
+            # old intraday bars).
+            first = "1900-01-01" if start is None and not interval.endswith(("m", "h")) else start
+            df = ticker.history(start=first, end=end, period=None, interval=interval)
         else:
             df = ticker.history(period=period, interval=interval)
     except ModuleNotFoundError as e:
@@ -261,7 +412,14 @@ def load_yfinance(
             if 'date' in df.columns:
                 df['date'] = pd.to_datetime(df['date'])
                 df = df.set_index('date').sort_index()
-    
+
+    # Yahoo stamps bars in the exchange's time zone. A daily or longer bar is a date, so return it plain, like
+    # load_csv and the flexdata daily loaders; intraday bars keep the zone for the session code.
+    daily_or_longer = interval in {"1d", "5d", "1wk", "1mo", "3mo"}
+    zone = str(getattr(df.index, "tz", None) or "") or None
+    if daily_or_longer and isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
+        df.index = df.index.tz_localize(None)
+
     # Add symbol column if not present
     if 'symbol' not in df.columns:
         df['symbol'] = symbol
@@ -274,6 +432,8 @@ def load_yfinance(
     if 'Volume' in df.columns and 'V' not in df.columns:
         df = df.rename(columns={'Volume': 'V'})
 
+    if interval == "1d" and {"O", "H", "L", "C"} <= set(df.columns):
+        df = fill_yahoo_closes(df, symbol, kept, zone)
     # yfinance can expose an in-progress trailing bar with missing OHLC values.
     # Drop incomplete price rows so downstream engines only see tradable bars.
     required_ohlc = ['O', 'H', 'L', 'C']
@@ -290,7 +450,6 @@ def load_yfinance(
     if 'V' not in df.columns:
         df['V'] = 0  # Add volume if missing
     df = _widen_yahoo_bar_ranges(df, symbol)
-    validate_ohlcv_frame(df, context=f"load_yfinance({symbol})")
     base_cols = ['symbol', 'O', 'H', 'L', 'C', 'V']
     extra_cols = [c for c in df.columns if c not in base_cols and c != 'symbol']
     return df[base_cols + extra_cols]
@@ -400,6 +559,185 @@ def load_yfinance_multiple(
     return combined
 
 
+def yahoo_symbols(source) -> List[str]:
+    """The symbols of a ``yahoo:SPY,QQQ`` (or ``yfinance:SPY,QQQ``) data source; empty for any other source."""
+    kind, _, symbols = str(source or "").partition(":")
+    if kind.strip().lower() not in {"yahoo", "yfinance"}:
+        return []
+    return [symbol.strip() for symbol in symbols.split(",") if symbol.strip()]
+
+
+def yahoo_folder() -> Path:
+    """Where downloaded Yahoo prices are kept, one Parquet file per symbol."""
+    return Path.home() / "PhotonTest" / "data" / "yahoo"
+
+
+def _utc_now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+def completed_sessions(start, now: Optional[pd.Timestamp] = None, calendar: str = "NYSE") -> pd.DatetimeIndex:
+    """Sessions of ``calendar`` from ``start`` whose close has already passed."""
+    import pandas_market_calendars as mcal
+
+    now = _utc_now() if now is None else now
+    exchange = mcal.get_calendar(calendar)
+    schedule = exchange.schedule(start, now.tz_convert(exchange.tz).date())
+    return pd.DatetimeIndex(schedule.index[schedule["market_close"] < now])
+
+
+def save_parquet(frame: pd.DataFrame, path: Path) -> None:
+    """Write ``frame`` to ``path``; another reader sees the old file or the whole new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.stem, suffix=".tmp", delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        frame.to_parquet(temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _download_yahoo(symbol: str) -> pd.DataFrame:
+    """The whole daily history of one symbol; LookupError when Yahoo has none, ConnectionError when it is not reached."""
+    log = logging.getLogger("yfinance")
+    level = log.level
+    log.setLevel(logging.CRITICAL)  # its own notices; the errors here say what to do
+    # yfinance otherwise reports a dead connection as a symbol without prices
+    debug = getattr(getattr(sys.modules.get("yfinance") or _get_yfinance(), "config", None), "debug", None)
+    hidden = getattr(debug, "hide_exceptions", None)
+    if hidden is not None:
+        debug.hide_exceptions = False
+    try:
+        path = saved_yahoo_path(symbol)
+        kept = pd.read_parquet(path) if path.is_file() else None
+        return _yfinance_bars(symbol, None, None, "max", "1d", False, kept).drop(columns="symbol")
+    except ValueError as exc:
+        cause = exc.__cause__
+        if cause is None or type(cause).__name__ in {"YFTzMissingError", "YFPricesMissingError"}:
+            raise LookupError(f"Yahoo Finance has no prices for {symbol}.") from exc
+        raise ConnectionError(f"Could not reach Yahoo Finance for {symbol} ({str(cause).split(' See ')[0]}). Check the "
+                              "internet connection and try again; prices already downloaded are kept.") from exc
+    finally:
+        log.setLevel(level)
+        if hidden is not None:
+            debug.hide_exceptions = hidden
+
+
+def _finished_day() -> Callable[[pd.DataFrame], pd.Timestamp]:
+    """The last day whose daily bar is finished, for a frame indexed by date."""
+    now = _utc_now()
+    session = completed_sessions((now - pd.Timedelta(days=10)).date(), now)[-1]
+    yesterday = now.tz_localize(None).normalize() - pd.Timedelta(days=1)
+    # weekend bars: a market that never closes, whose day ends at midnight UTC
+    return lambda frame: yesterday if (frame.index.day_of_week >= 5).any() else session
+
+
+def saved_yahoo_path(symbol: str) -> Path:
+    return yahoo_folder() / f"{quote(symbol.upper(), safe='^=')}_1d.parquet"
+
+
+def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
+    """Daily (date, symbol) bars from Yahoo Finance, whole history, adjusted for splits and dividends.
+
+    Each symbol is saved in ``yahoo_folder()`` and downloaded again only when a session has closed since its last bar
+    (at most once an hour while Yahoo has not published that close; ``stale_yahoo`` names those symbols). A new
+    dividend changes every older adjusted price, so a download replaces the whole file, unless it holds less history
+    than the file has. An unfinished bar is never saved. A close that the list lacked (``fill_yahoo_closes``) is asked for
+    again in the same way, and the run says so when the real one is another. A symbol Yahoo does not
+    have raises, naming every such symbol: running on the others would change rankings and trades.
+    """
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError as exc:
+        raise ImportError("PhotonTest saves Yahoo prices as Parquet, which needs pyarrow. Install it with "
+                          "`pip install 'photontest[data]'`.") from exc
+    finished, bars, unknown, stale = _finished_day(), {}, [], {}
+    for symbol in symbols:
+        path = saved_yahoo_path(symbol)
+        saved = pd.read_parquet(path) if path.is_file() else None
+
+        missing = saved is None or saved.index[-1] < finished(saved) or any(
+            pd.Timestamp(day) >= saved.index[-1] - YAHOO_WAIT for name in YAHOO_ATTRS[1:] for day in saved.attrs.get(name) or ())
+        if missing and (saved is None or time.time() - path.stat().st_mtime > 3600):
+            try:
+                frame = _download_yahoo(symbol.upper())
+                frame = frame.loc[:finished(frame)]
+                if frame.empty:
+                    raise LookupError(f"Yahoo Finance has no finished daily bar for {symbol}.")
+            except (LookupError, ConnectionError) as exc:
+                if saved is not None:
+                    warnings.warn(f"{exc} This run uses the saved prices of {symbol} through {saved.index[-1].date()}.")
+                elif isinstance(exc, LookupError):
+                    unknown.append(symbol)
+                    continue
+                else:
+                    raise ValueError(str(exc)) from exc
+            else:
+                # Read again: another run may have saved newer prices during the download.
+                saved = pd.read_parquet(path) if path.is_file() else None
+                lost = [] if saved is None else saved.index.difference(frame.index)
+                # A shorter answer is a fault of the moment. A few days gone from the middle are Yahoo's correction or a
+                # gap the next refresh closes, since each one takes the whole history: kept, they would end every update.
+                keep = len(lost) > 0 and (lost[0] == saved.index[0] or lost[-1] == saved.index[-1] or len(lost) > len(saved) // 100)
+                if len(lost):
+                    warnings.warn(f"Yahoo Finance's new prices for {symbol} lack {len(lost)} saved day(s), the first {lost[0].date()}; "
+                                  + (f"the saved prices are kept. Delete {path} to take the new ones." if keep else "the new prices are used."))
+                if keep:
+                    path.touch()  # ask again in an hour, not on every run
+                else:
+                    for day, close in (saved.attrs.get("yahoo_quoted") or {}).items() if saved is not None else ():
+                        if day not in frame.attrs.get("yahoo_quoted", {}) and pd.Timestamp(day) in frame.index and (
+                                said := yahoo_close_moved(symbol, day, (saved.at[day, "O"], close), tuple(frame.loc[day, ["O", "C"]]))):
+                            warnings.warn(said)
+                    save_parquet(frame, path)
+                    saved = frame
+        if saved.index[-1] < finished(saved):
+            stale[symbol] = saved.index[-1].date().isoformat()
+        bars[symbol] = saved
+    if unknown:
+        raise ValueError(f"Yahoo Finance has no prices for {', '.join(unknown)}. Check the spelling on "
+                         "finance.yahoo.com, or take the symbol out of the list.")
+    panel = pd.concat(bars, names=["symbol", "date"]).swaplevel().sort_index()
+    said = {name: {symbol: frame.attrs[name] for symbol, frame in bars.items() if frame.attrs.get(name)} for name in YAHOO_ATTRS[1:]}
+    panel.attrs = {name: value for name, value in {"yahoo_stale": stale, **said}.items() if value}
+    return panel
+
+
+def stale_yahoo(data: pd.DataFrame) -> dict:
+    """``{symbol: last date}`` for the symbols of a loaded Yahoo frame that lacked the last finished session when it
+    was loaded. Empty for other data, and for a frame cut before the missing bar."""
+    stale = data.attrs.get("yahoo_stale") or {}
+    end = data.index.get_level_values(0).max() if stale else None
+    return {symbol: last for symbol, last in stale.items() if pd.Timestamp(last) <= end}
+
+
+def symbol_ends(data: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """(each symbol's last day with a close, whether the symbol has ended), also for Yahoo symbols without a bar in the frame.
+
+    It has ended when its prices stop more than two weeks before the newest ones: it left the market, or nobody updates it.
+    A later stop is an update still missing, or another market's holiday."""
+    priced, date, symbol = data["C"].notna().to_numpy(), data.index.names.index("date"), data.index.names.index("symbol")
+    days = pd.DatetimeIndex(data.index.levels[date]).tz_localize(None).normalize()[data.index.codes[date][priced]]
+    last = pd.Series(days).groupby(data.index.codes[symbol][priced]).max()
+    late = pd.to_datetime(pd.Series(data.attrs.get("yahoo_stale") or {}, dtype=object))
+    last = pd.Series({**late, **dict(zip(data.index.levels[symbol][last.index], last))})
+    return last, last < last.max() - pd.Timedelta(days=14)
+
+
+def stale_yahoo_note(data: pd.DataFrame) -> str | None:
+    """``stale_yahoo`` in words, for a run's notes, after the closes found elsewhere and the days left out; None when all is there."""
+    end = str(data.index.get_level_values(0).max())
+    shown = lambda name: {symbol: days for symbol, days in (data.attrs.get(name) or {}).items() if min(days) <= end}
+    stale, words = stale_yahoo(data), [*filter(None, (yahoo_quoted_note(shown("yahoo_quoted")), yahoo_missing_note(shown("yahoo_missing"))))]
+    for gone, text in ((False, "Yahoo Finance has not published the last close yet for {}; run again later"),
+                       (True, "The Yahoo prices of {} have ended")) if stale else ():
+        ended = symbol_ends(data)[1]
+        names = [f"{symbol} (last {last})" for symbol, last in stale.items() if ended[symbol] == gone]
+        words += [text.format(", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else ""))] if names else []
+    return ". ".join(words) or None
+
+
 def load_crypto_csv(
     path: str,
     symbols: list = None,
@@ -407,6 +745,7 @@ def load_crypto_csv(
     end_date: str = None,
     max_symbols: int = None,
     partial_input_policy: str = "fail_closed_run",
+    validation_mode: str = "strict",
 ) -> pd.DataFrame:
     """
     Load multi-symbol cryptocurrency data from CSV
@@ -421,6 +760,7 @@ def load_crypto_csv(
         max_symbols: Maximum number of symbols to load (for testing)
         partial_input_policy: Explicitly permit a partial requested universe with
             ``exclude_symbol_with_artifact``. The default fails closed.
+        validation_mode: ``strict`` stops at an impossible bar, ``warn`` only warns, ``off`` does not look.
         
     Returns:
         MultiIndex DataFrame with (date, symbol) index and OHLCV columns
@@ -434,23 +774,8 @@ def load_crypto_csv(
 
     requested_symbols = list(symbols) if symbols else None
 
-    # Load CSV data
-    df = pd.read_csv(path)
-    df = normalize_ohlcv_columns(df)
-    
-    # Verify format
-    required_cols = ['date', 'symbol', 'O', 'H', 'L', 'C']
-    missing_cols = [col for col in required_cols if col not in df.columns]
-    if missing_cols:
-        raise ValueError(f"Missing required columns: {missing_cols}. Found: {list(df.columns)}")
+    df = _read_price_csv(path, symbols=True)
 
-    # Volume is optional in some exports; keep contract consistent (always return V).
-    if 'V' not in df.columns:
-        df['V'] = 0
-    
-    # Convert date column
-    df['date'] = pd.to_datetime(df['date'])
-    
     # Filter by symbols if specified
     if requested_symbols:
         df = df[df['symbol'].isin(requested_symbols)]
@@ -495,7 +820,7 @@ def load_crypto_csv(
     for col in ['O', 'H', 'L', 'C']:
         if col not in df.columns:
             raise ValueError(f"Missing OHLC column: {col}")
-    validate_ohlcv_frame(df.reset_index(drop=False), context=f"load_crypto_csv({path})")
+    validate_ohlcv_frame(df.reset_index(drop=False), context=f"load_crypto_csv({path})", mode=validation_mode)
     
     logger.info(
         "Loaded crypto data: %s symbols, %s dates",
@@ -623,7 +948,9 @@ def bind_realtest_stock_data(panel: pd.DataFrame, config: dict) -> pd.DataFrame:
     for column in series:
         if column in out:
             raise ValueError(f"RealTest binding column collides with supplied input: {column}")
-    return out.join(series)
+    joined = out.join(series)
+    joined.attrs = {**out.attrs, "events_timed": bool(tables) and table["time"].astype(str).str.strip().isin(("", "0")).sum() == 0}
+    return joined
 
 
 def load_realtest_stock_recipe(

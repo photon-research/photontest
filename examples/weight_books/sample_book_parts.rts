@@ -1,0 +1,15 @@
+// sample_book_parts.rts: the three slot Nodes of the sample weights book; sample_book.rts reads them with Include.
+// The leaves are the @pt.column functions of sample_book.py. Guide: docs/guides/WEIGHT_BOOKS.md
+
+Node: Trend
+    Slot: CloseToClose
+    Parts: Leaf("sample_book:trend", lookback = 60)
+    Overlays: VolTarget(target = 0.10, lookback = 20)
+
+Node: Day
+    Slot: Day
+    Parts: Leaf("sample_book:day_reversal", top = 2)
+
+Node: Night
+    Slot: Overnight
+    Parts: Leaf("sample_book:overnight_strength", top = 2)

@@ -1,4 +1,4 @@
-"""Tests for data quality analysis endpoint."""
+"""The Data page's quality check: ``pt.data_check`` for files inside the data folders."""
 
 import os
 import sys
@@ -65,34 +65,42 @@ async def client(data_dir):
 
 
 @pytest.mark.asyncio
-async def test_quality_check_returns_report(client, sample_csv):
-    resp = await client.post("/api/data/quality", json={"path": sample_csv})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "row_count" in body
-    assert "column_count" in body
-    assert "missing_values" in body
-    assert body["row_count"] == 4
-    assert body["column_count"] == 7
+async def test_route_command_python_and_agent_tool_give_the_same_report(client, sample_csv, data_dir, capsys):
+    import json
+
+    import photontest as pt
+    from photontest.app_services.services.data_catalog import DataCatalog
+    from photontest.cli import main as command
+    from photontest_mcp.server import PhotonTestMCPServer
+
+    expected = pt.data_check(sample_csv, calendar="NYSE")
+    assert [(f["title"], [row["name"] for row in f["rows"]]) for f in expected["findings"]] == [("Impossible bars", ["MSFT"])]
+    route = await client.post("/api/data/quality", json={"path": sample_csv, "calendar": "NYSE"})
+    assert route.status_code == 200 and route.json() == expected
+    assert command(["data", "check", sample_csv, "--calendar", "NYSE", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+    server = PhotonTestMCPServer()
+    server.session._data_catalog = DataCatalog([str(data_dir)])
+    agent = server.handle_tool_call("data_check", {"source": sample_csv, "calendar": "NYSE"})
+    assert agent["success"] and agent["result"] == expected
+    outside = server.handle_tool_call("data_check", {"source": __file__})
+    assert outside["success"] is False
 
 
 @pytest.mark.asyncio
-async def test_quality_check_detects_missing_values(client, sample_csv):
-    resp = await client.post("/api/data/quality", json={"path": sample_csv})
-    assert resp.status_code == 200
-    body = resp.json()
-    # The Close column has 1 missing value (MSFT row with empty Close)
-    assert "Close" in body["missing_values"]
-    assert body["missing_values"]["Close"] >= 1
+async def test_a_file_without_prices_says_why(client, data_dir):
+    (data_dir / "notes.csv").write_text("date,symbol,text\n2024-01-02,AAPL,hello\n")
+    resp = await client.post("/api/data/quality", json={"path": str(data_dir / "notes.csv")})
+    assert resp.status_code == 400 and "O" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
-async def test_quality_check_detects_symbols(client, sample_csv):
+async def test_a_file_too_large_for_the_app_names_the_command(client, sample_csv, monkeypatch):
+    import photondesk.routes.data as data_route_module
+
+    monkeypatch.setattr(data_route_module, "MAX_CHECK_BYTES", 10)
     resp = await client.post("/api/data/quality", json={"path": sample_csv})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "AAPL" in body["symbols"]
-    assert "MSFT" in body["symbols"]
+    assert resp.status_code == 413 and "photontest data check" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -109,14 +117,6 @@ async def test_quality_check_404_for_missing_file(client, data_dir):
 # ---------------------------------------------------------------------------
 # Path-traversal / arbitrary-file-read security tests (F2)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_quality_inside_allowed_dir_succeeds(client, sample_csv):
-    """A file inside the catalog data dir is analyzed (200)."""
-    resp = await client.post("/api/data/quality", json={"path": sample_csv})
-    assert resp.status_code == 200
-    assert resp.json()["row_count"] == 4
-
 
 @pytest.mark.asyncio
 async def test_quality_outside_allowed_dir_returns_403(data_dir):
@@ -190,191 +190,3 @@ async def test_quality_missing_file_outside_allowed_dir_returns_403(data_dir):
     assert resp.status_code == 403
     detail = resp.json()["detail"].lower()
     assert "denied" in detail or "outside" in detail
-
-
-@pytest.mark.asyncio
-async def test_quality_max_rows_rejects_zero(client, sample_csv):
-    """max_rows is bounded (ge=1): 0 is rejected as a validation error (422)."""
-    resp = await client.post(
-        "/api/data/quality", json={"path": sample_csv, "max_rows": 0}
-    )
-    assert resp.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_quality_max_rows_rejects_above_cap(client, sample_csv):
-    """max_rows is bounded (le=1_000_000): an over-cap value is rejected (422)."""
-    resp = await client.post(
-        "/api/data/quality", json={"path": sample_csv, "max_rows": 1_000_001}
-    )
-    assert resp.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_quality_parquet_respects_row_cap(client, data_dir):
-    """An oversized parquet is NOT loaded fully: the cap limits rows read."""
-    import pandas as pd
-
-    n = 5000
-    df = pd.DataFrame(
-        {
-            "Date": pd.date_range("2020-01-01", periods=n, freq="min").astype(str),
-            "Close": range(n),
-        }
-    )
-    pq_path = data_dir / "big.parquet"
-    # Many small row-groups so the cap can stop early.
-    df.to_parquet(pq_path, row_group_size=100)
-
-    resp = await client.post(
-        "/api/data/quality", json={"path": str(pq_path), "max_rows": 250}
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    # Capped: must not load all 5000 rows.
-    assert body["row_count"] <= 250 + 100  # allow one trailing row-group boundary
-    assert body["row_count"] < n
-
-
-@pytest.mark.asyncio
-async def test_quality_caps_columns(client, data_dir):
-    """A pathologically wide file is column-capped to bound work/response size."""
-    import pandas as pd
-
-    wide = pd.DataFrame({f"c{i}": [1, 2, 3] for i in range(2000)})
-    wide_path = data_dir / "wide.csv"
-    wide.to_csv(wide_path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(wide_path)})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["column_count"] <= 1000
-    assert len(body["columns"]) <= 1000
-
-
-# ---------------------------------------------------------------------------
-# X20 — OHLC sanity checks
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_quality_ohlc_sanity_clean(client, sample_csv):
-    """A clean OHLC file reports detected=True and zero violations."""
-    resp = await client.post("/api/data/quality", json={"path": sample_csv})
-    assert resp.status_code == 200
-    sanity = resp.json()["ohlc_sanity"]
-    assert sanity["detected"] is True
-    assert sanity["high_lt_low"] == 0
-    assert sanity["high_not_max"] == 0
-    assert sanity["low_not_min"] == 0
-    assert sanity["negative_prices"] == 0
-    assert sanity["total_violations"] == 0
-
-
-@pytest.mark.asyncio
-async def test_quality_ohlc_sanity_detects_violations(client, data_dir):
-    """Bad OHLC rows are counted: high<low, high not the max, low not the min, negatives."""
-    import pandas as pd
-
-    df = pd.DataFrame(
-        {
-            "Date": ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
-            # row 1: high < low (90 < 95)
-            # row 2: close (130) above high (120) -> high_not_max
-            # row 3: open (40) below low (50) -> low_not_min
-            # row 4: negative low
-            "Open": [100, 110, 40, 100],
-            "High": [90, 120, 70, 105],
-            "Low": [95, 100, 50, -5],
-            "Close": [98, 130, 65, 102],
-        }
-    )
-    path = data_dir / "bad_ohlc.csv"
-    df.to_csv(path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(path)})
-    assert resp.status_code == 200
-    sanity = resp.json()["ohlc_sanity"]
-    assert sanity["detected"] is True
-    assert sanity["high_lt_low"] == 1  # row 1
-    assert sanity["high_not_max"] >= 1  # row 2 (close above high)
-    assert sanity["low_not_min"] >= 1  # row 3 (open below low)
-    assert sanity["negative_prices"] >= 1  # row 4
-    assert sanity["total_violations"] >= 4
-
-
-@pytest.mark.asyncio
-async def test_quality_ohlc_sanity_not_detected_without_columns(client, data_dir):
-    """A non-OHLC file reports detected=False rather than raising."""
-    import pandas as pd
-
-    df = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6]})
-    path = data_dir / "no_ohlc.csv"
-    df.to_csv(path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(path)})
-    assert resp.status_code == 200
-    sanity = resp.json()["ohlc_sanity"]
-    assert sanity["detected"] is False
-    assert sanity["total_violations"] == 0
-
-
-# ---------------------------------------------------------------------------
-# X20 — intraday-aware date_gaps
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_quality_date_gaps_intraday_continuous(client, data_dir):
-    """Continuous intraday bars (no missing bars) report zero gaps despite many
-    same-day timestamps — the daily 3-day heuristic would mislabel this."""
-    import pandas as pd
-
-    # 3 trading days of 1-minute bars, continuous within each day.
-    n = 60 * 3
-    ts = pd.date_range("2024-01-01 09:30", periods=n, freq="min")
-    df = pd.DataFrame({"datetime": ts.astype(str), "Close": range(n)})
-    path = data_dir / "intraday.csv"
-    df.to_csv(path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(path)})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["date_gaps"] == 0
-    assert body["is_intraday"] is True
-
-
-@pytest.mark.asyncio
-async def test_quality_date_gaps_intraday_detects_missing_bars(client, data_dir):
-    """A missing chunk of intraday bars is reported as a gap (frequency-aware)."""
-    import pandas as pd
-
-    ts = list(pd.date_range("2024-01-01 09:30", periods=120, freq="min"))
-    # Drop a contiguous block to create one interior gap.
-    del ts[40:70]
-    df = pd.DataFrame({"datetime": [str(t) for t in ts], "Close": range(len(ts))})
-    path = data_dir / "intraday_gap.csv"
-    df.to_csv(path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(path)})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["is_intraday"] is True
-    assert body["date_gaps"] >= 1
-
-
-@pytest.mark.asyncio
-async def test_quality_date_gaps_daily_unchanged(client, data_dir):
-    """Daily data with a >3-day hole still reports a gap and is not intraday."""
-    import pandas as pd
-
-    dates = ["2024-01-01", "2024-01-02", "2024-01-10", "2024-01-11"]
-    df = pd.DataFrame({"Date": dates, "Close": [1, 2, 3, 4]})
-    path = data_dir / "daily_gap.csv"
-    df.to_csv(path, index=False)
-
-    resp = await client.post("/api/data/quality", json={"path": str(path)})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["is_intraday"] is False
-    assert body["date_gaps"] >= 1
-
-

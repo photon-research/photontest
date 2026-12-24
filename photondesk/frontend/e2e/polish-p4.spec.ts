@@ -68,7 +68,7 @@ test.describe("Phase 4 polish", () => {
     await expect(page.getByRole("button", { name: "Unpin Sharpe" })).toBeVisible();
 
     // XLSX export of the table.
-    await page.getByRole("button", { name: "Export", exact: true }).click();
+    await page.getByTestId("workbench").getByRole("button", { name: "Export", exact: true }).click();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       page.getByRole("menuitem", { name: "Table (XLSX)" }).click(),

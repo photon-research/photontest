@@ -41,8 +41,8 @@ def test_open_and_closed_positions_use_the_same_close_book(bar_core, liquidate):
         assert state.core_path == "core"
     expected = np.array([100., 110., 120., 0. if liquidate else 130.])
     for row in rows[:2]:
-        curve = np.asarray(row["equity_curve_alloc_net"])
-        np.testing.assert_allclose(row["gross_exposure_frac"], expected / curve)
+        # both size from the account, which stays at 1000 as the long and the short offset each other
+        np.testing.assert_allclose(row["gross_exposure_frac"], expected / 1000.)
         assert MetricsCalculator(row).calculate_all()["AvgExp"] > 0
     account = rows[-1]
     np.testing.assert_allclose(account["gross_exposure_frac"], 2 * expected / 1000.)

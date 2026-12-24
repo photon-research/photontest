@@ -4,8 +4,9 @@
 // to the period's return.
 
 import { useMemo, useState } from "react";
+import { fixed } from "@/utils/metricFormat";
 import type { PlotData } from "plotly.js";
-import { averageRow, averagesFrom, fullYears, hasCashFlows, monthlyGrid, windowMonthlyReturns } from "@/utils/returns";
+import { averageRow, averagesFrom, earned, fullYears, monthlyGrid, monthlyReturns, steps } from "@/utils/returns";
 import { benchmarkName, isBenchmark } from "@/utils/benchmarkStats";
 import type { EquitySeries } from "@/types/run";
 import { useThemeStore } from "@/stores/themeStore";
@@ -14,7 +15,7 @@ import { Plot } from "@/plotly";
 import ChartPanel from "@/components/common/ChartPanel";
 import { Segmented } from "@/components/compare/WorkbenchCharts";
 import { gridTable } from "@/utils/chartData";
-import { ALL_PERIOD, curveOpening, primaryCurveKey, resolveWindow, type ResultWindow } from "@/utils/resultPeriod";
+import { ALL_PERIOD, primaryCurveKey, resolveWindow, type ResultWindow } from "@/utils/resultPeriod";
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -30,44 +31,43 @@ export default function MonthlyHeatmap({ equitySeries, window: windowProp }: Pro
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
   const win = useMemo(() => windowProp ?? resolveWindow(ALL_PERIOD, equitySeries), [windowProp, equitySeries]);
-  const curve = useMemo(() => {
+  const own = useMemo(() => {
     const key = equitySeries ? primaryCurveKey(equitySeries.curves) : null;
-    return key && equitySeries ? (equitySeries.curves[key] as number[]) : null;
+    return key && equitySeries ? earned(equitySeries, key) : null;
   }, [equitySeries]);
   const benchmark = useMemo(() => {
     const entry = Object.entries(equitySeries?.curves ?? {}).find(([name]) => isBenchmark(name));
     if (!entry) return null;
     return { label: benchmarkName(entry[0]) || "Benchmark", values: entry[1] as (number | null)[] };
   }, [equitySeries]);
-  const accounting = (equitySeries as {
-    realtest_accounting?: Parameters<typeof hasCashFlows>[1] & { realtest_first_entry_date?: string | null };
-  } | null)?.realtest_accounting;
-  const cashFlows = useMemo(() => !!curve && hasCashFlows(curve, accounting), [curve, accounting]);
+  const firstEntry = equitySeries?.realtest_accounting?.realtest_first_entry_date;
+  const added = !!own?.added;
+  const cashFlows = !!equitySeries?.cash_flows;
   const [picked, setPicked] = useState<MonthlyView>("strategy");
   const view: MonthlyView = !benchmark || (picked === "difference" && cashFlows) ? "strategy" : picked;
 
   const heatmapData = useMemo(() => {
-    if (!equitySeries || !curve || !win) return null;
-    const monthly = windowMonthlyReturns(equitySeries.dates, curve, win.i0, win.i1, win.opening);
+    if (!equitySeries || !own || !win) return null;
+    const monthly = monthlyReturns(equitySeries.dates, own, win.i0, win.i1);
     if (monthly.length === 0) return null;
-    const own = monthlyGrid(monthly);
-    let grid = own;
+    const mine = monthlyGrid(monthly, monthly, added);
+    let grid = mine;
     const other = benchmark
-      ? monthlyGrid(windowMonthlyReturns(equitySeries.dates, benchmark.values, win.i0, win.i1, curveOpening(benchmark.values, win, false)), monthly)
+      ? monthlyGrid(monthlyReturns(equitySeries.dates, { returns: steps(benchmark.values), added: false }, win.i0, win.i1), monthly)
       : null;
     if (view === "strategy" && other) {
       // The benchmark's year beside the strategy's, so each year reads as a comparison.
-      grid = own.map((row, r) => [...row, other[r][12]]);
+      grid = mine.map((row, r) => [...row, other[r][12]]);
     } else if (other) {
       grid = view === "benchmark"
         ? other
-        : own.map((row, r) => row.map((v, c) => {
+        : mine.map((row, r) => row.map((v, c) => {
             const o = other[r][c];
             return v === null || o === null ? null : v - o;
           }));
     }
     const years = [...new Set(monthly.map((m) => m.year))].sort((x, y) => x - y);
-    const from = averagesFrom(equitySeries.dates, win.i0, accounting?.realtest_first_entry_date);
+    const from = averagesFrom(equitySeries.dates, win.i0, firstEntry);
     const full = fullYears(equitySeries.dates, from, win.i1);
     const since = equitySeries.dates[from]?.slice(0, 7) ?? "9999";
     const counted = grid.map((row, r) => row.map((v, c) => (c < 12 && `${years[r]}-${String(c + 1).padStart(2, "0")}` < since ? null : v)));
@@ -77,7 +77,7 @@ export default function MonthlyHeatmap({ equitySeries, window: windowProp }: Pro
     const worst = Math.min(...months);
     const text = z.map((row, r) => row.map((v, c) => {
       if (v === null) return "";
-      const label = view === "difference" ? `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}` : `${(v * 100).toFixed(2)}%`;
+      const label = view === "difference" ? `${v >= 0 ? "+" : ""}${fixed(v * 100, 2)}` : `${fixed(v * 100, 2)}%`;
       const bold = r < grid.length && c < 12 && best > worst && (v === best || v === worst);
       return bold ? `<b>${label}</b>` : label;
     }));
@@ -90,7 +90,7 @@ export default function MonthlyHeatmap({ equitySeries, window: windowProp }: Pro
       averagesSince: from > win.i0 && from <= win.i1 ? since : null,
       range: months.length ? Math.max(Math.abs(best), Math.abs(worst)) || 1 : 1,
     };
-  }, [equitySeries, curve, win, view, benchmark, accounting]);
+  }, [equitySeries, own, win, view, benchmark, firstEntry, added]);
 
   if (!heatmapData) return null;
   const heatHeight = Math.max(120, 40 + heatmapData.y.length * 26);
@@ -112,7 +112,7 @@ export default function MonthlyHeatmap({ equitySeries, window: windowProp }: Pro
       <div className="text-mini text-slate-500 mb-1">
         {view === "difference" && benchmark
           ? `Strategy minus ${benchmark.label}, in percentage points. Only months and years that both have in full count.`
-          : `Each month's return on the equity at the end of the month before; Year compounds the period's months${benchmark ? `, next to ${benchmark.label}'s year` : ""}.`}
+          : `${added ? `Each month's return on ${equitySeries?.of_allocation ? "the strategy's allocation" : "the run's starting money"}; Year adds` : "Each month's return on the equity at the end of the month before; Year compounds"} the period's months${benchmark ? `, next to ${benchmark.label}'s year` : ""}.`}
         {" The average of Year counts full years only."}
         {heatmapData.averagesSince && ` Averages start in ${heatmapData.averagesSince}, the first full month after the first trade.`}
         {" Best and worst month in bold."}
@@ -122,7 +122,7 @@ export default function MonthlyHeatmap({ equitySeries, window: windowProp }: Pro
       )}
       <ChartPanel filename={view === "strategy" ? "monthly-returns" : `monthly-returns-${view}`} className="" data={() => gridTable("year", heatmapData.x, heatmapData.y, heatmapData.z)}>
         {/* Narrow: the table scrolls sideways, so its numbers stay readable. */}
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" tabIndex={0} aria-label="Monthly returns, scrolls sideways" role="region">
           <div data-chart-box className="min-w-[640px]" style={{ height: heatHeight, minHeight: heatHeight }}>
           <Plot
             data={[{

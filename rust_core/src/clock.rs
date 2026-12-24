@@ -55,10 +55,6 @@ impl SessionPlan {
         self.decision.iter().enumerate().take(row).rev()
             .find_map(|(r, &due)| (due && self.next_execution[r] == row as i32).then_some(r))
     }
-    pub fn held(&self, entry: usize, row: usize) -> f64 {
-        if row <= entry { return 0.0; }
-        self.decision[entry + 1..=row].iter().filter(|&&v| v).count() as f64
-    }
 }
 
 #[derive(Debug, Clone)]

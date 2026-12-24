@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import FullStatsTable from "../FullStatsTable";
+import { KEY_NUMBERS } from "../StatCards";
 import { normalizeDisplayMetrics, formatMetric } from "@/utils/metricFormat";
 import type { BenchmarkMetrics } from "@/types/run";
 
@@ -23,6 +24,8 @@ const RICH_METRICS = {
   MFE: 3.7,
   Trades: 142,
   AvgExposure: 38.72,
+  TotalReturnPct: 11,
+  Volatility: 19,
 };
 
 describe("FullStatsTable", () => {
@@ -39,8 +42,8 @@ describe("FullStatsTable", () => {
     expect(screen.getByText("Ulcer Index")).toBeTruthy();
     expect(screen.getByText("MAR")).toBeTruthy();
     expect(screen.getByText("SQN")).toBeTruthy();
-    expect(screen.getByText("MAE")).toBeTruthy();
-    expect(screen.getByText("MFE")).toBeTruthy();
+    expect(screen.getByText("Worst point of a trade")).toBeTruthy();
+    expect(screen.getByText("Best point of a trade")).toBeTruthy();
   });
 
   it("places each metric in its registry group", () => {
@@ -48,18 +51,22 @@ describe("FullStatsTable", () => {
     const returnSection = container.querySelector('[data-group="Return"]')!;
     const riskSection = container.querySelector('[data-group="Risk"]')!;
     const tradeSection = container.querySelector('[data-group="Trade"]')!;
-    expect(returnSection.querySelector('[data-metric="CAGR"]')).toBeTruthy();
+    expect(returnSection.querySelector('[data-metric="NetProfit"]')).toBeTruthy();
     expect(riskSection.querySelector('[data-metric="UlcerIndex"]')).toBeTruthy();
     expect(tradeSection.querySelector('[data-metric="TharpSQN"]')).toBeTruthy();
   });
 
   it("formats values through the central registry", () => {
     render(<FullStatsTable metrics={RICH_METRICS} />);
-    // CAGR fraction ×100, MaxDD already a percent, Expectancy already a percent.
-    expect(screen.getByText("5.44%")).toBeTruthy();
-    expect(screen.getByText("10.70%")).toBeTruthy();
-    expect(screen.getByText("0.70%")).toBeTruthy(); // Expectancy
-    expect(screen.getByText("40.6%")).toBeTruthy(); // PctWins
+    expect(screen.getByText("0.70%")).toBeTruthy(); // Expectancy is a percent already
+    expect(screen.getByText("38.72%")).toBeTruthy(); // so is AvgExposure
+  });
+
+  it("leaves out what the strip above shows, and a yearly return said twice", () => {
+    const { container, rerender } = render(<FullStatsTable metrics={{ ...RICH_METRICS, ROR: 0.0544, "Final Equity": 1 }} />);
+    for (const key of [...KEY_NUMBERS, "ROR"]) expect(container.querySelector(`[data-metric='${key}']`)).toBeNull();
+    rerender(<FullStatsTable metrics={{ ...RICH_METRICS, ROR: 0.06 }} />);
+    expect(container.querySelector("[data-metric='ROR'] td:nth-child(2)")?.textContent).toBe("6.0%");
   });
 
   // FF1: Calmar/MAR must render the SAME unit-corrected magnitude KpiCards
@@ -88,21 +95,21 @@ describe("FullStatsTable", () => {
   });
 
   it("only renders metrics actually present (skips missing keys)", () => {
-    render(<FullStatsTable metrics={{ Sharpe: 1.5, Trades: 10 }} />);
-    expect(screen.getByText("Sharpe")).toBeTruthy();
-    expect(screen.getByText("Trades")).toBeTruthy();
+    render(<FullStatsTable metrics={{ Sortino: 1.5, WinLen: 10 }} />);
+    expect(screen.getByText("Sortino")).toBeTruthy();
+    expect(screen.getByText("WinLen")).toBeTruthy();
     expect(screen.queryByText("Ulcer Index")).toBeNull();
-    expect(screen.queryByText("CAGR")).toBeNull();
+    expect(screen.queryByText("MAR")).toBeNull();
   });
 
   it("renders a positive-infinity metric state as infinity", () => {
     const { container } = render(
       <FullStatsTable
-        metrics={{ ProfitFactor: null } as unknown as Record<string, number>}
-        metricStates={{ ProfitFactor: { status: "positive_infinity" } }}
+        metrics={{ KRatio: null } as unknown as Record<string, number>}
+        metricStates={{ KRatio: { status: "positive_infinity" } }}
       />,
     );
-    const cell = container.querySelector("[data-metric='ProfitFactor'] td:nth-child(2)");
+    const cell = container.querySelector("[data-metric='KRatio'] td:nth-child(2)");
     expect(cell?.textContent).toBe("∞");
   });
 
@@ -114,9 +121,9 @@ describe("FullStatsTable", () => {
   // X9: each metric row carries a plain-English explanation as a tooltip + aria.
   it("attaches a metric explanation tooltip to each row (X9)", () => {
     const { container } = render(<FullStatsTable metrics={RICH_METRICS} />);
-    const sharpeRow = container.querySelector("[data-metric='Sharpe']");
-    expect(sharpeRow?.getAttribute("title")).toContain("risk-adjusted");
-    expect(sharpeRow?.getAttribute("aria-label")).toContain("Sharpe");
+    const row = container.querySelector("[data-metric='Sortino']");
+    expect(row?.getAttribute("title")).toContain("downside volatility");
+    expect(row?.getAttribute("aria-label")).toContain("Sortino");
   });
 
   // The UI renders backend-owned benchmark values without recalculating them.
@@ -152,19 +159,13 @@ describe("FullStatsTable", () => {
       expect(within(table).getAllByText(/Benchmark \(SPY\)/).length).toBeGreaterThan(0);
     });
 
-    it("fills the benchmark cell for derivable metrics (CAGR, MaxDD, Sharpe)", () => {
+    it("fills the benchmark cell for derivable metrics (total return, volatility)", () => {
       const { container } = render(
         <FullStatsTable metrics={RICH_METRICS} benchmarkMetrics={backendBenchmark} />,
       );
-      const cagrCell = container.querySelector("[data-metric='CAGR'] [data-testid='bench-cell']");
-      expect(cagrCell).toBeTruthy();
-      expect(cagrCell?.textContent).toBe("36.50%");
-      const strategyCagr = container.querySelector(
-        "[data-metric='CAGR'] td:nth-child(2)",
-      );
-      expect(strategyCagr?.textContent).toBe("12.30%");
-      const sharpeCell = container.querySelector("[data-metric='Sharpe'] [data-testid='bench-cell']");
-      expect(sharpeCell?.textContent).not.toBe("");
+      const cells = (key: string) => [...container.querySelectorAll(`[data-metric='${key}'] td`)].map((td) => td.textContent).slice(1, 3);
+      expect(cells("TotalReturnPct")).toEqual(["12.00%", "20.00%"]);
+      expect(cells("Volatility")).toEqual(["14.00%", "18.50%"]);
     });
 
     it("leaves a dash in the benchmark cell for non-derivable metrics", () => {
@@ -194,22 +195,24 @@ describe("FullStatsTable", () => {
     it("says better or worse by the saved run's own aligned value", () => {
       const { container } = render(<FullStatsTable metrics={RICH_METRICS} benchmarkMetrics={backendBenchmark} />);
       const word = (key: string) => container.querySelector(`[data-metric='${key}'] [data-testid='bench-word']`)?.textContent;
-      expect(word("CAGR")).toBe("worse");
-      // 5.50 (aligned) against 7.25; the run's own 10.70 would be worse.
-      expect(word("MaxDD")).toBe("better");
+      expect(word("TotalReturnPct")).toBe("worse");
+      // 14 (aligned) against 18.5; the run's own 19 would be worse.
+      expect(word("Volatility")).toBe("better");
       expect(word("Expectancy")).toBe("");
     });
 
     it("a missing or non-finite benchmark value is a dash without a word", () => {
       const picked: BenchmarkMetrics = {
         status: "available", benchmark_id: "SPY", benchmark_label: "Benchmark: SPY",
-        benchmark: { NetProfit: 20000, Sortino: 1.5, MAR: null, CAGR: NaN },
+        benchmark: { NetProfit: 20000, Sortino: 1.5, MAR: null, Volatility: NaN },
+        relative: { Correlation: 0.456 },
       };
       const { container } = render(<FullStatsTable metrics={RICH_METRICS} benchmarkMetrics={picked} />);
       const row = (key: string) => [...container.querySelectorAll(`[data-metric='${key}'] td`)].slice(2).map((td) => td.textContent);
       expect(row("NetProfit")).toEqual(["20,000", "better"]);
       expect(row("Sortino")).toEqual(["1.50", "worse"]);
-      for (const key of ["MAR", "CAGR", "Sharpe"]) expect(row(key)).toEqual(["—", ""]);
+      expect(screen.getByTestId("benchmark-correlation").textContent).toBe("Correlation with Benchmark: SPY: 0.46");
+      for (const key of ["MAR", "Volatility", "TotalReturnPct"]) expect(row(key)).toEqual(["—", ""]);
     });
 
     it("does not render a benchmark column when no payload is passed", () => {

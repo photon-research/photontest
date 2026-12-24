@@ -1,10 +1,11 @@
 // The form that starts a sweep over numbers written in an RTS script: pick
-// numbers, pick how to vary them, start. Whole numbers stay whole in a random
-// sweep (it samples the whole numbers in range, each combination at most once).
+// numbers, pick how to vary them, start. Whole numbers stay whole: a random
+// sweep samples the whole numbers in range, even steps round to them, and each
+// combination runs at most once.
 
 import { useMemo, useState } from "react";
 import type { ScriptNumber, ScriptSweepMode, ScriptSweepRequest } from "@/types/scriptSweep";
-import { integerChoices, numberLabel } from "@/utils/scriptSweepStats";
+import { evenSteps, integerChoices, numberLabel } from "@/utils/scriptSweepStats";
 
 interface Props {
   numbers: ScriptNumber[];
@@ -19,7 +20,7 @@ interface Props {
 
 const MODES: { mode: ScriptSweepMode; label: string; hint: string }[] = [
   { mode: "random", label: "Random", hint: "Pick values at random within ± the percent, for every chosen number at once." },
-  { mode: "pct", label: "Even steps", hint: "Try evenly spaced values from minus to plus the percent; every combination of the chosen numbers." },
+  { mode: "pct", label: "Even steps", hint: "Try evenly spaced values from minus to plus the percent; every combination of the chosen numbers. Whole numbers stay whole." },
   { mode: "list", label: "My values", hint: "Type the values to try for each chosen number; every combination." },
 ];
 
@@ -54,7 +55,10 @@ export default function SweepForm({ numbers, scriptPath, busy, error, onStart, o
       }
       return Math.min(n, grid);
     }
-    if (mode === "pct") return n ** chosen.length;
+    if (mode === "pct") {
+      if (n > 10000) return n;
+      return chosen.reduce((p, name) => p * evenSteps(numbers.find((x) => x.name === name)?.value ?? 0, pct, n).length, 1);
+    }
     return chosen.reduce((p, name) => p * parseList(lists[name] ?? "").length, 1);
   }, [chosen, mode, n, lists, numbers, pct]);
 

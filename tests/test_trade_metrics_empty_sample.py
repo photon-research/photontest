@@ -42,7 +42,7 @@ def test_flat_trade_has_zero_expectancy_but_undefined_profit_factor():
     assert metrics["Expectancy"] == 0.
     assert metrics["PctWins"] == 0.
     assert np.isnan(metrics["ProfitFactor"])
-    assert metrics["MAE"] == metrics["MFE"] == 0.
+    assert np.isnan(metrics["MAE"]) and np.isnan(metrics["MFE"])  # not recorded
 
 
 def test_metrics_fallback_does_not_invent_an_empty_win_rate(monkeypatch):

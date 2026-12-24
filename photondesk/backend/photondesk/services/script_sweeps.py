@@ -1,6 +1,5 @@
 """RTS analyses persisted in the existing sweep and child-run tables."""
 import asyncio
-import json
 import logging
 import threading
 import time
@@ -89,8 +88,7 @@ class ScriptSweepService:
             sweep = self.sweeps.get(sweep_id)
             spec = {**sweep.sweep_spec, 'analysis': result}
             self.run_manager._check_result_budget({'analysis': result})
-            self.sweeps._conn.execute('UPDATE sweeps SET sweep_spec = ? WHERE id = ?', (json.dumps(spec), sweep_id))
-            self.sweeps._conn.commit()
+            self.sweeps.save_spec(sweep_id, spec)
             status = 'partial' if sweep.failed_runs and sweep.completed_runs else 'failed' if sweep.failed_runs else 'completed'
             if result.get('error'):
                 status = 'failed'

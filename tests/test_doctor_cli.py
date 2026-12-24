@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -119,30 +120,66 @@ def test_rust_digest_ignores_crlf_and_timestamps_but_not_a_changed_byte(tmp_path
     assert doctor.rust_source_digest(folder) != digest
 
 
-def _rust_build_check(monkeypatch, root: Path | None, module) -> dict | None:
-    monkeypatch.setitem(sys.modules, "photon_rust_core", module)
-    monkeypatch.setattr(doctor, "_rust_extension", lambda: None)
-    monkeypatch.setattr(doctor, "source_root", lambda: root)
-    monkeypatch.setattr("photontest.reference.builtin_run", lambda name: [{"core_path": "rust", "trades": []}])
-    return {check["name"]: check for check in doctor._rust_checks()}.get("rust build")
+@pytest.fixture
+def core(monkeypatch):
+    """core(root, digest, version): this install has that Rust core; ``root`` is its source checkout, None for a wheel."""
+    def installed(root: Path | None, digest: str | None, version: str = "0.1.3") -> dict:
+        monkeypatch.setitem(sys.modules, "photon_rust_core", SimpleNamespace(**({"SOURCE_DIGEST": digest} if digest else {})))
+        monkeypatch.setattr(doctor, "_rust_extension", lambda: None)
+        monkeypatch.setattr(doctor, "source_root", lambda: root)
+        monkeypatch.setattr(doctor.importlib.metadata, "version", lambda name: version)
+        monkeypatch.setattr("photontest.reference.builtin_run", lambda name: [{"core_path": "rust", "trades": []}])
+        doctor.wrong_core.cache_clear()
+        return doctor._rust_checks()[0]
+    yield installed
+    monkeypatch.undo()
+    doctor.wrong_core.cache_clear()
 
 
-def test_doctor_compares_the_installed_stamp_with_the_sources(monkeypatch, tmp_path) -> None:
+def test_the_release_names_the_core_it_is_built_with() -> None:
+    root = Path(__file__).resolve().parents[1]
+    number = tomllib.loads((root / "rust_core" / "pyproject.toml").read_text())["project"]["version"]
+    needs = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert doctor.CORE_VERSION == number and any(need.startswith(f"photon-rust-core=={number};") for need in needs)
+    digest = doctor.rust_source_digest(root / "rust_core")
+    assert doctor.CORE_DIGEST == digest, f"rust_core/ changed: set CORE_DIGEST in photontest/doctor.py to {digest}"
+    # Cargo writes a readme of such a name into the packaged Cargo.toml: a build from the sdist had another digest.
+    assert not list((root / "rust_core").glob("README*"))
+
+
+@pytest.mark.parametrize("digest", ["0" * 16, None])
+def test_a_wheel_with_another_core_stops_and_names_the_command(core, digest) -> None:
+    import photontest
+    from photontest.engine.rust import dispatch
+
+    found = core(None, digest)
+    assert found["status"] == "FAIL" and photontest.__version__ in found["detail"]
+    assert f"needs the Rust core {doctor.CORE_VERSION}" in found["detail"] and "installed one is 0.1.3" in found["detail"]
+    assert found["fix"].endswith(f"photon-rust-core=={doctor.CORE_VERSION}") and "install" in found["fix"]
+    for name in ("rust", "rust_only"):  # no quiet Python run for this reason
+        with pytest.raises(dispatch.WrongCore, match="Run: ") as stop:
+            dispatch.run([], None, 1.0, {"core": name}, lambda *_: pytest.fail("ran on Python"))
+        assert found["fix"] in str(stop.value)
+    assert core(None, doctor.CORE_DIGEST)["status"] == "OK"
+
+
+def test_an_order_sheet_does_not_go_to_python_on_another_core(core, tmp_path) -> None:
+    from photontest.engine.rust.dispatch import WrongCore
+    from photontest.realtest_execution import run_rts
+
+    core(None, "0" * 16)
+    (tmp_path / "bars.csv").write_text("Date,Symbol,Open,High,Low,Close,Volume\n" + "\n".join(
+        f"2024-01-{day:02d},AAA,10,11,9,10,1000" for day in (2, 3, 4, 5, 8, 9)))
+    (tmp_path / "a.rts").write_text("Settings:\n    DataFile: bars.csv\nStrategy: A\n    EntrySetup: C > 1\n    Quantity: 1\n")
+    with pytest.raises(WrongCore):
+        run_rts(tmp_path / "a.rts", mode="orders")
+
+
+def test_a_checkout_needs_the_core_of_its_own_sources(core, tmp_path) -> None:
     digest = doctor.rust_source_digest(_rust_core_folder(tmp_path))
-
-    same = _rust_build_check(monkeypatch, tmp_path, SimpleNamespace(SOURCE_DIGEST=digest))
-    assert same["status"] == "OK" and digest in same["detail"]
-
-    different = _rust_build_check(monkeypatch, tmp_path, SimpleNamespace(SOURCE_DIGEST="0" * 16))
-    assert different["status"] == "WARN" and "different sources" in different["detail"]
-    assert different["fix"] == doctor.REBUILD_FIX
-
-    older = _rust_build_check(monkeypatch, tmp_path, SimpleNamespace())
-    assert older["status"] == "WARN" and "older build" in older["detail"] and older["fix"] == doctor.REBUILD_FIX
-
-
-def test_doctor_skips_the_stamp_check_without_a_source_checkout(monkeypatch) -> None:
-    assert _rust_build_check(monkeypatch, None, SimpleNamespace(SOURCE_DIGEST="0" * 16)) is None
+    assert core(tmp_path, digest)["status"] == "OK"  # a developer's own build
+    other = core(tmp_path, doctor.CORE_DIGEST)
+    assert other["status"] == "FAIL" and digest in other["detail"] and str(tmp_path / "rust_core") in other["fix"]
 
 
 def test_learners_line_without_lightgbm_is_info_with_the_install(monkeypatch) -> None:

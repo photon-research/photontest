@@ -146,7 +146,7 @@ def parse_data_source(data_source: str) -> Tuple[str, Dict[str, str]]:
         - "binancevision:um" -> ("binancevision", {"market": "um"})
         - "binancevision:spot" -> ("binancevision", {"market": "spot"})
         - "/path/to/file.csv" -> ("file", {"path": "/path/to/file.csv"})
-        - "yfinance:SPY,QQQ" -> ("yfinance", {"symbols": "SPY,QQQ"})
+        - "yfinance:SPY,QQQ" or "yahoo:SPY,QQQ" -> ("yfinance", {"symbols": "SPY,QQQ"})
         - "flexdata:AAPL,MSFT" -> ("flexdata", {"symbols": "AAPL,MSFT"})
         - "flexdata" -> ("flexdata", {})
         - "demo_etf" -> ("demo", {"name": "demo_etf"})
@@ -171,7 +171,7 @@ def parse_data_source(data_source: str) -> Tuple[str, Dict[str, str]]:
                 raise ValueError(f"Unknown Binance Vision market: {market}. Use 'um' or 'spot'.")
             return ("binancevision", {"market": market})
         
-        elif kind_lower == "yfinance":
+        elif kind_lower in ("yfinance", "yahoo"):
             return ("yfinance", {"symbols": rest})
         elif kind_lower == "flexdata":
             symbols = rest.strip()

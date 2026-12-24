@@ -1,4 +1,4 @@
-"""Run the sample weights book beside a rules sleeve on made-up data and print the results.
+"""Run the sample weights book beside a sleeve of limit orders on one account, on made-up data, and print the results.
 
     python examples/weight_books/run_sample_book.py
 
@@ -7,26 +7,26 @@ index (IDX, the hedge), from make_sample_data.py. A teaching example, not a reco
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # the book module sits beside this file
-os.environ["PHOTONTEST_TRUSTED_COLUMN_MODULES"] = "sample_book"  # trust it for this run
 
 import photontest as pt  # noqa: E402
 from make_sample_data import made_up_data  # noqa: E402
+from sample_book import SAMPLE_BOOK  # noqa: E402
 
 
 def main() -> None:
     data = made_up_data()
-    book, columns = pt.weights("Core", "sample_book:SAMPLE_BOOK", trackers=True)  # one analytic tracker per node
+    # one account, split 60 / 40: the book's weights times 0.6, and two dips of 50 % each times 0.4
+    core = pt.weights("Core", SAMPLE_BOOK, weight=0.6, trackers=True)  # one analytic tracker per node
     rules = pt.AdvancedStrategy(name="Dip", side="long", entry_setup="C < MA(C, 20) and C > MA(C, 200)",
-                                exit_rule="bars_held >= 5", max_positions=2, qty_type="percent", quantity=0.10)
-    result = pt.run_backtest_advanced_fast(book + [rules], data, initial_capital=1_000_000,
-                                           options={"core": "rust_only", "feature_providers": columns,
-                                                    "fee_model": "commission", "commission_rate": 5.0})
+                                entry_limit="C * 0.99", exit_rule="bars_held >= 5", max_positions=2,
+                                qty_type="percent", quantity=0.4 * 0.5)
+    result = pt.run_backtest_advanced_fast([core, rules], data, initial_capital=1_000_000,
+                                           options={"fee_model": "commission", "commission_rate": 5.0})
     results = result if isinstance(result, list) else [result]
     assert all(item.get("core_path") == "rust" for item in results)
     print(pt.summary(result))
@@ -40,6 +40,8 @@ def main() -> None:
             print(f"{name:6s} fills {metrics['fill_count']:6d}  turnover {metrics['turnover']:8.1f}x equity")
         else:
             print(f"{name:6s} trades {len(item.get('trades') or []):5d}")
+    print("\nThe book's weights after the last close and after the next open:")
+    print(pt.latest_weights(core, data).round(3))
 
 
 if __name__ == "__main__":

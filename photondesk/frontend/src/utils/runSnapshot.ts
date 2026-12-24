@@ -5,7 +5,7 @@
 import { Plotly } from "@/plotly";
 import { buildChartLayout, tokensFor, type Theme } from "@/constants/tokens";
 import { paletteFor } from "@/constants/seriesPalette";
-import { computeDrawdownFromEquity } from "@/utils/normalize";
+import { earned, falls, growth } from "@/utils/returns";
 import { downsampleXY } from "@/utils/downsample";
 import { primaryCurveKey } from "@/utils/resultPeriod";
 import type { RunResult } from "@/types/run";
@@ -36,7 +36,8 @@ export function snapshotFigure(run: RunResult, theme: Theme, title: string) {
     .slice(0, MAX_STRATEGY_CURVES)
     .forEach((k, i) => add(k.replace(/^Strategy:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, ""), curves[k], i + 1, "y", 1));
   if (primary) {
-    const dd = series?.drawdowns?.[primary] ?? computeDrawdownFromEquity(curves[primary]);
+    const own = earned(series!, primary);
+    const dd = falls(growth(own), own.added);
     const { x, y } = downsampleXY(dates, dd);
     traces.push({
       type: "scatter", mode: "lines", name: "Drawdown %", x, y, xaxis: "x", yaxis: "y2",

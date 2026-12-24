@@ -41,15 +41,13 @@ WINDOWS = (
     ("From June 2008", "2008-06-01", None),
     ("2018 onward", "2018-01-01", None),
 )
+LEVERAGES = (1, 1.5, 2)  # the values of the script's Leverage parameter
+DEFAULT_LEVERAGE = 1.5
 SENSITIVITY = (
-    ("As written", {}),
     ("Costs: 3 bp a side plus $0.005 a share", {"SlipBp": 3, "PerShare": 0.005}),
     ("One session later", {"FillDelay": 1}),
-    ("Leverage 1 (every part two thirds as big)", {"Leverage": 1}),
 )
-RULES = [
-    "Five textbook rules share one account. Each has a fixed share at Leverage 1; the book runs at Leverage 1.5, so "
-    "every part is 1.5 times as big and the account borrows when the parts add up to more than it holds.",
+RULES = [  # the first line, on the size of the parts, is _size_rule()
     "<b>Rotation, 40%.</b> At each month's last close it scores eight funds (US large companies SPY, US tech QQQ, "
     "developed markets EFA, emerging markets EEM, long and medium Treasuries TLT and IEF, gold GLD, commodities DBC) by "
     "the average of their 1, 3, 6 and 12 month returns and holds the three best above zero; an empty slot holds SHY, "
@@ -71,15 +69,25 @@ RULES = [
 ]
 
 
+def _size_rule(leverage: float) -> str:
+    text = "Five textbook rules share one account. Each has a fixed share at Leverage 1; "
+    if leverage == 1:
+        return text + ("this run uses Leverage 1, so the parts add up to 105% at most. The script's own setting is "
+                       f"Leverage {DEFAULT_LEVERAGE:g}.")
+    return text + (f"the book runs at Leverage {leverage:g}, so every part is {leverage:g} times as big and the account "
+                   "borrows when the parts add up to more than it holds.")
+
+
 def scripts_dir() -> Path:
     """PhotonDesk's scripts folder (``PHOTONDESK_SCRIPTS_DIR`` overrides ``~/PhotonTest/scripts``)."""
     env = os.environ.get("PHOTONDESK_SCRIPTS_DIR")
     return Path(env).expanduser() if env else Path.home() / "PhotonTest" / "scripts"
 
 
-def default_output(made_up: bool = False) -> Path:
-    """Real and made-up runs write to different folders, so a made-up report never replaces a real one."""
-    return Path.home() / "PhotonTest" / "reports" / (REPORT_FOLDER + ("_made_up" if made_up else ""))
+def default_output(made_up: bool = False, leverage: float = DEFAULT_LEVERAGE) -> Path:
+    """Real and made-up runs, and runs at another leverage, write to different folders: none replaces another."""
+    size = "" if leverage == DEFAULT_LEVERAGE else f"_{leverage:g}x"
+    return Path.home() / "PhotonTest" / "reports" / (REPORT_FOLDER + size + ("_made_up" if made_up else ""))
 
 
 def data_path() -> Path:
@@ -122,7 +130,9 @@ def _run(script_data: Path, overrides: dict[str, float]) -> tuple[pd.Series, lis
 
     started = time.perf_counter()
     result = run_rts(SCRIPT, file_bindings={DATA_FILE: str(script_data)}, engine_options={"core": "rust_only"},
-                     _parameter_overrides=overrides or None)
+                     _parameter_overrides=overrides or None, trial_log=False)
+    if note := (result.trial_log or {}).get("holdout_note"):  # your own copy of this script has days set aside
+        print(note, file=sys.stderr)
     seconds = time.perf_counter() - started
     account = _account(result.results)
     dates = account.get("bar_dates") or result.results[0]["bar_dates"]
@@ -210,10 +220,11 @@ def _equal_weight(panel: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.Series:
 
 
 def _holdings(trades: list[dict], dates: pd.DatetimeIndex) -> dict[str, float]:
-    months = {}
+    months = {}  # every month with a close at which the fund was held
     for trade in trades:
-        month = dates[int(trade["entry_date"])].to_period("M")
-        months.setdefault(month, set()).add(trade["symbol"])
+        entry = int(trade["entry_date"])
+        for month in dates[entry:max(int(trade["exit_date"]), entry + 1)].to_period("M").unique():
+            months.setdefault(month, set()).add(trade["symbol"])
     count = max(len(months), 1)
     held = {symbol: sum(symbol in names for names in months.values()) / count for symbol in SYMBOLS}
     return dict(sorted(held.items(), key=lambda item: -item[1]))
@@ -242,7 +253,7 @@ def _next_steps(copy: Path, made_up: bool) -> list[str]:
         f"~/PhotonTest/runs/my_version</code>. <code>photontest quickstart</code> always runs the original, so its "
         f"report stays comparable.",
         "Let an AI agent do it: <code>photontest quickstart --json</code> prints this run as JSON, and the MCP "
-        "server (<code>photontest-mcp</code>) has a <code>run_quickstart</code> tool.",
+        "server (<code>photontest-mcp --profile rts</code>) has a <code>run_quickstart</code> tool.",
         "Test your own idea on your own data: <code>photontest -test strategy.rts --data ./daily_bars.parquet "
         "--output ./results</code>. The <a href=\"https://github.com/photon-research/photontest/blob/main/docs/"
         "RTS_LANGUAGE.md\">RTS language guide</a> explains every line of the script.",
@@ -257,9 +268,7 @@ HOW_PICKED = (
     "and tried twelve books in all, aiming for a Sharpe ratio of about 1. That version also had two short trades "
     "filled at the close, a QQQ dip and a weak-close rule on SPY and QQQ. In December 2026 we replaced them with the "
     "IEF month-end part, picked from about eight add-ons we tried, and set the book to Leverage 1.5; this version "
-    "was chosen after seeing every year shown here. "
-    "No years were held back. A book picked from several tries usually does worse on new data than in its test. Some "
-    "of the papers behind the rules were published during the test period."
+    "was chosen after seeing every year shown here."
 )
 
 
@@ -280,9 +289,9 @@ def _caveats(summary: dict[str, Any]) -> list[str]:
         + (f" ({', '.join(map(str, ys['ahead_in_spy_down_years']))})." if ys["ahead_in_spy_down_years"] else "."),
         "The month-end parts buy and sell at the close, which needs a market-on-close order sent just before the "
         "bell. The sensitivity table shows every trade one session later.",
-        "Borrowing makes gains and losses bigger. At Leverage 1.5 the account paid "
+        f"Borrowing makes gains and losses bigger. At Leverage {summary['leverage']['setting']:g} the account paid "
         f"{summary['leverage']['interest_per_year']:.2%} of its value a year in interest; the sensitivity table also "
-        "shows Leverage 1.",
+        f"shows Leverage {summary['other_leverage']['leverage']:g}.",
         "Start and end dates move the numbers: compare the rows in the By period table.",
         "Yahoo Finance can revise past prices and dividend adjustments, so a run on another day or computer can "
         "differ a little.",
@@ -302,8 +311,11 @@ def _sha256(path: Path) -> str:
 
 
 def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str | Path | None = None,
-             folder: str | Path | None = None) -> dict[str, Any]:
-    """Get the prices, run the book (and two sensitivity runs), write the report. Returns the summary.
+             folder: str | Path | None = None, leverage: float = DEFAULT_LEVERAGE) -> dict[str, Any]:
+    """Get the prices, run the book (and three sensitivity runs), write the report. Returns the summary.
+
+    ``leverage`` scales every part (the script's ``Leverage``); the report also shows the book at Leverage 1, or at
+    the script's own setting when this run is at 1.
 
     ``folder`` holds the user's copy of the script and, in its ``data/``, the prices (default: PhotonDesk's
     scripts folder). The packaged script always runs, so the numbers stay comparable; the copy is only written
@@ -313,7 +325,10 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
     from photontest.quickstart import data as prices
     from photontest.quickstart.report import write_report
 
-    output = Path(output).expanduser() if output else default_output(offline)
+    if leverage not in LEVERAGES:
+        raise ValueError(f"leverage must be one of {', '.join(map(str, LEVERAGES))}")
+    size = {"Leverage": leverage}
+    output = Path(output).expanduser() if output else default_output(offline, leverage)
     prices.require_parquet()
     folder = Path(folder).expanduser() if folder else scripts_dir()
     copy = install_user_copy(folder)
@@ -332,7 +347,7 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
             note += f". {lost}"
     dates = panel.index.get_level_values("date")
 
-    equity, trades, core_path, seconds, exposure = _run(path, {})
+    equity, trades, core_path, seconds, exposure = _run(path, size)
     if not trades:
         raise RuntimeError("the book made no trades on these prices")
     bar_dates = equity.index
@@ -345,15 +360,20 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
 
     windows = [{"label": label, **{name: _stats(_window(values, start, end)) for name, values in series.items()}}
                for label, start, end in WINDOWS]
-    sensitivity = [{"label": SENSITIVITY[0][0], "book": windows[0]["book"]}]
-    for label, overrides in SENSITIVITY[1:]:
-        sensitivity.append({"label": label, "book": _stats(_run(path, overrides)[0].loc[base:])})
+    sensitivity = [{"label": "As written" if leverage == DEFAULT_LEVERAGE else f"This run (Leverage {leverage:g})",
+                    "book": windows[0]["book"]}]
+    for label, overrides in SENSITIVITY:
+        sensitivity.append({"label": label, "book": _stats(_run(path, {**size, **overrides})[0].loc[base:])})
+    other = DEFAULT_LEVERAGE if leverage == 1 else 1
+    note_other = " (the script's own setting)" if other == DEFAULT_LEVERAGE else " (the plain shares of the rules)"
+    sensitivity.append({"label": f"Leverage {other:g}{note_other}",
+                        "book": _stats(_run(path, {"Leverage": other})[0].loc[base:])})
     gross = exposure["gross"].loc[base:] if "gross" in exposure else pd.Series(dtype=float)
     interest = exposure["interest"].loc[base:] if "interest" in exposure else pd.Series(dtype=float)
-    leverage = {"gross_mean": float(gross.mean()) if len(gross) else float("nan"),
-                "gross_max": float(gross.max()) if len(gross) else float("nan"),
-                "days_borrowing": float((gross > 1.0005).mean()) if len(gross) else float("nan"),
-                "interest_per_year": float(-interest.sum() / book.mean() / ((book.index[-1] - book.index[0]).days
+    exposure_summary = {"setting": leverage, "gross_mean": float(gross.mean()) if len(gross) else float("nan"),
+                        "gross_max": float(gross.max()) if len(gross) else float("nan"),
+                        "days_borrowing": float((gross > 1.0005).mean()) if len(gross) else float("nan"),
+                        "interest_per_year": float(-interest.sum() / book.mean() / ((book.index[-1] - book.index[0]).days
                                                                              / 365.25)) if len(interest) else 0.0}
     years = _years(series)
     years_held = (book.index[-1] - book.index[0]).days / 365.25
@@ -371,21 +391,23 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
         "book": {**windows[0]["book"], "trades": len(trades), "trades_per_year": len(trades) / years_held},
         "spy": windows[0]["spy"], "equal_weight": windows[0]["equal_weight"],
         "windows": windows, "years": years, "year_summary": _year_summary(years), "sensitivity": sensitivity,
-        "leverage": leverage,
+        "leverage": exposure_summary,
+        "other_leverage": {"leverage": other, **sensitivity[-1]["book"]},
         "months_held": _holdings(trades, bar_dates),
-        "fund_names": FUND_NAMES, "rules": [_plain(line) for line in RULES],
+        "fund_names": FUND_NAMES, "rules": [_plain(line) for line in [_size_rule(leverage), *RULES]],
         "how_picked": None if offline else HOW_PICKED,
         "next_steps": [_plain(line) for line in _next_steps(copy, offline)],
         "units": {"returns": "fractions: 0.11 is 11% (annual_return, max_drawdown, years)",
                   "months_held": "share of the book's months in which it held each fund",
-                  "leverage": "gross exposure as a multiple of the account; interest_per_year as a fraction of it"},
+                  "leverage": "setting: the script's Leverage; gross exposure as a multiple of the account; "
+                              "interest_per_year as a fraction of it"},
         "script": str(SCRIPT), "script_copy": str(copy),
         "photontest_version": __version__, "created": f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
     }
     summary["caveats"] = _caveats(summary)
     output.mkdir(parents=True, exist_ok=True)
     report = write_report(output / "report.html", summary, series, gross=gross,
-                          rules=RULES, next_steps=_next_steps(copy, offline))
+                          rules=[_size_rule(leverage), *RULES], next_steps=_next_steps(copy, offline))
     pd.DataFrame({**series, "gross_exposure": gross}).rename_axis("date").to_csv(output / "equity.csv")
     table = pd.DataFrame(trades)
     for column in ("entry_date", "exit_date"):  # the engine counts bars; people read dates
@@ -401,11 +423,12 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
 def _terminal(summary: dict[str, Any]) -> str:
     b, s, data, ys, lev = (summary["book"], summary["spy"], summary["data"], summary["year_summary"],
                            summary["leverage"])
+    other = summary["other_leverage"]
     lines = []
     if summary["made_up"]:
         lines += ["", "  MADE-UP PRICES: generated, not market data. These numbers say nothing about real markets.", ""]
     lines += [
-        f"PhotonTest quickstart: {summary['book_name']}",
+        f"PhotonTest quickstart: {summary['book_name']} at Leverage {lev['setting']:g}",
         f"  Prices   {data['source']}, {len(data['symbols'])} ETFs, {data['first']} to {data['last']}"
         + ("" if summary["made_up"] else " (downloaded now)" if data["downloaded_now"]
            else " (saved earlier; --refresh gets newer bars)"),
@@ -419,6 +442,8 @@ def _terminal(summary: dict[str, Any]) -> str:
         f"  {'Sharpe ratio':18}{b['sharpe']:>9.2f}{s['sharpe']:>9.2f}",
         f"  {'$100,000 became':18}{'$' + format(b['final_value'] / 1000, ',.0f') + 'k':>9}"
         f"{'$' + format(s['final_value'] / 1000, ',.0f') + 'k':>9}",
+        f"  At Leverage {other['leverage']:g} instead of {lev['setting']:g}: {other['annual_return'] * 100:.1f}% a year, "
+        f"worst drop {other['max_drawdown'] * 100:.1f}%, Sharpe {other['sharpe']:.2f}",
         "",
         f"  Holdings {lev['gross_mean']:.2f}x the account on average, {lev['gross_max']:.2f}x at most (above 1.0x it "
         f"borrows at 5% a year; interest {lev['interest_per_year']:.2%} of the account a year)",
@@ -431,8 +456,7 @@ def _terminal(summary: dict[str, Any]) -> str:
                                          " (shows what goes out and asks first)"]),
         f"  Script   {summary['script_copy']} (your copy: edit it, open it in PhotonDesk)",
         "  Next     " + _desk_hint() + "; photontest quickstart --help lists the options",
-        "",
-        "MADE-UP PRICES: not market data." if summary["made_up"] else "Past results, not a recommendation.",
+        *(["", "MADE-UP PRICES: not market data."] if summary["made_up"] else []),
     ]
     return "\n".join(lines)
 
@@ -469,6 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true",
                         help="run the same book on made-up prices (no download); the results say nothing about markets")
     parser.add_argument("--refresh", action="store_true", help="download the prices again, with the newest bars")
+    parser.add_argument("--leverage", type=float, choices=LEVERAGES, default=DEFAULT_LEVERAGE,
+                        help=f"size of every part: 1 for the plain shares, 1.5 or 2 to borrow (default: {DEFAULT_LEVERAGE:g})")
     parser.add_argument("--output", metavar="DIR", help="folder for the report and CSV files")
     parser.add_argument("--json", action="store_true", help="print the summary as JSON (for scripts and AI agents)")
     parser.add_argument("--no-open", action="store_true", help="do not open the report in a browser")
@@ -476,7 +502,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.json and not args.offline and (args.refresh or not data_path().exists()):
         print("Downloading daily prices for 9 ETFs from Yahoo Finance (about 10 seconds)...", flush=True)
     try:
-        summary = run_quickstart(offline=args.offline, refresh=args.refresh, output=args.output)
+        summary = run_quickstart(offline=args.offline, refresh=args.refresh, output=args.output,
+                                 leverage=args.leverage)
     except QuickstartDataError as exc:
         message = f"Could not get the prices: {exc}"
         if exc.retry:

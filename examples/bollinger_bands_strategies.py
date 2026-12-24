@@ -9,7 +9,7 @@ claim.
 """
 
 import numpy as np
-from photontest import AdvancedStrategy, load_yfinance, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, load_yfinance, run_backtest
 
 
 def create_bb_mean_reversion():
@@ -19,7 +19,7 @@ def create_bb_mean_reversion():
         side="long",
         entry_setup="(C < BBBOT(20, 2)) & (rsi_14 < 30)",    # Below lower band + oversold
         entry_limit="C * 0.998",                             # Limit below current
-        exit_rule="C > BBMID(20, 2)",                        # Exit above middle band
+        exit_rule="C > MA(C, 20)",                        # Exit above middle band
         exit_limit="fill_price * 1.04",                      # 4% profit target
         exit_stop="fill_price * 0.96",                       # 4% stop loss
         max_positions=3,
@@ -37,7 +37,7 @@ def create_bb_breakout():
         side="long", 
         entry_setup="(C > BBTOP(20, 2)) & ((V / MA(V, 20)) > 1.5)",  # Above upper band + volume
         entry_stop="BBTOP(20, 2) * 1.001",                           # Stop above breakout
-        exit_rule="(C < BBMID(20, 2)) | (bars_held >= 10)",          # Back to middle or time
+        exit_rule="(C < MA(C, 20)) | (bars_held >= 10)",          # Back to middle or time
         exit_limit="fill_price * 1.06",                      # 6% target
         exit_stop="fill_price * 0.94",                       # 6% stop
         max_positions=2,
@@ -53,8 +53,8 @@ def create_bb_squeeze():
     return AdvancedStrategy(
         name="BB_Squeeze",
         side="long",
-        entry_setup="(BBTOP(20, 2) - BBBOT(20, 2)) < 0.04 * BBMID(20, 2)",   # Narrow bands (4% width)
-        exit_rule="(BBTOP(20, 2) - BBBOT(20, 2)) > 0.08 * BBMID(20, 2)",     # Wide bands (8% width)
+        entry_setup="(BBTOP(20, 2) - BBBOT(20, 2)) < 0.04 * MA(C, 20)",   # Narrow bands (4% width)
+        exit_rule="(BBTOP(20, 2) - BBBOT(20, 2)) > 0.08 * MA(C, 20)",     # Wide bands (8% width)
         setup_score="-(BBTOP(20, 2) - BBBOT(20, 2))",                        # Rank by tightest squeeze
         max_positions=4,
         qty_type="percent", 
@@ -74,7 +74,7 @@ def run_bb_strategy_test(strategy, symbol="SPY", period="6mo"):
     print(f"Data: {len(df)} days of {symbol}")
     
     # Run backtest
-    results = run_backtest_advanced_fast(strategy, df, 50000.0)
+    results = run_backtest(strategy, df, 50000.0)
     
     # Analyze results
     final_equity = results['final_equity']
@@ -125,7 +125,7 @@ def test_realtest_compatibility():
     
     # RealTest-style BBTOP/BBBOT calls compile on the V3 path like any other formula.
     df = load_yfinance("QQQ", period="6mo")
-    results = run_backtest_advanced_fast(realtest_bb, df, 50000.0)
+    results = run_backtest(realtest_bb, df, 50000.0)
     print(f"  Trades: {len(results['trades'])}")
     print(f"  Final Equity: ${results['final_equity']:,.2f}")
     print("[OK] RealTest compatibility verified")
@@ -138,7 +138,7 @@ def main():
     print("Features:")
     print("[OK] Mathematically correct BB calculation")
     print("[OK] High-performance vectorized operations")
-    print("[OK] RealTest compatibility (BBTOP, BBMID, BBBOT)")
+    print("[OK] RealTest compatibility (BBTOP, MA, BBBOT)")
     print("[OK] Advanced order types integration")
     print("[OK] Multiple strategy patterns")
     

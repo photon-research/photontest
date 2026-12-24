@@ -21,6 +21,10 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from photontest.metrics.calculator import bar_table, calendar_periods_per_year, stored_row
+from photontest.result_helpers import dated_trades, result_row_kind, strategy_answer
+from photontest.utils.atomic_io import write_private
+
 SCHEMA_VERSION = 1
 DEFAULT_URL = "https://photonresearch.dev"
 URL_ENV = "PHOTONTEST_SHARE_URL"
@@ -31,7 +35,6 @@ BLOCKLIST_ENV = "PHOTONTEST_SHARE_BLOCKLIST"
 LIMITS = {"body_bytes": 256_000, "card_bytes": 150_000, "script_bytes": 100_000, "title": 100, "points": 1500, "years": 80,
           "strategies": 50, "settings": 30, "label": 40, "value": 120, "top": 10, "data_files": 20}
 HIDDEN = "•••"
-_NOT_STRATEGIES = {"PORTFOLIO", "UNALLOCATED_CASH"}
 # With hidden symbols only these settings go out: free-text settings and parameters can name a symbol.
 _SAFE_WHEN_HIDDEN = {"barsize", "startdate", "enddate", "calendar", "accounttype"}
 # Backtest settings that name an amount of money: left out, as the chart shows growth of 100.
@@ -54,7 +57,10 @@ class ShareSource:
     """What a result folder, script run, Desk run or MCP run holds, before it becomes page data."""
 
     title: str
-    equity: pd.Series  # account value per bar, DatetimeIndex
+    equity: pd.Series  # account value per bar, or its growth of 100 without deposits and withdrawals; DatetimeIndex
+    start: float | None = None  # what ``equity`` grew from, when that is not its first value
+    added: bool = False  # the returns add up instead of compounding
+    percentages: str | None = None  # what the percentages are of, when that is not the account
     trades: pd.DataFrame | None = None  # strategy, symbol, side, entry_time, exit_time, entry_price, exit_price, pnl
     metrics: dict[str, float | int | None] = field(default_factory=dict)  # the engine's own numbers, when known
     strategies: list[dict[str, Any]] = field(default_factory=list)
@@ -114,8 +120,7 @@ def from_run(run: Mapping[str, Any], *, title: str, script_name: str | None = No
     series = run.get("equity_series") or {}
     dates = pd.DatetimeIndex(pd.to_datetime(list(series.get("dates") or [])))
     curves = series.get("curves") or {}
-    book = curves.get("Combined") or curves.get("Portfolio")
-    if not book:
+    if not (curves.get("Combined") or curves.get("Portfolio")):
         raise ShareError("this run has no equity curve to share")
 
     def curve(values: Sequence[Any]) -> pd.Series:
@@ -125,29 +130,29 @@ def from_run(run: Mapping[str, Any], *, title: str, script_name: str | None = No
     benchmark = next(((str(name).split(":", 1)[-1].strip() or "Benchmark", curve(values), {})
                       for name, values in curves.items() if str(name).lower().startswith("benchmark") and values), None)
     m = run.get("metrics") or {}
+    book = stored_row(series, start=_number(m.get("Initial Capital")))
     metrics = {"annual_return": _number(m.get("CAGR")), "max_drawdown": _number(m.get("MaxDD"), 0.01),
-               "sharpe": _number(m.get("Sharpe")), "trades": _count(m.get("Trades"))}
-    trades = pd.DataFrame([trade for trade in run.get("trades") or []  # a tracker's trades are not the account's
-                           if not trade.get("is_tracker") and trade.get("account_participating") is not False])
-    for side in ("entry", "exit"):
-        column = next((c for c in (f"{side}_date_idx", f"{side}_date") if c in trades
-                       and pd.api.types.is_integer_dtype(trades[c])), None)
-        if column:  # bar numbers become the bars' dates
-            trades[f"{side}_time"] = [dates[i] if 0 <= i < len(dates) else pd.NaT for i in trades[column].astype(int)]
-            trades = trades.drop(columns=[c for c in (f"{side}_date",) if c in trades])
-    rows = [row for row in run.get("strategy_metrics") or [] if isinstance(row, Mapping)]
+               "sharpe": _number(m.get("Sharpe")), "sortino": _number(m.get("Sortino")), "trades": _count(m.get("Trades"))}
+    trades = pd.DataFrame(dated_trades([trade for trade in run.get("trades") or []  # a tracker's are not the account's
+                                        if not trade.get("is_tracker") and trade.get("account_participating") is not False], dates))
+    rows = [row for row in run.get("strategy_metrics") or []
+            if isinstance(row, Mapping) and result_row_kind(row) == "strategy"]
     strategies = [{"name": str(row.get("name", "")), "trades": _count(row.get("Trades")),
                    "annual_return": _number(row.get("CAGR")), "max_drawdown": _number(row.get("MaxDD"), 0.01),
                    "sharpe": _number(row.get("Sharpe"))} for row in rows] if len(rows) > 1 else []
     text = run.get("source_text")
-    return ShareSource(title=title, equity=curve(book), trades=_trade_table(trades), metrics=metrics,
+    words = strategy_answer(rows, series.get("strategy_percent") or {})["percentages"]
+    return ShareSource(title=title, equity=curve(bar_table(book)["growth"] * 100), start=100.0,
+                       added=book.get("realtest_compounded") is False, trades=_trade_table(trades), metrics=metrics,
+                       percentages=words.removeprefix("percentages are ") if "allocation" in words else None,
                        strategies=strategies, benchmark=benchmark, script_text=text,
                        script_name=script_name, settings=script_settings(text) if text else [])
 
 
 def _results_folder(folder: Path) -> ShareSource:
     table = pd.read_csv(_result_file(folder, "equity.csv"))
-    equity = pd.Series(table["equity"].to_numpy(dtype=float), index=pd.DatetimeIndex(pd.to_datetime(table["time"])))
+    value = "growth" if "growth" in table else "equity"  # an older folder has no growth
+    equity = pd.Series(table[value].to_numpy(dtype=float), index=pd.DatetimeIndex(pd.to_datetime(table["time"])))
     summary = pd.read_csv(_result_file(folder, "summary.csv"))
     book = summary[summary["role"] == "book"]
     metrics: dict[str, Any] = {}
@@ -155,16 +160,19 @@ def _results_folder(folder: Path) -> ShareSource:
         row = book.iloc[0]
         metrics = {"annual_return": _number(row.get("annual_return_pct"), 0.01),
                    "max_drawdown": _number(row.get("max_drawdown_pct"), 0.01),
-                   "sharpe": _number(row.get("sharpe")), "trades": _count(row.get("trades"))}
+                   "sharpe": _number(row.get("sharpe")), "sortino": _number(row.get("sortino")),
+                   "trades": _count(row.get("trades"))}
     strategies = [{"name": str(row["result"]), "trades": _count(row.get("trades")),
                    "annual_return": _number(row.get("annual_return_pct"), 0.01),
                    "max_drawdown": _number(row.get("max_drawdown_pct"), 0.01), "sharpe": _number(row.get("sharpe"))}
                   for _, row in summary[summary["role"] == "strategy"].iterrows()
-                  if str(row["result"]).upper() not in _NOT_STRATEGIES]
+                  if result_row_kind(str(row["result"])) == "strategy"]
     trades_file = _result_file(folder, "trades.csv")
     trades = pd.read_csv(trades_file) if trades_file.is_file() else None
-    return ShareSource(title=folder.name, equity=equity, trades=_trade_table(trades), metrics=metrics,
-                       strategies=strategies)
+    of = summary["percentages"].dropna().unique() if "percentages" in summary else ()
+    return ShareSource(title=folder.name, equity=equity, start=100.0 if value == "growth" else None,
+                       added="annual_counts" in summary and str(summary["annual_counts"].iloc[0]).startswith("added"),
+                       percentages=", or ".join(of) or None, trades=_trade_table(trades), metrics=metrics, strategies=strategies)
 
 
 def _quickstart_folder(folder: Path) -> ShareSource:
@@ -212,7 +220,7 @@ def _run_script(script: Path, *, bind: Sequence[str], data: str | None) -> Share
         raise ShareError(f"{script.name} saves files of its own ({', '.join(writes)}), and sharing would run it "
                          "again; run it yourself with photontest -test SCRIPT --output DIR and share DIR")
     with tempfile.TemporaryDirectory(prefix="photontest-share-") as output:
-        argv = ["-test", str(script), "--core", "rust_only", "--output", output]
+        argv = ["-test", str(script), "--core", "rust_only", "--no-trial-log", "--output", output]
         for item in bind:
             argv += ["--bind", item]
         if data:
@@ -301,7 +309,8 @@ def build_payload(source: ShareSource, *, with_script: bool = False, hide_symbol
     if len(equity) < 2 or (equity <= 0).any():
         raise ShareError("the equity curve needs at least two bars, all above zero")
     hide = _hider(source.trades) if hide_symbols else (lambda text: text)
-    computed = _metrics(equity)
+    start = float(equity.iloc[0]) if source.start is None else source.start
+    computed = _metrics(equity, start)
     metrics = {**computed, **{k: v for k, v in source.metrics.items() if v is not None and k in computed}}
     trades = _trade_summary(source.trades, equity, hide_symbols)
     metrics["trades"] = _count(source.metrics.get("trades")) if source.metrics.get("trades") is not None else (
@@ -317,16 +326,16 @@ def build_payload(source: ShareSource, *, with_script: bool = False, hide_symbol
         "period": {"first": _day(equity.index[0]), "last": _day(equity.index[-1]), "bars": _bar_size(equity.index)},
         "metrics": {name: _round(value) for name, value in metrics.items()},
         "equity": {"t": [_day(stamp) for stamp in equity.index[keep]],
-                   "v": [round(float(value), 3) for value in equity.iloc[keep] / equity.iloc[0] * 100]},
+                   "v": [round(float(value), 3) for value in equity.iloc[keep] / start * 100]},
         "benchmark": None,
-        "years": _years(equity),
+        "years": _years(equity, start, source.added),
         "strategies": [{"name": f"Strategy {number}" if hide_symbols else _cap(str(row.get("name", "")),
                                                                                   LIMITS["label"]),
                         **{k: _round(row.get(k)) for k in ("trades", "annual_return", "max_drawdown", "sharpe")}}
                        for number, row in enumerate(source.strategies[:LIMITS["strategies"]], start=1)],
         "trades": trades,
-        "settings": [[_cap(hide(key), LIMITS["label"]), _cap(hide(value), LIMITS["value"])]
-                     for key, value in source.settings[:LIMITS["settings"]]
+        "settings": [["Percentages", source.percentages]] * bool(source.percentages) + [[_cap(hide(key), LIMITS["label"]), _cap(hide(value), LIMITS["value"])]
+                     for key, value in source.settings[:LIMITS["settings"] - 1]
                      if not hide_symbols or key.lower() in _SAFE_WHEN_HIDDEN],
         "script": None,
         "public": bool(public),
@@ -409,11 +418,11 @@ def _from_first_change(equity: pd.Series) -> pd.Series:
     return equity.iloc[max(int(moved[0]) - 1, 0):] if len(moved) else equity
 
 
-def _metrics(equity: pd.Series) -> dict[str, float | None]:
+def _metrics(equity: pd.Series, start: float | None = None) -> dict[str, float | None]:
     days = (equity.index[-1] - equity.index[0]).days
-    growth = equity.iloc[-1] / equity.iloc[0]
+    growth = equity.iloc[-1] / (equity.iloc[0] if start is None else start)
     daily = equity.resample("D").last().dropna().pct_change().dropna()
-    spread = daily.std()
+    spread, year = daily.std(), math.sqrt(calendar_periods_per_year(daily.index))
     downside = math.sqrt(float((daily.clip(upper=0) ** 2).mean())) if len(daily) else 0.0
     peak = equity.cummax()
     # Longest time below the last high, in calendar days (a stretch still open at the end counts to the end).
@@ -421,8 +430,8 @@ def _metrics(equity: pd.Series) -> dict[str, float | None]:
     longest = float((equity.index - pd.DatetimeIndex(high_day)).days.max())
     return {"annual_return": growth ** (365.25 / days) - 1 if days > 0 else None,
             "max_drawdown": float((1 - equity / peak).max()),
-            "sharpe": float(daily.mean() / spread * math.sqrt(252)) if spread and spread > 0 else None,
-            "sortino": float(daily.mean() / downside * math.sqrt(252)) if downside > 0 else None,
+            "sharpe": float(daily.mean() / spread * year) if spread and spread > 0 else None,
+            "sortino": float(daily.mean() / downside * year) if downside > 0 else None,
             "underwater_days": longest,
             "total_return": growth - 1}
 
@@ -443,16 +452,18 @@ def _thin(equity: pd.Series, limit: int) -> np.ndarray:
     return np.array(sorted(picks))
 
 
-def _years(equity: pd.Series) -> list[dict[str, Any]]:
-    rows, previous = [], float(equity.iloc[0])
+def _years(equity: pd.Series, start: float | None = None, added: bool = False) -> list[dict[str, Any]]:
+    """Each year's and month's return: the growth over it, or its part of the ``start`` when the returns add up."""
+    rows, previous = [], float(equity.iloc[0] if start is None else start)
+    change = (lambda end, begin: (end - begin) / start) if added else (lambda end, begin: end / begin - 1)
     first, last = equity.index[0], equity.index[-1]
     for year, values in equity.groupby(equity.index.year):
         end = float(values.iloc[-1])
-        row: dict[str, Any] = {"y": int(year), "r": _round(end / previous - 1), "m": [None] * 12}
+        row: dict[str, Any] = {"y": int(year), "r": _round(change(end, previous)), "m": [None] * 12}
         month_start = previous
         for month, month_values in values.groupby(values.index.month):
             month_end = float(month_values.iloc[-1])
-            row["m"][int(month) - 1] = _round(month_end / month_start - 1)
+            row["m"][int(month) - 1] = _round(change(month_end, month_start))
             month_start = month_end
         if (year == first.year and (first.month, first.day) > (1, 7)) or (
                 year == last.year and (last.month, last.day) < (12, 24)):
@@ -647,7 +658,7 @@ def save_card(payload: Mapping[str, Any], card: bytes) -> Path:
     import tempfile
 
     path = Path(tempfile.gettempdir()) / f"photontest-share-{digest(payload)[:12]}.png"
-    path.write_bytes(card)
+    write_private(path, card)
     return path
 
 
@@ -656,7 +667,7 @@ def save_data(payload: Mapping[str, Any]) -> Path:
     import tempfile
 
     path = Path(tempfile.gettempdir()) / f"photontest-share-{digest(payload)[:12]}.json"
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_private(path, json.dumps(payload, indent=2, ensure_ascii=False))
     return path
 
 

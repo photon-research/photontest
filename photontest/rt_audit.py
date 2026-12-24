@@ -51,6 +51,7 @@ _CLASS_ORDER = {name: idx for idx, name in enumerate(COMPATIBILITY_CLASSES)}
 _ALLOWED_TOP_SECTIONS = {
     "data",
     "default",
+    "node",
     "offsets",
     "notes",
     "library",
@@ -183,8 +184,8 @@ _FINDING_POINTERS: dict[str, str] = {
     ),
     "volrank name collision": "docs/reference/DSL_REFERENCE.md (VolRank name collision)",
     "strategym2m": "docs/reference/dsl/DSL_FIELD_CONTEXT_MATRIX.md (entry_setup legality)",
-    "customoutput": "docs/reference/REALTEST_COMPATIBILITY.md (custom output workflows)",
-    "custom output": "docs/reference/REALTEST_COMPATIBILITY.md (custom output workflows)",
+    "customoutput": "docs/PHOTONTEST_AND_REALTEST.md (output-only items)",
+    "custom output": "docs/PHOTONTEST_AND_REALTEST.md (output-only items)",
     "eventlist": "docs/guides/migration/DSL_REALTEST_MIGRATION_EXAMPLES.md (EventList Migration)",
     "event_import": "docs/guides/migration/DSL_REALTEST_MIGRATION_EXAMPLES.md (EventList Migration)",
     "events": "docs/guides/migration/DSL_REALTEST_MIGRATION_EXAMPLES.md (EventList Migration)",
@@ -658,7 +659,7 @@ def _classify_source_model(source_model: Any, notes: Sequence[ConfigNote] = (), 
             if str(key).casefold() in {"syminfo", "syminfofile", "eventlistfile"}:
                 findings.append(AuditFinding(
                     "recipe-required", f"_portfolio.import_sources[{idx}].{key}", key,
-                    "Supplied stock data has bounded numeric bindings; native file controls remain service-refused. "
+                    "Supplied stock data has bounded numeric bindings. "
                     "Unsupported missing/string/timing/economic forms still refuse.",
                     _evidence("stock_data_bindings", value),
                 ))
@@ -1005,7 +1006,7 @@ def _classify_translations(
                 "unsupported",
                 path,
                 "DaysHeld",
-                "RealTest 2.0.99.22 native parse error: DaysHeld is an unrecognized syntax element; imported RTS must refuse it.",
+                "parse error: DaysHeld is an unrecognized syntax element; imported RTS refuses it. Use BarsHeld.",
                 _evidence("daysheld_time_stop", raw_expr),
             )
         )

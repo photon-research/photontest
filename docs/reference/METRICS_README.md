@@ -57,11 +57,11 @@ The PhotonTest Metrics Module provides a canonical performance-analysis contract
 import photontest as pt
 
 # Run a DSL strategy on the Photon V3 engine
-results = pt.run_backtest_advanced_fast(strategy, df, initial_capital=100_000.0)
+results = pt.run_backtest(strategy, df, initial_capital=100_000.0)
 
 # Calculate comprehensive metrics
 metrics = pt.calculate_metrics(results, risk_free_rate=0.02)
-print(metrics['PeriodsPerYear'])  # annualization basis: 252, or 365 on 24/7 data
+print(metrics['PeriodsPerYear'])  # annualization basis: 252, 365 on 24/7 data, 52 on weekly bars, 12 on monthly ones
 
 # Access key metrics
 print(f"Return: {metrics['ROR']:.2%}")
@@ -108,11 +108,49 @@ risk_metrics = risk.calculate()
 
 Without an explicit `periods_per_year`, every metric surface (`MetricsCalculator`, `calculate_metrics`,
 `calculate_stats`, `summary()`, the app adapter, PhotonDesk, the research helpers) annualizes on the data's own
-calendar (`calendar_periods_per_year`), unless `trading_days_per_year` is set to something other than the default 252: 365 periods a year on 24/7 data, where Saturdays and Sundays are each at
-least 10% of the trading days (sessions, for intraday data); else the result's `trading_days_per_year` (252 by
+calendar (`calendar_periods_per_year`), unless `trading_days_per_year` is set to something other than 252 or 365. Bars longer than
+a day count themselves: 52 weeks, 12 months or 4 quarters a year. Else 365 periods a year on 24/7 data, where Saturdays and
+Sundays are each at least 10% of the trading days (sessions, for intraday data); else the result's `trading_days_per_year` (252 by
 default). CME or FX data with Sunday bars and night sessions with Saturday bars stay on 252. The `cm_vol20` cost-model
 input stays on sqrt(252), the basis the model was fitted on. Intraday results annualize their daily sessions the same way. An explicit `periods_per_year` wins. The
 basis is reported as `PeriodsPerYear`.
+
+### One calculation for every output
+
+`MetricsCalculator(row).table()` holds a result row by day (or bar): `equity` in money, and `return`, `growth` of 1 and
+`drawdown_pct` on the money the row's percentages are of. A deposit or a withdrawal is no gain and no loss. The console,
+`summary.csv`, `equity.csv`, `report.html`, a shared page, PhotonDesk and the agent tools all read it.
+`photontest.trades_frame(result)` is the same for trades: dates, `commission` and `slippage_cost`, `closed_by`, and with
+`track_excursions`, or a rule that reads `MAE` or `MFE`, the `worst_point` and `best_point` of each trade in money, its
+exit included. A target strategy's trades are its closed positions. `MAE` and `MFE` are the worst and best point of any single trade in percent of the starting
+money, and not available for a run that did not record them.
+
+### What a strategy's percentages are of
+
+In a run with several strategies, each strategy's return, drawdown, Sharpe and exposure are percentages of the money it
+sizes its trades from, day by day. So a strategy shows about the same numbers alone or beside others.
+
+- Strategies that share the account: each day's profit over the account that morning. Its drawdown is the fall it alone
+  caused, in percent of the account.
+- Separate cash, `StartPercent` or `use_combined_equity=False`: its own sleeve. A Python `allocation=` alone does not
+  change what a strategy sizes from, so it stays on the account.
+- An `allocation_basis` (RealTest's `Allocation` formula): that basis times its scale.
+- A weight book: the part of the account its `allocation` gives it, as the engine sizes it.
+- A tracker: its own capital.
+
+The base is the account, or the strategy's part of it, before any leverage factor (`capital_factor`,
+`fixed_sizing_capital`): at a factor of 2 the return on the account really doubles, and the percentages show it.
+When the base is not above zero, the percentages are not available from that bar on.
+A script with `Compounded: False` adds up its profits over the money it starts with, in every date range, year and month
+table: the account, or a fixed `Allocation: 50000`. Only there the tables differ from the script's own formulas:
+RealTest's `S.DDPct`, `Results` and `SaveTestListAs` divide by the account's start also when the `Allocation` is fixed.
+
+Dollar figures (`NetProfit`, `final_equity`, `initial_capital`, the equity curves) stay the strategy's own. A result row
+says which it is in `percent_base` (`"account"` or `"allocation"`); when the base is not the row's own curve,
+`equity_curve_percent` holds that money grown at the strategy's returns from `percent_start`. Returns compound, so the
+strategies' yearly returns add up to the book's only roughly. Script runs keep RealTest's own return definitions, also
+with one strategy: with `Allocation: S.Equity / 2` the percentages are of half the account, and `-test`, `report.html`
+and the Optimize table say "of its allocation". A PhotonDesk run saved before this rule keeps its numbers and is labelled an older run.
 
 ### Intraday aggregation behavior
 
@@ -144,6 +182,8 @@ it must not be adjusted for that axis a second time. See
 `UNALLOCATED_CASH` represents a material remainder after **net** strategy
 attribution. A difference between gross curves and the account caused solely
 by direct costs does not create a cash row with ratios on rounding noise.
+It is money, not a strategy: PhotonDesk, share pages and `-test` show its net profit once
+("cash outside strategies") and no return, drawdown, Sharpe or correlation.
 
 ### Target-position runs
 
@@ -186,7 +226,7 @@ The metrics module automatically handles different PhotonTest engine outputs:
 | Engine | Compatibility | Notes |
 |--------|---------------|-------|
 | `photontest.engine.run.run_backtest` | ✅ Full | Canonical Photon V3 engine |
-| `run_backtest_advanced_fast` | ✅ Full | Stable historical entry-point name; dispatches only to Photon V3 |
+| `pt.run_backtest` | ✅ Full | The public function, on Photon V3 (older name: `run_backtest_advanced_fast`) |
 | `run_backtest_protocol` | ✅ Full | Trusted-local Python strategy protocol |
 
 ## RealTest Compatibility

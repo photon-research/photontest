@@ -236,7 +236,7 @@ def _resolve_stop_limit_order(  # noqa: PLR0913
     entry_time_mode: str | None,
     qualifies,
 ) -> tuple[float | None, str | None, str | None]:
-    """A stop-limit entry (native RealTest 2.0.99.22, engine batch cases sl_*): the stop
+    """A stop-limit entry (native RealTest, engine batch cases sl_*): the stop
     triggers it, then it fills only within the limit. Triggered at the open: the open if
     within the limit (sl_long_open_between), else the limit when the bar reaches it later
     (sl_long_stop_below_open 99.5, sl_long_gap_then_limit 101), else no fill

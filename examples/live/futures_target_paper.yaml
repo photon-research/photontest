@@ -1,0 +1,60 @@
+# futures_target_paper.yaml: a generic MES/MNQ target book on an IBKR paper account through PhotonOMS
+# (PhotonLive Pro). Guide: photontest_live/README.md "Futures books".
+# -----------------------------------------------------------------------
+# A teaching example on paper only, not a recommended strategy. Before you start:
+#   - put futures_target.py where the daemon can import it:
+#       export PYTHONPATH=/absolute/path/to/examples/live
+#   - run TWS or IB Gateway for the paper account (port 7497) and set PHOTONTEST_LIVE_API_TOKEN in the environment;
+#   - sync PhotonData's MES and MNQ regular-session daily bars before 09:15 New York each day;
+#   - set PhotonOMS's futures margins for MES and MNQ (without them every opening order is refused
+#     not_ready: no_margin_rate), and replace the account number.
+# Start:   photontest-live start --config futures_target_paper.yaml
+# Enable:  photontest-live enable <deployment_id> --yes
+# -----------------------------------------------------------------------
+# Why each setting: a futures book takes daily next_open target owners only, on the Rust core; each symbol names
+# its root and point value in instrument_metadata_by_symbol (the backtest reads the same block); FuturesMargin and
+# roll costs stay backtest-only (live cash is principal). PhotonTest sends no roll orders yet: once a held contract
+# is past its switch date (the futures_roll_due warning), roll it by hand, opening the current contract first and
+# then closing the old one (or disable the deployment for the roll), or go flat.
+
+daemon:
+  host: "127.0.0.1"
+  port: 8765
+  data_dir: "~/.local/share/photontest_live_futures"
+  scheduler_enabled: true
+
+brokers:
+  ibkr_paper:
+    type: photonoms
+    paper: true
+    instrument_family: futures
+    account:
+      broker: ibkr
+      ibkr: {host: 127.0.0.1, port: 7497, client_id: 931, account: "DU0000000", market_data_type: 3}
+      policies:
+        futures_roots: [MES, MNQ]
+        futures_margins: {MES: 2500, MNQ: 3500}   # your broker's initial margin per contract
+
+deployments:
+  - name: futures_trend_paper
+    portfolio_path: "futures_target:paper_book"
+    broker: {ref: ibkr_paper}
+    mode: paper
+    schedule: {venue: NYSE, triggers: [pre_open]}
+    execution:
+      position_mode: one_way
+      marketdata:
+        provider: flexdata
+        market: futures
+        timeframe: 1d
+        options: {session: rth}
+    risk:
+      symbols: [MES.n.0, MNQ.n.0]
+    portfolio_options:
+      core: rust
+      timeframe: 1d
+      qty_lot_size: 1
+      roll_cost_policy: none
+      instrument_metadata_by_symbol:
+        MES.n.0: {root: MES, point_value: 5, roll_days_before_expiry: 7}
+        MNQ.n.0: {root: MNQ, point_value: 2, roll_days_before_expiry: 7}

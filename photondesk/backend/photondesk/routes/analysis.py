@@ -169,7 +169,7 @@ async def start_monte_carlo(session_id: str, run_id: str, body: MonteCarloReques
                 mc.start_returns_bootstrap,
                 job_id, run.equity_series, initial_capital,
                 n_simulations, run.metrics or {},
-                body.seed,
+                seed=body.seed, strategies=(run.portfolio_config or {}).get("strategies"),
             ), name=f"analysis:{job_id}", request_cancel=lambda: mc.cancel_job(job_id)
         )
     elif body.method == "block_bootstrap":
@@ -178,7 +178,7 @@ async def start_monte_carlo(session_id: str, run_id: str, body: MonteCarloReques
                 mc.start_block_bootstrap,
                 job_id, run.equity_series, initial_capital,
                 n_simulations, run.metrics or {},
-                body.block_size, body.seed,
+                body.block_size, body.seed, (run.portfolio_config or {}).get("strategies"),
             ), name=f"analysis:{job_id}", request_cancel=lambda: mc.cancel_job(job_id)
         )
     return {

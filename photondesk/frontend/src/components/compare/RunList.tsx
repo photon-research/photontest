@@ -2,7 +2,8 @@
 // browser and by a portfolio's Runs sub-tab.
 
 import { useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Star, X } from "lucide-react";
+import { fixed } from "@/utils/metricFormat";
+import { ChevronDown, ChevronRight, Star, X, Eye } from "lucide-react";
 import { distinctRunColors, getScope, MAX_COMPARE_RUNS, useCompareStore } from "@/stores/compareStore";
 import { paletteFor } from "@/constants/seriesPalette";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -25,6 +26,8 @@ export interface RunListEntry {
   isBaseline?: boolean;
   /** Submitted by an external agent. */
   fromAgent?: boolean;
+  /** The run shows days its script has set aside. */
+  daysAside?: boolean;
   favorite?: boolean;
   /** Shown before the run number when the list spans portfolios. */
   sessionName?: string;
@@ -85,7 +88,7 @@ interface Props {
   onOpen?: (entry: RunListEntry) => void;
   onDelete?: (entry: RunListEntry) => void;
   ariaLabel: string;
-  /** Second line with CAGR, MaxDD, Sharpe, trades and age. */
+  /** Second line with the yearly return, the worst fall, Sharpe, trades and age. */
   showMetrics?: boolean;
   /** Extra per-run actions, shown on hover or focus. */
   renderActions?: (entry: RunListEntry) => ReactNode;
@@ -199,6 +202,7 @@ export default function RunList({ scope, entries, onToggleFavorite, onOpen, onDe
             Agent
           </span>
         )}
+        {entry.daysAside && <Eye size={11} className="flex-shrink-0 text-slate-400" role="img" aria-label="Already viewed: this run shows days set aside"><title>Already viewed: this run shows days set aside</title></Eye>}
         {entry.isBaseline && (
           <span
             className="rounded border border-amber-500/60 px-1 font-sans text-micro text-amber-300"
@@ -209,7 +213,7 @@ export default function RunList({ scope, entries, onToggleFavorite, onOpen, onDe
           </span>
         )}
         {entry.sharpe != null && !showMetrics && (
-          <span className="font-mono text-mini text-slate-500" title="Sharpe">{entry.sharpe.toFixed(2)}</span>
+          <span className="font-mono text-mini text-slate-500" title="Sharpe">{fixed(entry.sharpe, 2)}</span>
         )}
         {renderActions && (
           <span className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
@@ -247,7 +251,7 @@ export default function RunList({ scope, entries, onToggleFavorite, onOpen, onDe
               return (
                 <span key={key} title={meta.label}>
                   {i > 0 && <span className="text-slate-700"> · </span>}
-                  <span className="text-slate-500">{key === "MaxDD" ? "DD" : key === "Sharpe" ? "S" : "CAGR"} </span>
+                  <span className="text-slate-500">{key === "MaxDD" ? "fall" : key === "Sharpe" ? "S" : "year"} </span>
                   {value == null ? "—" : meta.format(value)}
                 </span>
               );
@@ -255,7 +259,7 @@ export default function RunList({ scope, entries, onToggleFavorite, onOpen, onDe
             {entry.trades != null && (
               <span title="Trades">
                 <span className="text-slate-700"> · </span>
-                {entry.trades} <span className="text-slate-500">tr</span>
+                {entry.trades.toLocaleString()} <span className="text-slate-500">tr</span>
               </span>
             )}
             {entry.createdAt && (

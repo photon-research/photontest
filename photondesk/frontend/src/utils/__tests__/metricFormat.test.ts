@@ -1,9 +1,15 @@
 import { describe, it, expect } from "vitest";
 import {
+  fixed,
+  int,
+  keyPctFromFraction,
+  money,
+  moneyCents,
+  num2,
+  pctRaw,
   formatMetric,
   metricLabel,
   metricPolarity,
-  metricDesc,
   metricDelta,
   extendedMetricsToDisplay,
   METRIC_META,
@@ -18,11 +24,11 @@ describe("metricFormat", () => {
   });
 
   it("formats a fraction-based pct metric (CAGR) with ×100", () => {
-    expect(formatMetric("CAGR", 0.0544)).toBe("5.44%");
+    expect(formatMetric("CAGR", 0.0544)).toBe("5.4%");
   });
 
   it("formats an already-percent metric (MaxDD) without ×100", () => {
-    expect(formatMetric("MaxDD", 10.695)).toBe("10.70%");
+    expect(formatMetric("MaxDD", 10.695)).toBe("10.7%");
   });
 
   it("formats the win-rate fraction (PctWins) as a percent", () => {
@@ -42,8 +48,8 @@ describe("metricFormat", () => {
   });
 
   it("exposes labels, polarity, and group for known metrics", () => {
-    expect(metricLabel("MaxDD")).toBe("MaxDD");
-    expect(metricLabel("PctWins")).toBe("PctWins");
+    expect(metricLabel("MaxDD")).toBe("Worst fall");
+    expect(metricLabel("PctWins")).toBe("Winners");
     expect(metricLabel("Trades_per_year")).toBe("Trades/Yr");
     expect(metricLabel("AvgExposure")).toBe("AvgExp");
     expect(metricPolarity("MaxDD")).toBe("lower");
@@ -67,15 +73,8 @@ describe("metricFormat", () => {
   // X9: each metric carries a plain-English explanation surfaced as a tooltip.
   it("exposes a human description for headline metrics (X9)", () => {
     for (const key of ["CAGR", "Sharpe", "MaxDD", "PctWins", "ProfitFactor", "Calmar"]) {
-      const desc = metricDesc(key);
-      expect(typeof desc).toBe("string");
-      expect(desc.length).toBeGreaterThan(0);
-      expect(METRIC_META[key].desc).toBe(desc);
+      expect(METRIC_META[key].desc?.length).toBeGreaterThan(0);
     }
-  });
-
-  it("returns an empty description for unknown keys (X9)", () => {
-    expect(metricDesc("Mystery")).toBe("");
   });
 
   // X7: the previously orphaned extended metrics are now first-class registry
@@ -88,7 +87,7 @@ describe("metricFormat", () => {
       expect(metricLabel("RecoveryFactor")).toBe("Recovery Factor");
       // Ratio → plain two-decimal number.
       expect(formatMetric("RecoveryFactor", 2.345)).toBe("2.35");
-      expect(metricDesc("RecoveryFactor").length).toBeGreaterThan(0);
+      expect(METRIC_META.RecoveryFactor.desc?.length).toBeGreaterThan(0);
     });
 
     it("registers Max Consecutive Wins as a neutral Trade count", () => {
@@ -176,20 +175,20 @@ describe("metricDelta (X9)", () => {
     expect(d).not.toBeNull();
     expect(d!.improved).toBe(false);
     // CAGR is a fraction shown ×100, so the delta is formatted in the same units.
-    expect(d!.text).toBe("-3.00%");
+    expect(d!.text).toBe("-3.0%");
   });
 
   it("treats a falling lower-is-better metric (MaxDD) as an improvement", () => {
     const d = metricDelta("MaxDD", 8, 12);
     expect(d).not.toBeNull();
     expect(d!.improved).toBe(true);
-    expect(d!.text).toBe("-4.00%");
+    expect(d!.text).toBe("-4.0%");
   });
 
   it("treats a rising lower-is-better metric (MaxDD) as a regression", () => {
     const d = metricDelta("MaxDD", 15, 10);
     expect(d!.improved).toBe(false);
-    expect(d!.text).toBe("+5.00%");
+    expect(d!.text).toBe("+5.0%");
   });
 
   it("never reports a neutral metric as improved/regressed", () => {
@@ -197,5 +196,13 @@ describe("metricDelta (X9)", () => {
     expect(d).not.toBeNull();
     expect(d!.improved).toBeNull();
     expect(d!.text).toBe("+50");
+  });
+});
+
+describe("a number that rounds to nothing", () => {
+  it("has no sign, in any unit", () => {
+    expect([pctRaw(-0.001), keyPctFromFraction(-0.0001), num2(-0.004), money(-0.3), moneyCents(-0.001), int(-0.2), fixed(-0, 1)])
+      .toEqual(["0.00%", "0.0%", "0.00", "0", "0.00", "0", "0.0"]);
+    expect([fixed(-0.05, 2), money(-1200), fixed(-Infinity, 1)]).toEqual(["-0.05", (-1200).toLocaleString(), "-Infinity"]);
   });
 });

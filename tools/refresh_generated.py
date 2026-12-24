@@ -47,11 +47,12 @@ def refresh_except_counts() -> None:
 
 def main() -> int:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH"))))}
+    left = []
     for script in GENERATORS:
         print(f"refresh: {script}", flush=True)
         if subprocess.run([sys.executable, script], cwd=ROOT, env=env).returncode:
-            print(f"refresh: {script} failed (see above); nothing after it ran", flush=True)
-            return 1
+            print(f"refresh: {script} failed (see above); the others go on", flush=True)
+            left.append(script)
     sys.path.insert(0, str(ROOT))
     refresh_fault_table()
     refresh_except_counts()
@@ -63,8 +64,8 @@ def main() -> int:
         if code:  # 5 (nothing ran) is a failure too: both folders hold bookkeeping tests
             print(f"bookkeeping tests still fail in {tests}: edit the list each failure names", flush=True)
             return 1
-    print("bookkeeping tests pass; commit the refreshed files", flush=True)
-    return 0
+    print(f"bookkeeping tests pass; commit the refreshed files{', but these are not refreshed: ' + ', '.join(left) if left else ''}", flush=True)
+    return 1 if left else 0
 
 
 if __name__ == "__main__":

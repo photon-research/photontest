@@ -24,6 +24,7 @@ if _numba_target_path.is_file():
 
 import numpy as np
 import pandas as pd
+import photontest.data as _photontest_data
 
 
 # Test databases skip fsync. On this laptop's disk a protection-fuzz worker spent most of its time waiting for the
@@ -57,6 +58,9 @@ os.environ["PHOTONDESK_DATA_DIR"] = str(_PROCESS_TEST_ROOT / "photondesk")
 os.environ.pop("PHOTONDESK_DB_PATH", None)
 # A large CSV fixture must not fill the owner's CSV load cache; tests that exercise it set their own folder.
 os.environ["PHOTONTEST_CSV_CACHE_DIR"] = str(_PROCESS_TEST_ROOT / "csv_cache")
+# The made-up downloads below are saved like real ones, so never in the owner's ~/PhotonTest (2026-12-23: a test left 15
+# funds with random prices there). Tests with a folder of their own still set it.
+_photontest_data.yahoo_folder = lambda: _PROCESS_TEST_ROOT / "yahoo"
 
 # In some monorepo environments we run PhotonTest tests without pytest-asyncio installed.
 # PhotonTest's pyproject sets `asyncio_mode=auto`; register the ini key here to avoid

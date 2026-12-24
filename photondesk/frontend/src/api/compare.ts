@@ -43,8 +43,11 @@ export async function getRunBenchmark(
   runId: string,
   symbol: string,
   request: { start: string; end: string } | null,
+  /** Only prices of the run's own data file count. */
+  ownData = false,
 ): Promise<RunBenchmark> {
-  return apiGet<RunBenchmark>(`/runs/${runId}/benchmark?${new URLSearchParams({ symbol, ...request })}`);
+  const query = new URLSearchParams({ symbol, ...request, ...(ownData ? { own_data: "true" } : {}) });
+  return apiGet<RunBenchmark>(`/runs/${runId}/benchmark?${query}`);
 }
 
 export async function getPnlAttribution(runId: string): Promise<RunPnlAttribution> {

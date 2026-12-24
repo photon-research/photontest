@@ -43,7 +43,7 @@ export default function ShortcutFooter({ onOpenGettingStarted, onOpenShortcuts, 
   const getKeys = useShortcutStore((s) => s.getKeys);
   // B18: the photontest version of the code the backend runs.
   const [version, setVersion] = useState<string | null>(null);
-  // Phase 3: the backend compiles the engine core at startup; say so while it does.
+  // Without the Rust core the backend compiles the Python engine at startup; say so while it does.
   const [warmup, setWarmup] = useState<EngineWarmup | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -107,8 +107,7 @@ export default function ShortcutFooter({ onOpenGettingStarted, onOpenShortcuts, 
         </span>
       </div>
       <div className="flex-1" />
-      {/* With the Rust core the compile runs in the background and runs do not wait for it. */}
-      {warmup?.state === "running" && !warmup.background && (
+      {warmup?.state === "running" && (
         <span role="status" className="text-indigo-300" title="The backend is compiling the backtest engine once (photontest warmup), so runs start fast.">
           Preparing the engine…
         </span>

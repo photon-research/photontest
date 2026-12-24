@@ -1,23 +1,11 @@
-"""OHLC bars service -- loads per-symbol price data for a completed run.
-
-Reconstructs the engine RunSpec from a run's frozen portfolio_config (mirroring
-RunManager._run_core), calls the photontest adapter's load_data, slices the
-MultiIndex (date, symbol) DataFrame for one symbol + date range, and maps the
-columns to lightweight-charts candlestick rows.
-
-SPIKE-VERIFIED (demo_etf, symbol QQQ):
-  - adapter.load_data(spec) -> pandas.DataFrame, MultiIndex names ['date','symbol']
-  - columns: ['O','H','L','C','V', ...extras]  (UPPERCASE OHLCV for the
-    yfinance/demo/parquet paths; flexdata may differ -> we handle lower-case too)
-  - the 'date' level can be tz-aware -> we normalise to plain 'YYYY-MM-DD' strings
-
-Returned bar `time` is an ISO date string ('YYYY-MM-DD'), which lightweight-charts
-v5 accepts directly as a (business-day) time for daily candlestick data.
-"""
+"""One symbol's candles for the trade chart, from the data a run read: an ordinary run's config or a script run's script."""
 
 from __future__ import annotations
 
+from pathlib import Path
 import warnings
+
+import pandas as pd
 
 # Column-name candidates for both naming conventions seen in the engine.
 _COL_MAP: dict[str, tuple[str, ...]] = {
@@ -47,35 +35,64 @@ def _pick(columns, candidates: tuple[str, ...]) -> str | None:
     return None
 
 
-def load_run_bars(
-    run_portfolio_config: dict,
-    data_source: str | None,
-    symbol: str,
-    start: str | None = None,
-    end: str | None = None,
-) -> list[dict]:
-    """Load OHLC bars for one symbol from a run's frozen config.
+def _require_file(path: Path) -> None:
+    if not path.exists():
+        raise ValueError(f"The run's price file is gone: {path}. Put it back or run the test again.")
 
-    Mirrors RunManager._run_core spec construction so we load exactly the data
-    the backtest saw. Returns a list of dicts:
-        {time: 'YYYY-MM-DD', open, high, low, close, volume}
-    Returns [] when the symbol/range yields no rows.
-    """
-    if not run_portfolio_config or not symbol:
-        return []
 
+def price_file_changed(used: dict) -> bool:
+    """Whether the local price file a run read was written again since; a ValueError when it is gone."""
+    if used.get("size") is None:  # not a local file
+        return False
+    path = Path(used["source"])
+    _require_file(path)
+    stat = path.stat()
+    return (stat.st_size, pd.Timestamp(stat.st_mtime, unit="s", tz="UTC").isoformat()) != (used["size"], used["mtime"])
+
+
+def same_prices(used: dict, again: dict) -> bool:
+    """Whether two reads saw the same prices; how the file was named (the script, default data, --data) does not matter."""
+    return {**used, "origin": None} == {**again, "origin": None}
+
+
+def script_inputs(run, source_text: str, origin_path: str) -> dict:
+    """What ``load_script_panel`` and a rerun need to read the bars a script run read, or a ValueError that says why
+    those bars cannot be read again."""
+    from photontest.rts_variants import _snapshot, _source_hash
+
+    rts = run.rts or {}
+    used = rts.get("data_used") or {}
+    if not used.get("source") or not origin_path:
+        raise ValueError("This run did not keep which prices it read. Run the script again to see its chart.")
+    files = _snapshot(origin_path, source_text, rts.get("bindings"))[3]
+    saved = rts.get("resolved_source_sha256")
+    if (_source_hash(files) != saved) if saved else len(files) != 1:
+        raise ValueError("A file the script includes may have changed after this run. Run the script again.")
+    default = used["source"] if str(used.get("origin")).startswith("default") else None
+    return {"source_text": source_text, "data": rts.get("data") or default, "file_bindings": rts.get("bindings"),
+            "engine_options": rts.get("engine_options")}
+
+
+def _script_panel(run, source_text: str, origin_path: str, start: str | None, end: str | None) -> pd.DataFrame:
+    from photontest.research.book_stream import load_script_panel
+
+    return load_script_panel(origin_path, start=start, end=end, **script_inputs(run, source_text, origin_path))
+
+
+def _config_panel(config: dict, data_source: str | None, start: str | None, end: str | None) -> pd.DataFrame:
+    """The bars of an ordinary run: mirrors RunManager._run_core's spec, so they are what the backtest saw."""
     load_data, PortfolioConfig, RunSpec, DEFAULT_ENGINE = _import_adapter()
 
-    config = dict(run_portfolio_config)
+    config = dict(config)
     if data_source:
         config.setdefault("data_source", data_source)
     pc = PortfolioConfig.from_dict(config)
+    if Path(str(pc.data_source)).is_absolute():
+        _require_file(Path(pc.data_source))
     from photontest.app_services.services.run_spec_builder import check_portfolio_data_provenance
     data_provenance, _provenance_warnings = check_portfolio_data_provenance(pc)
     for message in _provenance_warnings:
         warnings.warn(message, RuntimeWarning, stacklevel=2)
-
-    # --- mirror RunManager._run_core lines 109-126 ---
     engine_options = dict(config.get("engine_options", {}))
     engine_options["use_portfolio_config"] = True
     engine_options["portfolio_config_json"] = pc.to_json()
@@ -83,8 +100,7 @@ def load_run_bars(
     benchmark = config.get("benchmark_source")
     if benchmark:
         engine_options["benchmark_source"] = benchmark
-
-    spec = RunSpec(
+    return load_data(RunSpec(
         portfolio_name=pc.name,
         data_source=pc.data_source,
         start_date=start or pc.start_date,
@@ -92,66 +108,52 @@ def load_run_bars(
         initial_capital=pc.initial_capital,
         engine_options=engine_options,
         data_provenance=data_provenance,
-    )
+    ))
 
-    df = load_data(spec)
-    if df is None or getattr(df, "empty", True):
+
+def load_run_bars(run, symbol: str, start: str | None = None, end: str | None = None, *,
+                  source_text: str | None = None, origin_path: str | None = None) -> tuple[list[dict], str | None]:
+    """One symbol's daily candles ``{time: 'YYYY-MM-DD', open, high, low, close, volume}`` from the data the run read,
+    and a note when a script run's prices are not surely the ones it read.
+
+    ``source_text`` and ``origin_path`` are a script run's own text and file. [] when the symbol has no bars there.
+    """
+    used = (run.rts or {}).get("data_used") or {}
+    note = None
+    if run.kind == "rts_test" and price_file_changed(used):
+        note = "The price file changed after this run. The chart shows the file as it is now."
+    elif run.kind == "rts_test" and used.get("size") is None:
+        note = f"Read again from {used.get('source')}. Prices updated after this run may differ."
+    if run.portfolio_config:
+        panel = _config_panel(run.portfolio_config, run.data_source, start, end)
+    elif run.kind == "rts_test":
+        panel = _script_panel(run, source_text or "", origin_path or "", start, end)
+    else:
+        raise ValueError("This run has no prices to draw")
+    bars = [] if panel is None or panel.empty else _candles(panel, symbol, start, end)
+    if note is None:
+        return bars, None
+    dates, shown = (run.equity_series or {}).get("dates") or [], {bar["time"] for bar in bars}
+    traded = {str(dates[int(trade[key])])[:10] for trade in run.trades or [] if trade.get("symbol") == symbol
+              for key in ("entry_date_idx", "exit_date_idx") if key in trade}
+    if not bars or any((not start or day >= start) and (not end or day <= end) for day in traded - shown):
+        raise ValueError(f"The prices changed after this run and no longer have {symbol} on these dates: "
+                         f"{used['source']}. Run the script again.")
+    return bars, note
+
+
+def _candles(panel: pd.DataFrame, symbol: str, start: str | None, end: str | None) -> list[dict]:
+    if symbol not in panel.index.get_level_values("symbol"):
         return []
-
-    # Slice the requested symbol off the MultiIndex (date, symbol).
-    level_names = list(df.index.names)
-    sym_level = "symbol" if "symbol" in level_names else (
-        level_names[1] if len(level_names) > 1 else None
-    )
-    if sym_level is None:
+    bars = panel.xs(symbol, level="symbol").sort_index()
+    columns = {name: _pick(bars.columns, candidates) for name, candidates in _COL_MAP.items()}
+    if not all(columns[name] for name in ("open", "high", "low", "close")):
         return []
-    try:
-        symbols_available = set(df.index.get_level_values(sym_level))
-    except (KeyError, IndexError):
-        return []
-    if symbol not in symbols_available:
-        return []
-
-    sub = df.xs(symbol, level=sym_level)
-    if sub.empty:
-        return []
-    sub = sub.sort_index()
-
-    o = _pick(sub.columns, _COL_MAP["open"])
-    h = _pick(sub.columns, _COL_MAP["high"])
-    low_col = _pick(sub.columns, _COL_MAP["low"])
-    c = _pick(sub.columns, _COL_MAP["close"])
-    v = _pick(sub.columns, _COL_MAP["volume"])
-    if not all((o, h, low_col, c)):
-        return []
-
-    bars: list[dict] = []
-    for idx, row in sub.iterrows():
-        # idx is the remaining 'date' level value; may be tz-aware Timestamp.
-        time_str = _to_date_str(idx)
-        if time_str is None:
-            continue
-        try:
-            bar = {
-                "time": time_str,
-                "open": float(row[o]),
-                "high": float(row[h]),
-                "low": float(row[low_col]),
-                "close": float(row[c]),
-                "volume": float(row[v]) if v is not None else 0.0,
-            }
-        except (TypeError, ValueError):
-            continue
-        bars.append(bar)
-    return bars
-
-
-def _to_date_str(value) -> str | None:
-    """Normalise a (possibly tz-aware) Timestamp/index value to 'YYYY-MM-DD'."""
-    if hasattr(value, "strftime"):
-        return value.strftime("%Y-%m-%d")
-    s = str(value)
-    # 'YYYY-MM-DD HH:MM:SS-05:00' -> take the date portion.
-    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
-        return s[:10]
-    return s or None
+    frame = pd.DataFrame({name: pd.to_numeric(bars[column], errors="coerce") if column else 0.0
+                          for name, column in columns.items()})
+    frame = frame.dropna(subset=["open", "high", "low", "close"]).fillna({"volume": 0.0})
+    # The chart has one candle a day: an intraday run's bars make up their day's candle.
+    days = frame.groupby(pd.DatetimeIndex(frame.index).strftime("%Y-%m-%d")).agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return [{"time": day, **row} for day, row in days.astype(float).to_dict("index").items()
+            if (not start or day >= start) and (not end or day <= end)]

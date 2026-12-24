@@ -1,14 +1,16 @@
-"""After an install on a CI runner: PhotonDesk runs a backtest, the MCP server answers, the PhotonDesk icon works.
+"""After an install on a CI runner: PhotonDesk runs a backtest, its page works in a browser, the MCP server answers, the
+PhotonDesk icon works.
 
 Run it with the installed PhotonTest's own Python (platforms.yml finds it):
 
-    python platform_smoke.py desk | mcp | icon
+    python platform_smoke.py desk | page | mcp | icon
 
-Standard library and the installed packages only. Each check prints what it saw and exits non-zero on a failure.
+Standard library and the installed packages only; `page` also needs playwright and the runner's Chrome. Each check prints what it saw and exits non-zero on a failure.
 """
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import signal
@@ -17,6 +19,8 @@ import sys
 import sysconfig
 import time
 from pathlib import Path
+from threading import Thread
+from urllib.parse import quote
 
 SCRIPTS = Path(sysconfig.get_path("scripts"))
 
@@ -71,6 +75,97 @@ def desk() -> None:
     finally:
         if bridge is not None:
             stop_desk()  # the Python process itself: on Windows photondesk.exe is only a launcher in front of it
+        server.terminate()
+        server.wait(timeout=60)
+
+
+class LiveServer(BaseHTTPRequestHandler):
+    """What PhotonLive answers for one book, at the address and with the token PhotonDesk uses by default."""
+
+    TOKEN = "platform-smoke"
+    BOOK = {"deployment_id": "smoke-1", "name": "Smoke book", "portfolio_ref": "/books/smoke.rts", "broker_ref": "paper",
+            "account_ref": "SMOKE", "mode": "paper", "state": "active", "schedule_rule": {}, "execution_policy": {},
+            "risk_policy": {}, "created_at": "2026-01-02T00:00:00+00:00", "updated_at": "2026-01-02T00:00:00+00:00"}
+    ACCOUNT = {"deployment_id": "smoke-1", "expected_account_ref": "SMOKE", "positions": [], "orders": [],
+               "account": {"account_id": "SMOKE", "equity": 100000.0, "cash": 100000.0, "buying_power": 100000.0,
+                           "currency": "USD", "timestamp": "2026-01-02T00:00:00+00:00"}}
+    ANSWERS = {
+        "/health": {"status": "ok", "kill_switch_active": False, "connected_brokers": ["paper"]},
+        "/status": {"ready": True, "kill_switch_active": False, "per_deployment": [],
+                    "deployments": {"total": 1, "active": 1, "disabled": 0, "halted": 0}},
+        "/deployments": [BOOK], "/deployments/smoke-1": BOOK, "/deployments/smoke-1/account": ACCOUNT,
+        "/deployments/smoke-1/execution-state": {"deployment_id": "smoke-1", "state": "active", "reason": ""},
+        "/alerts": {"alerts": [], "count": 0}, "/runs": [], "/deployments/smoke-1/held-orders": {"held": []}, "/deployments/smoke-1/days": {"days": []}}
+
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        known = self.headers.get("Authorization") == f"Bearer {self.TOKEN}"
+        body = json.dumps(self.ANSWERS.get(path, {"detail": "not in this stub"}) if known else {"detail": "Unauthorized"}).encode()
+        self.send_response(401 if not known else 200 if path in self.ANSWERS else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def page() -> None:
+    """In a real browser: the private start page signs it in, Test runs a script, and Live shows a book of a server.
+
+    A copy without the live part (the public package) must show no Live button instead."""
+    from photondesk.config import START_PAGE
+    from playwright.sync_api import expect, sync_playwright
+
+    address = os.environ.get("PHOTONTEST_LIVE_DAEMON_URL", "http://127.0.0.1:8765")  # as PhotonDesk itself
+    live = ThreadingHTTPServer(("127.0.0.1", int(address.rpartition(":")[2])), LiveServer)
+    Thread(target=live.serve_forever, daemon=True).start()
+    os.environ["PHOTONTEST_LIVE_API_TOKEN"] = LiveServer.TOKEN
+    server = subprocess.Popen([command("photondesk"), "--no-browser"])
+    bridge = None
+    try:
+        bridge = wait_for_desk()
+        has_live = bridge.request("GET", "/api/health")["live_routes"]
+        starter = bridge.request("POST", "/api/library/starter", {}, timeout=120)
+
+        def finished() -> int:
+            session = bridge.request("GET", "/api/library/session?path=" + quote(starter["origin_path"]))
+            runs = bridge.request("GET", f"/api/sessions/{session['id']}/runs") if session else []
+            return sum(run["status"] == "completed" for run in runs)
+
+        with sync_playwright() as playwright:
+            tab = playwright.chromium.launch(channel="chrome").new_page(viewport={"width": 1366, "height": 768})
+            tab.set_default_timeout(60_000)
+            tab.on("pageerror", lambda error: print("page error:", error))
+            before = finished()
+            try:
+                tab.goto(START_PAGE.as_uri())
+                expect(tab.get_by_role("button", name="Scripts", exact=True)).to_be_visible(timeout=60_000)
+                print("signed in at", tab.url)
+                tab.get_by_text(Path(starter["origin_path"]).stem).first.click()
+                expect(tab.get_by_test_id("rts-run-test")).to_be_enabled(timeout=300_000)  # a first start runs it by itself
+                tab.get_by_test_id("rts-run-test").click()
+                deadline = time.monotonic() + 300
+                while finished() == before:  # the `desk` check left a run: only a new one counts
+                    assert time.monotonic() < deadline, "the Test pressed in the page did not finish"
+                    time.sleep(0.5)
+                expect(tab.get_by_role("tab", name="Trades")).to_be_visible()
+                print("Test ran in the page: finished runs", before, "->", finished())
+                button = tab.get_by_title("Live Trading")
+                if has_live:
+                    button.click()
+                    tab.get_by_text("Smoke book").first.click()
+                    expect(tab.get_by_text("/books/smoke.rts")).to_be_visible()
+                    print("Live shows the server's book")
+                else:
+                    expect(button).to_have_count(0)
+                    print("no live part, no Live button")
+            finally:
+                tab.screenshot(path="platform-page.png")
+    finally:
+        if bridge is not None:
+            stop_desk()
         server.terminate()
         server.wait(timeout=60)
 
@@ -138,4 +233,4 @@ if __name__ == "__main__":
     from photontest.utils.stdio import utf8_pipes
 
     utf8_pipes()  # the paths printed here have non-ASCII letters
-    {"desk": desk, "mcp": mcp, "icon": icon}[sys.argv[1]]()
+    {"desk": desk, "page": page, "mcp": mcp, "icon": icon}[sys.argv[1]]()

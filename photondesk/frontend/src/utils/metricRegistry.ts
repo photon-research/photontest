@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { getMetricRegistry } from "@/api/compare";
-import { METRIC_META, METRIC_GROUPS, money, num1, num2, int, pctRaw, pctFromFraction } from "@/utils/metricFormat";
+import { METRIC_META, METRIC_GROUPS, money, num1, num2, int, plainInt, pctRaw, pctFromFraction, keyPctRaw, keyPctFromFraction } from "@/utils/metricFormat";
 import type { GoodDirection, MetricRegistry, MetricUnit } from "@/types/compare";
 
 export interface MetricColumnMeta {
@@ -16,9 +16,16 @@ export interface MetricColumnMeta {
   polarity: GoodDirection;
   description: string;
   format: (value: number) => string;
+  /** Name and format in a copied or saved table: what they were before the screen got plainer ones. */
+  fileLabel: string;
+  fileFormat: (value: number) => string;
   /** Stored unit from the engine registry (absent in the local fallback). */
   unit?: MetricUnit;
 }
+
+/** Renamed on screen; their key is the name saved tables always had. */
+const RENAMED = new Set(["CAGR", "MaxDD", "PctWins", "ProfitFactor", "Final Equity"]);
+const FILE_FORMAT = new Map([[int, plainInt], [keyPctRaw, pctRaw], [keyPctFromFraction, pctFromFraction]]);
 
 export const UNIT_FORMAT: Record<MetricUnit, (value: number) => string> = {
   money,
@@ -29,13 +36,18 @@ export const UNIT_FORMAT: Record<MetricUnit, (value: number) => string> = {
   count: num1,
 };
 
+/** The key percentages read with one decimal everywhere, their last-year twins ("MaxDD_1y") too. */
+const KEY_PERCENTS = new Set(["CAGR", "ROR", "MaxDD", "PctWins"]);
+const KEY_FORMAT: Partial<Record<MetricUnit, (value: number) => string>> = { pct: keyPctRaw, fraction: keyPctFromFraction };
+
 export interface ResolvedRegistry {
   groups: string[];
   metrics: MetricColumnMeta[];
   byKey: Map<string, MetricColumnMeta>;
 }
 
-function resolve(metrics: MetricColumnMeta[], groups: string[]): ResolvedRegistry {
+function resolve(shown: Omit<MetricColumnMeta, "fileLabel" | "fileFormat">[], groups: string[]): ResolvedRegistry {
+  const metrics = shown.map((m) => ({ ...m, fileLabel: RENAMED.has(m.key) ? m.key : m.label, fileFormat: FILE_FORMAT.get(m.format) ?? m.format }));
   return { groups, metrics, byKey: new Map(metrics.map((m) => [m.key, m])) };
 }
 
@@ -59,7 +71,7 @@ export function resolveRegistry(payload: MetricRegistry): ResolvedRegistry {
       group: m.group,
       polarity: m.good_direction,
       description: m.description,
-      format: UNIT_FORMAT[m.unit] ?? num2,
+      format: (KEY_PERCENTS.has(m.key.replace(/_1y$/, "")) ? KEY_FORMAT[m.unit] : undefined) ?? UNIT_FORMAT[m.unit] ?? num2,
       unit: m.unit,
     })),
     payload.groups,
@@ -67,6 +79,9 @@ export function resolveRegistry(payload: MetricRegistry): ResolvedRegistry {
 }
 
 /** Metadata for any key; unknown engine keys get a plain two-decimal column. */
+/** The worst and best point of a trade are left out where the run did not record them. */
+export const notRecorded = (key: string, value: unknown) => (key === "MAE" || key === "MFE") && typeof value !== "number";
+
 export function metricMeta(registry: ResolvedRegistry, key: string): MetricColumnMeta {
   return (
     registry.byKey.get(key) ?? {
@@ -76,6 +91,8 @@ export function metricMeta(registry: ResolvedRegistry, key: string): MetricColum
       polarity: "neutral",
       description: "",
       format: num2,
+      fileLabel: key,
+      fileFormat: num2,
     }
   );
 }

@@ -1,6 +1,5 @@
 """MCP exposes compute_sensitivity_surface (objective-over-grid) and
-run_trade_contribution_analysis (lucky-trade removal; the honest RENAME of the old
-mislabeled 'sensitivity'). Tool-level registration + dispatch + read-only access."""
+run_trade_contribution_analysis (lucky-trade removal). Tool-level registration + dispatch + read-only access."""
 from __future__ import annotations
 
 import pytest
@@ -48,13 +47,3 @@ def test_run_trade_contribution_analysis_dispatches(monkeypatch):
         "run_trade_contribution_analysis", {"optimization_id": "opt_x", "top_k": 3})
     assert resp["success"] is True
     assert seen["top_k"] == 3 and resp["result"]["fragile"] is True
-
-
-def test_old_mislabeled_sensitivity_name_is_gone_or_aliased():
-    # the old conflated 'run_sensitivity_analysis' must NOT exist as a fresh tool;
-    # if kept at all it is a deprecated alias to run_trade_contribution_analysis.
-    names = {t["name"] for t in TOOL_DEFINITIONS}
-    if "run_sensitivity_analysis" in names:
-        wf = next(t for t in TOOL_DEFINITIONS if t["name"] == "run_sensitivity_analysis")
-        assert "deprecated" in wf["description"].lower()
-        assert "trade_contribution" in wf["description"].lower()

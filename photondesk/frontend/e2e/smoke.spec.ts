@@ -11,23 +11,6 @@ test.describe("PhotonDesk Smoke Tests", () => {
     await api.cleanup();
   });
 
-  test("app loads into a usable portfolio test", async ({ page }) => {
-    await page.goto("/");
-
-    // The first-launch demo session ("MomentumDemo") is seeded + opened as a
-    // FlexLayout tab. The session name is incidental — what proves "usable" is that
-    // the session editor (mode toggle + Run control) mounted and nothing is still
-    // loading. ("Current Work" used to be a session-name/heading anchor here but no
-    // longer exists in the UI; the sidebar that listed it is collapsed by default.)
-    await expect(
-      page.locator(".flexlayout__tab_button_content", { hasText: "MomentumDemo" }).first(),
-    ).toBeVisible({ timeout: 30000 });
-    await expect(page.getByTestId("run-backtest")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Guided" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Source" })).toBeVisible();
-    await expect(page.getByText("Loading session...")).toHaveCount(0);
-  });
-
   test("health endpoint responds", async ({ request }) => {
     const resp = await request.get(`http://127.0.0.1:${backendPort}/api/health`);
     expect(resp.ok()).toBeTruthy();

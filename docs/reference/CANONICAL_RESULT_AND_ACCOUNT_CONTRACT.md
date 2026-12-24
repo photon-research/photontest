@@ -45,7 +45,7 @@ out; a group sums its members and groups may overlap, as above.
 
 Both recording options currently use the existing Python bar loop. Compiled
 kernel execution is unchanged when the options are off. This is why they are
-opt-in; the workload measurements are recorded with the W4-A implementation.
+opt-in.
 The options are available through engine options, `run_rts` keywords and RTS
 run request booleans in PhotonDesk/agent endpoints.
 

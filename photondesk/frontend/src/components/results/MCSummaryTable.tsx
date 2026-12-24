@@ -10,8 +10,8 @@ interface Props {
 
 const METRIC_LABELS: Record<string, string> = {
   sharpe: "Sharpe",
-  max_dd: "MaxDD",
-  cagr: "CAGR",
+  max_dd: "Worst fall",
+  cagr: "Per year",
   final_return: "Final return",
 };
 
@@ -35,13 +35,15 @@ interface McRow {
 }
 
 const label = (metric: string) => METRIC_LABELS[metric] ?? metric;
+/** A saved table keeps the names it always had. */
+const fileLabel = (metric: string) => ({ max_dd: "MaxDD", cagr: "CAGR" })[metric] ?? label(metric);
 
 function statColumn(key: string, title: string, pick: (s: MetricDistribution) => number): DataColumn<McRow> {
   return { key, label: title, value: (r) => pick(r.stats), text: (r) => formatValue(r.metric, pick(r.stats)) };
 }
 
 const COLUMNS: DataColumn<McRow>[] = [
-  { key: "metric", label: "Metric", align: "left", text: (r) => label(r.metric), className: "font-medium" },
+  { key: "metric", label: "Metric", align: "left", text: (r) => label(r.metric), fileText: (r) => fileLabel(r.metric), className: "font-medium" },
   {
     key: "original",
     label: "Original",
@@ -79,7 +81,7 @@ export default function MCSummaryTable({ summaryStats, originalRank }: Props) {
       const stats = summaryStats[metric];
       const rank = originalRank?.[metric];
       return [
-        label(metric),
+        fileLabel(metric),
         num(rank?.value),
         num(rank?.percentile),
         num(stats.mean),

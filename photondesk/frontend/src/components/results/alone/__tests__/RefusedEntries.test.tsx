@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 const getRefusedEntries = vi.hoisted(() => vi.fn());
 vi.mock("@/api/compare", () => ({ getRefusedEntries }));
 
+import { RecordContext } from "../../RecordBox";
 import RefusedEntries, { REFUSED_PAGE_SIZE } from "../RefusedEntries";
 
 const entry = (i: number) => ({
@@ -37,7 +38,10 @@ describe("RefusedEntries", () => {
 
   it("says how to record them when the run did not", async () => {
     getRefusedEntries.mockResolvedValue({ run_id: "off", total: null, offset: 0, rows: [] });
-    render(<RefusedEntries runId="off" />);
-    await waitFor(() => expect(screen.getByTestId("refused-entries-off").textContent).toMatch(/Tick "Refused entries"/));
+    const set = vi.fn();
+    render(<RecordContext.Provider value={{ on: {}, set }}><RefusedEntries runId="off" /></RecordContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("refused-entries-off").textContent).toMatch(/Tick the box and press Test/));
+    fireEvent.click(screen.getByLabelText("Refused entries on the next Test"));
+    expect(set).toHaveBeenCalledWith("include_refused_entries", true);
   });
 });

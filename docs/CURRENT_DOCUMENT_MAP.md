@@ -1,6 +1,6 @@
 # Current documentation map
 
-Last revised: 2026-12-10
+Last revised: 2026-12-22
 Role: navigation only
 
 This file routes readers to the authority for each question. It does not repeat
@@ -12,6 +12,11 @@ Short task guides. Each runs from an installed package on made-up data, except t
 portfolio books guide, which builds its data file from your own prices and cost model, and
 the columns guide, whose example packages are in the source checkout.
 
+- [Which way should I use?](guides/WHICH_WAY.md): script, Python, PhotonDesk, AI agent or weights, and the
+  words we use.
+- [Scripts on one page](guides/SCRIPTS_ON_ONE_PAGE.md): a complete first script, the words used most, when orders
+  fill, and position sizes.
+- [The evening run](guides/EVENING_RUN.md): tomorrow's orders from what you really hold, placed by hand.
 - [Quick start](guides/QUICK_START.md): install, compiled-core warmup and cache
   checking, a first backtest and its results.
 - [Step sessions](guides/STEP_SESSIONS.md): extend a run as bars arrive and verify it
@@ -24,7 +29,10 @@ the columns guide, whose example packages are in the source checkout.
 - [Columns from your own code and from Learn](guides/COLUMNS_AND_LEARN.md): a Python or Rust
   function as a named column in a script, its trust rule and look-ahead checks; `Learn`, a model
   trained walk-forward on the script's formulas whose forecasts are a column, its targets,
-  defaults and report (both backtests only).
+  defaults and report. With PhotonLive Pro both also run in live and paper trading, `Learn` on daily scripts only.
+- [Weight books](guides/WEIGHT_BOOKS.md): say how much of the account each symbol should hold, from small Python
+  functions, instead of when to enter and exit. For a table of weights you already have, `pt.backtest_weights` is enough.
+- [Examples index](../examples/README.md): every example and the data it needs.
 
 These guides route to the references below for details; they do not replace them.
 
@@ -33,7 +41,8 @@ These guides route to the references below for details; they do not replace them
 | Question | Authority |
 |---|---|
 | Where are live trading, the live daemon and broker order shapes documented? | In PhotonLive Pro, a separate paid product with a free trial; its docs ship with it. This repository writes order sheets (`photontest -orders`) and never sends orders. |
-| What are the current product and research limitations? | [`LIMITATIONS.md`](LIMITATIONS.md) |
+| Which computers and Python versions work? | [`SUPPORTED_PLATFORMS.md`](SUPPORTED_PLATFORMS.md) |
+| Can I trade my style with this, and what are the limits? | [`LIMITATIONS.md`](LIMITATIONS.md) |
 | What changed, and how do saved engine options migrate? | [`CHANGELOG.md`](../CHANGELOG.md) and [removed engine options](reference/ENGINE_OPTIONS_QUICK_REF.md#removed-in-0100) |
 
 ## Intraday and mixed-timeframe implementation

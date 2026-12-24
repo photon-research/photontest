@@ -140,3 +140,13 @@ def test_result_helpers_select_portfolio_from_list_results():
     assert "Sharpe" in rendered
     assert trades.loc[0, "strategy"] == "MeanReversion"
     assert trades.loc[0, "pnl"] == 25.0
+
+
+def test_result_row_kind_names_the_account_leftover_cash_trackers_and_strategies():
+    from photontest.result_helpers import result_row_kind
+
+    assert result_row_kind({"strategy_name": "PORTFOLIO"}) == "account"
+    assert result_row_kind({"name": "UNALLOCATED_CASH"}) == "leftover_cash"
+    assert result_row_kind({"strategy_name": "Spy", "is_tracker": True}) == "tracker"
+    assert result_row_kind({"strategy_name": "Portfolio"}) == "strategy"  # a strategy the user named so
+    assert result_row_kind("UNALLOCATED_CASH") == "leftover_cash"

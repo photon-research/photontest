@@ -66,6 +66,21 @@ export function integerChoices(value: number, pct: number, limit = 2001): number
   return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
 }
 
+/** The even steps the backend runs (prepare_sweep, mode "pct"): a whole number gets whole steps, each once. */
+export function evenSteps(value: number, pct: number, n: number): number[] {
+  const delta = (Math.abs(value) * pct) / 100;
+  const steps = n === 1 ? [value] : Array.from({ length: n }, (_, i) => value - delta + (2 * delta * i) / (n - 1));
+  return Number.isInteger(value) ? [...new Set(steps.map((v) => Math.floor(v + 0.5)))] : steps;
+}
+
+/** Where a value sits on an axis of equal cells, one per sorted tick: between two ticks when it was not tried. */
+export function axisPosition(ticks: number[], value: number): number {
+  const after = ticks.findIndex((tick) => tick >= value);
+  if (after < 0) return ticks.length;
+  if (ticks[after] === value) return after;
+  return after === 0 ? -1 : after - 1 + (value - ticks[after - 1]) / (ticks[after] - ticks[after - 1]);
+}
+
 /** "trendlong.quantity@17:15" → { label: "TrendLong · Quantity", where: "line 17" } with the item as written. */
 export function numberLabel(n: Pick<ScriptNumber, "name" | "line">): { label: string; where: string } {
   const at = n.name.lastIndexOf("@");

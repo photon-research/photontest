@@ -66,7 +66,7 @@ The PhotonTest Charts Module provides comprehensive interactive visualization ca
 import photontest as pt
 
 # Run a DSL strategy on the Photon V3 engine
-results = pt.run_backtest_advanced_fast(strategy, df, initial_capital=100_000.0)
+results = pt.run_backtest(strategy, df, initial_capital=100_000.0)
 
 # Create individual charts
 equity_fig = pt.create_equity_chart(results)

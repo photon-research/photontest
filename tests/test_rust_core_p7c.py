@@ -8,8 +8,7 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
+from photontest.engine.rust.compare import compare_results
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -23,12 +22,11 @@ def _rows(result):
     return result if isinstance(result, list) else [result]
 
 
-def _strict(build, frame, options, capital=10_000., check_warnings=True, rust_only=()):
+def _strict(build, frame, options, capital=10_000., check_warnings=True):
     reference = run_backtest(build(), frame, capital, dict(options))
     candidate = run_backtest(build(), frame, capital, {**options, "core": "rust"})
     assert all(row["core_path"] == "rust" for row in _rows(candidate)), _rows(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     for left, right in zip(_rows(reference), _rows(candidate)):
         assert not check_warnings or left.get("build_warning_details", []) == right.get("build_warning_details", [])
@@ -490,8 +488,6 @@ def test_a_zero_level_daily_fill_counts_bars_as_the_market_fill_it_is(limit):
     # Codex fix check P2 on #6: EntryLimit 0 is no level, so the order fills as a market order (`zero_market`).
     # B's only 1/9 bar is 16:00, the day's decision row: with AllowMissingBar True the 1/8 order fills there and,
     # as a market fill on its day's decision row, holds that close, so `BarsHeld >= 1` exits at the 1/10 open.
-    # Rust counts by the route taken (it counted by the field and started the zero-level fill at 0, a day late);
-    # [PY] keeps that (KNOWN_BUGS Daily-Intraday-1) and exits on 1/11.
     frame = _hourly(drop=[f"2024-01-09 {h}:00" for h in range(10, 16)], spikes=["2024-01-08 11:00"])
     extra = {} if limit is None else {"entry_limit": limit}
     build = lambda: [AdvancedStrategy(name="T", side="long", entry_setup="V > 7500", exit_rule="BarsHeld >= 1",
@@ -503,7 +499,7 @@ def test_a_zero_level_daily_fill_counts_bars_as_the_market_fill_it_is(limit):
     assert (str(trade["entry_timestamp"]), str(trade["exit_timestamp"]), trade["entry_kind"], trade["bars_held"]) == (
         "2024-01-09 15:00:00", "2024-01-10 09:00:00", "market", 1)
     python = [t for t in _rows(run_backtest(build(), frame, 100_000., dict(HOURLY)))[0]["trades"] if t["symbol"] == "B"]
-    assert str(python[0]["exit_timestamp"]) == ("2024-01-10 09:00:00" if limit is None else "2024-01-11 09:00:00")
+    assert str(python[0]["exit_timestamp"]) == "2024-01-10 09:00:00"
 
 
 def test_daily_exit_rule_fires_when_the_decision_row_bar_is_missing():
@@ -845,11 +841,7 @@ def test_entry_skipped_at_fill_is_allocated_again_by_the_reentry_pass(seed):
     # exit on that symbol the re-entry pass allocates it again and it rests (sweep seeds 67/158, Extern(@s0, Shares)).
     _, frame, options, capital = corpus.hetero_session_case(seed)
     options = {k: v for k, v in options.items() if not k.startswith(("slippage_model", "_corpus_"))}
-    # KNOWN_BUGS Daily-Intraday-1 case 5 (Rust-only), seed 67: s0's 1/28 S02 long holds one close (1/28) when
-    # liquidated at the end, S02's last bar inside its 09:00 - 11:00 window being on 1/28; [PY] counts the empty days
-    rust_only = [ExpectedDifference(candidate_values={"bars_held": 1}, predicate=lambda piece: (
-        piece["strategy"] == "s0" and piece["symbol"] == "S02" and piece["entry_date"] == 98))] if seed == 67 else []
-    _strict(lambda: corpus.hetero_session_case(seed)[0], frame, options, capital=capital, rust_only=rust_only)
+    _strict(lambda: corpus.hetero_session_case(seed)[0], frame, options, capital=capital)
 
 
 def test_shared_exit_qty_reading_cash_is_set_before_another_symbols_intrabar_exit():

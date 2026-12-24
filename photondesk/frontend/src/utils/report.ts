@@ -9,15 +9,19 @@
 import { getRunPeriods, postStats } from "@/api/compare";
 import { downloadTextFile } from "@/utils/download";
 import { lttbIndices } from "@/utils/downsample";
-import { metricStatesFromReceipt, normalizeDisplayMetrics, pctRaw } from "@/utils/metricFormat";
+import { fixed, metricStatesFromReceipt, normalizeDisplayMetrics, pctRaw } from "@/utils/metricFormat";
 import {
   DEFAULT_STRATEGY_COLUMNS,
   loadMetricRegistry,
   metricMeta,
   type MetricColumnMeta,
   type ResolvedRegistry,
+  notRecorded,
 } from "@/utils/metricRegistry";
-import { computeDrawdownFromEquity, primaryCurve } from "@/utils/normalize";
+import { primaryCurve } from "@/utils/normalize";
+import { primaryCurveKey } from "@/utils/resultPeriod";
+import { earned, falls, growth } from "@/utils/returns";
+import { LEFTOVER_CASH_LABEL, percentBaseLabel, saysPercentBase } from "@/utils/strategyStats";
 import type { RunPeriods, StatsRow } from "@/types/compare";
 import type { RunResult } from "@/types/run";
 
@@ -101,7 +105,8 @@ function renderEquityChart(run: RunResult): string {
   const values = primaryCurve(es);
   const n = Math.min(values.length, es.dates.length);
   if (n < 2) return `<p class="na">No equity curve stored for this run.</p>`;
-  const primaryName = Object.entries(es.curves).find(([, v]) => v === values)?.[0] ?? "Portfolio";
+  const primaryName = primaryCurveKey(es.curves)!;
+  const own = earned(es, primaryName);
   const bench = Object.entries(es.curves).find(([k]) => k.startsWith("Benchmark"));
 
   const W = 960;
@@ -135,8 +140,8 @@ function renderEquityChart(run: RunResult): string {
     return d;
   };
 
-  const dd = computeDrawdownFromEquity(values.slice(0, n));
-  const ddMin = Math.min(extent(dd)[0], 0) || -1;
+  const dd = falls(growth(own, 0, n - 1), own.added).map((v) => v ?? NaN);
+  const ddMin = Math.min(extent(dd.filter(isNum))[0], 0) || -1;
   const ddY = (v: number) => ddTop + (v / ddMin) * DD_H;
   const ddLine = path(dd, ddY);
   const ddArea = `${ddLine}L${x(n - 1).toFixed(1)},${ddTop}L${x(0).toFixed(1)},${ddTop}Z`;
@@ -160,7 +165,7 @@ function renderEquityChart(run: RunResult): string {
   <path class="ddarea" d="${ddArea}"/>
   <path class="ddline" d="${ddLine}"/>
   <text class="axis" x="${L - 8}" y="${ddTop + 4}" text-anchor="end">0%</text>
-  <text class="axis" x="${L - 8}" y="${ddTop + DD_H + 4}" text-anchor="end">${ddMin.toFixed(1)}%</text>
+  <text class="axis" x="${L - 8}" y="${ddTop + DD_H + 4}" text-anchor="end">${fixed(ddMin, 1)}%</text>
 </svg>`;
 }
 
@@ -185,6 +190,7 @@ function renderStatsGroups(run: RunResult, registry: ResolvedRegistry, states: S
     .filter((g) => byGroup.get(g)?.length)
     .map((group) => {
       const rows = byGroup.get(group)!
+        .filter((meta) => !notRecorded(meta.key, display[meta.key]))
         .map((meta) => {
           const v = display[meta.key];
           return `<tr><td class="lbl" title="${escapeHtml(meta.description)}">${escapeHtml(meta.label)}</td><td class="val ${signClass(meta, v)}">${metricText(meta, v, states)}</td></tr>`;
@@ -245,9 +251,9 @@ function renderPeriods(yearly: RunPeriods | null, monthly: RunPeriods | null): s
 
 // ---- strategy table ------------------------------------------------------
 
-function renderStrategies(rows: StatsRow[] | null, runId: string, registry: ResolvedRegistry): string | null {
+function renderStrategies(rows: StatsRow[] | null, run: RunResult, registry: ResolvedRegistry): string | null {
   if (rows === null) return `<p class="na">Strategy statistics not available.</p>`;
-  const mine = rows.filter((r) => r.run_id === runId);
+  const mine = rows.filter((r) => r.run_id === run.id);
   const strategies = mine.filter((r) => !r.is_portfolio);
   if (strategies.length === 0) return null;
   const portfolio = mine.find((r) => r.is_portfolio);
@@ -261,15 +267,15 @@ function renderStrategies(rows: StatsRow[] | null, runId: string, registry: Reso
     const cells = metas
       .map((m) => `<td class="num ${signClass(m, metrics[m.key])}">${metricText(m, metrics[m.key], states)}</td>`)
       .join("");
-    const contrib = isNum(r.contribution) ? `${r.contribution.toFixed(1)}%` : "—";
-    const corr = isNum(r.corr_to_book) ? r.corr_to_book.toFixed(2) : "—";
+    const contrib = isNum(r.contribution) ? `${fixed(r.contribution, 1)}%` : "—";
+    const corr = isNum(r.corr_to_book) ? fixed(r.corr_to_book, 2) : "—";
     return `<tr${bold ? ' class="book"' : ""}><td>${escapeHtml(name)}</td>${cells}<td class="num">${contrib}</td><td class="num">${corr}</td></tr>`;
   };
   const body = [
-    ...strategies.map((r) => row(r, r.strategy ?? "—", false)),
+    ...strategies.map((r) => row(r, r.strategy ?? LEFTOVER_CASH_LABEL, false)),
     ...(portfolio ? [row(portfolio, "Portfolio", true)] : []),
   ].join("");
-  return `<div class="scroll"><table class="grid-table strategies"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="scroll"><table class="grid-table strategies"><thead>${head}</thead><tbody>${body}</tbody></table></div>${run.equity_series && saysPercentBase(run.equity_series) ? `<p class="na">${percentBaseLabel(run.equity_series)}.</p>` : ""}`;
 }
 
 // ---- page ----------------------------------------------------------------
@@ -349,7 +355,7 @@ export function generateReport(run: RunResult, sessionName: string, data: Report
   const dates = run.equity_series?.dates ?? [];
   const range = dates.length ? `${dates[0].slice(0, 10)} → ${dates[dates.length - 1].slice(0, 10)}` : "—";
   const title = `${sessionName} · Run #${run.run_number}${run.label ? ` · ${run.label}` : ""}`;
-  const strategies = renderStrategies(data.strategyRows, run.id, data.registry);
+  const strategies = renderStrategies(data.strategyRows, run, data.registry);
   const generated = localStamp(data.generatedAt ?? new Date());
 
   return `<!DOCTYPE html>

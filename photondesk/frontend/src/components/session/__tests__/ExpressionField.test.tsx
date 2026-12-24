@@ -99,12 +99,12 @@ describe("ExpressionField", () => {
     );
     const cmContainer = container.querySelector("[data-testid='cm-container']");
     expect(cmContainer).toBeTruthy();
-    expect(editorBasics).toHaveBeenCalledWith({ search: false });
+    expect(editorBasics).toHaveBeenCalledWith({ search: false, label: "Rule" });
   });
 
   it("enables shared search behavior for a multi-line field", () => {
     render(<ExpressionField label="Formula" value="C > 0" onChange={vi.fn()} multiline />);
-    expect(editorBasics).toHaveBeenCalledWith({ search: true });
+    expect(editorBasics).toHaveBeenCalledWith({ search: true, label: "Rule" });
   });
 
   it("shows optional badge when optional prop is true", () => {

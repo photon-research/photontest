@@ -19,7 +19,6 @@ from photontest import AdvancedStrategy
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.dispatch import RustFallbackRefused
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
-from tests.rust_core_reference import daily_last_row_bars_held
 from tests.test_rust_core_slice import OPTIONS as HOURLY, _frame as _hourly_frame, _strategy as _hourly_strategy
 
 core = pytest.importorskip("photon_rust_core")
@@ -138,8 +137,7 @@ def test_hourly_daily_clock_hedge_allowance(seed):
     frame = _hourly_frame(seed, day_edges=True)
     options = {**HOURLY, "library": {"HedgeN": "Combined(PositionSum(IIF(StratNum == @Hedge, 0, 1)))"},
                "stats_groups": {"HedgeCap": {"strategies": ["Hedge"], "max_entries": HEDGE_RULE}}}
-    loop = _parity(_hourly_daily, frame, options,
-                   expected=lambda loop, rust: daily_last_row_bars_held(loop, rust, frame, options))
+    loop = _parity(_hourly_daily, frame, options)
     free = run_module.run_backtest(_hourly_daily(), frame, CAPITAL, {**HOURLY, "core": "python", "bar_core": "off"})
     assert _entries(loop, {"Hedge"}) != _entries(free, {"Hedge"})
 
@@ -237,8 +235,7 @@ def test_zero_sized_attempt_does_not_freeze_the_allowance():
     options = {**RT, "timeframe": "1h", "qty_round_step": 1.0,
                "library": {"BookN": "Combined(PositionSum(IIF(StratNum == @HB or StratNum == @HA, 0, 1)))"},
                "stats_groups": {"Hedges": {"strategies": ["HB", "HA"], "max_entries": "Max(0, BookN - S.Positions)"}}}
-    loop = _parity(_zero_sized, frame, options,
-                   expected=lambda loop, rust: daily_last_row_bars_held(loop, rust, frame, options))
+    loop = _parity(_zero_sized, frame, options)
     # third day: hour 1 HB's Z attempt sizes to zero (BookN 1: Book's X); hour 3 BookY fills Y (BookN 2); hour 4
     # HA's first attempt reads 2 - 0 = 2: X and Y fill (frozen at HB's zero attempt it would be 1 - 0 = 1)
     assert _entries(loop, {"HB"}) == []

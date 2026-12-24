@@ -34,7 +34,6 @@ def _pack(struct_class, setters, nt):
 
 
 @structref.register
-@structref.register
 class ProgramStruct(types.StructRef):
     def preprocess_fields(self, fields):
         return tuple((name, types.unliteral(typ)) for name, typ in fields)
@@ -360,14 +359,11 @@ structref.define_proxy(ProgramRef, ProgramStruct, [
     'ALLOC_PREV',
     'SS_PREV',
     'EXPR_PRIOR',
-    'GATE_BH',
-    'HAS_MASKS',
-    'DEC_GATE',
     'HAS_DEC',
     'DEC',
     'BH_DEC',
-    'BH_OPEN',
-    'CLOCK_MANAGED',
+    'OWN_BARS',
+    'BAR_NO',
     'HAS_EXEC_SRC',
     'EXEC_SRC',
     'NC_SCHED',
@@ -573,8 +569,6 @@ structref.define_proxy(ProgramRef, ProgramStruct, [
     'SESSION',
     'GAPS',
     'STALE',
-    'OWN_DEC',
-    'INTRADAY_DAILY',
     'COARSE_CLOCK',
     'RED_AST',
     'RED_OPS',
@@ -952,266 +946,261 @@ def _pack_program_12(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, 
     st.ALLOC_PREV = v12
     st.SS_PREV = v13
     st.EXPR_PRIOR = v14
-    st.GATE_BH = v15
-    st.HAS_MASKS = v16
-    st.DEC_GATE = v17
-    st.HAS_DEC = v18
-    st.DEC = v19
-    st.BH_DEC = v20
-    st.BH_OPEN = v21
-    st.CLOCK_MANAGED = v22
-    st.HAS_EXEC_SRC = v23
-    st.EXEC_SRC = v24
+    st.HAS_DEC = v15
+    st.DEC = v16
+    st.BH_DEC = v17
+    st.OWN_BARS = v18
+    st.BAR_NO = v19
+    st.HAS_EXEC_SRC = v20
+    st.EXEC_SRC = v21
+    st.NC_SCHED = v22
+    st.NC_FREEZE = v23
+    st.HAS_NO_SRC = v24
 
 
 @njit(cache=True)
 def _pack_program_13(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.NC_SCHED = v0
-    st.NC_FREEZE = v1
-    st.HAS_NO_SRC = v2
-    st.NO_SRC = v3
-    st.HAS_ENTRY_SRC = v4
-    st.ENTRY_SRC = v5
-    st.OWNER = v6
-    st.SCHED_PRICE = v7
-    st.EXPIRY = v8
-    st.STOP_TIF_DAY = v9
-    st.LIMIT_TIF_DAY = v10
-    st.IB_OVR = v11
-    st.DAY_SESSION = v12
-    st.HAS_PLAN = v13
-    st.PLAN_HTF = v14
-    st.HAS_TEST_PLAN = v15
-    st.TEST_HTF = v16
-    st.CAT_ON = v17
-    st.CATV = v18
-    st.CAT_MID = v19
-    st.CAT_CAP = v20
-    st.SG_MSC = v21
-    st.MSC = v22
-    st.CAT_IDS = v23
-    st.EG_N = v24
+    st.NO_SRC = v0
+    st.HAS_ENTRY_SRC = v1
+    st.ENTRY_SRC = v2
+    st.OWNER = v3
+    st.SCHED_PRICE = v4
+    st.EXPIRY = v5
+    st.STOP_TIF_DAY = v6
+    st.LIMIT_TIF_DAY = v7
+    st.IB_OVR = v8
+    st.DAY_SESSION = v9
+    st.HAS_PLAN = v10
+    st.PLAN_HTF = v11
+    st.HAS_TEST_PLAN = v12
+    st.TEST_HTF = v13
+    st.CAT_ON = v14
+    st.CATV = v15
+    st.CAT_MID = v16
+    st.CAT_CAP = v17
+    st.SG_MSC = v18
+    st.MSC = v19
+    st.CAT_IDS = v20
+    st.EG_N = v21
+    st.EG_MEM = v22
+    st.EG_CAP = v23
+    st.GUARD_L = v24
 
 
 @njit(cache=True)
 def _pack_program_14(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.EG_MEM = v0
-    st.EG_CAP = v1
-    st.GUARD_L = v2
-    st.GUARD_S = v3
-    st.ANY_GUARD_L = v4
-    st.ANY_GUARD_S = v5
-    st.GCAP_L = v6
-    st.GCAP_S = v7
-    st.GBAD_L = v8
-    st.GBAD_S = v9
-    st.GRAW_L = v10
-    st.GRAW_S = v11
-    st.GUARD_WJ = v12
-    st.FILL_ROUND = v13
-    st.FR_ON = v14
-    st.LEV = v15
-    st.MAXLEV = v16
-    st.LAT = v17
-    st.MVP = v18
-    st.PYR = v19
-    st.PYR_ON = v20
-    st.PYR_MAX = v21
-    st.PYR_TRAIL = v22
-    st.ROLL = v23
-    st.ROLL_M = v24
+    st.GUARD_S = v0
+    st.ANY_GUARD_L = v1
+    st.ANY_GUARD_S = v2
+    st.GCAP_L = v3
+    st.GCAP_S = v4
+    st.GBAD_L = v5
+    st.GBAD_S = v6
+    st.GRAW_L = v7
+    st.GRAW_S = v8
+    st.GUARD_WJ = v9
+    st.FILL_ROUND = v10
+    st.FR_ON = v11
+    st.LEV = v12
+    st.MAXLEV = v13
+    st.LAT = v14
+    st.MVP = v15
+    st.PYR = v16
+    st.PYR_ON = v17
+    st.PYR_MAX = v18
+    st.PYR_TRAIL = v19
+    st.ROLL = v20
+    st.ROLL_M = v21
+    st.ROLL_ABS = v22
+    st.ROLL_SCALE = v23
+    st.ATTR_ROLL = v24
 
 
 @njit(cache=True)
 def _pack_program_15(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.ROLL_ABS = v0
-    st.ROLL_SCALE = v1
-    st.ATTR_ROLL = v2
-    st.FUND = v3
-    st.FUND_M = v4
-    st.ATTR_FUND = v5
-    st.FIN = v6
-    st.FIN_PPY = v7
-    st.FIN_LONG = v8
-    st.FIN_SHORT = v9
-    st.BAL = v10
-    st.BAL_YEARS = v11
-    st.BAL_CASH = v12
-    st.BAL_MARGIN = v13
-    st.BAL_BORROW = v14
-    st.BAL_PROCEEDS = v15
-    st.CHARGE = v16
-    st.DIV = v17
-    st.DIV_M = v18
-    st.DIV_IGNORE = v19
-    st.SPLIT = v20
-    st.SPLIT_M = v21
-    st.SPLIT_CUM = v22
-    st.DS_FLAG = v23
-    st.DS_MAT = v24
+    st.FUND = v0
+    st.FUND_M = v1
+    st.ATTR_FUND = v2
+    st.FIN = v3
+    st.FIN_PPY = v4
+    st.FIN_LONG = v5
+    st.FIN_SHORT = v6
+    st.BAL = v7
+    st.BAL_YEARS = v8
+    st.BAL_CASH = v9
+    st.BAL_MARGIN = v10
+    st.BAL_BORROW = v11
+    st.BAL_PROCEEDS = v12
+    st.CHARGE = v13
+    st.DIV = v14
+    st.DIV_M = v15
+    st.DIV_IGNORE = v16
+    st.SPLIT = v17
+    st.SPLIT_M = v18
+    st.SPLIT_CUM = v19
+    st.DS_FLAG = v20
+    st.DS_MAT = v21
+    st.ANY_DS = v22
+    st.HAS_SCORES = v23
+    st.SC_FLAG = v24
 
 
 @njit(cache=True)
 def _pack_program_16(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.ANY_DS = v0
-    st.HAS_SCORES = v1
-    st.SC_FLAG = v2
-    st.SC_OPS = v3
-    st.SC_VALS = v4
-    st.SC_CH = v5
-    st.SC_MIDS = v6
-    st.XSNAP = v7
-    st.QSNAP = v8
-    st.RT_SAME_BAR = v9
-    st.REBAL = v10
-    st.REBAL_THR_MODE = v11
-    st.REBAL_BOUND = v12
-    st.REBAL_W = v13
-    st.REBAL_THR = v14
-    st.XVP = v15
-    st.SPILL = v16
-    st.CANCEL_REM = v17
-    st.CF = v18
-    st.CF_IN = v19
-    st.CF_FEE = v20
-    st.CF_K = v21
-    st.OF = v22
-    st.OF_IDS = v23
-    st.OF_VALUES = v24
+    st.SC_OPS = v0
+    st.SC_VALS = v1
+    st.SC_CH = v2
+    st.SC_MIDS = v3
+    st.XSNAP = v4
+    st.QSNAP = v5
+    st.RT_SAME_BAR = v6
+    st.REBAL = v7
+    st.REBAL_THR_MODE = v8
+    st.REBAL_BOUND = v9
+    st.REBAL_W = v10
+    st.REBAL_THR = v11
+    st.XVP = v12
+    st.SPILL = v13
+    st.CANCEL_REM = v14
+    st.CF = v15
+    st.CF_IN = v16
+    st.CF_FEE = v17
+    st.CF_K = v18
+    st.OF = v19
+    st.OF_IDS = v20
+    st.OF_VALUES = v21
+    st.OC_VALUES = v22
+    st.MX = v23
+    st.MX_FM = v24
 
 
 @njit(cache=True)
 def _pack_program_17(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.OC_VALUES = v0
-    st.MX = v1
-    st.MX_FM = v2
-    st.MX_MF = v3
-    st.MX_MODE = v4
-    st.MX_MAX = v5
-    st.MX_LOG = v6
-    st.MX_SCHED = v7
-    st.BETA = v8
-    st.BETA_V = v9
-    st.BETA_B = v10
-    st.WOP = v11
-    st.EBA = v12
-    st.SGX = v13
-    st.STAGE = v14
-    st.RED = v15
-    st.RED_STEP = v16
-    st.TGT_ON = v17
-    st.TGT = v18
-    st.TGT_ET = v19
-    st.TGT_UNIT = v20
-    st.TGT_ALLOC = v21
-    st.TGT_SSCORE = v22
-    st.TGT_MPT = v23
-    st.TGT_NRANK = v24
+    st.MX_MF = v0
+    st.MX_MODE = v1
+    st.MX_MAX = v2
+    st.MX_LOG = v3
+    st.MX_SCHED = v4
+    st.BETA = v5
+    st.BETA_V = v6
+    st.BETA_B = v7
+    st.WOP = v8
+    st.EBA = v9
+    st.SGX = v10
+    st.STAGE = v11
+    st.RED = v12
+    st.RED_STEP = v13
+    st.TGT_ON = v14
+    st.TGT = v15
+    st.TGT_ET = v16
+    st.TGT_UNIT = v17
+    st.TGT_ALLOC = v18
+    st.TGT_SSCORE = v19
+    st.TGT_MPT = v20
+    st.TGT_NRANK = v21
+    st.TGT_SORD = v22
+    st.TGT_SRANK = v23
+    st.TGT_MDW = v24
 
 
 @njit(cache=True)
 def _pack_program_18(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.TGT_SORD = v0
-    st.TGT_SRANK = v1
-    st.TGT_MDW = v2
-    st.TGT_MTV = v3
-    st.TGT_DRB = v4
-    st.TGT_CAPS = v5
-    st.TGT_LOT = v6
-    st.TGT_VOL = v7
-    st.TGT_FLAT = v8
-    st.TGT_FB = v9
-    st.TGT_NOSHORT = v10
-    st.HAS_ALLOC = v11
-    st.ALLOC_BASIS = v12
-    st.ALLOC_K = v13
-    st.ALLOC_OFF = v14
-    st.SOLE = v15
-    st.COARSE_COL = v16
-    st.LAST_DC = v17
-    st.SS_SETUPSUM = v18
-    st.POM_CLOSE = v19
-    st.AMO = v20
-    st.HAS_PCS = v21
-    st.PCS = v22
-    st.PRS_GE1 = v23
-    st.PRS_LT1 = v24
+    st.TGT_MTV = v0
+    st.TGT_DRB = v1
+    st.TGT_CAPS = v2
+    st.TGT_LOT = v3
+    st.TGT_VOL = v4
+    st.TGT_FLAT = v5
+    st.TGT_FB = v6
+    st.TGT_NOSHORT = v7
+    st.HAS_ALLOC = v8
+    st.ALLOC_BASIS = v9
+    st.ALLOC_K = v10
+    st.ALLOC_OFF = v11
+    st.SOLE = v12
+    st.COARSE_COL = v13
+    st.LAST_DC = v14
+    st.SS_SETUPSUM = v15
+    st.POM_CLOSE = v16
+    st.AMO = v17
+    st.HAS_PCS = v18
+    st.PCS = v19
+    st.PRS_GE1 = v20
+    st.PRS_LT1 = v21
+    st.TGT_WEEKLY_CLOSE = v22
+    st.RT_STATS = v23
+    st.RT_NUMBER = v24
 
 
 @njit(cache=True)
 def _pack_program_19(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.TGT_WEEKLY_CLOSE = v0
-    st.RT_STATS = v1
-    st.RT_NUMBER = v2
-    st.RT_CALENDAR = v3
-    st.RT_COMPOUNDED = v4
-    st.RT_DD_COMPOUNDED = v5
-    st.XQ_CODE = v6
-    st.XQ_CONST = v7
-    st.RT_INTRADAY = v8
-    st.SS_ORDER_ONLY = v9
-    st.SS_CAND = v10
-    st.TGT_SCOPE = v11
-    st.EVT_CODE = v12
-    st.EVT_CONST = v13
-    st.XVT_CODE = v14
-    st.XVT_CONST = v15
-    st.PV_BY_SYMBOL = v16
-    st.PV_FINITE = v17
-    st.FCASH = v18
-    st.FM_DEFAULT = v19
-    st.FM_AST = v20
-    st.FM_OPS = v21
-    st.FM_VALS = v22
-    st.FM_CH = v23
-    st.FM_MIDS = v24
+    st.RT_CALENDAR = v0
+    st.RT_COMPOUNDED = v1
+    st.RT_DD_COMPOUNDED = v2
+    st.XQ_CODE = v3
+    st.XQ_CONST = v4
+    st.RT_INTRADAY = v5
+    st.SS_ORDER_ONLY = v6
+    st.SS_CAND = v7
+    st.TGT_SCOPE = v8
+    st.EVT_CODE = v9
+    st.EVT_CONST = v10
+    st.XVT_CODE = v11
+    st.XVT_CONST = v12
+    st.PV_BY_SYMBOL = v13
+    st.PV_FINITE = v14
+    st.FCASH = v15
+    st.FM_DEFAULT = v16
+    st.FM_AST = v17
+    st.FM_OPS = v18
+    st.FM_VALS = v19
+    st.FM_CH = v20
+    st.FM_MIDS = v21
+    st.FM_CODE = v22
+    st.FM_CONST = v23
+    st.ROLL_FORMULA = v24
 
 
 @njit(cache=True)
 def _pack_program_20(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24):
-    st.FM_CODE = v0
-    st.FM_CONST = v1
-    st.ROLL_FORMULA = v2
-    st.ROLL_EVENT = v3
-    st.RC_AST = v4
-    st.RC_OPS = v5
-    st.RC_VALS = v6
-    st.RC_CH = v7
-    st.RC_MIDS = v8
-    st.RC_CODE = v9
-    st.RC_CONST = v10
-    st.RC_SNAP = v11
-    st.RT_COST = v12
-    st.RED_FLOOR = v13
-    st.XSTOP_KEEP_PREV = v14
-    st.XLIMIT_KEEP_PREV = v15
-    st.RTC_FLAGS = v16
-    st.RTC_PRICES = v17
-    st.PNL = v18
-    st.REFUSED = v19
-    st.PNL_DAY = v20
-    st.PNL_START = v21
-    st.PR_DEF_HI = v22
-    st.PR_DEF_LO = v23
-    st.ENTRY_DAY = v24
+    st.ROLL_EVENT = v0
+    st.RC_AST = v1
+    st.RC_OPS = v2
+    st.RC_VALS = v3
+    st.RC_CH = v4
+    st.RC_MIDS = v5
+    st.RC_CODE = v6
+    st.RC_CONST = v7
+    st.RC_SNAP = v8
+    st.RT_COST = v9
+    st.RED_FLOOR = v10
+    st.XSTOP_KEEP_PREV = v11
+    st.XLIMIT_KEEP_PREV = v12
+    st.RTC_FLAGS = v13
+    st.RTC_PRICES = v14
+    st.PNL = v15
+    st.REFUSED = v16
+    st.PNL_DAY = v17
+    st.PNL_START = v18
+    st.PR_DEF_HI = v19
+    st.PR_DEF_LO = v20
+    st.ENTRY_DAY = v21
+    st.SESSION = v22
+    st.GAPS = v23
+    st.STALE = v24
 
 
 @njit(cache=True)
-def _pack_program_21(st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13):
-    st.SESSION = v0
-    st.GAPS = v1
-    st.STALE = v2
-    st.OWN_DEC = v3
-    st.INTRADAY_DAILY = v4
-    st.COARSE_CLOCK = v5
-    st.RED_AST = v6
-    st.RED_OPS = v7
-    st.RED_VALS = v8
-    st.RED_CH = v9
-    st.RED_MIDS = v10
-    st.RAW_C = v11
-    st.MARK_CLOSE = v12
-    st.MALFORMED = v13
+def _pack_program_21(st, v0, v1, v2, v3, v4, v5, v6, v7, v8):
+    st.COARSE_CLOCK = v0
+    st.RED_AST = v1
+    st.RED_OPS = v2
+    st.RED_VALS = v3
+    st.RED_CH = v4
+    st.RED_MIDS = v5
+    st.RAW_C = v6
+    st.MARK_CLOSE = v7
+    st.MALFORMED = v8
 
 
 def pack_program(nt):
@@ -1873,8 +1862,6 @@ def pack_scratch(nt):
         _pack_scratch_7,
         _pack_scratch_8,
     ), nt)
-
-
 
 
 def _generate() -> str:  # pragma: no cover - development helper

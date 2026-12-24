@@ -1,63 +1,36 @@
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, it, expect } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
 import ResizablePanel from "../ResizablePanel";
 
+const panel = (mode: "side" | "full" | "hidden") => (
+  <ResizablePanel storageKey="w" defaultPercent={34} mode={mode} label="Editor width"><div data-testid="child" /></ResizablePanel>
+);
+const outer = () => screen.getByTestId("child").parentElement as HTMLElement;
+
 describe("ResizablePanel", () => {
-  it("renders children at the default height", () => {
-    render(
-      <ResizablePanel defaultHeight={300}>
-        <div data-testid="panel-child">content</div>
-      </ResizablePanel>,
-    );
-    const child = screen.getByTestId("panel-child");
-    // walk up to the outer panel wrapper that carries the inline height
-    const outer = child.closest("[style]") as HTMLElement | null;
-    expect(child).toBeTruthy();
-    expect(outer).toBeTruthy();
+  beforeEach(() => localStorage.clear());
+
+  it("takes its share of the width; the bar moves with the arrow keys, inside its limits", () => {
+    render(panel("side"));
+    expect(outer().style.width).toBe("34%");
+    const bar = screen.getByRole("separator", { name: "Editor width" });
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    expect(outer().style.width).toBe("36%");
+    for (let i = 0; i < 30; i += 1) fireEvent.keyDown(bar, { key: "ArrowLeft" });
+    expect(outer().style.width).toBe("20%");
   });
 
-  it("renders a resize handle by default", () => {
-    render(
-      <ResizablePanel defaultHeight={300}>
-        <div>content</div>
-      </ResizablePanel>,
-    );
-    expect(screen.getByTitle("Drag to resize")).toBeTruthy();
+  it("remembers the width in this browser", () => {
+    localStorage.setItem("w", "50.5");
+    render(panel("side"));
+    expect(outer().style.width).toBe("50.5%");
   });
 
-  it("collapses to height 0 when controlled collapsed is true (X24)", () => {
-    render(
-      <ResizablePanel defaultHeight={300} collapsed>
-        <div data-testid="panel-child">content</div>
-      </ResizablePanel>,
-    );
-    const child = screen.getByTestId("panel-child");
-    const outer = child.closest("[style]") as HTMLElement;
-    expect(outer.style.height).toBe("0px");
-  });
-
-  it("hides the resize handle while collapsed (X24)", () => {
-    render(
-      <ResizablePanel defaultHeight={300} collapsed>
-        <div>content</div>
-      </ResizablePanel>,
-    );
-    expect(screen.queryByTitle("Drag to resize")).toBeNull();
-  });
-
-  it("restores the height when collapsed flips back to false (X24)", () => {
-    const { rerender } = render(
-      <ResizablePanel defaultHeight={300} collapsed>
-        <div data-testid="panel-child">content</div>
-      </ResizablePanel>,
-    );
-    rerender(
-      <ResizablePanel defaultHeight={300} collapsed={false}>
-        <div data-testid="panel-child">content</div>
-      </ResizablePanel>,
-    );
-    const child = screen.getByTestId("panel-child");
-    const outer = child.closest("[style]") as HTMLElement;
-    expect(outer.style.height).toBe("300px");
+  it("fills the page alone, or stays loaded out of sight, without a bar", () => {
+    const { rerender } = render(panel("full"));
+    expect(outer().style.width).toBe("100%");
+    rerender(panel("hidden"));
+    expect(outer().className).toBe("hidden");
+    expect(screen.queryByRole("separator")).toBeNull();
   });
 });

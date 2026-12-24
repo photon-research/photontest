@@ -3,18 +3,18 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { LineChart, X, ChevronUp, ChevronDown } from "lucide-react";
 import type { OhlcBar, TradeExplanation, TradeRecord } from "@/types/run";
 import { downloadCsv } from "@/utils/csv";
-import { price } from "@/utils/metricFormat";
+import RecordBox from "./RecordBox";
+import { fixed, money, moneyCents, price } from "@/utils/metricFormat";
 import { useAnnotationStore } from "@/stores/annotationStore";
 import { explainTrade, getRunBars } from "@/api/runs";
 import TradeAnnotationPopover from "./TradeAnnotationPopover";
 import TradeChart, { resolveTradeTime } from "./TradeChart";
 import { exitReason, tradeFunding } from "@/utils/tradeFields";
-import { fundingMoney } from "./StatCards";
 import { tradeInWindow, type ResultWindow } from "@/utils/resultPeriod";
 import { isAccountTrade } from "@/utils/tradeCharts";
 import { barTimeText, sessionDateLookup, type SessionDateOf } from "@/utils/sessionDate";
 
-type SortKey = "symbol" | "strategy_name" | "side" | "entry_date" | "exit_date" | "entry_price" | "exit_price" | "pnl_pct" | "pnl" | "bars_held" | "quantity" | "mae_pnl" | "mfe_pnl" | "r_multiple" | "funding_accrual" | "exit_kind";
+type SortKey = "symbol" | "strategy_name" | "side" | "entry_date" | "exit_date" | "entry_price" | "exit_price" | "pnl_pct" | "pnl" | "bars_held" | "quantity" | "commission" | "slippage_cost" | "worst_point" | "best_point" | "r_multiple" | "funding_accrual" | "exit_kind";
 type SortDir = "asc" | "desc";
 type WinFilter = "all" | "winners" | "losers";
 
@@ -29,14 +29,19 @@ const COLUMNS: { key: SortKey; label: string; align?: "right" }[] = [
   { key: "quantity", label: "Qty", align: "right" },
   { key: "pnl_pct", label: "P&L %", align: "right" },
   { key: "pnl", label: "P&L $", align: "right" },
-  // L3 per-trade depth: dollar adverse/favorable excursion + reward-to-risk.
-  { key: "mae_pnl", label: "MAE $", align: "right" },
-  { key: "mfe_pnl", label: "MFE $", align: "right" },
-  { key: "r_multiple", label: "R", align: "right" },
+  { key: "commission", label: "Commission", align: "right" },
+  { key: "slippage_cost", label: "Slippage", align: "right" },
+  { key: "worst_point", label: "Worst point $", align: "right" },
+  { key: "best_point", label: "Best point $", align: "right" },
+  { key: "r_multiple", label: "Profit / worst point", align: "right" },
   { key: "funding_accrual", label: "Funding", align: "right" },
   { key: "exit_kind", label: "Reason" },
   { key: "bars_held", label: "Bars", align: "right" },
 ];
+
+const OPTIONAL_COLUMNS: SortKey[] = ["commission", "slippage_cost", "worst_point", "best_point", "r_multiple", "funding_accrual"];
+
+const COSTS = new Set<SortKey>(["commission", "slippage_cost"]);
 
 /** Sort value of a column (a few columns read fields the trade type does not name). */
 function sortValue(t: TradeRecord, key: SortKey): unknown {
@@ -68,7 +73,7 @@ function depthClass(v: number | null | undefined, colour: string): string {
 
 /** Round-to-integer dollar string with an explicit sign (matches P&L $). */
 function fmtSignedDollar(n: number): string {
-  return `${n >= 0 ? "+" : ""}${n.toFixed(0)}`;
+  return `${n >= 0 ? "+" : ""}${money(n)}`;
 }
 
 function timingBasisLabel(value: string | null | undefined): string | null {
@@ -90,6 +95,8 @@ const DECISION_TEXT: Record<TradeExplanation["decision"], string> = {
   scheduled_not_filled: "Scheduled, not filled",
   rejected: "Rejected",
   no_signal: "No signal",
+  already_held: "Already held",
+  not_recorded: "Nothing recorded",
 };
 
 function fmtNumber(v: number | null | undefined): string {
@@ -102,21 +109,25 @@ function TradeExplanationView({ data }: { data: TradeExplanation }) {
     ["Decision", DECISION_TEXT[data.decision] + (data.reason ? ` (${data.reason})` : "")],
     ["Signal / entry bar", `${data.signal_date ?? DASH} / ${data.allocation_date ?? DASH}`],
     ["Score", fmtNumber(data.score)],
-    ["Rank", data.rank === null ? "Not recorded by this allocator" : `${data.rank} of ${data.candidates_ranked}`],
+    ["Rank", data.rank === null ? (data.candidates_ranked ? "Not recorded by this allocator" : DASH) : `${data.rank} of ${data.candidates_ranked}`],
     ["Cutoff score", fmtNumber(data.cutoff_score)],
     ["Final shares", fmtNumber(data.sizing.sizing_final_shares as number | null | undefined)],
     ["Entry stop / limit", `${fmtNumber(data.entry_stop)} / ${fmtNumber(data.entry_limit)}`],
     ["Fill", data.fill ? `${data.fill.outcome} ${fmtNumber(data.fill.filled_shares)} @ ${fmtNumber(data.fill.exec_price)}` : DASH],
+    ["Entry rule", data.entry_rule ?? DASH],
     ["Exit rule", data.exit.exit_rule ?? DASH],
     ["Exit stop / target", `${data.exit.exit_stop ?? DASH} / ${data.exit.exit_limit ?? DASH}`],
     ["Exit fill price", fmtNumber(data.exit.exit_price)],
+    ["Closed by", data.trade ? exitReason(data.trade) : DASH],
+    ["Commission / slippage", data.trade ? `${fmtDepth(data.trade.commission, moneyCents)} / ${fmtDepth(data.trade.slippage_cost, moneyCents)}` : DASH],
   ];
   if (data.setup_skip.expression) rows.push(["SetupSkip", `${data.setup_skip.expression} = ${String(data.setup_skip.setup_skip_final ?? data.setup_skip.setup_skip ?? DASH)}`]);
   const blockers = Object.entries(data.blockers).map(([k, v]) => `${k.replace(/_/g, " ")}: ${Array.isArray(v) ? v.join(", ") : String(v)}`);
   if (blockers.length) rows.push(["Blocked by", blockers.join("; ")]);
+  if (data.note) rows.splice(1, 0, ["Note", data.note]);
   return (
     <dl data-testid="trade-explanation" className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 px-3 py-2 border-b border-slate-800 text-mini">
-      {rows.map(([label, value]) => (
+      {rows.filter(([, value]) => value !== DASH && value !== `${DASH} / ${DASH}`).map(([label, value]) => (
         <div key={label} className="contents">
           <dt className="text-slate-500">{label}</dt>
           <dd className="text-slate-300 font-mono break-all">{value}</dd>
@@ -261,7 +272,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
   const [pendingOpenIndex, setPendingOpenIndex] = useState<number | null>(null);
   // The bars with their trade and its run's dates: until the next trade's bars
   // are in, the chart and its export stay on the trade they belong to.
-  const [loaded, setLoaded] = useState<{ trade: TradeRecord; bars: OhlcBar[]; dates?: string[] } | null>(null);
+  const [loaded, setLoaded] = useState<{ trade: TradeRecord; bars: OhlcBar[]; dates?: string[]; note?: string | null } | null>(null);
   const [barsLoading, setBarsLoading] = useState(false);
   const [barsError, setBarsError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -316,8 +327,12 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
     if (!trades) return [];
     return trades.map((trade, i) => ({ trade, originalIndex: i })).filter(({ trade }) => tradeInWindow(trade, win ?? null));
   }, [trades, win]);
-  const hasFunding = useMemo(() => (trades ?? []).some((t) => tradeFunding(t) !== null), [trades]);
-  const columns = useMemo(() => COLUMNS.filter((c) => c.key !== "funding_accrual" || hasFunding), [hasFunding]);
+  // Columns some runs do not record: shown only when a trade has a value, and a cost only when one was paid.
+  const columns = useMemo(() => {
+    const empty = OPTIONAL_COLUMNS.filter((key) => !(trades ?? []).some((t) => Number.isFinite(sortValue(t, key)) && (sortValue(t, key) !== 0 || !COSTS.has(key))));
+    return COLUMNS.filter((c) => !empty.includes(c.key));
+  }, [trades]);
+  const has = (key: SortKey) => columns.some((c) => c.key === key);
 
   const filtered = useMemo(() => {
     let result = indexedTrades;
@@ -325,7 +340,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
       // A whole symbol of the run means that symbol: "A" is not "AAPL".
       const q = symbolFilter.toUpperCase();
       const exact = !!trades?.some((t) => t.symbol.toUpperCase() === q);
-      // Opened from the Symbols tab: the trades that were counted there.
+      // Opened from By symbol: the trades that were counted there.
       const counted = symbolFilter === symbolFilterProp;
       result = result.filter(({ trade }) => {
         const symbol = trade.symbol.toUpperCase();
@@ -411,7 +426,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
     getRunBars(sessionId, runId, selected.symbol, start, end)
       .then((res) => {
         if (cancelled) return;
-        setLoaded({ trade: selected, bars: res.bars, dates: equityDates });
+        setLoaded({ trade: selected, bars: res.bars, dates: equityDates, note: res.note });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -436,7 +451,10 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
     if (!selected || !sessionId || !runId || !selected.strategy_name) return;
     const entry = resolveTradeTime(selected.entry_date, selected.entry_date_idx, equityDates, []) ?? String(selected.entry_date);
     setExplainState("loading");
-    explainTrade(sessionId, runId, { strategy: selected.strategy_name, symbol: selected.symbol, date: entry.slice(0, 10) })
+    explainTrade(sessionId, runId, {
+      strategy: selected.strategy_name, symbol: selected.symbol, date: entry.slice(0, 10),
+      trade_index: filtered[selectedIndex!].originalIndex,
+    })
       .then((value) => { setExplanation(value); setExplainState("idle"); })
       .catch((e: unknown) => setExplainState(e instanceof Error ? e.message : String(e)));
   };
@@ -519,10 +537,8 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
       rawNumber(trade.quantity),
       rawNumber(trade.pnl_pct),
       rawNumber(trade.pnl),
-      rawNumber(trade.mae_pnl),
-      rawNumber(trade.mfe_pnl),
-      rawNumber(trade.r_multiple),
-      ...(hasFunding ? [rawNumber(tradeFunding(trade))] : []),
+      ...(["commission", "slippage_cost", "worst_point", "best_point", "r_multiple"] as const).filter(has).map((key) => rawNumber(trade[key])),
+      ...(has("funding_accrual") ? [rawNumber(tradeFunding(trade))] : []),
       exitReason(trade),
       rawNumber(trade.bars_held),
       ...(sessionDateOf
@@ -603,8 +619,9 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
         >
           Annotated
         </button>
+        <RecordBox what="track_excursions" />
         <span className="ml-auto text-mini text-slate-500" data-testid="trades-count" title={win && !win.full ? `Trades that closed in ${win.start} → ${win.end}` : undefined}>
-          {filtered.length} / {indexedTrades.length}
+          {filtered.length.toLocaleString()} / {indexedTrades.length.toLocaleString()}
         </span>
         <button
           onClick={handleExportCsv}
@@ -733,20 +750,18 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
                     re-colors in light mode instead of staying locked to the dark
                     emerald/red literals (which also fail WCAG-AA on white). */}
                 <td className={`px-2 py-1 font-mono text-right ${trade.pnl_pct >= 0 ? "text-positive" : "text-negative"}`}>
-                  {(trade.pnl_pct * 100).toFixed(2)}%
+                  {fixed(trade.pnl_pct * 100, 2)}%
                 </td>
                 <td className={`px-2 py-1 font-mono text-right ${trade.pnl >= 0 ? "text-positive" : "text-negative"}`}>
-                  {trade.pnl >= 0 ? "+" : ""}{trade.pnl.toFixed(0)}
+                  {trade.pnl >= 0 ? "+" : ""}{money(trade.pnl)}
                 </td>
-                {/* L3 per-trade depth: MAE (worst, always negative), MFE (best,
-                    always positive), R-multiple (reward-to-risk; sign-colored). */}
-                <td className={`px-2 py-1 font-mono text-right ${depthClass(trade.mae_pnl, "text-negative")}`}>
-                  {fmtDepth(trade.mae_pnl, fmtSignedDollar)}
-                </td>
-                <td className={`px-2 py-1 font-mono text-right ${depthClass(trade.mfe_pnl, "text-positive")}`}>
-                  {fmtDepth(trade.mfe_pnl, fmtSignedDollar)}
-                </td>
-                <td
+                {(["commission", "slippage_cost"] as const).filter(has).map((key) => (
+                  <td key={key} className={`px-2 py-1 font-mono text-right ${depthClass(trade[key], "text-slate-400")}`}>{fmtDepth(trade[key], moneyCents)}</td>
+                ))}
+                {(["worst_point", "best_point"] as const).filter(has).map((key) => (
+                  <td key={key} className={`px-2 py-1 font-mono text-right ${depthClass(trade[key], (trade[key] ?? 0) < 0 ? "text-negative" : "text-positive")}`}>{fmtDepth(trade[key], fmtSignedDollar)}</td>
+                ))}
+                {has("r_multiple") && <td
                   className={`px-2 py-1 font-mono text-right ${
                     typeof trade.r_multiple === "number" && Number.isFinite(trade.r_multiple)
                       ? trade.r_multiple >= 0
@@ -755,11 +770,11 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
                       : "text-slate-500"
                   }`}
                 >
-                  {fmtDepth(trade.r_multiple, (n) => `${n.toFixed(2)}R`)}
-                </td>
-                {hasFunding && (
+                  {fmtDepth(trade.r_multiple, (n) => `${fixed(n, 2)}x`)}
+                </td>}
+                {has("funding_accrual") && (
                   <td className={`px-2 py-1 font-mono text-right ${depthClass(tradeFunding(trade), (tradeFunding(trade) ?? 0) >= 0 ? "text-positive" : "text-negative")}`}>
-                    {fmtDepth(tradeFunding(trade), fundingMoney)}
+                    {fmtDepth(tradeFunding(trade), moneyCents)}
                   </td>
                 )}
                 <td className="px-2 py-1 text-slate-400" data-reason>{exitReason(trade)}</td>
@@ -796,7 +811,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
               }`}
             >
               {selected.pnl >= 0 ? "+" : ""}
-              {selected.pnl.toFixed(0)}
+              {money(selected.pnl)}
             </span>
             {sessionId && runId && selected.strategy_name && (
               <button
@@ -821,6 +836,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
           {explainState !== "idle" && explainState !== "loading" && (
             <div className="px-3 py-1 border-b border-slate-800 text-mini text-red-400">Explain failed: {explainState}</div>
           )}
+          {loaded?.note && <div role="note" className="px-3 py-1 border-b border-slate-800 text-mini text-amber-300/90">{loaded.note}</div>}
           <div className="flex-1 min-h-0 relative">
             {barsLoading && (
               // Over the previous trade's chart and its buttons, not behind them.

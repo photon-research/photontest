@@ -1,4 +1,4 @@
-// A small titled line chart for the Rolling and Correlation tabs: several
+// A small titled line chart for Exposure, the moving windows and Correlation: several
 // named series on one date axis, an optional zero line, data CSV export.
 
 import { Plot } from "@/plotly";
@@ -10,6 +10,8 @@ import { wideTable } from "@/utils/chartData";
 
 export interface LineSeries {
   name: string;
+  /** The column name in a saved file, where the screen says it differently. */
+  fileName?: string;
   x: string[];
   y: (number | null)[];
   color: string;
@@ -53,7 +55,7 @@ export default function LineChart({ title, note, filename, series, ySuffix, zero
       {drawn.length === 0 ? (
         <div className="py-4 text-mini text-slate-500">Not enough history in this period</div>
       ) : (
-        <ChartPanel filename={filename} className="" data={() => wideTable("date", series.map((s) => ({ name: s.name, x: s.x, y: s.y })))}>
+        <ChartPanel filename={filename} className="" data={() => wideTable("date", series.map((s) => ({ name: s.name, fileName: s.fileName, x: s.x, y: s.y })))}>
           <div data-chart-box style={{ height }}>
             <Plot
               data={traces}

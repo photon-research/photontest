@@ -94,20 +94,19 @@ A careless agent can freeze the user's computer. Follow every rule here.
 ## The Rust core rule
 
 - Python API: always pass `options={"core": "rust_only"}`. Ordinary backtests via
-  `pt.run_backtest_advanced_fast` and `run_backtest` try the Rust core by default and fall back to
+  `pt.run_backtest` try the Rust core by default and fall back to
   Python with a `CoreFallbackWarning` if needed. `rust_only` stops if Rust cannot run the backtest.
 - RTS scripts: always run `photontest -test SCRIPT --core rust_only --output results` (`-optimize`
-  also takes `--core rust_only`). `-test` prints the result and writes `summary.csv`, `trades.csv` and
-  `equity.csv`. If the script names a file on another computer, add `--bind 'SOURCE=LOCAL'`.
+  also takes `--core rust_only`). `-test` prints the result and writes `report.html`, `summary.csv`, `trades.csv`
+  and `equity.csv`; `-optimize` prints the 10 best tests and writes `trials.csv`. If the script names a file on another computer, add `--bind 'SOURCE=LOCAL'`.
 - MCP: pass `engine_options: {"core": "rust_only"}` to `run_rts_script` and `sweep_script`.
 - Check `core_path == "rust"` on every result (`result["core_path"]` in Python, the `core:` line
   of the CLI, `core_path` in `--json` output and in MCP results).
 - With `rust_only`, a script the Rust core cannot run stops with an error instead of quietly
   running on Python. When that happens, stop and report the reason to the user. Do not switch to
   `core="python"` or `core="rust"` to make it run, unless the user asks for that.
-- Scans, step sessions and live trading use the Python engine by default; that is expected. A live deployment
-  steps on Rust only when its config sets `portfolio_options.core: rust`, and Orders runs use Rust only with
-  `core="rust_only"`.
+- Scans and step sessions use the Python engine by default; that is expected. A live deployment steps on Rust by
+  default (`portfolio_options.core: python` keeps it on Python). `-orders` runs on Rust and says when it cannot.
 
 ## Where data and outputs go
 
@@ -117,9 +116,8 @@ A careless agent can freeze the user's computer. Follow every rule here.
   with `--data PATH`, `--bind SOURCE=LOCAL`, or the `PHOTONTEST_DEFAULT_DATA` variable.
 - Outputs: pass `--output DIR` to CLI runs. Write outputs to a folder made for them, never into
   the package folders.
-- MCP: `--data-root` (default `./data` and `~/data`) limits the paths the MCP tools take as arguments
-  and where exports go. Files a script names itself (Import CSVFile, DataValueFile, Include) are read
-  as written.
+- MCP: `--data-root` (default `./data` and `~/data`) limits every path of the MCP tools: their arguments, where
+  exports go and the files a script names itself (Import CSVFile, DataValueFile, Include).
 - PhotonDesk stores sessions and runs in `~/.local/share/photondesk` (`PHOTONDESK_DATA_DIR`
   changes it).
 - The compile cache lives in `__pycache__` folders inside the installed package, or in
@@ -159,7 +157,7 @@ the script and data hashes and the expected trades and results.
 
 ## Sharing results by link
 
-`photontest share`, the MCP tools `share_preview`/`share_upload` and PhotonDesk's Share button publish a page on
+`photontest share`, the MCP tools `share_preview` and `share_upload` (the latter only with `--enable-sharing`) and PhotonDesk's Share button publish a page on
 photonresearch.dev. Never upload without the user's yes: first show the user exactly what goes out (`share_preview`'s
 text with its `data_json` file, or `photontest share PATH --dry-run`), ask, and upload only after a clear yes in the
 conversation. A block-list refusal stops the share: tell the user, and change nothing to get past it unless they say
@@ -178,8 +176,8 @@ and summarize?"
 
 ## Engine
 
-Photon V3 is the only engine. Omit `engine` from engine options. `run_backtest_advanced_fast` is an
-old name, not an old engine: it is the stable entry point and runs Photon V3. The Rust core and the
+Photon V3 is the only engine. Omit `engine` from engine options. Run it with
+`pt.run_backtest`; `run_backtest_advanced_fast` is an older name of the same function. The Rust core and the
 Python engine are two cores of Photon V3, built to give the same results. See
 `docs/reference/ENGINE_ARCHITECTURE.md` and `docs/reference/ENGINE_OPTIONS_QUICK_REF.md`.
 
@@ -192,8 +190,8 @@ from photontest.examples.research_journey import demo_data
 strategy = pt.AdvancedStrategy(name="Demo", side="long", entry_setup="C > MA(C, 3)",
                                exit_rule="bars_held >= 3", max_positions=1,
                                qty_type="percent", quantity=0.8)
-result = pt.run_backtest_advanced_fast(strategy, demo_data(), initial_capital=100_000,
-                                       options={"core": "rust_only"})
+result = pt.run_backtest(strategy, demo_data(), initial_capital=100_000,
+                         options={"core": "rust_only"})
 assert result["core_path"] == "rust"
 print(pt.summary(result))
 ```
@@ -209,9 +207,10 @@ The bundled demo data is synthetic. It says nothing about how a strategy would r
 ## Data contract
 
 Backtests use a `(date, symbol)` MultiIndex DataFrame with `O, H, L, C, V` columns. Use the
-offline demo, bring a CSV or Parquet file, or download Yahoo Finance data with
-`pt.load_yfinance_multiple(...)`. The `data` extra adds Yahoo Finance and Parquet support.
-For market data, check adjustments, membership, sessions and currency before running a strategy.
+offline demo, bring a CSV or Parquet file, or use free daily Yahoo Finance prices: `DataSource: Yahoo` in a script,
+`--data yahoo:SPY,QQQ`, or `pt.load_yfinance_multiple(...)` in Python. The `data` extra adds Yahoo Finance and Parquet support.
+For market data, check adjustments, membership, sessions and currency before running a strategy. Run
+`photontest data check FILE --calendar NYSE` first: it says what looks wrong in the prices.
 
 ## MCP server
 
@@ -246,6 +245,7 @@ the user asks for a quick exploratory check, and note what was skipped (full gui
 - **Cost and timing sensitivity:** include commissions, spread, slippage and borrow/funding, and check survival at 1.5x to 2x costs and conservative execution timing.
 - **Simplicity and plateaus, not peaks:** keep rules simple, vary key parameters (+/-20% to +/-50%), and prefer wide stable plateaus over the single highest-Sharpe cell.
 - **Sample size, trials, and hygiene:** report total variants tried, check trade count and outlier concentration, lag signals against lookahead, and check liquidity, survivorship and corporate-action data hygiene.
+- **Before you report a strategy:** go through `docs/agent/REVIEW_CHECKLIST.md`, ten checks with the command for each.
 - **Portfolio fit and paper gate:** judge sleeves inside the full portfolio, and treat a passing holdout as a case for paper trading before real capital.
 
 ## Live trading

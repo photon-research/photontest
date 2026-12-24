@@ -5,7 +5,7 @@
 those rows to native orders (manual 15.2 and the ExchangeMap, 17.18.162) and
 renders them; it never decides an order.
 
-Formats are settled byte for byte by the RealTest 2.0.99.22 controls under
+Formats are settled byte for byte by the RealTest controls under
 ``tests/fixtures/realtest_workflows/orders/`` (text list, IB, Chartist and custom
 templates; NextOpen/NextClose, day-trade, HolidayList, ExchangeMap, SymInfo,
 OrderNote/Extra, OrdersComment and OrdersMktAsLmtPct cases). Shapes those
@@ -26,7 +26,8 @@ import pandas as pd
 __all__ = [
     "SUPPORTED_TOKENS", "constant_number", "constant_text", "exchange_row",
     "input_path", "max_entries_value", "native_orders", "next_order_date", "order_table", "read_exchange_map",
-    "read_template", "render_basket", "render_text", "resolve_template", "shape_orders",
+    "read_template", "render_basket", "render_text", "resolve_template", "shape_orders", "title_date",
+    "undecided_at_close", "why_no_broker_file",
 ]
 
 # Placeholders the guide lists (15.4). Only these strings are tokens; any other
@@ -48,12 +49,12 @@ _BUNDLED = {
     "examples/chartist_api_template.csv": "chartist_api_template.csv",
 }
 _TYPES = {"market": "MKT", "limit": "LMT", "stop": "STP", "stop_limit": "STP LMT"}
-_EXIT_REASONS = {"market": "ExitRule", "limit": "ExitLimit", "stop": "ExitStop"}
+_EXIT_REASONS = {"market": "ExitRule", "limit": "ExitLimit", "stop": "ExitStop", "target": "Target"}
 _EOL = "\r\n"
 _SECTYPE = "STK"
 
 
-def _date(stamp: pd.Timestamp) -> str:
+def title_date(stamp: pd.Timestamp) -> str:
     """Order date in the text title (1/13/25)."""
     return f"{stamp.month}/{stamp.day}/{stamp.year % 100:02d}"
 
@@ -78,8 +79,8 @@ def _pct(value: float) -> str:
 
 
 def _ib_symbol(symbol: str) -> str:
-    """`sym`: IB form of a US stock symbol (CCC.B -> CCC B)."""
-    return symbol.replace(".", " ")
+    """`sym`: IB form of a US stock symbol (CCC.B, or Yahoo's CCC-B -> CCC B)."""
+    return re.sub(r"\.|-(?=[A-Z]$)", " ", symbol)
 
 
 def _price_words(order: Mapping[str, Any]) -> str:
@@ -173,21 +174,21 @@ def native_orders(
     orders: pd.DataFrame,
     *,
     strategy_order: Sequence[str],
-    exit_kinds: Mapping[tuple[str, str], str],
+    exit_kinds: Mapping[tuple[str, str, str], str],
     max_entries: Mapping[str, str],
     positions: pd.DataFrame,
     day_trade: set[str] = frozenset(),
-    this_close: set[str] = frozenset(),
+    targets: set[str] = frozenset(),
     mkt_as_lmt: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Map ``NextBarOrders.orders`` to native orders in output order, or refuse.
 
     ``exit_kinds`` names the engine exit kind of each market exit by (strategy,
-    symbol); attached rows are same-day children of their strategy's entry on the
+    symbol, boundary); attached rows are same-day children of their strategy's entry on the
     symbol (market entries, and stop/limit entries with ``price_entry_children``).
     ``day_trade`` strategies (manual 15.2 special case) get a MOC child on each
-    limit entry; ``this_close`` strategies (EntryTime ThisClose) may have no entry
-    rows; ``mkt_as_lmt`` maps a strategy to its OrdersMktAsLmtPct. Raises
+    limit entry; a market exit of a ``targets`` strategy (DynamicSizing) is a change of
+    its target, not a rule; ``mkt_as_lmt`` maps a strategy to its OrdersMktAsLmtPct. Raises
     ``ValueError`` naming the first refused row.
     """
     rows = [dict(row) for row in orders.to_dict("records")]
@@ -197,12 +198,15 @@ def native_orders(
         kind, at = row["order_type"], row["boundary"]
         if at not in {"open", "intraday", "close"} or kind not in _TYPES:
             raise ValueError(f"RTS Orders: unsupported {kind} order at {at} ({what})")
-        if row["action"] == "entry" and row["strategy"] in this_close:
-            raise ValueError(f"RTS Orders: ThisClose entry decided on the synthetic next bar ({what})")
         if not row["determined"] and not row["attached"]:
             raise ValueError(f"RTS Orders: order decided on the synthetic next bar ({what})")
         if row["action"] == "exit":
-            kind = exit_kinds.get((row["strategy"], row["symbol"]), "") if kind == "market" else kind
+            kind = exit_kinds.get((row["strategy"], row["symbol"], at), "") if kind == "market" else kind
+            if row["strategy"] in targets:
+                kind = "target"
+            if not kind:
+                raise ValueError(f"RTS Orders: the backtest does not say why this position is sold ({what}); no sheet "
+                                 "was written")
             if kind not in _EXIT_REASONS:
                 raise ValueError(f"RTS Orders: exit kind {kind!r} has no native order reason ({what})")
             row["reason"] = _EXIT_REASONS[kind]
@@ -262,6 +266,88 @@ def native_orders(
                    maxent=(max_entries.get(row["strategy"]) or "0") if row["action"] == "entry" else "0")
     _assign_ids(ordered, positions, strategy_order)
     return ordered
+
+
+def held_when_prices_ended(results: Sequence[Mapping[str, Any]], ended: Mapping[str, pd.Timestamp]) -> list[str]:
+    """One line naming the symbols the book held when their prices ended (``ended``: their last days) in the last 60 sessions, or
+    nothing. The book closed them on paper; under a new ticker, say, they may still trade, and the account still holds them."""
+    held = {}
+    for result in results:
+        days = pd.DatetimeIndex(result["bar_dates"]).tz_localize(None).normalize()
+        since = days.unique()[-62] if days.nunique() > 61 else days[0]  # with the made-up next bar
+        for trade in result.get("trades") or ():
+            end = ended.get(trade["symbol"])
+            if trade["exit_kind"] == "data_ended" and end is not None and since <= end < days[trade["exit_date"]]:
+                held[trade["symbol"]] = end.date()
+    if not held:
+        return []
+    newest = sorted(held.items(), key=lambda item: item[1], reverse=True)
+    named, one = [f"{symbol} {'ended ' if k == 0 else ''}on {day}" for k, (symbol, day) in enumerate(newest)], len(held) == 1
+    return [f"The prices of {', '.join(named[:10])}{f' and {len(named) - 10} more' if len(named) > 10 else ''}. The book closed "
+            f"{'it' if one else 'them'} there. If you still hold {'it' if one else 'one'}, look at it yourself."]
+
+
+def why_no_broker_file(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *, now: pd.Timestamp,
+                       old_prices: Mapping[str, pd.Timestamp], due: pd.Timestamp, undecided: pd.DataFrame,
+                       groups: Mapping[str, Mapping[str, Any]], cells: Sequence[str] | None = None) -> list[str]:
+    """The sheet's first lines: each reason why its orders cannot simply be sent. With one there is no broker file.
+    ``groups`` hold every MaxEntries as the engine applies it; ``cells`` are the template's columns, None without one: what
+    has no column does not reach the broker."""
+    def some(names: Sequence[str]) -> str:
+        return ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+    day, why = title_date(order_date), []
+    if old_prices:
+        why.append(f"OLD PRICES: {some([f'{symbol} ends {title_date(end)}' for symbol, end in old_prices.items()])}. The "
+                   f"last session was {title_date(due)}. Update the prices before you place any order.")
+    if now >= (order_date + pd.Timedelta(hours=9, minutes=30)).tz_localize("America/New_York"):
+        why.append(f"PASSED: the open of {day} is over. These are the orders for that day; do not place them now.")
+    if len(undecided):
+        why.append(f"INCOMPLETE: {len(undecided)} decision{'s need' if len(undecided) > 1 else ' needs'} the close of {day}.")
+    for name, group in groups.items():
+        own, limit = name.startswith("__strategy_caps_"), str(group.get("max_entries") or "").strip()
+        members = {str(member).casefold() for member in group["strategies"]}
+        entries = sum(1 for row in rows if row["action"] == "entry" and members & {"all", row["strategy"].casefold()})
+        if limit and entries and (not own or cells is not None and "maxent" not in cells) and not (limit.isdigit() and entries <= int(limit)):
+            why.append(f"ENTRY LIMIT: {group['strategies'][0] if own else name} takes only the first {limit} of its "
+                       f"{entries} entries that fill. Cancel the others yourself; the broker does not know this limit.")
+    lacks = [] if cells is None else [f"{what} ({cell})" for cell, what, needs in (
+        ("lmt", "the limit price", lambda row: row["type"] in {"LMT", "LOC", "STP LMT"}),
+        ("stp", "the stop price", lambda row: row["type"].startswith("STP")),
+        ("oca", "the link that lets only one of two sales fill", lambda row: row["oca"]),
+        ("parent", "the link of a sale to its buy", lambda row: row["parent"]))
+        if (cell not in cells or cell == "parent" and "id" not in cells) and any(needs(row) for row in rows)]
+    if lacks:
+        why.append(f"NO COLUMN: this template has none for {', '.join(lacks)}, so its file would send other orders than these.")
+    # not BTC-USD, ^GSPC, ES=F; five letters that end in X are a mutual fund
+    unknown = sorted(symbol for symbol in {row["symbol"] for row in rows} | set(undecided["symbol"]) - {""}
+                     if not re.fullmatch(r"(?i)(?![A-Z]{4}X$)[A-Z]{1,5}(?:[.-][A-Z])?", symbol))
+    if unknown:
+        why.append(f"NOT KNOWN AS A US STOCK OR ETF: {some(unknown)}. This sheet is for those only.")
+    return why
+
+
+def undecided_at_close(orders: pd.DataFrame, book: pd.DataFrame, *, strategy_order: Sequence[str],
+                       decides: Mapping[str, set[str]]) -> pd.DataFrame:
+    """What cannot be known before the next close: one row per position a strategy may sell or resize there, and one
+    without a symbol per strategy that may buy there.
+
+    ``decides`` maps a strategy to its decisions at the close (``exit``, ``entry``, ``target``); ``orders`` are the
+    known orders and ``book`` is ``NextBarOrders.targets``. ``held`` is the position now and ``at_close`` the one
+    after the known market orders (or the resting entry), both negative when short."""
+    rows = []
+    for name in strategy_order:
+        for decision in sorted(decides.get(name, ()), reverse=True):
+            held = {} if decision == "entry" else {
+                row.symbol: (row.held, row.target) for row in book[book["owner"] == name].itertuples() if row.target}
+            if decision == "exit":  # a stop or limit entry may fill before that close
+                for row in orders[(orders["strategy"] == name) & (orders["action"] == "entry")
+                                  & (orders["boundary"] != "close")].itertuples():
+                    held.setdefault(row.symbol, (0.0, row.quantity if row.side == "long" else -row.quantity))
+            rows += [(name, decision, symbol, "long" if after > 0 else "short", now, after)
+                     for symbol, (now, after) in held.items()]
+            if decision != "exit":
+                rows.append((name, decision, "", "", 0.0, 0.0))
+    return pd.DataFrame(rows, columns=["strategy", "decision", "symbol", "side", "held", "at_close"])
 
 
 # ---- ExchangeMap and order dates -----------------------------------------------------
@@ -345,14 +431,20 @@ def shape_orders(rows: Sequence[dict[str, Any]], order_date: pd.Timestamp, *,
 
 
 def next_order_date(last: pd.Timestamp, holiday_list: str, script_dir: Path,
-                    bindings: Mapping[str, str | Path]) -> tuple[pd.Timestamp, bool]:
+                    bindings: Mapping[str, str | Path], calendar: str = "NYSE") -> tuple[pd.Timestamp, bool]:
     """The order date after ``last`` under a HolidayList (17.18.206) and whether it closes early.
 
+    Without one: the next NYSE session (RealTest takes the next weekday, a holiday too).
     `us_auto`/`us_auto_log`: NYSE regular holidays and early closes, not one-time
     closures such as 2025-01-09 (us_auto_early control). A file: one date per line,
     `*date` an early close."""
     text = str(holiday_list).strip().strip('"')
     day = pd.Timestamp(last).tz_localize(None).normalize()
+    if not text:
+        import pandas_market_calendars as mcal
+        exchange = mcal.get_calendar(calendar)
+        sessions = exchange.schedule(day + pd.Timedelta(days=1), day + pd.Timedelta(days=15))
+        return sessions.index[0], sessions.index[0] in exchange.early_closes(sessions).index
     if text.casefold() in {"us_auto", "us_auto_log"}:
         import pandas_market_calendars as mcal
         nyse, end = mcal.get_calendar("NYSE"), day + pd.Timedelta(days=30)
@@ -415,29 +507,83 @@ def order_table(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *, 
                          for row in rows], columns=columns)
 
 
+def _undecided_line(row: Any) -> str:
+    """One line of the closing list: what is held at that close, never a new size."""
+    if not row.symbol:
+        new = "positions in other symbols" if row.decision == "target" else "entries"
+        return f"    {row.strategy}: new {new} are not known"
+    now = ("" if row.held == row.at_close else " (if its entry above fills)" if not row.held
+           else f" (now {_num(abs(row.held))} {'long' if row.held > 0 else 'short'})")
+    open_ = ("its new size" if row.decision == "target" else "sell or keep" if row.side == "long" else "cover or keep")
+    return f"    {row.strategy} holds {_num(abs(row.at_close))} {row.symbol} {row.side}{now}: {open_} is not known"
+
+
+def _net_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One line per symbol that the market orders at the open both sell and buy."""
+    traded: dict[str, dict[bool, float]] = {}
+    for row in rows:
+        if row["order_type"] == "market" and row["boundary"] == "open" and row["parent_index"] is None:
+            sides = traded.setdefault(row["symbol"], {True: 0.0, False: 0.0})
+            sides[(row["side"] == "long") == (row["action"] == "entry")] += float(row["quantity"])
+    return [f"    {symbol}: sells {_num(sides[False])} and buys {_num(sides[True])} at the open, together "
+            + (f"{'buy' if net > 0 else 'sell'} {_num(abs(net))}." if (net := sides[True] - sides[False]) else "nothing.")
+            for symbol, sides in traded.items() if all(sides.values())]
+
+
+ONE_OF_THESE = "Only one of these may fill: enter them as one order that cancels the other (OCO)."
+
+
+def _text_lines(rows: Sequence[Mapping[str, Any]], account: float, note: str) -> list[str]:
+    """The lines of some orders; under resting exits of the same shares (one ``oca``) that only one of them may fill."""
+    lines = []
+    for row, after in zip(rows, [*rows[1:], {"oca": ""}]):
+        lines.append(_text_line(row, account, note))
+        if row["oca"] and row["oca"] != after["oca"]:
+            lines.append(f"    {ONE_OF_THESE}")
+    return lines
+
+
 def render_text(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *,
-                strategy_order: Sequence[str], account: float,
+                strategy_order: Sequence[str], account: Mapping[str, float],
                 max_entries: Mapping[str, str], notes: Mapping[str, str] | None = None,
-                comment: str = "", this_close: set[str] = frozenset()) -> str:
+                comment: str = "", undecided: pd.DataFrame | None = None, warnings: Sequence[str] = (),
+                simulated: tuple[float, pd.Timestamp, bool] | None = None) -> str:
     """The native text order list (OrdersMode Text, and alongside every basket) of shaped orders.
 
-    OrdersComment follows the title; OrderNote follows each entry line (not exits or
-    children); a ThisClose-entry strategy prints the
-    native cannot-foresee line instead of its entries."""
+    ``account`` is the value each strategy's entry percentages are of. OrdersComment follows
+    the title; OrderNote follows each entry line (not exits or children). The sheet starts with
+    the ``warnings`` lines. With ``undecided`` rows (``undecided_at_close``) a strategy with such
+    a decision prints the native cannot-foresee line, and the rows follow the orders. ``simulated``, the account's
+    value and its day, ends the sheet with what its sizes assume."""
     notes = notes or {}
-    lines = [f"*** ORDERS TO PLACE BEFORE THE OPEN OF {_date(order_date)} ***"] + (["", comment] if comment else [])
+    left = {} if undecided is None else {name: set(own["decision"]) for name, own in undecided.groupby("strategy")}
+    lines = ([*warnings, ""] if warnings else []) + [
+        f"*** ORDERS TO PLACE BEFORE THE OPEN OF {title_date(order_date)} ***"] + (["", comment] if comment else [])
     for name in strategy_order:
         own = [r for r in rows if r["strategy"] == name]
         note = notes.get(name, "")
-        exits = [_text_line(r, account, note) for r in own if r["action"] == "exit" and r["parent_index"] is None]
-        entries = [_text_line(r, account, note) for r in own if r["action"] == "entry" or r["parent_index"] is not None]
-        if name in this_close:
+        exits = _text_lines([r for r in own if r["action"] == "exit" and r["parent_index"] is None], account[name], note)
+        entries = _text_lines([r for r in own if r["action"] == "entry" or r["parent_index"] is not None], account[name], note)
+        if "exit" in left.get(name, ()):
+            exits.append("    (unable to generate exit orders for tomorrow when ExitTime is ThisClose)")
+        if "entry" in left.get(name, ()):
             entries = ["    (unable to generate entry orders for tomorrow when EntryTime is ThisClose)"]
+        if "target" in left.get(name, ()):
+            entries.append("    (unable to generate orders for tomorrow's close when a target is set at ThisClose)")
         limit = max_entries.get(name)
         lines += ["", f"{name} exit orders -- change as needed to match actual positions", ""]
         lines += exits or ["    (no exit orders)"]
         lines += ["", f"{name} entry orders" + (f" -- only the first {limit} fills" if limit else ""), ""]
         lines += entries or ["    (no setups)"]
+    if left:
+        lines += ["", f"*** CANNOT BE KNOWN BEFORE THE CLOSE OF {title_date(order_date)} ***", "",
+                  "    Shares are what you hold at that close if the orders above fill at the open and no stop or limit",
+                  "    order closes them first.", ""]
+        lines += [_undecided_line(row) for row in undecided.itertuples()]
+    if simulated:
+        lines += ["", "*** WHAT THE SIZES ASSUME ***", "",
+                  f"    {'A simulated' if simulated[2] else 'Your'} account of ${simulated[0]:,.2f} at the close of {title_date(simulated[1])}."]
+        lines += _net_lines(rows)
     return _EOL.join(lines) + _EOL
 
 

@@ -112,7 +112,7 @@ if __name__ == "__main__":
 
     ensure_repo_root_on_path()
 
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
 
     print("Loading sector and defensive daily data...")
     data = load_data_source(
@@ -121,7 +121,7 @@ if __name__ == "__main__":
         end=PORTFOLIO_CONFIG["end_date"],
     )
     strategies = create_strategies()
-    results = run_backtest_advanced_fast(
+    results = run_backtest(
         strategies,
         data,
         initial_capital=PORTFOLIO_CONFIG["initial_capital"],

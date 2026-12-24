@@ -36,6 +36,7 @@ PYTEST_BY_SHARD: dict[str, tuple[str, ...]] = {
     # Every live and scheduled test: no small subset covers the order path.
     "live": (
         *_test_files("tests/test_live_*.py", "tests/test_scheduled_*.py"),
+        "tests/test_step_check_tool.py",  # rehearses every deploy; it imports the live code inside its functions
         "tests/test_moneypath_fail_closed.py",
         "tests/test_lint_no_silent_except.py",
     ),
@@ -713,6 +714,7 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 DEPENDENTS_BY_PATH["photontest/engine/driver.py"] = ((), ("tests/test_owner_fee_runtime_equity.py",))
 # The guide runs its own blocks; a guide edit that breaks one showed up only nightly (12-18).
 DEPENDENTS_BY_PATH["docs/guides/PORTFOLIO_BOOKS.md"] = ((), ("tests/test_portfolio_books_guide.py",))
+DEPENDENTS_BY_PATH["tools/step_check.py"] = ((), ("tests/test_step_check_tool.py", "tests/test_live_deployment_check.py"))
 DEPENDENTS_BY_PATH["photontest/step_rounding.py"] = (
     ("financial", "live"),
     ("tests/test_review_qty_step_rounding.py", "tests/test_static_percent_sizing.py",
@@ -872,6 +874,12 @@ _COLUMN_TESTS = _test_files("tests/test_columns*.py", "tests/test_causal_check.p
                             "tests/test_clocked_column_reads.py")
 DEPENDENTS_BY_PATH["photontest/columns.py"] = (("financial", "rust-core"), _COLUMN_TESTS)
 DEPENDENTS_BY_PATH["photontest/causal_check.py"] = (("financial",), _COLUMN_TESTS)
+# The run's bars on the exchange clock: coarser finished bars (bars.tf) and the decision times of weights books.
+DEPENDENTS_BY_PATH["photontest/bar_clock.py"] = (("financial",), (*_COLUMN_TESTS, *_test_files(
+    "tests/test_decision_times.py", "tests/test_rts_decision_times.py")))
+# Dated input series (photontest.series): read by the column adapter in backtests and live steps.
+DEPENDENTS_BY_PATH["photontest/series.py"] = (("financial", "rust-core"), (
+    *_COLUMN_TESTS, *_test_files("tests/test_series_inputs.py", "tests/test_live_series.py")))
 for _column_dependency in ("photontest/rts_import.py", "photontest/rts_check.py"):
     _gates, _tests = DEPENDENTS_BY_PATH.get(_column_dependency, ((), ()))
     DEPENDENTS_BY_PATH[_column_dependency] = (
@@ -888,8 +896,11 @@ DEPENDENTS_BY_PREFIX: dict[str, tuple[str, ...]] = {
     "photontest/learn/": _test_files("tests/test_learn*.py", "tests/test_rts_learn.py", "tests/test_rust_learn.py",
                                      "tests/test_live_learn_refusal.py", "tests/test_clocked_column_reads.py"),
     # Weights trees (photontest/tree/) and their sleeve: the tests named for them, in both lanes.
-    "photontest/tree/": _test_files("tests/test_weight_tree.py", "tests/test_weight_sleeve.py",
-                                    "tests/test_mcp_columns.py"),
+    "photontest/tree/": _test_files("tests/test_weight*.py", "tests/test_live_weights_object.py",
+                                    "tests/test_mcp_columns.py", "tests/test_rts_nodes.py",
+                                    "tests/test_decision_times.py", "tests/test_rts_decision_times.py"),
+    **dict.fromkeys(("docs/guides/WEIGHT_BOOK", "docs/reference/WEIGHT_BOOKS_REFERENCE.md"),
+                    _test_files("tests/test_weight_books_guide.py")),
 }
 # tools/generate_llms_txt.py builds llms.txt and llms-full.txt from these docs; its test fails when they are stale.
 for _llms_source in ("docs/reference/DSL_REFERENCE.md", "docs/reference/dsl/", "docs/RTS_LANGUAGE.md", "docs/agent/"):
@@ -925,6 +936,7 @@ _RUST_CORE_REFERENCE_PATHS = (
     "photontest/data.py",
     "photontest/timeframe",
     "photontest/shared_cache.py",
+    "photontest/user_frame.py",
 )
 
 
@@ -1060,7 +1072,8 @@ def _classify(path: str) -> set[str]:
         if not tests and not normalized.endswith(".py"):
             raise UnknownCriticalPathError(f"no test names this fixture: {normalized}")
         return ({"changed-tests"} if _is_test_file(normalized) else set()) | ({"dependents"} if tests else set())
-    if normalized.startswith(("docs/", ".cursor/")) or normalized in {
+    # skills/ and .claude-plugin/: the agent skill and the Claude Code plugin marketplace that offers it
+    if normalized.startswith(("docs/", ".cursor/", ".claude/", "skills/", ".claude-plugin/")) or normalized in {
             "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "CONTRIBUTING.md", "KNOWN_BUGS.md", "memory.md",
             "photondesk/README.md", "SETUP.md",
             "llms.txt", "llms-full.txt"}:
@@ -1146,6 +1159,7 @@ def _classify(path: str) -> set[str]:
             "photontest/intraday",
             "photontest/data_sources/",
             "photontest/shared_cache.py",
+            "photontest/user_frame.py",
         )
     ):
         return {"intraday"}

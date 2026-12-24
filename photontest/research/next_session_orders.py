@@ -14,12 +14,11 @@ It reuses two existing pieces instead of rebuilding them:
 - the broker-neutral ``PendingOrderSpec``/``OrderExport`` types and the order-sheet formatter
   in ``photontest.orders``.
 
-Scope, stated plainly: this is a **flat-book** export. The backtest runs from the strategies'
-own data start, and at the last completed bar the engine's live seed input
-(``engine.step_inputs``) replaces its book with the caller's: no positions, no target or
-working-order planner state, and the account value ``equity``. Simulated holdings therefore
-never become exit orders and simulated PnL never changes sizing. Open-position continuation
-is refused rather than approximated. Sheet rows are the next bar's open market orders and
+The backtest runs from the strategies' own data start, and at the last completed bar the
+engine's live seed input (``engine.step_inputs``) replaces its book with the caller's: the
+``positions`` given (rows of strategy, symbol, shares, day and price; none is a flat book), no
+target or working-order planner state, and the account value ``equity``. Simulated holdings
+therefore never become exit orders and simulated PnL never changes sizing. Sheet rows are the next bar's open market orders and
 its resting stop/limit orders; fills decided on the synthetic close are not orders to send.
 The target session is the engine's next-bar timestamp (weekday guess unless the data trade
 every day or a calendar option is set); ``session_id`` supplies it explicitly, in the data's
@@ -37,7 +36,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
+import warnings
 
 import pandas as pd
 
@@ -52,12 +52,12 @@ def _price(value: Any) -> float | None:
 
 
 def build_next_session_orders(
-    strategies: list[Any],
+    strategies: Any,
     data: pd.DataFrame,
     *,
     equity: float,
     options: Mapping[str, Any] | None = None,
-    positions: Mapping[str, Any] | None = None,
+    positions: Iterable[Mapping[str, Any]] | None = None,
     session_id: str | None = None,
     execution_boundary: str = "open",
     output: str | Path | None = None,
@@ -66,20 +66,20 @@ def build_next_session_orders(
     """Re-evaluate the final decision and return the next-session order sheet.
 
     Returns the sheet dict (schema ``photontest.order-sheet``, see ``photontest.orders``);
-    writes it to ``output`` when given. The canonical backtest result is not touched.
+    writes it to ``output`` when given. The canonical backtest result is not touched. ``strategies`` is one strategy or
+    a list. A book that also decides at the next close gets a ``note`` in the sheet and a warning.
     """
     from photontest.engine.orders_mode import emit_next_bar_orders
+    from photontest.engine.run import coerce_strategies
     from photontest.orders import OrderExport, build_tomorrows_order_sheet, write_order_sheet
+    from photontest.orders.evening import seed
     from photontest.orders.spec import OrderIntent, OrderPriceType, PendingOrderSpec
+    from photontest.realtest_execution import _rts_close_decisions
 
     if not isinstance(data.index, pd.MultiIndex):
         raise ValueError("data must be a (date, symbol) MultiIndex frame")
-    if positions:
-        raise ValueError(
-            "next-session export currently supports a flat book only; carrying open "
-            "positions needs the live deployment's engine session — export from the "
-            "live deployment (photontest-live preview) instead"
-        )
+    if isinstance(positions, Mapping):
+        raise ValueError("positions are rows of strategy, symbol, shares, day and price; none is a flat book")
     if execution_boundary != "open":
         raise ValueError("next-session export lists next-bar open and resting orders only")
     last_bar = pd.Timestamp(data.index.get_level_values(0).max())
@@ -90,11 +90,12 @@ def build_next_session_orders(
             next_timestamp = next_timestamp.tz_localize(last_bar.tz)
     run_options = dict(options or {})
     if "seed" in run_options:
-        raise ValueError("next-session export sets the seed itself (the stated flat book)")
-    run_options["seed"] = {"bar": last_bar, "positions": [], "account_value": float(equity),
-                           "prior_targets": [], "working_orders": []}
+        raise ValueError("next-session export sets the seed itself (the stated positions)")
+    positions = list(positions or ())
+    run_options["seed"] = seed(last_bar, positions, equity)
+    strategies = coerce_strategies(strategies)[0]
     next_bar = emit_next_bar_orders(
-        list(strategies), data, float(equity), run_options, next_timestamp=next_timestamp,
+        strategies, data, float(equity), run_options, next_timestamp=next_timestamp,
     )
     if next_bar.undetermined:
         raise ValueError(
@@ -141,10 +142,14 @@ def build_next_session_orders(
         generated_at=datetime.now(timezone.utc),
         orders=order_specs,
         equity_used=float(equity),
-        positions_snapshot={},
+        positions_snapshot={row["symbol"]: row["shares"] for row in positions},
         generation_mode=GENERATION_MODE,
     )
     sheet = build_tomorrows_order_sheet(export, require_open_boundary=True)
+    if any(_rts_close_decisions(vars(strategy))[0] - (set() if positions else {"exit"}) for strategy in strategies):
+        sheet["note"] = (f"This book {'also trades' if order_specs else 'trades next'} at the close of {resolved_session}; "
+                         "this sheet lists orders for the open only.")
+        warnings.warn(sheet["note"], stacklevel=2)
     if output is not None:
         write_order_sheet(sheet, output=output, output_format=output_format)
     return sheet

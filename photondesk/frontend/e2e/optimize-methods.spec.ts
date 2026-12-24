@@ -76,7 +76,6 @@ test.describe("Optimize methods and experiment persistence", () => {
     await desk.openSessionFromSidebar(session.id);
     await page.getByRole("button", { name: "Optimize", exact: true }).click();
     await expect(page.getByTestId("optimize-creator")).toBeVisible();
-    await page.getByRole("button", { name: /Research \/ Optimize/i }).click();
 
     await page.getByRole("textbox", { name: "Parameter path" }).fill("engine.slippage_bps");
     await page.getByRole("textbox", { name: "Parameter values" }).fill("0, 10, 20");

@@ -79,6 +79,20 @@ def test_random_50_and_honest_registry(case, tmp_path):
     assert [r['numbers'] for r in again['variants']] == [r['numbers'] for r in result['variants']]
 
 
+def test_even_steps_keep_a_whole_number_whole(case):
+    path, _ = case
+    path.write_text(path.read_text() + 'Parameters:\n    Len: 200\n    Stop: 0.5\n    Tiny: 3\n')
+    names = {row['name'].split('@')[0]: row['name'] for row in list_numbers(path)}
+
+    def steps(key, **options):
+        plan = prepare_sweep(path, [names[key]], mode='pct', **options)
+        return [job['numbers'][names[key]] for job in plan['jobs']]
+
+    assert steps('len', pct=20, n=10) == [160, 169, 178, 187, 196, 204, 213, 222, 231, 240]
+    assert steps('tiny', pct=20, n=5) == [2, 3, 4]
+    assert steps('stop', pct=20, n=3) == pytest.approx([0.4, 0.5, 0.6])
+
+
 def test_list_grid_and_failed_trials(case):
     path, data = case
     names = [r['name'] for r in list_numbers(path) if r['value'] in (10, 1)]

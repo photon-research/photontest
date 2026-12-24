@@ -84,7 +84,7 @@ describe("RunsCompareTab", () => {
     const items = screen.getAllByRole("listitem").filter((li) => li.getAttribute("data-run-id"));
     expect(items.map((li) => li.getAttribute("data-run-id"))).toEqual(["r2", "r1"]);
     expect(within(items[0]).getByText("ma 50", { exact: false })).toBeTruthy();
-    expect(within(items[0]).getByTestId("run-metrics").textContent).toBe("CAGR 10.49% · DD 0.45% · S 1.00 · 42 tr · 3h ago");
+    expect(within(items[0]).getByTestId("run-metrics").textContent).toBe("year 10.5% · fall 0.5% · S 1.00 · 42 tr · 3h ago");
   });
 
   it("pins a run as the baseline and badges it", async () => {

@@ -221,7 +221,6 @@ entry_order_dropped | scratch | E3: reset at bar start, set when an entry order 
 ib_copy_wanted | scratch | 8b B: set by each fill pass before its opening levels read it
 ib_open_account | scratch | 8b B: the opening account copy, set when the bar's opening levels are set, read after them
 split_units_row | scratch | 8b C: the row whose share units the live state is in, set at the top of every bar
-_strategy | scratch | setup loop variable over the strategies, rebound by a later generator before any read
 _close_decision_window | scratch | Stage 9 S5.1: set at the close phase of the close decision bar, cleared before the bar ends
 _settled_cell_masks | cache | Stage 9 S5.1: derived from this run's close_settlements input
 _settled_exit_shares | scratch | Stage 9 S5.1: keyed by bar, written in that bar's close phase and read only by that bar's fill feedback
@@ -233,3 +232,5 @@ prior_close_sides | scratch | 486: effective sides taken with prior_close_shares
 prior_rows | scratch | setup temporary for malformed-bar marks; closures rebind their own before reading
 _deferred_exit_rescaled | scratch | keyed by bar, written by that bar's deferred exits at its start and read only by that bar's fill feedback
 _deferred_exits_booked | scratch | keyed by bar, written by that bar's deferred exits (at its start or after its deferred entries) and read only within that bar
+before_ | scratch | seed export at the end of a step: bound just before its one read; the closure of that name in the target batch reads its own
+family_ | scratch | loop variable (stop, limit); every loop and closure binds its own before it reads it

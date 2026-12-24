@@ -8,6 +8,7 @@ const input = "w-full rounded border border-slate-700 bg-slate-950 px-2 py-0.5 t
 
 function describe(spec: DefaultDataState["default_data"]): string {
   if (!spec) return "";
+  if (spec.kind === "yahoo" && Array.isArray(spec.symbols)) return `yahoo:${spec.symbols.join(",")}`;
   return spec.path ? String(spec.path) : JSON.stringify(spec);
 }
 
@@ -68,7 +69,8 @@ export default function DefaultDataSection() {
     >
       <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider">Default data</h3>
       <p className="text-micro text-slate-500">
-        RTS scripts with no Import and no DataFile run on this CSV or Parquet file (or folder of CSV files).
+        RTS scripts with no Import and no DataFile run on this CSV or Parquet file (or folder of CSV files), or on
+        yahoo:SPY,QQQ (free daily prices).
       </p>
       <input
         ref={inputRef}

@@ -8,6 +8,8 @@ engine by accident. The check needs no network and finishes in seconds once the 
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -22,6 +24,8 @@ from typing import Sequence
 GB = 1024 ** 3
 WORKER_MEMORY = 4 * GB  # a floor per run; a big intraday panel takes far more (measure one run first)
 LOW_DISK = 5 * GB
+#: The Rust core this release was built with: its version and the digest of its sources (``rust_source_digest``).
+CORE_VERSION, CORE_DIGEST = "0.1.4", "696965231fc9417e"
 REBUILD_FIX = ("reinstall the Rust core: pip install --force-reinstall photon-rust-core; "
                "from a source checkout, pip install ./rust_core (needs rustup). Python 3.12+")
 INSTALL_FIX = ("install the Rust core: pip install photon-rust-core; from a source "
@@ -73,6 +77,28 @@ def rust_source_digest(rust_core: Path) -> str:
     return f"{digest:016x}"
 
 
+@functools.cache
+def wrong_core() -> tuple[str, str] | None:
+    """What is wrong with the installed Rust core and the command that puts it right; None when it was built from the
+    sources this PhotonTest belongs to: those of its release, or of rust_core/ in a source checkout."""
+    import photon_rust_core
+    import photontest
+
+    root = source_root()
+    needed = CORE_DIGEST if root is None else rust_source_digest(root / "rust_core")
+    installed = getattr(photon_rust_core, "SOURCE_DIGEST", None)
+    if installed == needed:
+        return None
+    try:
+        version = importlib.metadata.version("photon-rust-core")
+    except importlib.metadata.PackageNotFoundError:
+        version = "without a version"
+    pip = f'"{sys.executable}" -m pip install' if importlib.util.find_spec("pip") else f'uv pip install --python "{sys.executable}"'
+    source = f"photon-rust-core=={CORE_VERSION}" if root is None else f'"{root / "rust_core"}"'
+    return (f"PhotonTest {photontest.__version__} needs the Rust core {CORE_VERSION} (build {needed}), and the installed one is "
+            f"{version} (build {installed or 'unknown'}). Another core can give other results", f"{pip} --force-reinstall --no-deps {source}")
+
+
 def _python_check() -> dict:
     detail = f"{platform.python_version()} ({sys.executable})"
     if sys.version_info < (3, 10):
@@ -113,7 +139,9 @@ def _rust_checks() -> list[dict]:
     except ImportError as exc:
         return [_check("rust core", "FAIL", f"photon_rust_core is not importable ({exc}); backtests would run on "
                        "the slow Python fallback", INSTALL_FIX)]
-    checks = [_check("rust core", "OK", f"photon_rust_core at {extension or 'unknown file'}")]
+    if wrong := wrong_core():
+        return [_check("rust core", "FAIL", *wrong)]
+    checks = [_check("rust core", "OK", f"photon_rust_core at {extension or 'unknown file'}, the build this PhotonTest needs")]
     started = time.perf_counter()
     try:
         from photontest.reference import builtin_run
@@ -129,20 +157,6 @@ def _rust_checks() -> list[dict]:
                   f"{time.perf_counter() - started:.1f} s")
         checks.append(_check("rust run", "OK", detail) if core_paths == ["rust"] else
                       _check("rust run", "FAIL", detail, REBUILD_FIX))
-    root = source_root()
-    if root is not None:
-        import photon_rust_core
-
-        installed = getattr(photon_rust_core, "SOURCE_DIGEST", None)
-        source = rust_source_digest(root / "rust_core")
-        if installed is None:
-            checks.append(_check("rust build", "WARN", "the installed Rust core is an older build with no source "
-                                 "stamp, so it cannot be matched to rust_core/", REBUILD_FIX))
-        elif installed != source:
-            checks.append(_check("rust build", "WARN", f"the installed Rust core was built from different sources "
-                                 f"(installed {installed}, rust_core/ {source})", REBUILD_FIX))
-        else:
-            checks.append(_check("rust build", "OK", f"the installed Rust core matches rust_core/ ({source})"))
     tools = [name for name in ("cargo", "rustc") if shutil.which(name)]
     checks.append(_check("rust toolchain", "INFO", f"{' and '.join(tools)} found (needed only to build the Rust "
                          "core)" if tools else "cargo/rustc not found (needed only to build the Rust core: rustup)"))

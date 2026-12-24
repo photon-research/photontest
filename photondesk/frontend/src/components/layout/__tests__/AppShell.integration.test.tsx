@@ -17,11 +17,16 @@ vi.mock("@/api/sessions", () => ({
   cloneSession: vi.fn(),
 }));
 
-// A live daemon that answers (the Live entry shows only then).
+const checkHealth = vi.hoisted(() => vi.fn().mockResolvedValue({ status: "ok", version: "1", live_routes: true }));
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/client")>()),
+  checkHealth,
+}));
+// The live server does not answer: the Live entry stays, and its view offers Retry.
 vi.mock("@/api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/live")>()),
   listDaemons: vi.fn().mockResolvedValue([{ name: "main", url: "http://127.0.0.1:8770", photonoms: false }]),
-  getDaemonStatus: vi.fn().mockResolvedValue({ available: true }),
+  getDaemonStatus: vi.fn().mockResolvedValue({ available: false }),
 }));
 vi.mock("@/api/workspaces", () => ({
   getWorkspaces: vi.fn().mockResolvedValue([
@@ -44,6 +49,7 @@ vi.mock("@/api/library", () => ({
   addRoot: vi.fn().mockResolvedValue(null),
   starterScript: vi.fn(),
   sessionForFile: vi.fn().mockResolvedValue(null),
+  getDefaultRoot: vi.fn().mockResolvedValue({ path: "/scripts", root: null }),
 }));
 
 vi.mock("@/api/agent", () => ({
@@ -109,7 +115,6 @@ import * as sessionsApi from "@/api/sessions";
 import * as workspacesApi from "@/api/workspaces";
 import * as agentApi from "@/api/agent";
 import * as libraryApi from "@/api/library";
-import * as liveApi from "@/api/live";
 import { createWorkingSessionDraft } from "@/utils/sessionSeeds";
 import AppShell from "../AppShell";
 
@@ -218,29 +223,30 @@ function expandSidebar() {
 describe("AppShell integration (real stores, mocked API)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    checkHealth.mockResolvedValue({ status: "ok", version: "1", live_routes: true });
   });
 
-  it("includes Open Live Trading in the command palette when the flag is unset", async () => {
+  it("keeps Open Live Trading and the Live button while the live server does not answer", async () => {
     vi.stubEnv("VITE_PHOTONDESK_LIVE", undefined);
     render(<AppShell />);
 
     fireEvent(window, new CustomEvent("photondesk:open-palette"));
 
     expect(await screen.findByText("Open Live Trading")).toBeTruthy();
+    expect(screen.getByTitle("Live Trading")).toBeTruthy();
   });
 
-  it("omits Open Live Trading and the Live button when no live daemon answers", async () => {
+  it("omits Open Live Trading and the Live button in a copy without the live part", async () => {
     vi.stubEnv("VITE_PHOTONDESK_LIVE", undefined);
-    vi.mocked(liveApi.getDaemonStatus).mockResolvedValue({ available: false } as never);
+    checkHealth.mockResolvedValue({ status: "ok", version: "1", live_routes: false });
     render(<AppShell />);
-    await waitFor(() => expect(liveApi.getDaemonStatus).toHaveBeenCalled());
+    await waitFor(() => expect(checkHealth).toHaveBeenCalled());
 
     fireEvent(window, new CustomEvent("photondesk:open-palette"));
 
     expect(await screen.findByText("Open Reconciliation (RealTest files)")).toBeTruthy();
     expect(screen.queryByText("Open Live Trading")).toBeNull();
     expect(screen.queryByTitle("Live Trading")).toBeNull();
-    vi.mocked(liveApi.getDaemonStatus).mockResolvedValue({ available: true } as never);
   });
 
   it("omits Open Live Trading from the command palette when explicitly disabled", async () => {
@@ -327,6 +333,23 @@ describe("AppShell integration (real stores, mocked API)", () => {
     const payload = vi.mocked(sessionsApi.createSession).mock.calls[0]?.[0];
     expect(payload?.name).toBe("MeanReversionRSILong");
     expect(payload?.workspace_id).toBe(0);
+  });
+
+  it("opens a file of the user's own folders from the command palette", async () => {
+    vi.mocked(libraryApi.listRoots).mockResolvedValue([
+      { id: "r1", label: "Scripts", path: "/scripts", builtin: false, accessible: true },
+      { id: "builtin-rts", label: "RTS Examples", path: "/examples", builtin: true, accessible: true },
+    ]);
+    vi.mocked(libraryApi.browseRoot).mockResolvedValue({
+      name: "", path: "", type: "dir", children: [{ name: "mine.rts", path: "mine.rts", type: "file" }],
+    });
+    vi.mocked(libraryApi.loadFile).mockResolvedValue(STARTER);
+    render(<AppShell />);
+    window.dispatchEvent(new CustomEvent("photondesk:open-palette"));
+    fireEvent.click(await screen.findByText("Open file…"));
+    fireEvent.click(await screen.findByText("mine.rts"));
+    await waitFor(() => expect(libraryApi.loadFile).toHaveBeenCalledWith("r1", "mine.rts"));
+    expect(libraryApi.browseRoot).toHaveBeenCalledTimes(1); // the examples stay in the Library
   });
 
   it("switches to library sidebar when Browse Library is clicked from New menu", async () => {

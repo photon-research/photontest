@@ -129,7 +129,7 @@ def test_pandas_ta_short_series_stays_nan():
 
 
 def test_correl_beta_rsquared_flat_window_is_nan():
-    # Native RealTest 2.0.99.22 settles Correl(C, BarNum, 10) on a flat close as NaN
+    # Native RealTest settles Correl(C, BarNum, 10) on a flat close as NaN
     # (IsNan true; "= 0" and "< 0.3" false). Beta and RSquared follow Correl.
     from photontest.engine import rt_funcs
 

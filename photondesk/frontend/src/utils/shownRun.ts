@@ -40,7 +40,6 @@ export function shownRun(run: RunResult, symbol: string | null | undefined, pick
         // The charts skip a benchmark's null bars, as they do for a saved one.
         ...(equity && picked ? { [picked.benchmark_metrics.benchmark_label]: equity as number[] } : {}),
       },
-      ...(series.drawdowns ? { drawdowns: without(series.drawdowns, isBenchmark) } : {}),
     },
   };
 }

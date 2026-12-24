@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { useOptimizeStore } from "@/stores/optimizeStore";
 import { useOptimizeProgress } from "@/hooks/useOptimizeProgress";
 import OverfitGateCard from "./OverfitGateCard";
@@ -380,7 +381,7 @@ export function OptimizeTab({ sessionId, optimizationId }: Props) {
                   <h4 className="text-tiny font-semibold text-slate-300">Walk-Forward</h4>
                   {wf?.wfe_mean != null && (
                     <span className="text-mini text-slate-500">
-                      Mean WFE <span className="text-slate-300 font-mono">{wf.wfe_mean.toFixed(2)}</span>
+                      Mean WFE <span className="text-slate-300 font-mono">{fixed(wf.wfe_mean, 2)}</span>
                     </span>
                   )}
                 </div>

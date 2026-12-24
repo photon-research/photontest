@@ -305,7 +305,7 @@ def _realtest_catalogue_functions(text: str) -> str:
             return Offset(inner, rewrite(node.n))
         if isinstance(node, Variable):
             if node.name.lower() == 's.riskfreerate':
-                raise ValueError("RealTest S.RiskFreeRate is refused: native reference-series rates have no end-to-end runtime mapping")
+                raise ValueError("S.RiskFreeRate is refused: reference-series rates in formulas are not supported yet")
             if node.name.lower() == "t.points":
                 raise ValueError("RealTest T.Points is refused: net split-adjusted points are not a mapped trade alias; use supported trade fields explicitly")
             if node.name.lower() == "t.dividends":

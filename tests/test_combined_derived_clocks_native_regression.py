@@ -1,10 +1,10 @@
 """Single-source Hourly import with native Daily aggregation.
 
 The native contract is transcribed from the ignored receipt produced by job
-188da82a11bb4db19ea266c0d9c909e6 using RealTest 2.0.99.22.  The fixture is
+188da82a11bb4db19ea266c0d9c909e6 using RealTest.  The fixture is
 separate from the parent-child combined-clock example: its only CSV source is
 imported as ``BarTimes: Start`` and Daily context is derived by the native
-engine. Photon keeps the derived Daily path causal. Native 2.0.99.22 is proven
+engine. Photon keeps the derived Daily path causal. Native is proven
 to use a future source open for this synthetic Daily NextOpen entry, so the
 local contract checks causal Daily behavior and unaffected Hourly rows.
 """

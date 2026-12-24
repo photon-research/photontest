@@ -137,8 +137,7 @@ def risk_budget_weights(script, *, sleeves: Iterable[str] | None = None, hedge: 
         row = rows[sleeve]
         if row.get("status") != "completed":
             raise RuntimeError(f"Sleeve {sleeve} alone run failed: {row.get('error')}")
-        equity = pd.Series(row["equity"]["values"], index=pd.to_datetime(row["equity"]["dates"]), dtype=float)
-        returns[sleeve] = equity.pct_change()
+        returns[sleeve] = pd.Series([float("nan"), *row["equity"]["returns"][1:]], index=pd.to_datetime(row["equity"]["dates"]))
     return weights_from_returns(pd.DataFrame(returns), window=window, min_window=min_window, max_change=max_change)
 
 

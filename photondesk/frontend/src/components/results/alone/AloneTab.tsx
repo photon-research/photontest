@@ -1,7 +1,7 @@
-// Alone and missed (plan 4.3, G4): run each strategy and StatsGroup by itself,
+// Alone: run each strategy and StatsGroup by itself,
 // with its own limits, next to its numbers inside the full book; then list the
-// trades a part takes alone that the book did not take, grouped by reason, and
-// the run's own refused entries when it recorded them.
+// trades a part takes alone that the book did not take, grouped by reason. The
+// run's own refused entries stand under Trades.
 
 import { useEffect, useMemo, useState } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
@@ -13,7 +13,6 @@ import type { RunResult, TradeRecord } from "@/types/run";
 import type { AloneAnalysis, MissedTrade, ScriptJobRow } from "@/types/scriptSweep";
 import JobPicker from "../JobPicker";
 import JobProgressBar from "../JobProgressBar";
-import RefusedEntries from "./RefusedEntries";
 import { shownMetric } from "../robustness/SweepCharts";
 import { sessionDateLookup } from "@/utils/sessionDate";
 
@@ -115,12 +114,12 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
       render: (r) => <span><span className="text-slate-500">{KIND[r.kind] ?? r.kind}</span> <span className="font-medium text-slate-200">{r.name}</span></span> },
     { key: "aloneTrades", label: "Trades alone", value: (r) => shownMetric(r.row.metrics, "Trades"), text: (r) => metricText(r.row, "Trades") },
     { key: "aloneNet", label: "Net alone", value: (r) => shownMetric(r.row.metrics, "NetProfit"), text: (r) => metricText(r.row, "NetProfit"), polarity: "higher" },
-    { key: "aloneCagr", label: "CAGR alone", value: (r) => shownMetric(r.row.metrics, "CAGR"), text: (r) => metricText(r.row, "CAGR"), polarity: "higher" },
-    { key: "aloneDd", label: "Max DD alone", value: (r) => shownMetric(r.row.metrics, "MaxDD"), text: (r) => metricText(r.row, "MaxDD"), polarity: "lower" },
+    { key: "aloneCagr", label: "Per year alone", value: (r) => shownMetric(r.row.metrics, "CAGR"), text: (r) => metricText(r.row, "CAGR"), polarity: "higher" },
+    { key: "aloneDd", label: "Worst fall alone", value: (r) => shownMetric(r.row.metrics, "MaxDD"), text: (r) => metricText(r.row, "MaxDD"), polarity: "lower" },
     { key: "aloneSharpe", label: "Sharpe alone", value: (r) => shownMetric(r.row.metrics, "Sharpe"), text: (r) => metricText(r.row, "Sharpe"), polarity: "higher" },
-    { key: "bookTrades", label: "Trades in book", title: "Closed trades of this part inside the full book", value: (r) => r.inBook?.trades ?? null, text: (r) => (r.inBook ? String(r.inBook.trades) : dash) },
+    { key: "bookTrades", label: "Trades in book", title: "Closed trades of this part inside the full book", value: (r) => r.inBook?.trades ?? null, text: (r) => (r.inBook ? r.inBook.trades.toLocaleString() : dash) },
     { key: "bookNet", label: "Net in book", title: "Profit of this part's trades inside the full book", value: (r) => r.inBook?.netProfit ?? null, text: (r) => (r.inBook ? money(r.inBook.netProfit) : dash), polarity: "higher" },
-    { key: "missed", label: "Missed", title: "Trades taken alone but not in the full book", value: (r) => r.missed, text: (r) => String(r.missed) },
+    { key: "missed", label: "Missed", title: "Trades taken alone but not in the full book", value: (r) => r.missed, text: (r) => r.missed.toLocaleString() },
     { key: "note", label: "Note", align: "left", text: (r) => note(r.row),
       render: (r) => <span className={r.row.status === "failed" ? "text-negative" : "text-slate-500"} title={r.row.error}>{note(r.row)}</span> },
   ], []);
@@ -169,7 +168,7 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
           <DataTable columns={unitColumns} rows={units} rowKey={(r) => r.key} ariaLabel="Each part alone and in the book" initialSort={[]} />
           <div className="flex flex-col gap-1.5" data-testid="missed-trades">
             <div className="text-tiny text-slate-300 font-medium">
-              Missed trades: {analysis.missed_trades.length}
+              Missed trades: {analysis.missed_trades.length.toLocaleString()}
               {analysis.missed_trades.length === 0 && !analysis.error && <span className="text-slate-500 font-normal"> (the book took every trade the parts take alone)</span>}
             </div>
             {reasons.length > 0 && (
@@ -179,7 +178,7 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
                     onClick={() => setReasonFilter((f) => (f === reason ? null : reason))}
                     className={`px-2 py-0.5 rounded border text-tiny cursor-pointer ${reasonFilter === reason ? "border-accent bg-slate-800 text-slate-100" : "border-slate-700 text-slate-400 hover:text-slate-200"}`}
                     title="Show only these trades (click again for all)">
-                    {reason} <span className="font-mono text-slate-500">{count}</span>
+                    {reason} <span className="font-mono text-slate-500">{count.toLocaleString()}</span>
                   </button>
                 ))}
               </div>
@@ -191,7 +190,6 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
           </div>
         </>
       )}
-      <RefusedEntries runId={run.id} sessionDateOf={sessionDateOf} />
     </div>
   );
 }

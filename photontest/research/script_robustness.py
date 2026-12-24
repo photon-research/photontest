@@ -10,7 +10,7 @@ MaxDD (the run's ordinary metrics) per point, plus a recency-weighted Sharpe (4-
 when the run spans at least four years. ``pair=("Len", "Size")`` adds one n x n grid. Every
 point is an ordinary sweep trial and is counted in the trial registry like any other sweep.
 
-``bootstrap_ranges(returns)`` gives p5/p50/p95 of Sharpe, max drawdown and final return over
+``bootstrap_ranges(returns)`` gives p5/p50/p95 of Sharpe, max drawdown, final return and the longest wait for a new high over
 block-bootstrap resamples of a per-period (daily) return series. Max drawdown and final return
 use the ``monte_carlo_returns`` conventions (equity starts at 1.0, drawdown is a positive
 fraction) and the same draws for the same seed, so they equal its percentiles.
@@ -27,6 +27,25 @@ from photontest.research.monte_carlo import (
     _as_return_array, _block_bootstrap_indices, _equity_curve, _max_drawdown)
 
 HALF_LIFE_YEARS = 4.0
+
+
+def added_curve(returns: np.ndarray) -> np.ndarray:
+    """The curve of a book that does not compound: its returns added up on a start of 1."""
+    return 1.0 + np.r_[0.0, np.cumsum(returns)]
+
+
+def worst_fall(curve: np.ndarray, of_start: bool = False) -> float:
+    """The deepest fall of a curve that starts at 1, as a part of the high before it or, ``of_start``, of the 1 it started from."""
+    high = np.maximum.accumulate(curve)
+    return float(np.max((high - curve) / (1.0 if of_start else high)))
+
+
+def longest_wait(curve: np.ndarray) -> int:
+    """The most periods a curve stayed below an earlier high, the end of the run included."""
+    highs = np.flatnonzero(curve >= np.maximum.accumulate(curve))
+    return int(np.diff(np.r_[highs, len(curve)]).max() - 1)
+
+
 _POINT_METRICS = ("Sharpe", "CAGR", "MaxDD")
 
 
@@ -83,14 +102,14 @@ def _point(row, numbers):
     metrics = row.get("metrics") or {}
     point.update({key: metrics.get(key) for key in _POINT_METRICS})
     equity = row.get("equity")
-    point["hl4y_sharpe"] = _hl_sharpe(equity["dates"], equity["values"]) if equity else None
+    point["hl4y_sharpe"] = _hl_sharpe(equity["dates"], np.cumprod(1.0 + np.array(equity["returns"]))) if equity else None
     if row["status"] != "completed":
         point["error"] = row.get("error")
     return point
 
 
 def sensitivity_map(script, params: Sequence[str], *, pct=20, n=5, pair=None, workers=2, **kw) -> dict:
-    """Sweep each named Parameter by +-pct% in n steps; optional 2-D ``pair`` grid.
+    """Sweep each named Parameter by +-pct% in n steps (whole numbers stay whole); optional 2-D ``pair`` grid.
 
     Other keyword arguments go to ``prepare_sweep`` (``data``, ``engine_options``,
     ``source_text``), except ``registry_path`` which goes to ``execute_plan``.
@@ -132,13 +151,14 @@ def sensitivity_map(script, params: Sequence[str], *, pct=20, n=5, pair=None, wo
     return out
 
 
-def bootstrap_ranges(returns, *, block_size=None, n_sims=1000, seed=0) -> dict:
+def bootstrap_ranges(returns, *, block_size=None, n_sims=1000, seed=0, compounded=True, fall_of_start=False) -> dict:
     """p5/p50/p95 of Sharpe, max drawdown and final return over circular block-bootstrap resamples.
 
     ``returns`` are per-period (daily) returns. ``block_size=None`` uses round(sqrt(len)) like
     ``monte_carlo_returns``; the draws are identical to it for the same seed. Sharpe uses the
     population deviation (0.0 for a flat resample), annualized on 365 periods when ``returns`` is a
-    dated Series that trades on weekends, else 252.
+    dated Series that trades on weekends, else 252. ``compounded=False`` adds the returns up, for a book on fixed capital;
+    ``fall_of_start`` counts its falls in parts of the starting money.
     """
     import pandas as pd
 
@@ -148,13 +168,14 @@ def bootstrap_ranges(returns, *, block_size=None, n_sims=1000, seed=0) -> dict:
     if block_size is None:
         block_size = int(round(math.sqrt(size))) if size > 0 else 1
     rng = np.random.default_rng(seed)
-    sharpes, max_dds, finals = [], [], []
+    sharpes, max_dds, finals, waits = [], [], [], []
     for _ in range(int(n_sims)):
         sample = rets[_block_bootstrap_indices(rng, size, block_size)] if size else rets
-        curve = _equity_curve(sample)
+        curve = _equity_curve(sample) if compounded else added_curve(sample)
         sharpes.append(_sharpe(sample, periods))
-        max_dds.append(_max_drawdown(curve))
+        max_dds.append(worst_fall(curve, True) if fall_of_start else _max_drawdown(curve))
         finals.append(float(curve[-1] - 1.0))
+        waits.append(longest_wait(curve))
 
     def ranges(values):
         if not values:
@@ -163,4 +184,5 @@ def bootstrap_ranges(returns, *, block_size=None, n_sims=1000, seed=0) -> dict:
         return {"p5": float(p5), "p50": float(p50), "p95": float(p95)}
 
     return {"block_size": int(block_size), "n_sims": int(n_sims), "seed": seed,
-            "sharpe": ranges(sharpes), "max_dd": ranges(max_dds), "final_return": ranges(finals)}
+            "sharpe": ranges(sharpes), "max_dd": ranges(max_dds), "final_return": ranges(finals),
+            "wait": ranges(waits), "own_wait": longest_wait(_equity_curve(rets) if compounded else added_curve(rets))}

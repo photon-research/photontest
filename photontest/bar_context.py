@@ -1,6 +1,7 @@
 """Bar-level calendar/session context helpers for expression evaluation."""
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -12,12 +13,20 @@ from .timeframe import make_timeframe_config
 def resolve_calendar_trading_windows(
     calendar: str, start_date: Any, end_date: Any
 ) -> pd.DataFrame:
-    """Resolve declared trading windows in UTC without live services or caches.
+    """Resolve declared trading windows in UTC without live services.
 
     One session can have multiple windows (lunch or scheduled interruptions).
     Session IDs follow the calendar's trading date, including overnight venues.
     These are scheduled bounds, not evidence that supplied prices cover them.
+    The process keeps its last 64 answers (a live minute event asks the same one
+    about ten times, at 0.13 s each); the caller gets its own copy.
     """
+    # The text tells one instant's two civil dates apart (equal timestamps in two timezones).
+    return _trading_windows(calendar, start_date, end_date, (str(start_date), str(end_date))).copy()
+
+
+@lru_cache(maxsize=64)
+def _trading_windows(calendar: str, start_date: Any, end_date: Any, _text: tuple[str, str]) -> pd.DataFrame:
     try:
         import pandas_market_calendars as mcal
     except ImportError as exc:
@@ -61,6 +70,18 @@ def resolve_calendar_trading_windows(
         "start": "datetime64[ns, UTC]",
         "end": "datetime64[ns, UTC]",
     })
+
+
+@lru_cache(maxsize=64)
+def calendar_sessions(calendar: str, first: np.datetime64, last: np.datetime64) -> np.ndarray:
+    """The days (``datetime64[D]``) from ``first`` to ``last`` on which the exchange ``calendar`` has a session."""
+    import pandas_market_calendars as mcal
+
+    try:
+        days = mcal.get_calendar(calendar).valid_days(pd.Timestamp(first), pd.Timestamp(last))
+    except (RuntimeError, KeyError) as exc:
+        raise ValueError(f"Unknown clock calendar {calendar!r}") from exc
+    return days.tz_localize(None).values.astype("datetime64[D]")
 
 
 def parse_session_boundary_minutes(session_boundary_time: str | None) -> int:
@@ -269,6 +290,17 @@ def _calendar_sessions(
     return np.where(settled, as_start, session_id).astype(np.int32), windows, stamps, settled
 
 
+def _bar_ends(dt: pd.DatetimeIndex, minutes: int, windows: pd.DataFrame | None, stamps: np.ndarray | None) -> pd.DatetimeIndex:
+    """When bars stamped at their start end; on a declared calendar a session's last, shortened bar ends at the close."""
+    if windows is None or stamps is None:
+        return dt + pd.Timedelta(minutes=minutes)
+    closes = windows["end"].array.asi8
+    at = np.searchsorted(windows["start"].array.asi8, stamps, side="right") - 1
+    closing = np.where((at >= 0) & (stamps < closes[np.maximum(at, 0)]), closes[np.maximum(at, 0)], np.iinfo(np.int64).max)
+    early = np.maximum(stamps + minutes * 60_000_000_000 - closing, 0)
+    return dt.as_unit("ns") + pd.Timedelta(minutes=minutes) - pd.to_timedelta(early, unit="ns")
+
+
 def engine_session_ids(
     all_dates: Any,
     session_boundary_time: str | None = None,
@@ -324,6 +356,7 @@ def build_bar_context_vectors(
     include_week: bool = False,
     calendar: str | None = None,
     bar_label: str | None = None,
+    timezone: str | None = None,
 ) -> dict[str, np.ndarray]:
     """Build per-bar vectors used by compile and engine calendar contexts.
 
@@ -372,12 +405,6 @@ def build_bar_context_vectors(
         return result
     session_id = compute_session_ids(dt, session_boundary_time=session_boundary_time)
     bar_num = np.arange(1, d_len + 1, dtype=np.int32)
-    bar_date = dt.strftime("%Y%m%d").astype(np.int32).to_numpy()
-    day_of_week = (dt.day_of_week.to_numpy(dtype=np.int32) + 1).astype(np.int8)
-    date_month = dt.month.to_numpy(dtype=np.int8)
-    date_year = dt.year.to_numpy(dtype=np.int16)
-    day = dt.day.to_numpy(dtype=np.int8)
-    bar_time = (dt.hour.to_numpy(dtype=np.int32) * 100 + dt.minute.to_numpy(dtype=np.int32)).astype(np.int32)
     period_selected = build_period_selected_mask(
         dt,
         analysis_start=analysis_start,
@@ -393,6 +420,17 @@ def build_bar_context_vectors(
     minutes = _intraday_minutes(timeframe)
     label = _edge_label(bar_label)
     session_id, windows, stamps, settled = _calendar_sessions(dt, session_id, calendar, minutes, label)
+    # Every word that names a bar's time or date names the time the bar ends, as Hour, Minute and BarDateTime do.
+    named = _bar_ends(dt, minutes, windows, stamps) if label == "start" and minutes is not None else dt
+    zone = _calendar_timezone(calendar) if calendar else timezone  # as Hour: a calendar says the zone, else the run does
+    if zone and named.tz is not None:  # stamps without a zone are its local time already
+        named = named.tz_convert(zone)
+    bar_date = named.strftime("%Y%m%d").astype(np.int32).to_numpy()
+    day_of_week = (named.day_of_week.to_numpy(dtype=np.int32) + 1).astype(np.int8)
+    date_month = named.month.to_numpy(dtype=np.int8)
+    date_year = named.year.to_numpy(dtype=np.int16)
+    day = named.day.to_numpy(dtype=np.int8)
+    bar_time = (named.hour.to_numpy(dtype=np.int32) * 100 + named.minute.to_numpy(dtype=np.int32)).astype(np.int32)
     if windows is not None:
         scheduled_sessions = np.unique(windows["session_id"].to_numpy(dtype=np.int64))
         if minutes is not None:
@@ -562,6 +600,34 @@ def refuse_unplaceable_calendar_reads(calendar: dict[str, np.ndarray], names: An
                  and np.isnan(np.asarray(values)).any())
     if bad:
         raise ValueError(UNPLACEABLE_CALENDAR_MESSAGE.format(names=", ".join(bad)))
+
+
+def run_calendar(dates: Any, options: Any, read: Any, data: Any) -> dict[str, np.ndarray]:
+    """``build_bar_context_vectors`` for a run's options and its data as given: the frame's attrs or the cache's build_metadata say
+    how the bars are stamped (label, zone) where the options do not. ``read``: the names its formulas use (``RTWeek`` is built
+    only when it is one). A run, its probe and a Scan all place their calendar names here."""
+    facts = getattr(data, "attrs", None) or getattr(data, "build_metadata", None) or {}
+    return build_bar_context_vectors(
+        dates, session_boundary_time=options.get("session_boundary_time"), timeframe=options.get("timeframe"),
+        market=str(options.get("market", "equity") or "equity"), bars_per_session=options.get("bars_per_session"),
+        calendar=options.get("calendar") or None, bar_label=options.get("bar_label") or facts.get("bar_label"),
+        timezone=options.get("timezone") or facts.get("timezone"),
+        include_week="rtweek" in {str(name).lower() for name in read},
+        **{key: options.get(key) for key in ("analysis_start", "analysis_end", "start_date", "end_date")})
+
+
+def calendar_matrices(calendar: dict[str, np.ndarray], shape: tuple[int, int]) -> dict[str, np.ndarray]:
+    """The formula names of ``build_bar_context_vectors`` as read-only (bars, symbols) matrices."""
+    matrices = {}
+    for name in ("BarNum", "BarDate", "DayOfWeek", "DateMonth", "DateYear", "RTWeek", "Day", "BarTime",
+                 "TradingDayOfMonth", "TradingDaysLeftInMonth", "PeriodSelected", "DateBars", "BarsLeft",
+                 "SessionBarNum", "EndOfDay", "EndOfMonth", "EndOfQuarter", "EndOfWeek", "EndOfYear"):
+        if name in calendar:
+            values = np.asarray(calendar[name])
+            kind = (bool if values.dtype == np.bool_ else np.int32 if np.issubdtype(values.dtype, np.integer)
+                    else np.float32)
+            matrices[name] = np.broadcast_to(np.asarray(values, dtype=kind)[:, np.newaxis], shape)
+    return matrices
 
 
 def realtest_week_numbers(all_dates: Any) -> np.ndarray:

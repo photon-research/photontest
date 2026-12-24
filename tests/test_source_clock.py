@@ -232,7 +232,7 @@ def test_explicit_path_requires_source_timeframe_and_bar_label():
         )
 
     frame.attrs["timeframe"] = "1m"
-    with pytest.raises(ValueError, match="actual source bar_label"):
+    with pytest.raises(ValueError, match="what a bar's time means"):
         resolve_source_clock_metadata(
             frame,
             options={"timeframe": "1h"},

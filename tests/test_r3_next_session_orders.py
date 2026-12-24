@@ -139,11 +139,13 @@ def test_final_bar_limit_prices_off_the_last_close_not_the_penultimate() -> None
         )
 
 
-def test_open_positions_are_refused_not_approximated() -> None:
-    with pytest.raises(ValueError, match="flat book"):
-        build_next_session_orders(
-            [_strategy()], _panel(), equity=100_000.0, positions={"AAA": object()}
-        )
+def test_the_sheet_sells_the_positions_it_is_given_and_only_those() -> None:
+    held = [{"strategy": "orders", "symbol": "AAA", "shares": 60, "day": "2024-02-01", "price": 104.0}]
+    sheet = build_next_session_orders([_strategy(entry_setup="0", exit_rule="1")], _panel(), equity=100_000.0, positions=held)
+    assert [(row["action"], row["symbol"], row["quantity"]) for row in sheet["orders"]] == [("SELL", "AAA", 60)]
+    assert sheet["positions_snapshot"] == {"AAA": 60}
+    with pytest.raises(ValueError, match="rows of strategy"):
+        build_next_session_orders([_strategy()], _panel(), equity=100_000.0, positions={"AAA": object()})
 
 
 def test_the_sheet_starts_from_the_stated_flat_book_not_simulated_holdings() -> None:
@@ -183,3 +185,21 @@ def test_a_date_only_session_id_works_with_timezone_aware_data() -> None:
     panel.index = panel.index.set_levels(panel.index.levels[0].tz_localize("UTC"), level=0)
     sheet = build_next_session_orders([_strategy()], panel, equity=100_000.0, session_id="2024-02-10")
     assert sheet["row_count"] > 0 and sheet["session_id"] == "2024-02-10"
+
+
+@pytest.mark.parametrize("fields, rows, said", [
+    ({"entry_time": "this_close"}, 0, "This book trades next at the close of 2024-02-10; this sheet lists orders for the open only."),
+    ({"position_mode": "target", "qty_type": "weight", "quantity": 1.0, "quantity_expr": "0.25", "entry_time": "this_close",
+      "exit_time": "this_close"}, 0,
+     "This book trades next at the close of 2024-02-10; this sheet lists orders for the open only."),
+    ({}, 2, None)])
+def test_a_book_that_trades_at_the_close_says_so_instead_of_an_empty_sheet(fields, rows, said) -> None:
+    sheet = build_next_session_orders([_strategy(**fields)], _panel(), equity=100_000.0, options={"core": "rust_only"})
+    assert (sheet["row_count"], sheet.get("note")) == (rows, said)
+
+
+@pytest.mark.parametrize("core", ["rust", "rust_only"])
+def test_one_strategy_needs_no_list(core) -> None:
+    alone, listed = (build_next_session_orders(given, _panel(), equity=100_000.0, options={"core": core})["orders"]
+                     for given in (_strategy(), [_strategy()]))
+    assert alone and [(row["symbol"], row["quantity"]) for row in alone] == [(row["symbol"], row["quantity"]) for row in listed]

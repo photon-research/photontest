@@ -61,7 +61,7 @@ function daily(): string {
   return `Date,Symbol,Open,High,Low,Close,Volume\n${rows.join("\n")}\n`;
 }
 
-test.describe("Robustness and Alone and missed", () => {
+test.describe("Robustness and Alone", () => {
   test.use({ colorScheme: "dark" });
   let engineAvailable = false;
   let folder = "";
@@ -115,6 +115,7 @@ test.describe("Robustness and Alone and missed", () => {
 
     // Robustness: the script's numbers; a click on a line shows it in the editor.
     await page.getByRole("tab", { name: "Robustness" }).click();
+    await page.getByTestId("fold-sweep").locator("summary").click();
     const tab = page.getByTestId("robustness-tab");
     await expect(tab.getByLabel("Vary data · fast")).toBeVisible({ timeout: 30_000 });
     await tab.locator("[data-number='data.slow@11:17']").getByRole("button", { name: "line 11" }).click();
@@ -169,15 +170,16 @@ test.describe("Robustness and Alone and missed", () => {
       await page.screenshot({ path: path.join(shots, "robustness-grid.png") });
     }
 
-    // Alone and missed, measured against the open run.
-    await page.getByRole("tab", { name: "Alone and missed" }).click();
+    // Each part alone, measured against the open run.
+    await page.getByRole("tab", { name: "Strategies" }).click();
+    await page.getByRole("tab", { name: "Alone" }).click();
     const alone = page.getByTestId("alone-tab");
     const [aloneStarted] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith(`/api/sessions/${session.id}/alone-runs`)),
       alone.getByTestId("alone-start").click(),
     ]);
     expect(aloneStarted.status()).toBe(201);
-    expect(JSON.parse(aloneStarted.request().postData() ?? "{}")).toEqual({ portfolio_run_id: run.id });
+    expect(JSON.parse(aloneStarted.request().postData() ?? "{}")).toEqual({ portfolio_run_id: run.id, engine_options: {} });
     await expect(alone.getByTestId("missed-trades")).toBeVisible({ timeout: 600_000 });
     const parts = alone.getByRole("grid", { name: "Each part alone and in the book" });
     await expect(parts.getByText("TrendLong")).toBeVisible();

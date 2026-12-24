@@ -19,23 +19,59 @@ Headless (no GUI import) so it stays a pure kernel; stdlib `sqlite3` only (depen
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_left, bisect_right
 import json
-import math
 import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Union
+from typing import Any, Iterable, Union, Sequence
 
 
 TRIAL_REGISTRY_SCHEMA_VERSION = 3
 MIN_MIGRATABLE_TRIAL_REGISTRY_SCHEMA_VERSION = 0
 
 
-def _probe_schema_version(path: Path) -> int | None:
+def default_registry_path() -> Path | None:
+    """The one registry of this computer, or None when the variable that names it says ``off``: then no file is kept."""
+    explicit = os.environ.get("PHOTONDESK_TRIAL_REGISTRY_PATH") or os.environ.get("PHOTONTEST_TRIAL_REGISTRY_PATH")
+    if explicit:
+        return None if explicit.strip().casefold() == "off" else Path(explicit).expanduser().resolve()
+    data_dir = Path(os.environ.get("PHOTONDESK_DATA_DIR", str(Path.home() / ".local" / "share" / "photondesk")))
+    return (data_dir.expanduser() / "trial_registry.db").resolve()
+
+
+COUNT_NOTE = ("PhotonTest counts the tests of each script on this computer, in {path}: a code for the rules, numbers "
+              "and file name, the Sharpe and the dates, never the script or the prices. Nothing leaves the computer. "
+              "To switch it off, set PHOTONTEST_TRIAL_REGISTRY_PATH=off.")
+
+
+#: Seconds a writer that may wait (setting days aside, a finished sweep) waits for a busy file.
+PATIENCE = 5.0
+
+
+def read_project(connection: sqlite3.Connection, keys: Iterable[str]) -> dict[str, Any]:
+    """The research project of a script, by its ``keys`` (the rules of the whole book first, then its path): the one they
+    are linked to, one with days set aside first. ``start`` is the first of those days, ``rules`` the family they were set
+    aside for, ``seen`` the last day any run of the project showed and ``opened`` when and why the days were opened."""
+    def meta(key):
+        return (connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone() or (None,))[0]
+
+    keys = [key for key in keys if key]
+    linked = [found for key in keys if (found := meta(f"project:{key}"))] or keys[:1]
+    project = next((item for item in linked if meta(f"holdout:{item}")), linked[0])
+    start, rules = (meta(f"holdout:{project}") or " ").split(" ")
+    opens = connection.execute("SELECT opened_at, reason, data_end, holdout_start FROM holdout_opens WHERE key = ?",
+                               (project,)).fetchall() if start else []
+    seen = max([meta(f"seen:{project}") or "", *(row[2][:10] for row in opens)])
+    return {"project": project, "start": start or None, "rules": rules, "seen": seen or None,
+            "opened": [f"{when} ({why})" for when, why, _, since in opens if since == start]}
+
+
+def _probe_schema_version(path: Path, timeout: float = 5.0) -> int | None:
     if not path.exists() or path.stat().st_size == 0:
         return None
-    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)
     try:
         tables = {
             str(row[0])
@@ -177,26 +213,43 @@ class TrialRegistry:
     trial count reflects DISTINCT configs tried for an experiment key, even across processes.
     """
 
-    def __init__(self, path: Union[str, Path]) -> None:
-        self.path = Path(path)
+    def __init__(self, path: Union[str, Path, None], *, quick: bool = False) -> None:
+        """``path`` None keeps the counts in memory, for this object alone. ``quick`` never makes a run wait: it gives up on a busy file after 10 ms and leaves the disk flush to the
+        system (a power cut can lose the last rows, a crashed program cannot)."""
+        self.path = None if path is None else Path(path)
+        self._quick = quick
+        self._timeout = 0.01 if quick else PATIENCE
+        if self.path is None:
+            self._conn = self._connect()  # the memory lasts as long as this connection
+            self._initialize_database(None)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        existing_version = _probe_schema_version(self.path)
+        existing_version = _probe_schema_version(self.path, self._timeout)
         backup_path: Path | None = None
         if (
             existing_version is not None
             and existing_version < TRIAL_REGISTRY_SCHEMA_VERSION
         ):
             backup_path = _backup_database(self.path, existing_version)
-        try:
-            self._initialize_database(existing_version)
-        except Exception:
-            if backup_path is not None:
-                _restore_database(self.path, backup_path)
-            raise
-        self._conn = sqlite3.connect(str(self.path))
+        if existing_version != TRIAL_REGISTRY_SCHEMA_VERSION:
+            try:
+                self._initialize_database(existing_version)
+            except Exception:
+                if backup_path is not None:
+                    _restore_database(self.path, backup_path)
+                raise
+        self._conn = self._connect()
+
+    def _connect(self) -> sqlite3.Connection:
+        memory = self.path is None
+        connection = sqlite3.connect(f"file:trials-{id(self)}?mode=memory&cache=shared" if memory else str(self.path),
+                                     uri=memory, timeout=self._timeout)
+        if self._quick:
+            connection.execute("PRAGMA synchronous=OFF")
+        return connection
 
     def _initialize_database(self, existing_version: int | None) -> None:
-        connection = sqlite3.connect(str(self.path))
+        connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
@@ -261,6 +314,65 @@ class TrialRegistry:
         )
         self._conn.commit()
 
+    def set_aside(self, keys: Iterable[str], start: str | None, new_project: bool = False) -> dict[str, Any]:
+        """Set the days from ``start`` on aside for the project of ``keys``, or start a new project, and return it
+        (``read_project``). The date is read and written in one transaction, so a second program finds the first one's:
+        it stays until a run has shown those days and the new date lies after all of them."""
+        keys = [key for key in keys if key]
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            found = read_project(self._conn, keys)
+            old, seen, project = found["start"], found["seen"], found["project"]
+            if new_project:
+                if old and keys[0] in (project, found["rules"]):
+                    raise ValueError(f"the days from {old} on were set aside for these very rules, so this is no new project")
+                old, project = None, keys[0]
+            if start and old and start != old and not (seen and seen >= old and start > seen):
+                raise ValueError(f"this script's days are already set aside from {old} on, and that date stays: open them "
+                                 "once, then set a date after the last day seen")
+            self._conn.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", [
+                *((f"project:{key}", project) for key in keys),
+                *([(f"holdout:{project}", f"{start} {keys[0]}")] if start and start != old else [])])
+            return read_project(self._conn, keys)
+
+    def saw(self, keys: Iterable[str], last_day: str) -> None:
+        """Link a script's ``keys`` to its project and remember the last day a run of it showed."""
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            project = read_project(self._conn, keys)["project"]
+            self._conn.executemany("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)",
+                                   [(f"project:{key}", project) for key in keys if key])
+            self._conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
+                               "SET value = MAX(value, excluded.value)", (f"seen:{project}", last_day or ""))
+
+    def log_family(self, family: str, tried: list[str], finished: dict[str, dict], days: Sequence[str] = ()
+                   ) -> tuple[dict[str, Any], str | None]:
+        """One write for a run's setups: ``tried`` and ``finished`` (setup: its Sharpe, first and last day). Returns the
+        family's counts and, the first time this file counts a script's test, the note that says so. ``n_comparable`` are the
+        finished setups that cover at least half of ``days``, this run's trading days (ISO dates, in order)."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._conn:
+            self._conn.executemany("INSERT OR IGNORE INTO trials(key, config_hash, created_at) VALUES (?, ?, ?)",
+                                   [(family, setup, now) for setup in dict.fromkeys([*tried, *finished])])
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO completed_trials(config_digest, cell_digest, result_json, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                [(family, setup, json.dumps(result, sort_keys=True), now) for setup, result in finished.items()])
+            first = self._conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('counts_scripts', ?)", (now,)).rowcount
+        one = lambda sql, *values: self._conn.execute(sql, values).fetchone()
+        # Rows written before one identity named a script's family: their scripts cannot be told apart any more.
+        older = one("SELECT 1 FROM trials WHERE key NOT LIKE 'v2:%' LIMIT 1")
+        counts = {"n_trials": one("SELECT COUNT(*) FROM trials WHERE key = ?", family)[0],
+                  "n_sharpes": one("SELECT COUNT(*) FROM completed_trials WHERE config_digest = ?", family)[0],
+                  "history": "unknown" if older else "recorded"}
+        if len(days):
+            spans = self._conn.execute(
+                "SELECT json_extract(result_json, '$.first_day'), json_extract(result_json, '$.last_day'), COUNT(*) FROM "
+                "completed_trials WHERE config_digest = ? GROUP BY 1, 2", (family,)).fetchall()
+            counts["n_comparable"] = sum(setups for start, end, setups in spans if start and end and 2 * (
+                bisect_right(days, end) - bisect_left(days, start)) >= len(days))
+        return counts, COUNT_NOTE.format(path=self.path) if first else None
+
     def trial_count(self, key: str) -> int:
         """Honest N: number of DISTINCT configs ever recorded for ``key``'s strategy and data,
         whatever the param space or objective of the sweep that tried them (RES-06): widening a
@@ -277,31 +389,6 @@ class TrialRegistry:
                 (f"{parts[0]}|%|{parts[-1]}",),
             )
         return int(cur.fetchone()[0])
-
-    def family_sharpes(self, key: str) -> list[float]:
-        """Per-period Sharpe of each completed configuration in ``key``'s family (B19).
-
-        Script trial logs store one ``completed_trials`` row per configuration: ``config_digest`` is
-        the registry key it ran under and ``cell_digest`` its ``config_hash`` in ``trials``. The
-        family is the same strategy-and-data rule as :meth:`trial_count`; a configuration logged
-        under several keys or several times counts once, with its latest finite Sharpe."""
-        parts = str(key).split("|")
-        if len(parts) < 4:
-            where, value = "config_digest = ?", str(key)
-        else:
-            where, value = "config_digest LIKE ?", f"{parts[0]}|%|{parts[-1]}"
-        rows = self._conn.execute(
-            f"SELECT cell_digest, result_json FROM completed_trials WHERE {where} "
-            "ORDER BY created_at, rowid",
-            (value,),
-        ).fetchall()
-        latest: dict[str, float] = {}
-        for cell, payload in rows:
-            result = json.loads(str(payload))
-            sharpe = result.get("sharpe") if isinstance(result, dict) else None
-            if isinstance(sharpe, (int, float)) and not isinstance(sharpe, bool) and math.isfinite(sharpe):
-                latest[str(cell)] = float(sharpe)
-        return list(latest.values())
 
     def get_completed_trial(self, config_digest: str, cell_digest: str) -> dict[str, Any] | None:
         """Return one completed CLI cell, or None when it still needs evaluation."""
@@ -362,7 +449,7 @@ class TrialRegistry:
                 listed = "; ".join(f"{row['opened_at']} ({row['reason']})" for row in earlier)
                 raise ValueError(
                     f"holdout {key!r} from {holdout_start} was already opened: {listed}. "
-                    "Pass --reopen (reopen=True) to look again; that opening is logged too."
+                    "They are shown again only when that is asked for; that opening is logged too."
                 )
             self.record_holdout_open(key, holdout_start=holdout_start, data_end=data_end,
                                      config_hash=config_hash, reason=reason)

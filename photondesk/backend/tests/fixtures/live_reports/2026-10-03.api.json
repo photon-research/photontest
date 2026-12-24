@@ -78,14 +78,14 @@
         "live_fee": 0.2,
         "model_fee": null,
         "status": "NOT_PROVEN",
-        "model_basis": "completed trade commissions; open entry fees unavailable"
+        "model_basis": "trade commissions of the day"
       },
       {
         "currency": "USD",
         "live_fee": 0.1,
         "model_fee": 0.4,
         "status": "NOT_PROVEN",
-        "model_basis": "completed trade commissions; open entry fees unavailable"
+        "model_basis": "trade commissions of the day"
       }
     ],
     "funding": [
@@ -157,12 +157,6 @@
     "drift": [
       {
         "event_id": "2026-10-03:cycle-0",
-        "cause": "unexplained",
-        "changed": false,
-        "evidence": "activation seed or stale-data input; no unique cause established"
-      },
-      {
-        "event_id": "2026-10-03:cycle-0",
         "cause": "fill_feedback",
         "changed": true,
         "evidence": "ordered counterfactual sensitivity"
@@ -178,12 +172,6 @@
         "cause": "data_restatement",
         "changed": null,
         "evidence": "NOT_PROVEN: revised bars not supplied"
-      },
-      {
-        "event_id": "2026-10-03:cycle-1",
-        "cause": "unexplained",
-        "changed": false,
-        "evidence": "activation seed or stale-data input; no unique cause established"
       },
       {
         "event_id": "2026-10-03:cycle-1",

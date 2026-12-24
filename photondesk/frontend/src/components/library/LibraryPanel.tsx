@@ -1,22 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 import type { LibraryRoot, LibraryEntry } from "@/types/library";
-import { listRoots, browseRoot, loadFile, addRoot, sessionForFile } from "@/api/library";
-import { useSessionStore } from "@/stores/sessionStore";
-import { useWorkspaceStore } from "@/stores/workspaceStore";
-import { SHOW_SESSION_EVENT } from "@/stores/agentFollowStore";
+import { listRoots, browseRoot, addRoot } from "@/api/library";
+import { errorText, openLibraryFile } from "@/utils/libraryFiles";
 import LibraryTree from "./LibraryTree";
 import FilePreview from "./FilePreview";
 import { SkeletonList, EmptyState } from "@/components/common/Loading";
 
 interface Props {
   onOpenSession: (sessionId: string, name: string) => void;
-}
-
-/** The server's own words for a failed request ({"detail": "..."}), else the error text. */
-function errorText(err: unknown): string {
-  const text = err instanceof Error ? err.message : String(err);
-  return /"detail":\s*"([^"]+)"/.exec(text)?.[1] ?? text;
 }
 
 export default function LibraryPanel({ onOpenSession }: Props) {
@@ -29,6 +21,8 @@ export default function LibraryPanel({ onOpenSession }: Props) {
   const [addingRoot, setAddingRoot] = useState(false);
   const [newRootPath, setNewRootPath] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The file being opened: an example may first download its prices.
+  const [opening, setOpening] = useState<string | null>(null);
 
   // Only the newest folder load may fill the tree: a slow earlier answer must not
   // overwrite the folder the user picked since.
@@ -62,64 +56,16 @@ export default function LibraryPanel({ onOpenSession }: Props) {
   }, []);
 
   const handleOpen = useCallback(async (entry: LibraryEntry) => {
-    if (!selectedRootId) return;
+    const root = roots.find((r) => r.id === selectedRootId);
+    if (!root) return;
     setError(null);
+    setOpening(entry.name);
     try {
-      const result = await loadFile(selectedRootId, entry.path);
-      const store = useSessionStore.getState();
-      const workspaceId = useWorkspaceStore.getState().activeIndex;
-      const tags = ["from-library", roots.find((r) => r.id === selectedRootId)?.label ?? ""];
-      if (result.source_format === "rts") {
-        // One script, one session: a file opened before reopens its session
-        // (with its run history), in the workspace it lives in.
-        const existing = result.origin_path ? await sessionForFile(result.origin_path) : null;
-        if (existing) {
-          if (existing.workspace_id === workspaceId) {
-            if (!store.sessions.some((s) => s.id === existing.id)) await store.fetchSessions({ workspace_id: workspaceId });
-            onOpenSession(existing.id, existing.name ?? "Untitled");
-          } else {
-            window.dispatchEvent(new CustomEvent(SHOW_SESSION_EVENT, {
-              detail: {
-                session_id: existing.id, name: existing.name, workspace_id: existing.workspace_id,
-                run_id: null, line: null, col: null, tab: null,
-              },
-            }));
-          }
-          return;
-        }
-        // Authored RTS opens as written; it runs through Test/Optimize/Scan.
-        const session = await store.createSession({
-          name: result.metadata.title,
-          workspace_id: workspaceId,
-          source_text: result.source_text,
-          source_format: "rts",
-          source_origin: "source",
-          origin_path: result.origin_path,
-          origin_file: result.origin_file,
-          tags,
-        });
-        onOpenSession(session.id, session.name ?? "Untitled");
-        return;
-      }
-      const session = await store.createSession({
-        name: result.metadata.title,
-        portfolio_config: result.portfolio_config,
-        source_text: result.source_text,
-        workspace_id: workspaceId,
-        source_format: "pts",
-        source_sync_status: result.portfolio_config ? "synced" : "invalid",
-        // X1: PTS-imported sessions are source-defined — preserve the Source editor.
-        source_origin: "source",
-        data_source: (result.portfolio_config as Record<string, unknown>)?.data_source as string ?? "",
-        start_date: (result.portfolio_config as Record<string, unknown>)?.start_date as string ?? "2020-01-01",
-        end_date: (result.portfolio_config as Record<string, unknown>)?.end_date as string ?? "2024-01-01",
-        engine_options: (result.portfolio_config as Record<string, unknown>)?.engine_options as Record<string, unknown> ?? {},
-        tags,
-        notes: result.metadata.description,
-      });
-      onOpenSession(session.id, session.name ?? "Untitled");
+      await openLibraryFile(root, entry.path, onOpenSession);
     } catch (err) {
       setError(`Could not open ${entry.name}: ${errorText(err)}`);
+    } finally {
+      setOpening(null);
     }
   }, [selectedRootId, roots, onOpenSession]);
 
@@ -129,7 +75,7 @@ export default function LibraryPanel({ onOpenSession }: Props) {
     setError(null);
     try {
       const root = await addRoot(trimmed, trimmed.split("/").pop() ?? "Custom");
-      setRoots((prev) => [...prev, root]);
+      setRoots((prev) => (prev.some((r) => r.id === root.id) ? prev : [...prev, root]));
       setSelectedRootId(root.id);
       setAddingRoot(false);
       setNewRootPath("");
@@ -167,6 +113,7 @@ export default function LibraryPanel({ onOpenSession }: Props) {
           <button type="button" onClick={() => setError(null)} aria-label="Dismiss" className="text-red-400 hover:text-red-200 cursor-pointer">×</button>
         </div>
       )}
+      {opening && <div role="status" className="mx-2 mb-1 text-mini text-slate-400">Opening {opening}…</div>}
       <div className="flex-1 min-h-0 overflow-y-auto px-1">
         {loading && <SkeletonList rows={6} className="px-2 py-3" />}
         {!loading && rootsLoaded && roots.length === 0 && (

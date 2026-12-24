@@ -33,8 +33,8 @@ export default function KillSwitchToggle() {
         open={confirming}
         title={active ? "Deactivate Kill Switch?" : "Activate Kill Switch?"}
         message={pending ? "Updating kill switch…" : error ? `Unable to update kill switch: ${error}` : active
-          ? "Exposure-increasing submissions are allowed again. Deployments the kill switch disabled stay disabled until each is enabled."
-          : "This loopback capability-protected action prevents non-dry-run order submissions until deactivated."}
+          ? "Orders can be sent again. Deployments that the kill switch turned off stay off until you enable each one."
+          : "This stops every scheduled run on this server and turns the enabled deployments off. Scheduled exits stop too: open positions stay open, covered only by their protective stops. To get out of the positions, flatten each deployment as well."}
         confirmLabel={pending ? "Updating…" : active ? "Deactivate" : "Activate"}
         danger={!active}
         confirmDisabled={pending}

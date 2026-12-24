@@ -107,9 +107,9 @@ def _hourly_late(label, late=31, n=72):
 @pytest.mark.parametrize("session", [False, True])
 @pytest.mark.parametrize("label", ["start", "end"])
 def test_bar_time_on_a_late_listing_symbol(label, session):
-    # B lists at 07:00 on January 3 (grid row 31). BarTime is the bar's end (the bar's start on start-labelled bars
-    # without a session, B4_OWN_BAR_LOOKBACK_DESIGN): the bar ending (starting) at 13:00 reads 1300 and the entry
-    # fills at the next bar's open, grid rows 13, 37 and 61 (14, 38, 62); B's first is its 7th (8th) bar.
+    # B lists at 07:00 on January 3 (grid row 31). BarTime is the bar's end, whatever the label and with or without a
+    # session: the bar ending at 13:00 reads 1300 and the entry fills at the next bar's open, grid rows 13, 37 and 61;
+    # B's first is its 7th bar.
     # Could not reproduce a wrong BarTime on current main (plain, named session, timezone, 4h clock, calendar): this
     # pins the right answer.
     def strategies():
@@ -121,10 +121,7 @@ def test_bar_time_on_a_late_listing_symbol(label, session):
                    **({"sessions": {"day": "8:00 - 16:00"}} if session else {}))
     reference, candidate = _both(strategies, _hourly_late(label), options)
     entries = sorted((t["symbol"], t["entry_date"], round(t["entry_price"], 4)) for t in candidate["trades"])
-    if label == "start" and not session:
-        assert entries == [("A", 14, 101.4), ("A", 38, 103.8), ("A", 62, 106.2), ("B", 38, 110.7), ("B", 62, 113.1)]
-    else:
-        assert entries == [("A", 13, 101.3), ("A", 37, 103.7), ("A", 61, 106.1), ("B", 37, 110.6), ("B", 61, 113.0)]
+    assert entries == [("A", 13, 101.3), ("A", 37, 103.7), ("A", 61, 106.1), ("B", 37, 110.6), ("B", 61, 113.0)]
     report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
 
@@ -189,7 +186,7 @@ def test_same_close_exit_proceeds_not_projected_under_sqrt_impact():
 # ---- item 6: a supplied Daily source missing one day --------------------------------------------------------------
 
 def test_a_daily_source_missing_one_day_runs_on_rust():
-    # KNOWN_BUGS Daily-Source-Gap-1: Python refuses it (no live or paper reach: live refuses supplied timeframe sources)
+    # KNOWN_BUGS Daily-Source-Gap-1: Python refuses it (no live or paper reach: live takes no Daily clock beside a daily input)
     from photontest.engine.core import corpus
 
     def case():

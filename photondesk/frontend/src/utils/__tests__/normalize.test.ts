@@ -1,70 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { normalizeToBase, alignAndNormalize, computeDrawdownStats, primaryCurve } from "../normalize";
+import { computeDrawdownStats, primaryCurve } from "../normalize";
 import type { EquitySeries } from "@/types/run";
-
-describe("normalizeToBase", () => {
-  it("normalizes equity values to start at base", () => {
-    const values = [200, 210, 190, 220];
-    const result = normalizeToBase(values, 100);
-    expect(result[0]).toBe(100);
-    expect(result[1]).toBeCloseTo(105, 2);
-    expect(result[2]).toBeCloseTo(95, 2);
-    expect(result[3]).toBeCloseTo(110, 2);
-  });
-
-  it("handles single value", () => {
-    expect(normalizeToBase([500], 100)).toEqual([100]);
-  });
-
-  it("returns empty for empty input", () => {
-    expect(normalizeToBase([], 100)).toEqual([]);
-  });
-});
-
-describe("alignAndNormalize", () => {
-  it("normalizes multiple experiments to base 100", () => {
-    const experiments = [
-      {
-        label: "Exp A",
-        equitySeries: {
-          dates: ["2020-01-02", "2020-01-03", "2020-01-06"],
-          curves: { Combined: [100000, 102000, 101000] },
-        } as EquitySeries,
-      },
-      {
-        label: "Exp B",
-        equitySeries: {
-          dates: ["2020-01-02", "2020-01-03", "2020-01-06"],
-          curves: { Combined: [50000, 52000, 54000] },
-        } as EquitySeries,
-      },
-    ];
-    const result = alignAndNormalize(experiments);
-    expect(result).toHaveLength(2);
-    expect(result[0].label).toBe("Exp A");
-    expect(result[0].values[0]).toBe(100);
-    expect(result[1].values[0]).toBe(100);
-    expect(result[1].values[2]).toBeGreaterThan(result[0].values[2]);
-  });
-
-  it("uses Combined or Portfolio or first curve", () => {
-    const experiments = [
-      {
-        label: "Test",
-        equitySeries: {
-          dates: ["2020-01-02"],
-          curves: { MyStrategy: [1000] },
-        } as EquitySeries,
-      },
-    ];
-    const result = alignAndNormalize(experiments);
-    expect(result[0].values).toEqual([100]);
-  });
-
-  it("returns empty for no experiments", () => {
-    expect(alignAndNormalize([])).toEqual([]);
-  });
-});
 
 describe("computeDrawdownStats", () => {
   // A single clean drawdown episode that fully recovers:
@@ -82,15 +18,17 @@ describe("computeDrawdownStats", () => {
     expect(single.maxDrawdownPct).toBe(0);
   });
 
-  it("counts a loss on the first bar from the opening money", () => {
-    const stats = computeDrawdownStats(dates.slice(0, 3), [90, 100, 105], 5, 100);
+  it("counts a loss on the first bar from the 100 before it", () => {
+    const stats = computeDrawdownStats(dates.slice(0, 3), [90, 100, 105]);
     expect(stats.episodes).toHaveLength(1);
     expect(stats.episodes[0]).toMatchObject({ peakIdx: 0, troughIdx: 0, recoveryIdx: 1 });
     expect(stats.maxDrawdownPct).toBeCloseTo(-10, 9);
-    // One bar is enough when the opening money is known.
-    expect(computeDrawdownStats(dates.slice(0, 1), [90], 5, 100).episodes).toMatchObject([{ troughIdx: 0, recovered: false }]);
-    // Without an opening value the first bar is the first peak.
-    expect(computeDrawdownStats(dates.slice(0, 3), [90, 100, 105]).episodes).toEqual([]);
+    expect(computeDrawdownStats(dates.slice(0, 1), [90]).episodes).toMatchObject([{ troughIdx: 0, recovered: false }]);
+  });
+
+  it("measures a fall on the starting 100 when returns add up", () => {
+    expect(computeDrawdownStats(dates.slice(0, 3), [200, 180, 210]).maxDrawdownPct).toBeCloseTo(-10, 9);
+    expect(computeDrawdownStats(dates.slice(0, 3), [200, 180, 210], true).maxDrawdownPct).toBeCloseTo(-20, 9);
   });
 
   it("computes the worst-drawdown depth as a negative percent", () => {
@@ -153,7 +91,7 @@ describe("computeDrawdownStats", () => {
     const d = ["d0", "d1", "d2", "d3", "d4", "d5", "d6"];
     //        peak  -5%   rec   peak  -20%  rec   peak
     const v = [100, 95, 100, 100, 80, 100, 100];
-    const stats = computeDrawdownStats(d, v, 1);
+    const stats = computeDrawdownStats(d, v, false, 1);
     expect(stats.episodes).toHaveLength(1);
     expect(stats.episodes[0].depthPct).toBeCloseTo(-20, 6);
   });

@@ -178,14 +178,11 @@ def compare_results(expected: dict, actual: dict) -> dict:
 
 def _rust_problem() -> str | None:
     try:
-        import photon_rust_core
+        import photon_rust_core  # noqa: F401
     except ImportError:
         return "the Rust core (photon_rust_core) is not installed; run photontest doctor"
-    root = doctor.source_root()
-    if root is not None:
-        if getattr(photon_rust_core, "SOURCE_DIGEST", None) != doctor.rust_source_digest(root / "rust_core"):
-            return "installed Rust core does not match this checkout; run pip install ./rust_core"
-    return None
+    wrong = doctor.wrong_core()
+    return None if wrong is None else "{}. Run: {}".format(*wrong)
 
 
 def _compare_case(case, pack_dir, bind, data, rust_problem) -> tuple[dict, dict | None]:
@@ -203,8 +200,8 @@ def _display(value: float | None, *, percent: bool = False) -> str:
 
 
 def moved_lines(case: dict) -> list[str]:
-    """What moved past a limit, for a failed case."""
-    lines = []
+    """What moved past a limit, for a failed case, after the reason when it is known."""
+    lines = [case["reason"]] if case.get("reason") else []
     for check in case["checks"]:
         if check["failed"]:
             old, new, limit = (_display(check[key], percent=check["percent"]) for key in ("old", "new", "limit"))

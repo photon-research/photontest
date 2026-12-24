@@ -1,4 +1,4 @@
-// Positions, trades and P&L by sleeve, computed from the daemon's fill
+// Positions, trades and P&L by strategy (sleeve), computed from the daemon's fill
 // allocations and marks.
 import { useEffect, useState } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
@@ -13,7 +13,7 @@ const pnlColumn = <R,>(key: string, label: string, get: (r: R) => number | null,
 });
 
 const SLEEVE_COLUMNS: DataColumn<SleeveRow>[] = [
-  { key: "sleeve", label: "Sleeve", align: "left", text: (r) => r.sleeve },
+  { key: "sleeve", label: "Strategy", align: "left", text: (r) => r.sleeve },
   { key: "positions", label: "Positions", value: (r) => r.positions, text: (r) => String(r.positions) },
   { key: "gross", label: "Gross value", value: (r) => r.gross_value, text: (r) => fmtPnl(r.gross_value).replace("+", "") },
   pnlColumn("today", "Today", (r) => r.today, (r) => r.today_pct, (r) => r.today_reasons.join("; ") || null),
@@ -53,12 +53,12 @@ export default function SleevePnlPanel({ deploymentId, pollIntervalMs = 30_000 }
     return () => { active = false; clearInterval(timer); };
   }, [deploymentId, pollIntervalMs]);
 
-  if (error && !data) return <div className="text-mini text-red-400">Sleeve P&L unavailable: {error}</div>;
-  if (!data) return <div className="text-mini text-slate-500">Loading sleeves...</div>;
+  if (error && !data) return <div className="text-mini text-red-400">Results by strategy unavailable: {error}</div>;
+  if (!data) return <div className="text-mini text-slate-500">Loading strategies...</div>;
   const sleeve = data.sleeves.find((row) => row.sleeve === selected) ?? null;
   const check = data.check;
   return (
-    <section className="space-y-3" aria-label="Sleeves">
+    <section className="space-y-3" aria-label="By strategy since the start">
       <div className="text-mini text-amber-300">Computed by PhotonDesk: {data.basis}.</div>
       <div className="text-micro text-slate-500">
         Marks observed {fmtTime(data.marks_observed_at)} · model positions {fmtTime(data.model_observed_at)} · today from {fmtTime(data.day_start)} · {data.fill_count} fills
@@ -70,11 +70,11 @@ export default function SleevePnlPanel({ deploymentId, pollIntervalMs = 30_000 }
       {data.sleeves.length === 0 ? (
         <div className="text-mini text-slate-500">No allocated fills or model positions yet. Fills are collected at each scheduled cycle.</div>
       ) : (
-        <DataTable columns={SLEEVE_COLUMNS} rows={data.sleeves} rowKey={(r) => r.sleeve} ariaLabel="Sleeve P&L"
+        <DataTable columns={SLEEVE_COLUMNS} rows={data.sleeves} rowKey={(r) => r.sleeve} ariaLabel="By strategy since the start"
           onRowClick={(r) => setSelected(r.sleeve === selected ? null : r.sleeve)} />
       )}
       <div data-testid="sleeve-check" className="text-mini text-slate-400">
-        Sum of sleeves since start <span className="font-mono">{fmtPnl(check.sleeves_since_start)}</span> · book (PhotonOMS){" "}
+        Sum of strategies since start <span className="font-mono">{fmtPnl(check.sleeves_since_start)}</span> · book (PhotonOMS){" "}
         <span className="font-mono">{check.book_since_start === null ? "unavailable" : fmtPnl(check.book_since_start)}</span> · residual{" "}
         <span className="font-mono">{fmtPnl(check.residual)}</span>
         <span className="ml-1 text-micro text-slate-500">({check.basis})</span>
@@ -85,7 +85,7 @@ export default function SleevePnlPanel({ deploymentId, pollIntervalMs = 30_000 }
           <DataTable columns={SYMBOL_COLUMNS} rows={sleeve.symbols} rowKey={(r) => r.symbol} ariaLabel={`${sleeve.sleeve} symbols`} />
         </div>
       )}
-      {!sleeve && data.sleeves.length > 0 && <div className="text-micro text-slate-500">Click a sleeve for its symbols.</div>}
+      {!sleeve && data.sleeves.length > 0 && <div className="text-micro text-slate-500">Click a strategy for its symbols.</div>}
     </section>
   );
 }

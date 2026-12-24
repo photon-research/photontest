@@ -93,7 +93,8 @@ def test_check_of_an_optimize_refuses_a_date_read_only_a_candidate_keeps(rts_fol
     monkeypatch.setattr(execution, "import_rts", spy)
     assert not [item.message for item in check_rts(_write(rts_folder, plain), mode="optimize")
                 if item.severity == "error"]
-    assert {(values["UseDate"], values["Hold"]) for values in seen} == {(0, 4), (1, 4)}, seen
+    candidates = [values for values in seen if values]  # the first import is the script as written
+    assert {(values["UseDate"], values["Hold"]) for values in candidates} == {(0, 4), (1, 4)}, seen
 
 
 def test_a_sealed_row_cannot_settle_the_date_order_of_a_csv(rts_folder, monkeypatch):

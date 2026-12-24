@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import StatCards from "../StatCards";
+import StatCards, { KEY_NUMBERS } from "../StatCards";
 import type { BenchmarkMetrics } from "@/types/run";
 
 // Units mirror what the engine actually stores (verified against real runs):
@@ -19,28 +19,22 @@ const METRICS = {
 };
 
 describe("StatCards", () => {
-  it("renders the cards present in the metrics, in order, with short labels", () => {
+  it("shows the seven key numbers in order under their names, a dash for one the run lacks", () => {
     const { container } = render(<StatCards metrics={{ NetProfit: 1500, ...METRICS, MAR: 1.5, AvgExposure: 40 }} />);
-    const keys = [...container.querySelectorAll("[data-kpi]")].map((n) => n.getAttribute("data-kpi"));
-    expect(keys).toEqual(["NetProfit", "CAGR", "MaxDD", "Sharpe", "MAR", "ProfitFactor", "PctWins", "Expectancy", "Trades", "AvgExposure"]);
-    for (const label of ["Net", "CAGR", "Max DD", "Sharpe", "MAR", "PF", "Win", "Expectancy", "Trades", "Exposure"]) {
-      expect(screen.getByText(label)).toBeTruthy();
-    }
+    const cells = [...container.querySelectorAll("[data-kpi]")];
+    expect(cells.map((n) => n.getAttribute("data-kpi"))).toEqual([...KEY_NUMBERS]);
+    expect(cells.map((n) => n.textContent)).toEqual([
+      "Per year12.3%", "Worst fall8.1%", "Sharpe1.42", "Profit factor1.85", "Trades142", "Winners63.0%", "Account—"]);
   });
 
-  it("formats CAGR as percentage", () => {
-    render(<StatCards metrics={METRICS} />);
-    expect(screen.getByText("12.34%")).toBeTruthy();
+  it("says what the account started from", () => {
+    const { container } = render(<StatCards metrics={{ ...METRICS, "Initial Capital": 100000, "Final Equity": 112345.6 }} />);
+    expect(container.querySelector("[data-kpi='Final Equity']")?.textContent).toBe("Account112,346from 100,000");
   });
 
   it("formats Sharpe as decimal", () => {
     render(<StatCards metrics={METRICS} />);
     expect(screen.getByText("1.42")).toBeTruthy();
-  });
-
-  it("formats MaxDD as a percent (already a percent — no ×100)", () => {
-    render(<StatCards metrics={METRICS} />);
-    expect(screen.getByText("8.10%")).toBeTruthy();
   });
 
   it("formats Win % from the win-rate fraction", () => {
@@ -57,11 +51,6 @@ describe("StatCards", () => {
     expect(screen.getByText("62.0%")).toBeTruthy();
     expect(screen.queryByText("6200.0%")).toBeNull();
     expect(screen.queryByText("0.62%")).toBeNull();
-  });
-
-  it("formats Expectancy as a percent (already a percent — no ×100)", () => {
-    render(<StatCards metrics={METRICS} />);
-    expect(screen.getByText("0.70%")).toBeTruthy();
   });
 
   it("renders a positive-infinity metric state as infinity, not zero", () => {
@@ -98,55 +87,9 @@ describe("StatCards", () => {
     expect(cagrCard?.querySelector(".text-emerald-400")).toBeNull();
   });
 
-  // N5: MaxDD coloring is magnitude-aware (mirrors FullStatsTable's polarity
-  // logic) — a small drawdown is NOT alarmist red, only a severe one is.
-  it("does not paint a small MaxDD negative (magnitude-aware, not any-non-zero=red)", () => {
-    const { container } = render(<StatCards metrics={METRICS} />);
-    const ddCard = container.querySelector("[data-kpi='MaxDD']");
-    // 8.1% drawdown is mild — must not be the alarmist red the old code used.
-    expect(ddCard?.querySelector(".text-negative")).toBeNull();
-  });
-
-  it("paints a severe MaxDD negative", () => {
-    const { container } = render(
-      <StatCards metrics={{ ...METRICS, MaxDD: 42 }} />,
-    );
-    const ddCard = container.querySelector("[data-kpi='MaxDD']");
-    expect(ddCard?.querySelector(".text-negative")).toBeTruthy();
-  });
-
-  it("paints a moderate MaxDD warning (not negative)", () => {
-    const { container } = render(
-      <StatCards metrics={{ ...METRICS, MaxDD: 18 }} />,
-    );
-    const ddCard = container.querySelector("[data-kpi='MaxDD']");
-    expect(ddCard?.querySelector(".text-warning")).toBeTruthy();
-    expect(ddCard?.querySelector(".text-negative")).toBeNull();
-  });
-
-  it("does not paint a zero MaxDD positive (zero is not a real-strategy ideal)", () => {
-    const { container } = render(
-      <StatCards metrics={{ ...METRICS, MaxDD: 0 }} />,
-    );
-    const ddCard = container.querySelector("[data-kpi='MaxDD']");
-    expect(ddCard?.querySelector(".text-positive")).toBeNull();
-    expect(ddCard?.querySelector(".text-negative")).toBeNull();
-  });
-
-  // B6: the engine's MAR is the source of truth; the cards must not
-  // re-derive it from full-period CAGR/MaxDD.
-  it("shows the engine MAR unchanged (B6)", () => {
-    const { container } = render(
-      <StatCards metrics={{ ...METRICS, CAGR: 0.1234, MaxDD: 8.1, MAR: 1.7 }} />,
-    );
-    const card = container.querySelector("[data-kpi='MAR']");
-    expect(card?.textContent).toContain("1.70");
-    expect(card?.textContent).not.toContain("1.52");
-  });
-
   it("renders null state when metrics is null", () => {
     render(<StatCards metrics={null} />);
-    expect(screen.getByText("No results")).toBeTruthy();
+    expect(screen.getByText("This run saved no numbers")).toBeTruthy();
   });
 
   // X9: each KPI card carries a plain-English explanation as a tooltip + aria.
@@ -204,7 +147,7 @@ describe("StatCards", () => {
       );
       const card = container.querySelector("[data-kpi='MaxDD']");
       const delta = card?.querySelector("[data-kpi-delta]");
-      expect(delta?.textContent).toContain("-4.00%");
+      expect(delta?.textContent).toContain("-4.0%");
       expect(card?.querySelector("[data-kpi-delta].text-positive")).toBeTruthy();
     });
 
@@ -216,26 +159,9 @@ describe("StatCards", () => {
       expect(card?.querySelector("[data-kpi-delta]")).toBeNull();
     });
 
-    it("uses the engine MAR for the delta (B6)", () => {
-      const { container } = render(
-        <StatCards
-          metrics={{ ...METRICS, CAGR: 0.2, MaxDD: 10, MAR: 2.5 }}
-          baseline={base({ ...METRICS, CAGR: 0.1, MaxDD: 10, MAR: 1.5 })}
-        />,
-      );
-      const delta = container.querySelector("[data-kpi='MAR'] [data-kpi-delta]");
-      expect(delta?.textContent).toContain("+1.00");
-    });
-
-    it("compares the legacy-rescaled MAR on both sides, as the card shows it", () => {
-      // A legacy run stored MAR = ROR / MaxDD% (100x too small); the card shows 2.00.
-      const { container } = render(
-        <StatCards
-          metrics={{ ROR: 0.2, CAGR: 0.2, MaxDD: 10, MAR: 2.0 }}
-          baseline={base({ ROR: 0.15, CAGR: 0.15, MaxDD: 10, MAR: 0.015 })}
-        />,
-      );
-      expect(container.querySelector("[data-kpi='MAR'] [data-kpi-delta]")?.textContent).toBe("+0.50");
+    it("shows no change that would read as zero", () => {
+      const { container } = render(<StatCards metrics={{ ...METRICS, CAGR: 0.12341 }} baseline={base({ ...METRICS, CAGR: 0.1234 })} />);
+      expect(container.querySelector("[data-kpi-delta]")).toBeNull();
     });
 
     it("names the baseline in the delta tooltip", () => {
@@ -287,63 +213,31 @@ describe("StatCards", () => {
   });
 
   describe("benchmark picked after the run", () => {
-    const picked = (benchmark: BenchmarkMetrics["benchmark"], Correlation: number | null = 0.456): BenchmarkMetrics => ({
-      status: "available", benchmark_id: "SPY", benchmark_label: "Benchmark: SPY", benchmark, relative: { Correlation },
+    const picked = (benchmark: BenchmarkMetrics["benchmark"]): BenchmarkMetrics => ({
+      status: "available", benchmark_id: "SPY", benchmark_label: "Benchmark: SPY", benchmark,
     });
     const line = (c: HTMLElement, key: string) => c.querySelector(`[data-kpi='${key}'] [data-kpi-benchmark]`);
 
-    it("shows its value and how far ahead or behind, next to the baseline change", () => {
+    it("shows its value below, next to the baseline change", () => {
       const { container } = render(
-        <StatCards
-          metrics={{ ...METRICS, MAR: 1.5 }}
-          baseline={base({ ...METRICS, CAGR: 0.1 })}
-          benchmarkMetrics={picked({ CAGR: 0.102, MaxDD: 5, Sharpe: 1.42, MAR: 1.6 })}
-        />,
+        <StatCards metrics={METRICS} baseline={base({ ...METRICS, CAGR: 0.1 })} benchmarkMetrics={picked({ CAGR: 0.102, MaxDD: 5, Sharpe: 1.42 })} />,
       );
-      expect(line(container, "CAGR")?.textContent).toBe("SPY 10.20%+2.14%");
-      expect(line(container, "CAGR")?.querySelector(".text-positive")?.textContent).toBe("+2.14%");
-      expect(line(container, "MaxDD")?.querySelector(".text-negative")?.textContent).toMatch(/^\d+\.\dx larger$/);
-      expect(line(container, "Sharpe")?.textContent).toBe("SPY 1.42same");
-      expect(line(container, "MAR")?.querySelector(".text-negative")?.textContent).toBe("-0.10");
-      expect(container.querySelector("[data-kpi='CAGR'] [data-kpi-delta]")?.textContent).toBe("+2.34%");
+      expect(line(container, "CAGR")?.textContent).toBe("SPY 10.2%");
+      expect(line(container, "MaxDD")?.textContent).toBe("SPY 5.0%");
+      expect(container.querySelector("[data-kpi='CAGR'] [data-kpi-delta]")?.textContent).toBe("+2.3%");
       // No counterpart: nothing about the benchmark.
       expect(line(container, "ProfitFactor")).toBeNull();
-      expect(container.querySelector("[data-kpi='Correlation']")?.textContent).toContain("0.46");
     });
 
-    it("a missing value is a dash without a word, and no correlation is no card", () => {
-      const { container } = render(<StatCards metrics={METRICS} benchmarkMetrics={picked({ CAGR: null }, null)} />);
+    it("a missing value is a dash", () => {
+      const { container } = render(<StatCards metrics={METRICS} benchmarkMetrics={picked({ CAGR: null })} />);
       expect(line(container, "CAGR")?.textContent).toBe("SPY —");
       expect(line(container, "Sharpe")?.textContent).toBe("SPY —");
-      expect(container.querySelector("[data-kpi='Correlation']")).toBeNull();
     });
 
     it("shows nothing when there are no numbers", () => {
       const { container } = render(<StatCards metrics={METRICS} benchmarkMetrics={{ ...picked({ CAGR: 0.1 }), status: "unavailable" }} />);
-      expect(container.querySelector("[data-kpi-benchmark], [data-kpi='Correlation']")).toBeNull();
-    });
-  });
-
-  describe("funding card", () => {
-    it("is hidden when the run charged no funding", () => {
-      const { container } = render(<StatCards metrics={METRICS} funding={null} />);
-      expect(container.querySelector("[data-kpi='Funding']")).toBeNull();
-    });
-
-    it("shows the total after Net and its change, less paid being better", () => {
-      const { container } = render(
-        <StatCards
-          metrics={{ NetProfit: 1000, ...METRICS }}
-          funding={-120}
-          baseline={base({ NetProfit: 900, ...METRICS }, { funding: -150 })}
-        />,
-      );
-      const keys = [...container.querySelectorAll("[data-kpi]")].map((n) => n.getAttribute("data-kpi"));
-      expect(keys.slice(0, 2)).toEqual(["NetProfit", "Funding"]);
-      const card = container.querySelector("[data-kpi='Funding']");
-      expect(card?.textContent).toContain("-120.00");
-      expect(card?.querySelector("[data-kpi-delta]")?.textContent).toBe("+30.00");
-      expect(card?.querySelector("[data-kpi-delta].text-positive")).toBeTruthy();
+      expect(container.querySelector("[data-kpi-benchmark]")).toBeNull();
     });
   });
 });

@@ -29,8 +29,8 @@ const lastProps = (i: number): PlotProps => {
 
 describe("EquityCurve with a results period", () => {
   it("draws only the period's bars, rebased to 100 at the opening value", () => {
-    const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, SERIES, 100000)!;
-    render(<EquityCurve equitySeries={SERIES} window={win} />);
+    const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, SERIES)!;
+    render(<EquityCurve script="s1" equitySeries={SERIES} window={win} />);
     const eq = traces(0);
     expect(eq[0].x).toEqual(["2020-01-06", "2020-01-07"]);
     expect(eq[0].y[0]).toBeCloseTo((99000 / 102000) * 100, 9);
@@ -42,15 +42,39 @@ describe("EquityCurve with a results period", () => {
   });
 
   it("keeps money values for the whole run, the first drawdown peak at the initial capital", () => {
-    const win = resolveWindow({ kind: "all" }, SERIES, 101000)!;
-    render(<EquityCurve equitySeries={SERIES} window={win} />);
+    // The backend counts the first bar from the 101,000 before it.
+    const series = { ...SERIES, returns: { Combined: SERIES.curves.Combined.map((v, i, all) => v / (i ? all[i - 1] : 101000) - 1) } };
+    const win = resolveWindow({ kind: "all" }, series)!;
+    render(<EquityCurve script="s1" equitySeries={series} window={win} />);
     expect(traces(0)[0].y).toEqual(SERIES.curves.Combined);
     expect(traces(1)[0].y[0]).toBeCloseTo((100000 / 101000 - 1) * 100, 9);
   });
 
+  it("measures a strategy's fall on the money it sizes from and keeps its dollars", () => {
+    const A = "Strategy: A [alloc]";
+    const B = "Strategy: B [alloc]";
+    const series = {
+      dates: SERIES.dates,
+      curves: { Combined: SERIES.curves.Combined, [A]: [50000, 40000, 45000, 30000], [B]: [50000, 50000, 50000, 50000] },
+      returns: { [A]: [0, -0.1, 95 / 90 - 1, 80 / 95 - 1], [B]: [0, 0, 0, 0] },
+      strategy_percent: { [A]: { percent_base: "account" as const }, [B]: { percent_base: "account" as const } },
+    };
+    const { rerender } = render(<EquityCurve script="s1" equitySeries={series} />);
+    expect(traces(0)[1].y).toEqual(series.curves[A]);
+    expect(traces(1)[1].y[1]).toBeCloseTo(-10, 9);
+    expect(screen.getByTestId("drawdown-base").textContent).toContain("percentages are of the account");
+    // A part of the run is growth of 100, so it follows the same base.
+    rerender(<EquityCurve script="s1" equitySeries={series} window={resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, series)!} />);
+    expect(traces(0)[1].y[1]).toBeCloseTo((80000 / 90000) * 100, 9);
+    // An older run keeps its numbers and says so.
+    rerender(<EquityCurve script="s1" equitySeries={{ dates: series.dates, curves: series.curves }} />);
+    expect(traces(1)[1].y[1]).toBeCloseTo(-20, 9);
+    expect(screen.getByTestId("drawdown-base").textContent).toBe("Older run: strategy percentages were measured the earlier way");
+  });
+
   it("reports a drag as a date range and a double-click as the whole run", () => {
     const onRangeChange = vi.fn();
-    render(<EquityCurve equitySeries={SERIES} onRangeChange={onRangeChange} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} onRangeChange={onRangeChange} />);
     act(() => lastProps(0).onRelayout({ "xaxis.range[0]": "2020-01-03 06:00:00", "xaxis.range[1]": "2020-01-06 18:00" }));
     expect(onRangeChange).toHaveBeenLastCalledWith(["2020-01-03", "2020-01-06"]);
     act(() => lastProps(1).onRelayout({ "xaxis.autorange": true }));
@@ -60,7 +84,7 @@ describe("EquityCurve with a results period", () => {
   });
 
   it("switches the equity axis to log and names the hovered bar in the readout", () => {
-    render(<EquityCurve equitySeries={SERIES} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} />);
     const readout = screen.getByTestId("chart-readout");
     expect(readout.querySelector("[data-readout='date']")!.textContent).toBe("2020-01-07");
     fireEvent.click(screen.getByRole("radio", { name: "Log" }));
@@ -75,11 +99,11 @@ describe("EquityCurve with a results period", () => {
   });
 
   it("forgets the hovered bar when the period changes", () => {
-    const view = render(<EquityCurve equitySeries={SERIES} />);
+    const view = render(<EquityCurve script="s1" equitySeries={SERIES} />);
     act(() => lastProps(0).onHover({ points: [{ x: "2020-01-03" }] }));
     expect(JSON.parse(charts()[1].getAttribute("data-layout")!).shapes[0].x0).toBe("2020-01-03");
-    const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, SERIES, 100000)!;
-    view.rerender(<EquityCurve equitySeries={SERIES} window={win} />);
+    const win = resolveWindow({ kind: "custom", start: "2020-01-06", end: "2020-01-07" }, SERIES)!;
+    view.rerender(<EquityCurve script="s1" equitySeries={SERIES} window={win} />);
     expect(screen.getByTestId("chart-readout").querySelector("[data-readout='date']")!.textContent).toBe("2020-01-07");
     expect(JSON.parse(charts()[1].getAttribute("data-layout")!).shapes).toBeUndefined();
   });
@@ -90,7 +114,7 @@ describe("EquityCurve worst falls", () => {
   const shapes = (i: number) => JSON.parse(charts()[i].getAttribute("data-layout")!).shapes;
 
   it("shades the falls on both charts and keeps the cursor line next to them", () => {
-    render(<EquityCurve equitySeries={SERIES} falls={FALLS} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} />);
     for (const i of [0, 1]) {
       expect(shapes(i)).toHaveLength(1);
       expect(shapes(i)[0]).toMatchObject({ type: "rect", x0: "2020-01-03", x1: "2020-01-07", label: { text: "1" } });
@@ -103,7 +127,7 @@ describe("EquityCurve worst falls", () => {
   it("picks the fall under a click, and opens a trade outside one", () => {
     const onPickFall = vi.fn();
     const onSelectTrade = vi.fn();
-    render(<EquityCurve equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} onSelectTrade={onSelectTrade} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} onSelectTrade={onSelectTrade} />);
     act(() => lastProps(0).onClick({ points: [{ x: "2020-01-02" }] }));
     act(() => lastProps(0).onClick({ points: [{ x: "2020-01-02" }, { x: "2020-01-02", customdata: 4 }] }));
     // The second click of a double-click (back to the whole run).
@@ -117,7 +141,7 @@ describe("EquityCurve worst falls", () => {
   it("inside a fall opens a trade only from its marker, not from its whole date", () => {
     const onPickFall = vi.fn();
     const onSelectTrade = vi.fn();
-    render(<EquityCurve equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} onSelectTrade={onSelectTrade} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} onSelectTrade={onSelectTrade} />);
     const target = { getBoundingClientRect: () => ({ top: 100, left: 50 }) };
     const xaxis = { d2p: () => 300 };
     const yaxis = { d2p: (v: number) => v };
@@ -135,7 +159,7 @@ describe("EquityCurve worst falls", () => {
 
   it("a marker takes no tap from a fall where trades do not open (the phone)", () => {
     const onPickFall = vi.fn();
-    render(<EquityCurve equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} onPickFall={onPickFall} />);
     const target = { getBoundingClientRect: () => ({ top: 100, left: 50 }) };
     const marker = { x: "2020-01-03", y: 40, customdata: 4, xaxis: { d2p: () => 300 }, yaxis: { d2p: (v: number) => v } };
     act(() => lastProps(0).onClick({ points: [marker], event: { detail: 1, clientX: 350, clientY: 140, target } }));
@@ -146,7 +170,7 @@ describe("EquityCurve worst falls", () => {
     const onPickFall = vi.fn();
     const dates = ["2020-01-02T10:00:00+00:00", "2020-01-02T11:00:00+00:00", "2020-01-02T12:00:00+00:00", "2020-01-03T00:00:00+00:00"];
     render(
-      <EquityCurve
+      <EquityCurve script="s1"
         equitySeries={{ dates, curves: { Combined: [3, 2, 3, 4] } }}
         falls={[{ number: 2, start: dates[0], end: dates[2] }]}
         onPickFall={onPickFall}
@@ -164,7 +188,7 @@ describe("EquityCurve missing benchmark values", () => {
   };
 
   it("leaves them out instead of drawing 0", () => {
-    render(<EquityCurve equitySeries={series} />);
+    render(<EquityCurve script="s1" equitySeries={series} />);
     expect(traces(0)[1].y).toEqual([null, null, 99000, 94050]);
     expect(traces(1)[1].y.slice(0, 3)).toEqual([null, null, 0]);
     expect(traces(1)[1].y[3]).toBeCloseTo(-5, 9);
@@ -173,8 +197,8 @@ describe("EquityCurve missing benchmark values", () => {
   });
 
   it("starts a line without an opening value level with the run", () => {
-    const win = resolveWindow({ kind: "custom", start: "2020-01-03", end: "2020-01-07" }, series, 100000)!;
-    render(<EquityCurve equitySeries={series} window={win} />);
+    const win = resolveWindow({ kind: "custom", start: "2020-01-03", end: "2020-01-07" }, series)!;
+    render(<EquityCurve script="s1" equitySeries={series} window={win} />);
     const [own, bench] = traces(0);
     expect(bench.y[0]).toBeNull();
     expect(bench.y[1]).toBeCloseTo(own.y[1], 9);
@@ -188,8 +212,8 @@ describe("EquityCurve benchmark bought inside the period", () => {
       dates: SERIES.dates,
       curves: { Combined: [100000, 100000, 110000, 121000], "Benchmark: SPY": [null, null, 100000, 105000] as unknown as number[] },
     };
-    const win = resolveWindow({ kind: "custom", start: SERIES.dates[1], end: SERIES.dates[3] }, series, 100000)!;
-    render(<EquityCurve equitySeries={series} window={win} />);
+    const win = resolveWindow({ kind: "custom", start: SERIES.dates[1], end: SERIES.dates[3] }, series)!;
+    render(<EquityCurve script="s1" equitySeries={series} window={win} />);
     const y = traces(0)[1].y;
     expect(y[0]).toBeNull();
     expect(y[1]).toBeCloseTo(100, 9);
@@ -199,17 +223,17 @@ describe("EquityCurve benchmark bought inside the period", () => {
 
 describe("EquityCurve legend", () => {
   it("names every curve above the chart and hides one in both panes", () => {
-    render(<EquityCurve equitySeries={SERIES} baseline={{ name: "Baseline #7", dates: SERIES.dates, values: [1, 2, 3, 4] }} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} baseline={{ name: "Baseline #7", dates: SERIES.dates, values: [1, 2, 3, 4], earned: { returns: [0, 1, 0.5, 0.3], added: false } }} />);
     const row = screen.getByRole("group", { name: "Curves shown" });
-    expect([...row.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Combined", "Benchmark", "Baseline #7"]);
+    expect([...row.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Account", "Benchmark", "Baseline #7"]);
     expect(JSON.parse(charts()[0].getAttribute("data-layout")!).showlegend).toBe(false);
     const visible = (i: number) => Object.fromEntries(traces(i).map((t: { name: string; visible: boolean }) => [t.name, t.visible]));
     const button = screen.getByRole("button", { name: "Benchmark" });
     fireEvent.click(button);
     expect(button.getAttribute("aria-pressed")).toBe("false");
-    expect(visible(0)).toEqual({ "Baseline #7": true, Combined: true, Benchmark: false });
-    expect(visible(1)).toEqual({ Combined: true, Benchmark: false });
+    expect(visible(0)).toEqual({ "Baseline #7": true, Account: true, Benchmark: false });
+    expect(visible(1)).toEqual({ Account: true, Benchmark: false });
     fireEvent.click(button);
-    expect(visible(1)).toEqual({ Combined: true, Benchmark: true });
+    expect(visible(1)).toEqual({ Account: true, Benchmark: true });
   });
 });

@@ -319,6 +319,7 @@ fn symbols_from_long<'a>(
                 l: l.borrow_range(a, b),
                 c: c.borrow_range(a, b),
                 v: v.borrow_range(a, b),
+                dry: None,
             };
             if needs_daily { data::build_symbol(bars, bar_ms) } else { data::build_symbol_base_only(bars) }
         })
@@ -427,8 +428,13 @@ fn run_backtest<'py>(
             spec.day_session_bars.map_or(u64::MAX, |n| n as u64)];
         ir::hash128(&[b"photon reuse v3", &digests, bytes_of(&settings)])
     };
-    let reuse = cache::begin(data_key);
+    // An event-holdings run is a nested model run: it never takes or drops the reused columns of the run around it.
+    let reuse = if spec.event_holdings { None } else { cache::begin(data_key) };
     for sym in symbols.iter_mut() { sym.reuse = reuse; }
+    if spec.event_holdings {
+        let row = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        for sym in symbols.iter_mut() { sym.set_dry(&row); }
+    }
     let roots: Vec<usize> = spec.strategies.iter().flat_map(|s| s.fields.values().copied()).collect();
     let timing = std::env::var_os("PHOTON_RUST_TIMING").is_some();
     let started = std::time::Instant::now();
@@ -557,6 +563,11 @@ fn run_backtest<'py>(
         export.set_item("settlements", orders.settlements)?;
         d.set_item("orders_export", export)?;
     }
+    if let Some(ev) = out.event_holdings {
+        d.set_item("event_close", PyArray1::from_vec(py, ev.close).reshape([n_rows, ev.n_sym])?)?;
+        d.set_item("event_open", PyArray1::from_vec(py, ev.open).reshape([n_rows, ev.n_sym])?)?;
+        d.set_item("event_dry_rows", ev.dry_rows)?;
+    }
     d.set_item("runtime_warnings", out.warnings)?;
     d.set_item("round_missing", out.round_missing)?;
     d.set_item("sub_tick", out.sub_tick)?;
@@ -570,6 +581,7 @@ fn run_backtest<'py>(
     d.set_item("refused_entries", out.refused.0)?;
     d.set_item("refused_entries_omitted", out.refused.1)?;
     d.set_item("nonfinite_quantity", out.nonfinite)?;
+    d.set_item("dropped_entries", out.dropped_entries)?;
     if let Some(records) = out.target {
         let target = PyDict::new(py);
         for (key, table, width) in [("td", records.td, engine::target::NTD), ("ta", records.ta, engine::target::NTA),
@@ -703,6 +715,9 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_deferred_entries", true)?;
     // An older core ignores the missed_open field and would fill exits whose orders were never sent.
     m.add("supports_orders_missed_open_rows", true)?;
+    // W2-4: a live stop-limit entry's fill feedback (its physical fill on a bar that missed the trigger); an older
+    // core would re-test the trigger and drop the broker's fill.
+    m.add("supports_orders_stop_limit_fills", true)?;
     // 563: close_decision_bar, close_settlements and deferred_exit_ts fills in Orders mode ([PY] driver.py close phase)
     m.add("supports_orders_close_inputs", true)?;
     // A wholly stale strategy-clock period is a bar with an unknown close (data, panel) and stops carried reads (own).
@@ -712,6 +727,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_close_targets", true)?;
     // A removed (live run-off) target owner only reduces (`target.run_off`); an older core ignores the field.
     m.add("supports_target_run_off", true)?;
+    // An owner's reduce-only decision rows (`target.reduce_only_rows`); an older core ignores the field and may grow.
+    m.add("supports_target_reduce_only", true)?;
     m.add("seed_values", engine::SEED_VALUES.to_vec())?;
     // An older core would accept the group row and omit its target fill-time cap.
     m.add("supports_target_strategy_gross_cap", true)?;
@@ -728,11 +745,14 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_target_events", true)?;
     // target trackers in their own batches and the target universe membership column (stage 1b)
     m.add("supports_target_trackers_and_membership", true)?;
+    // Stage 4a: an older core would charge a target slot's roll on its declared side and give it no futures collateral.
+    m.add("supports_target_futures", true)?;
     m.add("supports_runtime_scores", true)?;  // 543 P1-b6: runtime StrategyScore, EntryScore and SetupScore
     m.add("supports_statistic_series", true)?;
     m.add("supports_exit_limit_this_close", true)?;
     m.add("supports_session_close_exits", true)?;
     m.add("supports_session_risk", true)?;
+    m.add("supports_flatten_session_close", true)?;  // W1b: flatten_exit "session_close"
     m.add("supports_invalid_ohlc", true)?;
     // MinOrder: specs (spec.min_order_nodes): an older core would ignore the rule.
     m.add("supports_min_order", true)?;

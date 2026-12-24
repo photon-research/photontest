@@ -4,6 +4,8 @@ Basic Performance Metrics - Core backtesting statistics
 import numpy as np
 from typing import Dict, Any
 
+from .calculator import start_money
+
 class BasicMetrics:
     """Basic performance metrics calculation"""
     
@@ -46,7 +48,7 @@ class BasicMetrics:
         """Net profit calculation"""
         if self.calc.results.get("realtest_compounded") is not None:
             return float(np.sum(self.calc.results["realtest_period_profit"]))
-        return self.calc.final_equity - self.calc.initial_capital
+        return self.calc.net_profit
     
     def _calculate_years(self) -> float:
         """Calculate years in backtest period"""
@@ -69,7 +71,7 @@ class BasicMetrics:
                 return float("nan")
             if years == 0:
                 return 0.0  # Native final_entry: a fill on test end has zero ROR.
-            start = float(self.calc.results["realtest_start_equity"])
+            start = start_money(self.calc.results)
             if start <= 0:
                 return 0.0
             if not self.calc.results["realtest_compounded"]:
@@ -83,7 +85,7 @@ class BasicMetrics:
             if len(dates) == 0 or first_date >= dates[0]:
                 first += 1
             growth = float(np.prod(1.0 + self.calc.returns[first:]))
-            return growth ** (1.0 / years) - 1.0 if growth > 0.0 else -1.0
+            return -1.0 if growth <= 0.0 else growth ** (1.0 / years) - 1.0
         if years <= 0 or self.calc.initial_capital <= 0:
             return 0.0
 
@@ -112,7 +114,7 @@ class BasicMetrics:
         # Get equity from 1 year ago
         per_1y = min(self.calc.periods_per_year, self.calc.periods - 1)
         if self.calc.results.get("realtest_compounded") is not None:
-            start = float(self.calc.results["realtest_start_equity"])
+            start = start_money(self.calc.results)
             if start <= 0:
                 return 0.0
             if not self.calc.results["realtest_compounded"]:

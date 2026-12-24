@@ -17,7 +17,7 @@ not at that already-observed close.
 
 import pandas as pd
 import numpy as np
-from photontest import AdvancedStrategy, load_yfinance, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, load_yfinance, run_backtest
 
 
 def create_mr_long_strategy():
@@ -65,7 +65,7 @@ def run_strategy_backtest(strategy: AdvancedStrategy, symbol: str, period: str =
     print(f"Loaded {len(df)} days of {symbol} data")
     
     try:
-        results = run_backtest_advanced_fast(strategy, df, 100000.0)
+        results = run_backtest(strategy, df, 100000.0)
         
         # Print results
         print(f"Backtest Results:")
@@ -144,7 +144,7 @@ def compare_strategies_on_symbol(symbol: str, period: str = "6mo"):
     for strategy in strategies:
         try:
             df = load_yfinance(symbol, period=period)
-            results = run_backtest_advanced_fast(strategy, df, 50000.0)
+            results = run_backtest(strategy, df, 50000.0)
 
             total_return = (results['final_equity'] / 50000.0 - 1) * 100
             

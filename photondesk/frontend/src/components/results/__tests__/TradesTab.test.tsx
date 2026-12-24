@@ -305,7 +305,7 @@ describe("TradesTab", () => {
   it("exports trade numeric values without display rounding", async () => {
     const precise: TradeRecord = {
       ...TRADES[0], quantity: 0.1234567, pnl: 0.24, pnl_pct: 0.0123456789,
-      mae_pnl: -0.23456, mfe_pnl: 0.56789, r_multiple: 0.1234567,
+      worst_point: -0.23456, best_point: 0.56789, r_multiple: 0.1234567,
     };
     render(<TradesTab trades={[precise]} sessionId="s1" runId="r1" />);
     fireEvent.click(screen.getByTitle("Export to CSV"));
@@ -321,8 +321,8 @@ describe("TradesTab", () => {
   // G4: funding a trade paid, what closed it, and the period filter.
   it("shows Funding (when the run charged it) and Reason, sorts and exports them", async () => {
     const trades = [
-      { ...TRADES[0], symbol: "BTC", funding_accrual: -1.25, exit_kind: "stop" },
-      { ...TRADES[0], symbol: "ETH", funding_accrual: 0.5, exit_kind: "market" },
+      { ...TRADES[0], symbol: "BTC", funding_accrual: -1.25, closed_by: "stop" },
+      { ...TRADES[0], symbol: "ETH", funding_accrual: 0.5, closed_by: "exit rule" },
     ] as unknown as TradeRecord[];
     render(<TradesTab trades={trades} sessionId="s1" runId="r1" />);
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
@@ -425,11 +425,35 @@ describe("TradesTab trade chart drill-down", () => {
     await waitFor(() => expect(dates()).toBe("31"));
   });
 
+  it("shows the note that comes with the bars above the chart", async () => {
+    getRunBars.mockResolvedValueOnce({
+      symbol: "SPY", note: "The price file changed after this run.",
+      bars: [{ time: "2020-01-02", open: 1, high: 2, low: 1, close: 2, volume: 3 }],
+    } as never);
+    render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" />);
+    fireEvent.doubleClick(screen.getByText("SPY"));
+    expect((await screen.findByRole("note")).textContent).toBe("The price file changed after this run.");
+  });
+
+  it("Why? on a script run shows what was recorded, without empty lines", async () => {
+    explainTrade.mockResolvedValueOnce({
+      strategy: "Alpha", symbol: "SPY", date: "2020-01-02", decision: "already_held", reason: null,
+      note: "Held from 2020-01-01 to 2020-01-10.", signal_date: null, allocation_date: null, score: null, rank: null,
+      candidates_ranked: 0, cutoff_score: null, setup_skip: {}, sizing: {}, entry_stop: null, entry_limit: null,
+      fill: null, blockers: {}, exit: { exit_rule: null, exit_stop: null, exit_limit: null, exit_price: null },
+    } as never);
+    render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" />);
+    fireEvent.doubleClick(screen.getByText("SPY"));
+    fireEvent.click(await screen.findByRole("button", { name: "Why?" }));
+    const view = await screen.findByTestId("trade-explanation");
+    expect(view.textContent).toBe("DecisionAlready heldNoteHeld from 2020-01-01 to 2020-01-10.");
+  });
+
   it("Why? explains the selected trade's entry decision", async () => {
     render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" />);
     fireEvent.doubleClick(screen.getByText("SPY"));
     fireEvent.click(await screen.findByRole("button", { name: "Why?" }));
-    await waitFor(() => expect(explainTrade).toHaveBeenCalledWith("s1", "r1", { strategy: "Alpha", symbol: "SPY", date: "2020-01-02" }));
+    await waitFor(() => expect(explainTrade).toHaveBeenCalledWith("s1", "r1", { strategy: "Alpha", symbol: "SPY", date: "2020-01-02", trade_index: TRADES.findIndex((t) => t.symbol === "SPY") }));
     const view = await screen.findByTestId("trade-explanation");
     expect(view.textContent).toContain("Filled");
     expect(view.textContent).toContain("1 of 3");
@@ -516,7 +540,7 @@ describe("TradesTab integer bar-index trades (real-data shape)", () => {
 });
 
 // L3: per-trade depth — quantity, MAE/MFE (dollar excursion), R-multiple. Real
-// runs carry these (engine emits mae_pnl/mfe_pnl/shares; backend surfaces
+// runs carry these (engine emits worst_point/best_point/shares; backend surfaces
 // quantity + derives r_multiple); older/synthetic runs omit them and must render
 // a dash, not "NaN"/"undefined".
 const DEPTH_TRADES: TradeRecord[] = [
@@ -524,7 +548,7 @@ const DEPTH_TRADES: TradeRecord[] = [
     symbol: "SPY", strategy_name: "Alpha", side: "long",
     entry_date: "2020-01-02", exit_date: "2020-01-10",
     entry_price: 100, exit_price: 110, pnl: 1000, pnl_pct: 0.1, bars_held: 6,
-    quantity: 50, mae_pnl: -250, mfe_pnl: 1200, r_multiple: 4,
+    quantity: 50, worst_point: -250, best_point: 1200, r_multiple: 4,
   },
   {
     // No depth fields — the older/synthetic shape.
@@ -538,9 +562,9 @@ describe("TradesTab per-trade depth (L3)", () => {
   it("shows Qty / MAE / MFE / R column headers", () => {
     render(<TradesTab trades={DEPTH_TRADES} sessionId="s1" runId="r1" />);
     expect(screen.getByText("Qty")).toBeTruthy();
-    expect(screen.getByText("MAE $")).toBeTruthy();
-    expect(screen.getByText("MFE $")).toBeTruthy();
-    expect(screen.getByText("R")).toBeTruthy();
+    expect(screen.getByText("Worst point $")).toBeTruthy();
+    expect(screen.getByText("Best point $")).toBeTruthy();
+    expect(screen.getByText("Profit / worst point")).toBeTruthy();
   });
 
   it("renders the depth values for a trade that has them", () => {
@@ -550,8 +574,8 @@ describe("TradesTab per-trade depth (L3)", () => {
     const text = spyRow.textContent ?? "";
     expect(text).toContain("50"); // quantity
     expect(text).toContain("-250"); // MAE $
-    expect(text).toContain("1200"); // MFE $ (or +1200)
-    expect(text).toContain("4.00R"); // R-multiple
+    expect(text).toContain("1,200"); // MFE $ (or +1200)
+    expect(text).toContain("4.00x"); // R-multiple
   });
 
   it("renders a dash for depth fields a trade lacks (no NaN/undefined)", () => {
@@ -570,13 +594,26 @@ describe("TradesTab per-trade depth (L3)", () => {
         symbol: "IWM", strategy_name: "Beta", side: "long",
         entry_date: "2020-01-03", exit_date: "2020-01-12",
         entry_price: 150, exit_price: 160, pnl: 500, pnl_pct: 0.067, bars_held: 7,
-        quantity: 10, mae_pnl: 0, mfe_pnl: 600, r_multiple: null,
+        quantity: 10, worst_point: 0, best_point: 600, r_multiple: null,
       },
+      DEPTH_TRADES[0],
     ];
     const { container } = render(<TradesTab trades={trades} sessionId="s1" runId="r1" />);
-    const row = container.querySelector('tbody tr:not([aria-hidden="true"])')!;
+    const row = [...container.querySelectorAll('tbody tr:not([aria-hidden="true"])')].find((r) => r.textContent?.includes("IWM"))!;
     expect(row.textContent ?? "").not.toContain("NaN");
     expect(row.textContent ?? "").toContain("—");
+  });
+
+  it("leaves out the best and worst point columns when the run did not record them", async () => {
+    const { downloadCsv } = await import("@/utils/csv");
+    const { container } = render(<TradesTab trades={[{ ...DEPTH_TRADES[1], r_multiple: null }]} sessionId="s1" runId="r1" />);
+    for (const label of ["Worst point $", "Best point $", "Profit / worst point", "Commission", "Slippage", "Funding"]) expect(screen.queryByText(label)).toBeNull();
+    const cells = container.querySelectorAll('tbody tr:not([aria-hidden="true"]) td').length;
+    expect(cells).toBe(container.querySelectorAll("thead th").length);
+    fireEvent.click(screen.getByTitle("Export to CSV"));
+    const [, headers, rows] = (downloadCsv as unknown as { mock: { calls: string[][][] } }).mock.calls.at(-1)!;
+    expect(headers).not.toContain("Worst point $");
+    expect(rows[0].length).toBe(headers.length);
   });
 
   it("sorts by R-multiple on header click", () => {
@@ -585,7 +622,7 @@ describe("TradesTab per-trade depth (L3)", () => {
       { symbol: "BBB", side: "long", entry_date: "2020-01-03", exit_date: "2020-01-04", entry_price: 1, exit_price: 2, pnl: 1, pnl_pct: 1, bars_held: 1, r_multiple: -1 },
     ];
     const { container } = render(<TradesTab trades={trades} sessionId="s1" runId="r1" />);
-    fireEvent.click(screen.getByText("R"));
+    fireEvent.click(screen.getByText("Profit / worst point"));
     const rows = container.querySelectorAll('tbody tr:not([aria-hidden="true"])');
     // Ascending: -1R (BBB) first.
     expect(rows[0]?.textContent).toContain("BBB");
@@ -596,7 +633,7 @@ describe("TradesTab per-trade depth (L3)", () => {
     render(<TradesTab trades={DEPTH_TRADES} sessionId="s1" runId="r1" />);
     fireEvent.click(screen.getByTitle("Export to CSV"));
     const [, headers] = (downloadCsv as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)!;
-    expect(headers).toEqual(expect.arrayContaining(["Qty", "MAE $", "MFE $", "R"]));
+    expect(headers).toEqual(expect.arrayContaining(["Qty", "Worst point $", "Best point $", "Profit / worst point"]));
   });
 });
 
@@ -622,14 +659,14 @@ describe("TradesTab semantic sign coloring (FF5)", () => {
     symbol: "WIN", strategy_name: "Alpha", side: "long",
     entry_date: "2020-01-02", exit_date: "2020-01-10",
     entry_price: 100, exit_price: 110, pnl: 1000, pnl_pct: 0.1, bars_held: 6,
-    quantity: 50, mae_pnl: -250, mfe_pnl: 1200, r_multiple: 4,
+    quantity: 50, worst_point: -250, best_point: 1200, r_multiple: 4,
   };
   // pnl_pct -0.05 / r_multiple -2 are negative; MAE is always worst-case (negative).
   const LOSER: TradeRecord = {
     symbol: "LOSS", strategy_name: "Alpha", side: "long",
     entry_date: "2020-01-05", exit_date: "2020-01-15",
     entry_price: 200, exit_price: 190, pnl: -500, pnl_pct: -0.05, bars_held: 8,
-    quantity: 20, mae_pnl: -800, mfe_pnl: 300, r_multiple: -2,
+    quantity: 20, worst_point: -800, best_point: 300, r_multiple: -2,
   };
   const TRADES_FF5 = [WINNER, LOSER];
 
@@ -671,17 +708,17 @@ describe("TradesTab semantic sign coloring (FF5)", () => {
 
   it("colors the MFE $ cell text-positive (best-case is always a gain)", () => {
     const { container } = render(<TradesTab trades={TRADES_FF5} sessionId="s1" runId="r1" />);
-    const cell = cellWith(rowFor(container, "WIN"), "1200");
+    const cell = cellWith(rowFor(container, "WIN"), "1,200");
     expect(cell.className).toContain("text-positive");
     expect(cell.className).not.toContain("text-emerald-400");
   });
 
   it("colors a positive R-multiple cell text-positive and a negative one text-negative", () => {
     const { container } = render(<TradesTab trades={TRADES_FF5} sessionId="s1" runId="r1" />);
-    const win = cellWith(rowFor(container, "WIN"), "4.00R");
+    const win = cellWith(rowFor(container, "WIN"), "4.00x");
     expect(win.className).toContain("text-positive");
     expect(win.className).not.toContain("text-emerald-400");
-    const loss = cellWith(rowFor(container, "LOSS"), "-2.00R");
+    const loss = cellWith(rowFor(container, "LOSS"), "-2.00x");
     expect(loss.className).toContain("text-negative");
     expect(loss.className).not.toContain("text-red-400");
   });
@@ -746,7 +783,7 @@ describe("TradesTab virtualization (large datasets)", () => {
     const input = screen.getByPlaceholderText("Filter symbol...");
     fireEvent.change(input, { target: { value: "SYM4242" } });
     // The footer "x / total" shows the filtered count (1 / 10000).
-    expect(screen.getByText("1 / 10000")).toBeTruthy();
+    expect(screen.getByText("1 / 10,000")).toBeTruthy();
     expect(dataRowCount(container)).toBeLessThan(200);
   });
 
@@ -756,7 +793,7 @@ describe("TradesTab virtualization (large datasets)", () => {
     const select = screen.getByDisplayValue("All strategies");
     fireEvent.change(select, { target: { value: "Beta" } });
     // Half match Beta (5000) — footer reflects it; DOM window stays bounded.
-    expect(screen.getByText("5000 / 10000")).toBeTruthy();
+    expect(screen.getByText("5,000 / 10,000")).toBeTruthy();
     expect(dataRowCount(container)).toBeLessThan(200);
   });
 

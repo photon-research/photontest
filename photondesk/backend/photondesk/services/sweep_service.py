@@ -731,7 +731,7 @@ class SweepService:
     def get_sweep_detail(self, sweep_id: str, session_id: str) -> SweepDetail | None:
         """Get sweep with all run results."""
         sweep = self._sweep_store.get(sweep_id)
-        if sweep is None or sweep.session_id != session_id:
+        if sweep is None or sweep.session_id != session_id or sweep.sweep_spec.get("kind") in {"robust", "signal"}:
             return None
 
         runs = self._run_store.list_runs_for_sweep(sweep_id)

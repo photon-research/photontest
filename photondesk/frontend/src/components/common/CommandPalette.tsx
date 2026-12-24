@@ -35,8 +35,14 @@ export default function CommandPalette({ open, onClose, commands }: Props) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   // When a command has a submenu, we descend into it (e.g. "Go to session…").
-  const [submenu, setSubmenu] = useState<{ title: string; commands: Command[] } | null>(null);
+  const [submenuId, setSubmenuId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Read from the current commands, so a list still loading fills in while it is open.
+  const submenu = useMemo(() => {
+    const parent = commands.find((cmd) => cmd.id === submenuId);
+    return parent?.submenu ? { title: parent.label, commands: parent.submenu() } : null;
+  }, [commands, submenuId]);
 
   const activeCommands = submenu ? submenu.commands : commands;
 
@@ -51,14 +57,14 @@ export default function CommandPalette({ open, onClose, commands }: Props) {
   }, [activeCommands, query, submenu]);
 
   const resetToRoot = useCallback(() => {
-    setSubmenu(null);
+    setSubmenuId(null);
     setQuery("");
     setSelectedIndex(0);
   }, []);
 
   useEffect(() => {
     if (open) {
-      setSubmenu(null);
+      setSubmenuId(null);
       setQuery("");
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 0);
@@ -73,8 +79,7 @@ export default function CommandPalette({ open, onClose, commands }: Props) {
 
   const execute = (cmd: Command) => {
     if (cmd.submenu) {
-      const items = cmd.submenu();
-      setSubmenu({ title: cmd.label, commands: items });
+      setSubmenuId(cmd.id);
       setQuery("");
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 0);

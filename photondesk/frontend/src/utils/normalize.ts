@@ -1,50 +1,6 @@
 import type { EquitySeries } from "@/types/run";
 import { primaryCurveKey } from "@/utils/resultPeriod";
-
-export interface NormalizedCurve {
-  label: string;
-  dates: string[];
-  values: number[];
-  isBenchmark?: boolean;
-}
-
-export function normalizeToBase(values: number[], base: number = 100): number[] {
-  if (values.length === 0) return [];
-  const factor = base / values[0];
-  return values.map((v) => v * factor);
-}
-
-/** Find the index of the first date >= startDate. */
-function findDateIndex(dates: string[], startDate: string): number {
-  for (let i = 0; i < dates.length; i++) {
-    if (dates[i] >= startDate) return i;
-  }
-  return -1;
-}
-
-/** Re-normalize a curve so that value at startDate = base (100). */
-export function rebaseAtDate(
-  dates: string[],
-  values: number[],
-  startDate: string,
-  base = 100,
-): number[] {
-  const idx = findDateIndex(dates, startDate);
-  if (idx < 0 || !values[idx]) return values;
-  const factor = base / values[idx];
-  return values.map((v) => v * factor);
-}
-
-/** Compute drawdown % from an equity series (negative values = drawdown). */
-export function computeDrawdownFromEquity(values: number[], startIdx = 0): number[] {
-  const result = new Array<number>(values.length).fill(0);
-  let peak = values[startIdx] ?? 0;
-  for (let i = startIdx; i < values.length; i++) {
-    peak = Math.max(peak, values[i]);
-    result[i] = peak > 0 ? ((values[i] - peak) / peak) * 100 : 0;
-  }
-  return result;
-}
+import { depth } from "@/utils/returns";
 
 /**
  * Extract x-axis range from a Plotly relayout event.
@@ -113,7 +69,7 @@ const EMPTY_DRAWDOWN_STATS: DrawdownStats = {
 };
 
 /**
- * Quantify the underwater profile of an equity curve: every peak-to-recovery
+ * Quantify the underwater profile of a `growth` of 100 (utils/returns): every peak-to-recovery
  * drawdown episode plus aggregate summary stats (worst depth, longest drawdown,
  * longest time-to-recovery, total time-in-drawdown). Pure + framework-free so
  * it can be unit-tested and reused by any surface.
@@ -123,21 +79,21 @@ const EMPTY_DRAWDOWN_STATS: DrawdownStats = {
  * the series is reported with `recovered: false` / `recoveryIdx: null` and does
  * NOT contribute to `maxTimeToRecoveryBars` (its recovery time is unknown).
  *
- * `opening` is the money before the first bar: a loss on that bar is a fall too.
+ * The 100 is the money before the first bar: a loss on that bar is a fall too.
  *
  * Spans are measured in bars (index deltas), peak-inclusive — e.g. a peak at
  * idx 0 that recovers at idx 4 has `lengthBars: 4`.
  */
 export function computeDrawdownStats(
   dates: string[],
-  values: number[],
+  values: (number | null)[],
+  added = false,
   topN = 5,
-  opening = values[0],
 ): DrawdownStats {
   if (values.length === 0) return EMPTY_DRAWDOWN_STATS;
 
   const episodes: DrawdownEpisode[] = [];
-  let peak = opening;
+  let peak = 100;
   let peakIdx = 0;
   let troughIdx = 0;
   let inDrawdown = false;
@@ -145,8 +101,7 @@ export function computeDrawdownStats(
 
   const closeEpisode = (recoveryIdx: number | null, endIdx: number): void => {
     const recovered = recoveryIdx !== null;
-    const trough = values[troughIdx];
-    const depthPct = peak > 0 ? ((trough - peak) / peak) * 100 : 0;
+    const depthPct = depth(values[troughIdx]!, peak, added);
     const lastIdx = recovered ? (recoveryIdx as number) : endIdx;
     episodes.push({
       depthPct,
@@ -165,6 +120,7 @@ export function computeDrawdownStats(
 
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
+    if (v === null) continue;
     if (v >= peak) {
       // New high (or back to the prior peak). If we were underwater, this bar
       // recovers the open episode; either way the running peak advances.
@@ -180,7 +136,7 @@ export function computeDrawdownStats(
       if (!inDrawdown) {
         inDrawdown = true;
         troughIdx = i;
-      } else if (v < values[troughIdx]) {
+      } else if (v < values[troughIdx]!) {
         troughIdx = i;
       }
     }
@@ -212,37 +168,5 @@ export function computeDrawdownStats(
 export function primaryCurve(es: EquitySeries): number[] {
   const key = primaryCurveKey(es.curves);
   return key === null ? [] : (es.curves[key] as number[]);
-}
-
-export interface ExperimentInput {
-  label: string;
-  equitySeries: EquitySeries;
-}
-
-export function alignAndNormalize(experiments: ExperimentInput[]): NormalizedCurve[] {
-  const result: NormalizedCurve[] = experiments.map((exp) => {
-    const raw = primaryCurve(exp.equitySeries);
-    return {
-      label: exp.label,
-      dates: exp.equitySeries.dates,
-      values: normalizeToBase(raw, 100),
-    };
-  });
-  // Add benchmark curves (deduplicated by ticker)
-  const seenBenchmarks = new Set<string>();
-  for (const exp of experiments) {
-    for (const [name, values] of Object.entries(exp.equitySeries.curves)) {
-      if (!name.toLowerCase().startsWith("benchmark")) continue;
-      if (seenBenchmarks.has(name)) continue;
-      seenBenchmarks.add(name);
-      result.push({
-        label: name,
-        dates: exp.equitySeries.dates,
-        values: normalizeToBase(values, 100),
-        isBenchmark: true,
-      });
-    }
-  }
-  return result;
 }
 

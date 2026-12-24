@@ -230,7 +230,7 @@ class _ReportSessionCache:
                          compute: Any) -> int:
         """Cache calendar_periods_per_year across rows sharing identical immutable date/session lists."""
         fallback = int(declared or 252)
-        if fallback != 252 or bar_dates is None or len(bar_dates) == 0:
+        if fallback not in (252, 365) or bar_dates is None or len(bar_dates) == 0:
             return fallback
         if self.ppy is not None:
             old_dates, old_labels, old_decl, value = self.ppy

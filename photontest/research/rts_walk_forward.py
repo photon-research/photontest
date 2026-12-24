@@ -26,7 +26,7 @@ boundary, plus one baseline run with the authored values over the same span.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from itertools import product
 import math
@@ -270,15 +270,9 @@ def _label(combo):
 
 def _daily_returns(result):
     """Daily account returns of a run (PORTFOLIO row, else the first); the first bar's is against the start capital."""
-    from photontest.rts_variants import account_returns, calendar_dates
+    from photontest.metrics.calculator import daily_returns
 
-    row = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
-    if row.get("is_intraday"):
-        from photontest.metrics.intraday_aggregation import aggregate_results_to_daily
-        row = aggregate_results_to_daily(row)
-    dates = calendar_dates(row.get("daily_dates", row["bar_dates"]))
-    equity = pd.Series(row["equity_curve"], index=dates, dtype=float).groupby(dates.normalize()).last()
-    return account_returns(row, equity)
+    return daily_returns(next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0]))
 
 
 @dataclass
@@ -296,7 +290,8 @@ class ScriptWalkForward:
 
 def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oos, oos_months=12, anchored=True,
                         is_years=None, min_is_years=3.0, half_life_years=4.0, end=None, keep=None, drop=None,
-                        source_text=None, data=None, engine_options=None, workers=1) -> ScriptWalkForward:
+                        source_text=None, data=None, engine_options=None, workers=1, trial_log=None
+                        ) -> ScriptWalkForward:
     """Walk-forward over ``Parameters`` values in one continuous run that carries positions.
 
     1. Every combination of ``grid`` (at most 5000) runs once over the full span through ``end``
@@ -320,11 +315,13 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
     ``stitched_text``; ``stats`` (rows stitched and baseline; columns full OOS, 2018+ and 2025+ by
     Sharpe, weighted Sharpe, CAGR and MaxDD); ``stability`` (per parameter: values per window,
     switches, share of the most common value) and ``mean_oos_percentile``; ``candidate_returns``
-    (daily returns, dates x candidates, for PBO or deflated Sharpe later).
+    (daily returns, dates x candidates, for PBO). Every candidate counts as a try of the script in ``trial_log``, as in
+    ``run_rts``.
     """
     from photontest.research.optimizer import _parent_spawn_environment
     from photontest.realtest_execution import run_rts
-    from photontest.rts_variants import _initialize_variant_worker, _shared_sweep_data, run_variant, variant_source
+    from photontest.rts_variants import (_initialize_variant_worker, _shared_sweep_data, book_family, log_jobs, run_variant,
+                                         variant_source)
 
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4:
         raise ValueError("workers must be an integer between 1 and 4")
@@ -343,6 +340,7 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
         raise ValueError(f"grid has {len(combos)} candidates; at most {MAX_CANDIDATES}")
     path = str(Path(script).expanduser().resolve())
     text = variant_source(script, keep=keep, drop=drop, source_text=source_text)
+    book = book_family(script, source_text, data)  # days set aside for the whole book hold for a part of it
 
     # The day after ``end``: every import and load below hides the bars from it on (``run_rts`` holdout_start).
     # The calendar day after; a tz-aware ``end`` counts in its own zone (a 25-hour day must not lose its date).
@@ -350,7 +348,7 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
 
     def job(label, execution_text):
         return {"variant_id": label, "numbers": {}, "path": path, "execution_text": execution_text,
-                "data": data, "engine_options": engine_options, "holdout_start": hidden_from}
+                "data": data, "engine_options": engine_options, "holdout_start": hidden_from, "book": book}
 
     jobs = [job(_label(c), variant_source(script, params=c, source_text=text)) for c in combos]
     frame = _shared_sweep_data(jobs + [job("baseline", text)])
@@ -366,6 +364,7 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
                 rows = list(pool.map(run_variant, jobs))
     else:
         rows = [run_variant(j, _loaded_data=frame) for j in jobs]
+    counted = log_jobs(jobs, rows, trial_log)
     for row in rows:
         if row["status"] != "completed":
             raise ValueError(f"Candidate {row['variant_id']} failed: {row.get('error')}")
@@ -414,9 +413,10 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
     stitched_text = switched_source(script, [(w["oos_start"].date(), c) for w, c in zip(windows, chosen)],
                                     source_text=text)
     stitched = run_rts(path, source_text=stitched_text, data=data, engine_options=options, _loaded_data=frame,
-                       holdout_start=hidden_from)
+                       holdout_start=hidden_from, trial_log=False, _book=book)
     baseline = run_rts(path, source_text=text, data=data, engine_options=options, _loaded_data=frame,
-                       holdout_start=hidden_from)
+                       holdout_start=hidden_from, trial_log=False, _book=book)
+    stitched = replace(stitched, notes=(*filter(None, (counted.get("count_note"),)), *stitched.notes))
     runs = {"stitched": _daily_returns(stitched), "baseline": _daily_returns(baseline)}
     for w in windows:
         part = runs["stitched"].loc[w["oos_start"]:w["oos_end"]]

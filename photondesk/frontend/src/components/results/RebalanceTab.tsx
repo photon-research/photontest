@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
 import type { TargetResult } from "@/types/run";
+import { money, num1 } from "@/utils/metricFormat";
 
 function number(value: unknown, digits = 2): string {
   return typeof value === "number" && Number.isFinite(value)
@@ -10,6 +11,11 @@ function number(value: unknown, digits = 2): string {
 
 const finiteOrNull = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** A daily bar is a date; an intraday one keeps its time. */
+const bar = (value: unknown) => String(value ?? "").replace(/T00:00:00(\.0+)?$/, "");
+
+const CONSTRAINED = "The order is not exactly what the target asked for: whole lots, a limit on exposure or beta, a limit on new positions per turn, or the list of allowed symbols changed it.";
 
 interface AdjustmentRow {
   id: string;
@@ -34,8 +40,8 @@ const COLUMNS: DataColumn<AdjustmentRow>[] = [
     key: "decision_bar",
     label: "Decision bar",
     align: "left",
-    text: (r) => String(r.decision?.decision_bar ?? ""),
-    render: (r) => <span className="font-mono">{String(r.decision?.decision_bar ?? "")}</span>,
+    text: (r) => bar(r.decision?.decision_bar),
+    render: (r) => <span className="font-mono">{bar(r.decision?.decision_bar)}</span>,
   },
   {
     key: "target",
@@ -49,7 +55,15 @@ const COLUMNS: DataColumn<AdjustmentRow>[] = [
     value: (r) => finiteOrNull(r.adjustment.approved_delta),
     text: (r) => number(r.adjustment.approved_delta),
   },
-  { key: "reason", label: "Reason", align: "left", text: (r) => String(r.adjustment.reason ?? "") },
+  {
+    key: "reason",
+    label: "Reason",
+    align: "left",
+    text: (r) => String(r.adjustment.reason ?? ""),
+    render: (r) => r.adjustment.reason === "constrained"
+      ? <span title={CONSTRAINED} className="underline decoration-dotted">constrained</span>
+      : String(r.adjustment.reason ?? ""),
+  },
   {
     key: "details",
     label: "Details",
@@ -92,16 +106,15 @@ export default function RebalanceTab({ target }: { target?: TargetResult | null 
   const metrics = target.metrics ?? {};
   return (
     <div className="h-full overflow-auto p-4 space-y-4" data-testid="rebalance-tab">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-        {[
-          ["Requested", metrics.requested_notional],
-          ["Filled", metrics.filled_notional],
-          ["Turnover", metrics.turnover],
-          ["Tracking error", metrics.tracking_error_notional],
-        ].map(([label, value]) => (
-          <div key={String(label)} className="rounded border border-slate-800 bg-slate-900 px-3 py-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {([
+          ["Asked for, all orders", finiteOrNull(metrics.requested_notional), money],
+          ["Traded, all fills", finiteOrNull(metrics.filled_notional), money],
+          ["Traded, times the starting account", finiteOrNull(metrics.turnover), num1],
+        ] as [string, number | null, (v: number) => string][]).map(([label, value, format]) => (
+          <div key={label} className="rounded border border-slate-800 bg-slate-900 px-3 py-2">
             <div className="text-mini text-slate-500">{label}</div>
-            <div className="font-mono text-sm text-slate-200">{number(value, 4)}</div>
+            <div className="font-mono text-sm text-slate-200">{value === null ? "—" : format(value)}</div>
           </div>
         ))}
       </div>

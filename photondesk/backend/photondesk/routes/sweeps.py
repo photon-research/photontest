@@ -94,3 +94,5 @@ def cancel_sweep(session_id: str, sweep_id: str):
 # Use the same registered router, stores and websocket stream for RTS jobs.
 from photondesk.routes.script_sweeps import router as script_sweeps_router
 router.include_router(script_sweeps_router)
+from photondesk.routes.script_reports import router as script_reports_router
+router.include_router(script_reports_router)

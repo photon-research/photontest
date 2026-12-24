@@ -85,7 +85,7 @@ Strategy: Probe
     monkeypatch.setattr(run_module, 'run_simulation', capture)
     result = run_full_backtest('foreign', spec)
     assert result.trades
-    assert pd.Timestamp(result.equity_dates[result.trades[0]['entry_date']]) == dates[3]
+    assert pd.Timestamp(result.equity_dates[result.trades[0]['entry_date_idx']]) == dates[3]
     if result.core_path == 'rust':
         assert result.core_fallback is None
         assert executions == []

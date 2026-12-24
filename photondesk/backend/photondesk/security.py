@@ -72,8 +72,9 @@ class LocalCapabilityMiddleware:
         else:
             allowed = self.policy.allows_request_metadata(
                 host=headers.get("host"),
-                origin=origin,
-                require_origin=is_websocket or is_mutation,
+                # The private start page is a file, so its request has the origin "null". Its code is the proof.
+                origin=None if scope.get("path") == "/start" else origin,
+                require_origin=is_mutation and scope.get("path") != "/start",
             )
         if allowed:
             await self.app(scope, receive, send)

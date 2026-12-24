@@ -30,7 +30,9 @@ vi.mock("../FaultTablePanel", () => ({
   default: (props: { activeFaults: string[] }) => <div data-testid="fault-table">Faults:{props.activeFaults.join(",")}</div>,
 }));
 vi.mock("../ReconciliationPanel", () => ({ default: () => <div data-testid="recon" /> }));
-vi.mock("../PaperResultsPanel", () => ({ default: () => <div data-testid="paper" /> }));
+vi.mock("../TodayPanel", () => ({
+  default: (props: { active: boolean; linkedDay: string | null }) => <div data-testid="today">{String(props.active)}:{props.linkedDay ?? "newest"}</div>,
+}));
 vi.mock("../AuditLogPanel", () => ({ default: () => <div data-testid="audit" /> }));
 vi.mock("../AccountStatePanel", () => ({
   default: (props: { deploymentId: string; date: string | null }) => (
@@ -114,7 +116,6 @@ const MOCK_DETAIL = {
 
 const MOCK_SNAPSHOT = {
   deployment: MOCK_DETAIL,
-  equity: [],
   positions: [],
 };
 
@@ -183,6 +184,19 @@ describe("DeploymentDetail", () => {
     expect(await screen.findByText("Enable")).toBeTruthy();
   });
 
+  it("a server that is busy starting a book is a state, not an error, on the first read and on a later one", async () => {
+    const { ApiError } = await import("@/api/client");
+    const slow = new ApiError(504, '{"detail":"PhotonLive is busy, for example starting a book. This can take a minute."}');
+    const read = api.getDeploymentSnapshot as ReturnType<typeof vi.fn>;
+    read.mockRejectedValueOnce(slow).mockResolvedValueOnce(MOCK_SNAPSHOT).mockRejectedValue(slow);
+    (api.getOperatorWorkspace as ReturnType<typeof vi.fn>).mockRejectedValue(slow);
+    render(<DeploymentDetail deploymentId="dep1" pollIntervalMs={60} />);
+    expect(await screen.findByText(/^PhotonLive is busy.*a minute\.$/)).toBeTruthy();
+    expect(await screen.findByText(/a minute\. You see the last data\.$/)).toBeTruthy();
+    expect(screen.getByText(MOCK_DETAIL.name)).toBeTruthy();
+    expect(screen.queryByText(/failed|unavailable:/i)).toBeNull();
+  });
+
   it("shows a real-money badge and confirms acknowledged live enable", async () => {
     (api.getDeploymentSnapshot as ReturnType<typeof vi.fn>).mockResolvedValue({
       ...MOCK_SNAPSHOT,
@@ -209,7 +223,7 @@ describe("DeploymentDetail", () => {
     expect(mockEnableDeployment).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText("Confirm action"));
-    await vi.waitFor(() => expect(mockEnableDeployment).toHaveBeenCalledWith("dep1", undefined));
+    await vi.waitFor(() => expect(mockEnableDeployment).toHaveBeenCalledWith("dep1", undefined, undefined));
   });
 
   it("offers enable (resume) and disable when halted, but no second halt", async () => {
@@ -238,10 +252,13 @@ describe("DeploymentDetail", () => {
     );
   });
 
-  it("opens on the Status tab with the fault level badge and passes active faults on", async () => {
+  it("opens on Today, the first tab, with the fault level badge, and passes active faults on", async () => {
     render(<DeploymentDetail deploymentId="dep1" />);
-    expect(await screen.findByTestId("live-status")).toBeTruthy();
-    expect(screen.getByText("warning")).toBeTruthy();
+    expect((await screen.findByTestId("today")).textContent).toBe("true:newest");
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Today", "Status", "Faults", "Reconciliation", "Account", "Audit log"]);
+    expect(await screen.findByText("warning")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Status" }));
+    expect(screen.getByTestId("live-status")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Faults" }));
     expect(screen.getByTestId("fault-table").textContent).toBe("Faults:symbol_data_stale:SOLUSDT");
   });
@@ -249,6 +266,7 @@ describe("DeploymentDetail", () => {
   it("shows a visible error when the live state cannot be read", async () => {
     (api.getLiveState as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("daemon 503"));
     render(<DeploymentDetail deploymentId="dep1" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Status" }));
     expect(await screen.findByText(/Live state unavailable: daemon 503/)).toBeTruthy();
   });
 
@@ -270,6 +288,12 @@ describe("DeploymentDetail", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Status" }));
     expect(mockClearRequestedTab).toHaveBeenCalled();
     expect(await screen.findByTestId("live-status")).toBeTruthy();
+  });
+
+  it("opens Today on the day a link names", async () => {
+    Object.assign(storeState, { requestedTab: "Today", accountStateDate: "2026-12-14" });
+    render(<DeploymentDetail deploymentId="dep1" />);
+    expect((await screen.findByTestId("today")).textContent).toBe("true:2026-12-14");
   });
 
   it("shows empty runs state", async () => {

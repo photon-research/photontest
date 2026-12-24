@@ -50,9 +50,9 @@ class AdvancedMetrics:
         metrics['_Per3Y'] = periods_3y
         
         # 3-year compound annual return
-        if periods_3y < len(self.calc.equity_curve):
-            equity_3y_ago = self.calc.equity_curve[-periods_3y - 1]
-            current_equity = self.calc.equity_curve[-1]
+        if periods_3y < len(self.calc.growth):
+            equity_3y_ago = self.calc.growth[-periods_3y - 1]
+            current_equity = self.calc.growth[-1]
             
             if equity_3y_ago > 0:
                 years_3y = periods_3y / self.calc.periods_per_year
@@ -69,8 +69,7 @@ class AdvancedMetrics:
             if years <= 0.0 or self.calc.initial_capital <= 0:
                 car_3y = 0.0
             else:
-                total_return = float(self.calc.final_equity) / float(self.calc.initial_capital) - 1.0
-                base = 1.0 + total_return
+                base = float(self.calc.growth[-1])
                 car_3y = -1.0 if base <= 0.0 else (base ** (1.0 / years) - 1.0)
         
         metrics['_Car3Y'] = car_3y
@@ -101,8 +100,8 @@ class AdvancedMetrics:
             }
         
         # Calculate slope of equity curve
-        x = np.arange(len(self.calc.equity_curve))
-        y = np.asarray(self.calc.equity_curve, dtype=float)
+        x = np.arange(len(self.calc.growth))
+        y = np.asarray(self.calc.growth, dtype=float)
         if y.size == 0:
             return {'KRatio1996': 0.0, 'KRatio2003': 0.0, 'KRatio2013': 0.0}
         if np.all(np.isfinite(y)) and np.all(y > 0.0):
@@ -116,7 +115,7 @@ class AdvancedMetrics:
                 'KRatio2013': 0.0
             }
         
-        n_periods = len(self.calc.equity_curve)
+        n_periods = len(self.calc.growth)
 
         # Kestner 1996: slope / (standard error of the slope * sqrt(n)).
         metrics['KRatio1996'] = slope / (std_err * np.sqrt(n_periods))
@@ -174,8 +173,8 @@ class AdvancedMetrics:
         if self.calc.periods <= 2:
             return 0.0
         
-        x = np.arange(len(self.calc.equity_curve))
-        slope, intercept, r_value, p_value, std_err = self._linear_regression(x, self.calc.equity_curve)
+        x = np.arange(len(self.calc.growth))
+        slope, intercept, r_value, p_value, std_err = self._linear_regression(x, self.calc.growth)
         
         return r_value ** 2
     
@@ -198,8 +197,7 @@ class AdvancedMetrics:
         if years <= 0.0 or self.calc.initial_capital <= 0:
             annualized_return = 0.0
         else:
-            total_return = float(self.calc.final_equity) / float(self.calc.initial_capital) - 1.0
-            base = 1.0 + total_return
+            base = float(self.calc.growth[-1])
             annualized_return = -1.0 if base <= 0.0 else (base ** (1.0 / years) - 1.0)
         
         dd_pct = np.asarray(self.calc.drawdown_pct, dtype=float)

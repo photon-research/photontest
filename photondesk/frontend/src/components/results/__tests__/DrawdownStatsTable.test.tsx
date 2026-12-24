@@ -24,12 +24,6 @@ const SERIES: EquitySeries = {
 };
 
 describe("DrawdownStatsTable (X8)", () => {
-  it("renders the summary worst-drawdown depth from the primary curve", () => {
-    render(<DrawdownStatsTable stats={statsOf(SERIES)} />);
-    // Worst depth is the trailing 110→66 = -40%.
-    expect(screen.getByTestId("dd-max-drawdown").textContent).toContain("-40.00%");
-  });
-
   it("renders the longest-drawdown and max-time-to-recovery spans in bars", () => {
     render(<DrawdownStatsTable stats={statsOf(SERIES)} />);
     // Longest underwater span = trailing unrecovered episode peak@5 → end@6 = 1 bar?
@@ -54,7 +48,7 @@ describe("DrawdownStatsTable (X8)", () => {
       .querySelectorAll("tbody tr[data-row-key]");
     expect(rows.length).toBe(2);
     // Worst (deepest) episode first: the trailing -40% one.
-    expect(rows[0].textContent).toContain("-40.00%");
+    expect(rows[0].textContent).toContain("-40.0%");
     expect(rows[0].textContent).toContain("2020-01-06"); // peak date of trailing
     // Unrecovered episode shows a dash instead of a recovery date.
     expect(rows[0].textContent).toContain("—");

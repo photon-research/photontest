@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Photon engine dispatch — a legacy-*named* module kept for API stability.
+"""``photontest.run_backtest``: the public way to run a backtest.
 
-``run_backtest_advanced_fast`` is a name from the V1 era. Since the V3 migration it has been
-the stable dispatch entry point, and since **2026-07-30 the V1/V0 engine bodies are removed**
-(`docs/specs/CLEANUP_PLAN_2026-07-30.md`): every result this function returns is produced by
-the Photon V3 engine (``photontest.engine``). Requesting the removed engines fails loudly —
-silent rerouting is how engine-identity confusion grows, and this module exists to end it.
+Every result comes from the Photon V3 engine (``photontest.engine``). ``run_backtest_advanced_fast``
+is the older name of the same function and keeps working. The V1/V0 engines were removed on
+2026-07-30 (`docs/specs/CLEANUP_PLAN_2026-07-30.md`); asking for one fails loudly.
 
 Engine routing:
     * ``""`` / ``"photon"`` / ``"v3"`` / ``"advanced_fast"`` (deprecated alias) → Photon V3
@@ -13,12 +11,11 @@ Engine routing:
     * ``"v2"`` → ``ValueError`` (retired earlier; its indicator library lives on at
       ``photontest.indicators_v2``)
     * anything else → ``ValueError`` (fail closed)
-
-Prefer ``photontest.engine.run.run_backtest`` in new code; this name is kept so existing
-call sites and saved configurations keep working.
 """
 from __future__ import annotations
 
+import re
+import warnings
 from typing import Any, Dict, List, Sequence, Union
 
 import pandas as pd
@@ -34,19 +31,37 @@ V1_REMOVED_MESSAGE = (
 )
 
 
-def run_backtest_advanced_fast(
+def _warn_unread_period(strategies: Any, opts: Dict[str, Any]) -> None:
+    """``start_date`` and ``end_date`` feed the PeriodSelected formula and Learn. Say so when neither reads them."""
+    unread = {}
+    if opts.get("start_date") is not None and opts.get("analysis_start") is None:
+        unread["start_date"] = "use analysis_start to start trading on a date"
+    if opts.get("end_date") is not None:
+        unread["end_date"] = "cut the data after a date to end the test there"
+    if not unread or opts.get("learn"):
+        return
+    listed = strategies if isinstance(strategies, (list, tuple)) else [strategies]
+    formulas = repr([[getattr(strategy, "__dict__", strategy) for strategy in listed],
+                     opts.get("library"), opts.get("data_definitions")])
+    if not re.search(r"PeriodSelected|__rts_(start|end)date", formulas, re.IGNORECASE):
+        warnings.warn(". ".join(f"{key} only sets PeriodSelected; {advice}" for key, advice in unread.items()),
+                      UserWarning, stacklevel=3)
+
+
+def run_backtest(
     strategies: Union[AdvancedStrategy, Sequence[AdvancedStrategy]],
     df_or_cache: Union[pd.DataFrame, SharedDataCache],
     initial_capital: float = 100000.0,
     options: Dict[str, Any] | None = None,
 ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
-    """Run a backtest on the Photon V3 engine (legacy-named stable entry point).
+    """Run a backtest on the Photon V3 engine.
 
-    See the module docstring for the routing contract. ``advanced_fast`` is accepted as a
-    deprecated alias of the default engine because saved configurations and examples carry
-    it; it has routed to the dispatcher default since the V3 migration.
+    One strategy returns its result dict; a list returns one result per strategy. ``options`` are the engine
+    options (docs/reference/ENGINE_OPTIONS_QUICK_REF.md). ``analysis_start`` starts trading on a date; earlier bars
+    only warm up the indicators. To end the test on a date, pass data cut after it.
     """
     opts = options or {}
+    _warn_unread_period(strategies, opts)
     engine = str(opts.get("engine", "")).lower().strip()
     if engine in {"", "photon", "v3", "advanced_fast"}:
         from photontest.engine import run_backtest as run_backtest_photon
@@ -63,3 +78,6 @@ def run_backtest_advanced_fast(
         f"unknown engine {engine!r}; omit `engine` or use 'photon' (Photon V3 is the only "
         "engine — the V1 engine was removed 2026-07-30)"
     )
+
+
+run_backtest_advanced_fast = run_backtest

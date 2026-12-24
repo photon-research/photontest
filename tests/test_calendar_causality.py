@@ -331,14 +331,9 @@ def test_rust_core_follows_the_q6_completion_rule():
     undeclared sessions, a declared day missing its tail, a final declared day and a final day
     missing its tail all run on Rust and match the Python engines.
 
-    W5 #6 (KNOWN_BUGS Daily-Intraday-1): on a declared day deciding on its own last row the ThisClose
-    `BarsHeld >= 1` reads the closes held before that row (case 3), so [PY] runs it as `BarsHeld >= 2`
-    (`python_close_rule_plus_one`) and the exit's Bars on the day's last row is one lower on Rust (case 1);
-    the Rust exits are checked by hand. The undeclared run decides late, on the next day's first row, and
-    stays strict as it is."""
+    The exits are checked by hand too: bought at one day's close, `BarsHeld >= 1` sells at the next day's."""
     pytest.importorskip("photon_rust_core")
     from photontest.engine.rust.compare import compare_results
-    from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 
     strategy = AdvancedStrategy(name="daily", side="long", decision_timeframe="1d",
                                 entry_setup="BarDate == 20250107", entry_time="this_close",
@@ -346,16 +341,14 @@ def test_rust_core_follows_the_q6_completion_rule():
                                 quantity=10, max_positions=1)
     base = {"timeframe": "1h", "liquidate_on_end": True, "bar_core": "off"}
     declared = {**base, "bars_per_session": 3}
-    # Rust's trade: (entry, exit, exit price, Bars, exit kind). Entries fill at the decision row's close: the 1/7 day
-    # missing its tail decides on the 1/8 first row. The exit needs a close held before the reading row, so it is the
-    # 1/9 last row; on the final 1/9 missing its tail no day decides and the closing liquidation sells its last bar.
+    # The trade: (entry, exit, exit price, Bars, exit kind). Entries fill at the decision row's close: the 1/7 day
+    # missing its tail decides on the 1/8 first row, so that position is bought on 1/8.
     runs = [(base, _hourly(), None),
             (declared, _hourly(drop={(7, 12)}), ("2025-01-08 10:00", "2025-01-09 12:00", 109.62, 1, "market")),
-            (declared, _hourly(), ("2025-01-07 12:00", "2025-01-09 12:00", 109.62, 1, "market")),
-            (declared, _hourly(drop={(9, 12)}), ("2025-01-07 12:00", "2025-01-09 11:00", 109.61, 1, "eod"))]
+            (declared, _hourly(), ("2025-01-07 12:00", "2025-01-08 12:00", 108.62, 1, "market")),
+            (declared, _hourly(drop={(9, 12)}), ("2025-01-07 12:00", "2025-01-08 12:00", 108.62, 1, "market"))]
     for options, frame, rust_trade in runs:
-        python_strategies = [strategy] if rust_trade is None else python_close_rule_plus_one([strategy])
-        reference = run_backtest(python_strategies, frame, 100_000.0, {**options, "core": "python"})
+        reference = run_backtest([strategy], frame, 100_000.0, {**options, "core": "python"})
         candidate = run_backtest([strategy], frame, 100_000.0, {**options, "core": "rust"})
         assert candidate["core_path"] == "rust", candidate.get("core_fallback")
         if rust_trade is not None:
@@ -363,8 +356,7 @@ def test_rust_core_follows_the_q6_completion_rule():
             assert (pd.Timestamp(trade["entry_timestamp"]), pd.Timestamp(trade["exit_timestamp"]),
                     round(float(trade["exit_price"]), 2), trade["bars_held"], trade["exit_kind"]) == (
                 pd.Timestamp(rust_trade[0]), pd.Timestamp(rust_trade[1]), *rust_trade[2:])
-        report = compare_results(reference, candidate, kind="case",
-                                 expected=daily_last_row_bars_held(reference, candidate, frame, options))
+        report = compare_results(reference, candidate, kind="case")
         assert report.passed, report.text()
         assert reference.get("build_warning_details", []) == candidate.get("build_warning_details", [])
 
@@ -614,7 +606,6 @@ def test_group_entry_budget_belongs_to_the_decided_period(bar_core, monkeypatch)
 def test_rust_group_entry_budget_belongs_to_the_decided_period():
     pytest.importorskip("photon_rust_core")
     from photontest.engine.rust.compare import compare_results
-    from tests.rust_core_reference import daily_last_row_bars_held
 
     options = {**OPTIONS, **_BUDGET_OPTIONS}
     reference = run_backtest([AdvancedStrategy(**_BUDGET_STRATEGY)], _budget_frame(), 100_000.0, dict(options))
@@ -622,9 +613,7 @@ def test_rust_group_entry_budget_belongs_to_the_decided_period():
                              {**options, "core": "rust"})
     items = candidate if isinstance(candidate, list) else [candidate]
     assert all(row.get("core_path") == "rust" for row in items), items[0].get("core_fallback")
-    # W5 #6 case 1 (KNOWN_BUGS Daily-Intraday-1): A and B, liquidated on the 1/9 last row, read one Bars less on Rust.
-    report = compare_results(reference, candidate, kind="case",
-                             expected=daily_last_row_bars_held(reference, candidate, _budget_frame(), options))
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     references = reference if isinstance(reference, list) else [reference]
     for left, right in zip(references, items):

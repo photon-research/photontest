@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { integerChoices, numberLabel, pctFromWritten, percentile, reasonCounts, sweepTiles, tradeStats, writtenVariant } from "../scriptSweepStats";
+import { axisPosition, evenSteps, integerChoices, numberLabel, pctFromWritten, percentile, reasonCounts, sweepTiles, tradeStats, writtenVariant } from "../scriptSweepStats";
 import type { ScriptJobRow } from "@/types/scriptSweep";
 
 const row = (id: string, numbers: Record<string, number>, metrics: ScriptJobRow["metrics"], status: ScriptJobRow["status"] = "completed"): ScriptJobRow =>
@@ -11,6 +11,16 @@ describe("scriptSweepStats", () => {
     expect(percentile([10, 0, 20], 5)).toBeCloseTo(1);
     expect(percentile([NaN, 5], 95)).toBe(5);
     expect(percentile([], 50)).toBeNull();
+  });
+
+  it("even steps keep a whole number whole, as the backend does", () => {
+    expect(evenSteps(200, 20, 10)).toEqual([160, 169, 178, 187, 196, 204, 213, 222, 231, 240]);
+    expect(evenSteps(3, 20, 5)).toEqual([2, 3, 4]);
+    expect(evenSteps(0.5, 20, 3)[0]).toBeCloseTo(0.4);
+  });
+
+  it("axisPosition puts a value at its tick, between two ticks, or just outside", () => {
+    expect([8, 10, 9, 5, 20].map((v) => axisPosition([8, 10, 12], v))).toEqual([0, 1, 0.5, -1, 3]);
   });
 
   it("tiles count variants, money makers, CAGR median and worst 5 %, and the deepest drawdown", () => {

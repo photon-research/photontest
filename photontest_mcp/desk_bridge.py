@@ -7,6 +7,8 @@ from urllib.error import URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
 
+from photontest_mcp.script_tools import run_facts
+
 
 def runtime_path():
     # MCP can also be installed without the optional Desk backend package.
@@ -15,6 +17,15 @@ def runtime_path():
     except ImportError:
         DATA_DIR = Path(os.environ.get('PHOTONDESK_DATA_DIR', Path.home() / '.local/share/photondesk')).expanduser()
     return DATA_DIR / 'runtime.json'
+
+
+def refusal(name, exc):
+    """An HTTPError as Desk's own explanation ("No Desk window is open", "Run not found")."""
+    try:
+        detail = json.load(exc).get('detail')
+    except (ValueError, AttributeError):
+        detail = None
+    return RuntimeError(f'Desk refused {name}: {detail or exc}')
 
 
 class DeskBridge:
@@ -78,9 +89,12 @@ class DeskBridge:
         result = {'run_id': run['id'], 'session_id': run['session_id'], 'status': run['status'],
                   'error_message': run.get('error_message')}
         if part == 'strategies':
-            result[part] = (self.request('GET', '/api/runs/' + quote(str(run_id), safe='') + '/strategy-metrics'
-                                         )['strategies'] if run['status'] == 'completed' else None)
+            answer = (self.request('GET', '/api/runs/' + quote(str(run_id), safe='') + '/strategy-metrics')
+                      if run['status'] == 'completed' else {'strategies': None})
+            result.update({key: answer[key] for key in ('strategies', 'percentages') if key in answer})
         elif part != 'status':
             key = 'equity_series' if part == 'equity' else part
             result[part] = run.get(key)
+        if part in {'status', 'metrics'} and run.get('rts'):
+            result.update(run_facts(run['rts']))
         return result

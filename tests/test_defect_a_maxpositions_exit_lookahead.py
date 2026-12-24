@@ -1,6 +1,6 @@
 """Defect A: a NextOpen exit releases its MaxPositions slot one bar early (look-ahead).
 
-Native RealTest 2.0.99.22 cases:
+Native RealTest cases:
 - a_exit_lookahead: AAA held from Jan 4; its ExitRule (C < 99.5) is true
   only at the Jan 9 close, so it exits Jan 10 open. BBB's setup at the Jan 8 close orders
   for Jan 9 open: native "Skip Long ... max positions" on Jan 9.

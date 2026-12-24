@@ -12,7 +12,7 @@ from photontest.advanced_strategy import AdvancedStrategy
 from photontest.app_services.domain.models import RunSpec
 from photontest.app_services.services.result_store import ResultStore
 from photontest.data_sources.pit_contract import validate_pit_equities_dataset
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
 DATASET = EXAMPLE_DIR / "data" / "pit_equities_membership" / "dataset.csv"
@@ -38,7 +38,7 @@ def run_example(output_dir: str | Path) -> dict:
         qty_type="percent",
         quantity=0.25,
     )
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         strategy,
         frame,
         initial_capital=100_000,

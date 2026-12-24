@@ -1,13 +1,15 @@
 """Market regime detection and performance analysis."""
 from __future__ import annotations
-from dataclasses import dataclass, field
+from bisect import bisect_left
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import List, Optional, Dict
 from datetime import datetime
 import numpy as np
 import pandas as pd
 from ..domain.models import ResultModel
-from .walk_forward import _resolve_periods_per_year
+from .analytics import account_curves, account_trades
+from .walk_forward import _resolve_periods_per_year, _entry_bar, entry_day, session_ends
 
 
 class RegimeType(str, Enum):
@@ -74,7 +76,7 @@ def detect_trend_regimes(
     if len(prices) < ma_period:
         return []
     
-    prices_arr = np.array(prices)
+    prices_arr = np.array(prices, dtype=float)
     ma = pd.Series(prices_arr).rolling(ma_period).mean().values
     
     periods = []
@@ -208,16 +210,19 @@ def get_regime_labels(
 def analyze_regime_performance(
     result: ResultModel,
     periods: List[RegimePeriod],
+    dollars: Optional[List[float]] = None,
 ) -> List[RegimePerformance]:
     """Calculate strategy performance during each regime type.
     
     Args:
         result: Backtest result
         periods: List of regime periods
+        dollars: The curve its profits are read from, when the account's own holds deposits or withdrawals
     """
     equity = result.equity_curves.get("Combined", [])
+    dollars = equity if dollars is None else dollars
     dates = result.equity_dates
-    trades = result.trades or []
+    trades = account_trades(result.trades or [])
     
     if not equity or len(equity) < 2:
         return []
@@ -230,7 +235,7 @@ def analyze_regime_performance(
         regime_periods[p.regime].append(p)
     
     # Calculate total P&L for contribution %
-    total_pnl = equity[-1] - equity[0] if equity else 0
+    total_pnl = dollars[-1] - dollars[0]
     periods_per_year = _resolve_periods_per_year(result, None, dates)
     
     performances = []
@@ -239,16 +244,16 @@ def analyze_regime_performance(
         total_days = sum(p.days for p in regime_ps)
         pct_time = total_days / len(dates) if dates else 0
         
-        # Calculate P&L during regime periods
+        # Each day counts from the previous close, so the regimes add up to the account
         regime_pnl = 0
         regime_returns = []
         
         for p in regime_ps:
-            start_idx = min(p.start_idx, len(equity) - 1)
+            start_idx = max(p.start_idx - 1, 0)
             end_idx = min(p.end_idx, len(equity) - 1)
             
             if start_idx < end_idx:
-                period_pnl = equity[end_idx] - equity[start_idx]
+                period_pnl = dollars[end_idx] - dollars[start_idx]
                 regime_pnl += period_pnl
                 
                 # Daily returns in this period
@@ -270,7 +275,7 @@ def analyze_regime_performance(
         # Max drawdown during regime
         max_dd = 0
         for p in regime_ps:
-            start_idx = min(p.start_idx, len(equity) - 1)
+            start_idx = max(p.start_idx - 1, 0)
             end_idx = min(p.end_idx, len(equity) - 1)
             if start_idx < end_idx:
                 period_equity = equity[start_idx:end_idx + 1]
@@ -282,13 +287,9 @@ def analyze_regime_performance(
         # Trades during regime
         regime_trades = []
         for t in trades:
-            entry_date = t.get("entry_date") or t.get("EntryDate", "")
-            if entry_date:
-                entry_str = str(entry_date)[:10]
-                for p in regime_ps:
-                    if p.start_date <= entry_str <= p.end_date:
-                        regime_trades.append(t)
-                        break
+            day = entry_day(t, dates)
+            if any(p.start_date[:10] <= day <= p.end_date[:10] for p in regime_ps):
+                regime_trades.append(t)
         
         n_trades = len(regime_trades)
         winners = sum(1 for t in regime_trades if (t.get("pnl", 0) or t.get("PnL", 0)) > 0)
@@ -331,23 +332,18 @@ def run_regime_analysis(
         ma_period: MA period for trend detection
         trend_threshold: % threshold for bull/bear classification
     """
-    dates = result.equity_dates or []
-    equity = result.equity_curves.get("Combined", [])
-    
     if not benchmark_prices:
         # The strategy's own equity would label its own good and bad stretches as regimes.
         raise ValueError("regime analysis needs benchmark prices; none were given")
-    prices = benchmark_prices
-    
-    if not prices or len(prices) < ma_period:
-        return RegimeAnalysis(
-            periods=[],
-            performance=[],
-            regime_dates=dates,
-            regime_labels=[None] * len(dates),
-            total_pnl=0,
-            regime_equity={},
-        )
+    ends = session_ends(result)  # an intraday run is measured day by day
+    dates = [result.equity_dates[i] for i in ends]
+    dollars, equity = ([curve[i] for i in ends] for curve in account_curves(result))
+    prices = [benchmark_prices[i] for i in ends]
+    trades = [t if (bar := _entry_bar(t)) is None else {**t, "entry_date_idx": bisect_left(ends, bar)}
+              for t in result.trades or []]
+    result = replace(result, equity_dates=dates, equity_curves={"Combined": equity}, trades=trades)
+    if np.isfinite(np.array(prices, dtype=float)).sum() < ma_period:
+        raise ValueError(f"regime analysis needs at least {ma_period} days with a benchmark price")
     
     # Detect trend regimes
     periods = detect_trend_regimes(dates, prices, ma_period, trend_threshold)
@@ -356,25 +352,25 @@ def run_regime_analysis(
     regime_labels = get_regime_labels(periods, len(dates))
     
     # Analyze performance by regime
-    performance = analyze_regime_performance(result, periods)
+    performance = analyze_regime_performance(result, periods, dollars)
     
     # Build regime equity curves
     regime_equity = {}
     for regime_type in RegimeType:
         regime_eq = []
-        cumulative = equity[0] if equity else 0
-        for i, (eq_val, label) in enumerate(zip(equity, regime_labels)):
+        cumulative = dollars[0] if dollars else 0
+        for i, (eq_val, label) in enumerate(zip(dollars, regime_labels)):
             if i == 0:
                 regime_eq.append(cumulative)
             else:
                 if label == regime_type:
-                    daily_change = eq_val - equity[i - 1]
+                    daily_change = eq_val - dollars[i - 1]
                     cumulative += daily_change
                 regime_eq.append(cumulative)
         if sum(1 for l in regime_labels if l == regime_type) > 0:
             regime_equity[regime_type.value] = regime_eq
     
-    total_pnl = equity[-1] - equity[0] if equity else 0
+    total_pnl = dollars[-1] - dollars[0] if dollars else 0
     
     return RegimeAnalysis(
         periods=periods,

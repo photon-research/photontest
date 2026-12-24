@@ -14,6 +14,16 @@ book (``seed``) refuses it. A crypto session without a calendar is the flatten o
 ``session_boundary_time`` (00:00 when undeclared). On a daily clock every bar is its own session, so the limit does
 nothing (warned once).
 
+``flatten_exit`` (``"next_open"``, the default, or ``"session_close"``; Rust core only): with ``"session_close"`` the
+window takes no market exits. Instead, at the close of the cutoff bar (the decision bar, which ends k bars before the
+close) every held position gets a session_close exit by the session_close route of that bar: a bar that ends before
+close - 11:30 sells at the session close (live: a MOC), a later one at the next bar's open (live: a market order).
+A decision bar that ends at or after close - 3:00 is refused (``check_flatten_close_routes``): its route would hold
+the exit to the next session's open. Once the closing exit is pending, rule exits no longer act on that position.
+An exit routed to an open is due at the symbol's first open, also on the next session when the symbol has no later
+bar that day, whatever the strategy's exit time. ``exit_volume_participation`` is refused beside it: the per-bar cap
+would leave part of the closing exit open overnight.
+
 Trackers are exempt from both.
 """
 from __future__ import annotations
@@ -55,6 +65,9 @@ def check_session_risk(options: Mapping[str, Any], *, intraday: bool, target: bo
     if session_close:
         raise ValueError("flatten_bars_before_close cannot be combined with session_close exits (the closing "
                          "auction exit and the market exit would both sell the position)")
+    if options.get("flatten_exit") == "session_close" and float(options.get("exit_volume_participation") or 0.0) > 0.0:
+        raise ValueError("flatten_exit 'session_close' cannot be combined with exit_volume_participation (the per-bar "
+                         "cap would leave part of the closing exit open overnight)")
 
 
 def exits_at_an_open(strategy: Any, exit_time: Any, options: Mapping[str, Any]) -> bool:
@@ -112,6 +125,20 @@ def flatten_rows(dates: Any, options: Mapping[str, Any]) -> np.ndarray | None:
         raise ValueError("flatten_bars_before_close needs a session calendar (calendar=...), or on crypto a "
                          "declared session_boundary_time")
     return np.where(left < k, WINDOW, np.where(left <= k, CUTOFF, OPEN)).astype(np.int8)
+
+
+def check_flatten_close_routes(rows: np.ndarray | None, routes: np.ndarray, dates: Any, k: int) -> None:
+    """flatten_exit "session_close": refuse a run whose decision bar (a CUTOFF row) has the session_close route that
+    holds the exit to the next session's open (route 2: the bar ends at or after close - 3:00), on any session of
+    the run, full or half day."""
+    if rows is None:
+        return
+    late = np.flatnonzero((rows[:len(routes)] == CUTOFF) & (np.asarray(routes) == 2))
+    if len(late):
+        bar = pd.DatetimeIndex(dates)[late[0]]
+        raise ValueError(f"flatten_exit 'session_close' with flatten_bars_before_close {k}: the decision bar {bar} "
+                         "does not end before close - 3:00, so its closing exit would wait for the next session's "
+                         "open; choose a larger flatten_bars_before_close")
 
 
 def loss_limit_sessions(dates: Any, options: Mapping[str, Any]) -> np.ndarray | None:

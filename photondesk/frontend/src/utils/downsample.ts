@@ -82,19 +82,6 @@ export function lttbIndices(yValues: number[], threshold: number): number[] {
 }
 
 /**
- * Downsample a y-series to at most `threshold` points using LTTB.
- * Passes through unchanged when already within the cap.
- */
-export function downsampleSeries(
-  yValues: number[],
-  threshold: number = DEFAULT_DOWNSAMPLE_CAP,
-): number[] {
-  if (yValues.length <= threshold) return yValues;
-  const idx = lttbIndices(yValues, threshold);
-  return idx.map((i) => yValues[i]);
-}
-
-/**
  * Downsample a paired (x, y) trace to at most `threshold` points using LTTB on
  * the y-values, keeping the matching x-values. `x` may be dates (strings) or
  * numbers. Both arrays must be the same length. Passes through unchanged when

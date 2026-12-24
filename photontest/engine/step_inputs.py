@@ -172,6 +172,7 @@ bar and before its last bar (in Orders mode the last bar is the synthetic one).
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
@@ -181,6 +182,8 @@ import pandas as pd
 from photontest.engine.target_state import TargetLot
 from photontest.order_timing import normalize_entry_time
 from photontest.target_planning import compensated_sum
+
+_LOG = logging.getLogger(__name__)
 
 __all__ = [
     "STEP_INPUT_OPTIONS",
@@ -199,11 +202,18 @@ STEP_INPUT_OPTIONS = ("seed", "fill_corrections", "account_value", "stale_symbol
                       "missed_entry_rows")
 SEED_STATE_FIELDS = ("entry_fill_qty", "exit_num", "bars_held", "fill_price", "high_since_entry",
                      "low_since_entry", "close_high_since_entry", "close_low_since_entry",
-                     "trade_mae", "trade_mfe", "pyramid_level", "pyramid_best_px")
+                     "trade_mae", "trade_mfe", "pyramid_level", "pyramid_best_px", "prev_exit_stop", "prev_exit_limit")
 SEED_CARRY_FIELDS = ("entry_commission_open", "raw_entry_open", "entry_qty_price_open",
                     "entry_allocation_open", "entry_fraction_allocation_open", "entry_target_shares", "entry_was_reduced",
                     "funding_accrued_open", "roll_accrued_open", "dividend_accrued_open",
-                    "futures_margin_unit")
+                    "futures_margin_unit", "entry_trade_value_open",
+                    # the stop and limit a clock froze for the seed bar's period: without a price, one that filled its
+                    # part or was never set
+                    "scheduled_exit_stop_px", "scheduled_exit_stop_qty_pct", "scheduled_exit_limit_px",
+                    "scheduled_exit_limit_qty_pct")
+# A previous exit level's own bar (None: no level yet) and the run row it resolves to. Exported only for a book that
+# reads PrevExitStop/PrevExitLimit; its presence says the seed knows the level.
+SEED_LEVEL_BARS = {"prev_exit_stop_bar": "prev_exit_stop_row", "prev_exit_limit_bar": "prev_exit_limit_row"}
 _ACTIONS = ("entry", "exit")
 _SIDES = ("buy", "sell")
 _ORDER_TYPES = ("market", "stop", "limit", "stop_limit")
@@ -501,16 +511,30 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
             price = _finite(_get(position, "entry_price"), f"{what} entry_price", positive=True)
             seed.append((si, j, quantity, entry_row, price))
             lifecycle = dict(_get(position, "lifecycle", {}) or {})
-            unknown = set(lifecycle) - set((*SEED_STATE_FIELDS, *SEED_CARRY_FIELDS, "entry_kind_open"))
+            unknown = set(lifecycle) - set((*SEED_STATE_FIELDS, *SEED_CARRY_FIELDS, *SEED_LEVEL_BARS,
+                                               "entry_kind_open"))
             if unknown:
                 raise ValueError("unknown seed lifecycle fields: " + ",".join(sorted(unknown)))
             resolved_lifecycle = {name: _finite(value, f"seed lifecycle {name}")
-                                  for name, value in lifecycle.items() if name != "entry_kind_open"}
+                                  for name, value in lifecycle.items()
+                                  if name != "entry_kind_open" and name not in SEED_LEVEL_BARS}
             for name in ("exit_num", "bars_held", "pyramid_level"):
                 if name in resolved_lifecycle and (resolved_lifecycle[name] < 0 or not resolved_lifecycle[name].is_integer()):
                     raise ValueError(f"seed lifecycle {name} must be a nonnegative integer")
             if "entry_kind_open" in lifecycle:
                 resolved_lifecycle["entry_kind_open"] = str(lifecycle["entry_kind_open"])
+            for name, row_name in SEED_LEVEL_BARS.items():
+                if name in lifecycle:
+                    set_ts = None if lifecycle[name] is None else on_bar_clock(lifecycle[name])
+                    # -1 also for a bar before this run's history: the level keeps its value, and its bar for the
+                    # next seed
+                    set_row = -1 if set_ts is None else int(
+                        pd.DatetimeIndex(bar_dates).searchsorted(set_ts, side="right")) - 1
+                    if set_row < 0 and set_ts is not None:
+                        resolved_lifecycle[name] = set_ts
+                    if set_row > seed_row:
+                        raise ValueError(f"seed lifecycle {name}: {set_ts} is after the seed bar")
+                    resolved_lifecycle[row_name] = set_row
             if resolved_lifecycle:
                 position_lifecycle[(si, j)] = resolved_lifecycle
             raw_lots = _get(position, "lots")
@@ -567,16 +591,33 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
             rows.setdefault(seed_row, []).append(("per_owner_equity", tuple(sorted(per_owner_equity.items()))))
         if position_lifecycle:
             rows.setdefault(seed_row, []).append(("position_lifecycle", tuple(position_lifecycle.items())))
+        bar_index = pd.DatetimeIndex(bar_dates)
+
+        dropped: dict[str, int] = {}
+
         def historical_row(value, what):
-            row = row_by_bar.get(pd.Timestamp(value))
+            """The bar row of a strategy-history time, or None (dropped, warned): this history is optional
+            (stats, equity curve), never positions or stops (owner 12-20, DECISIONS 651: warn and carry on)."""
+            stamp = pd.Timestamp(value)
+            row = row_by_bar.get(stamp)
+            if row is None and (stamp.tzinfo is None) == (bar_index.tz is None):
+                # The bar at or before it, as positions and stops are placed: after a bar-size change (days
+                # stamped 23:20 to hours on the hour) the running version's history names times this run's
+                # bars lack. Never a later bar: it would carry prices the history did not see.
+                at = int(bar_index.searchsorted(stamp, side="right")) - 1
+                row = at if at >= 0 else None
             if row is None or row > seed_row:
-                raise ValueError(f"seed {what} is absent from history or after the seed bar")
+                dropped[what] = dropped.get(what, 0) + 1
+                return None
             return row
+
         def trade_record(value):
             record = dict(value)
             record["symbol_idx"] = symbol_of(record.pop("symbol"), "seed trade history")
             for name in ("entry_date", "exit_date"):
-                record[name] = historical_row(record[name], name)
+                record[name] = historical_row(record[name], f"trade {name}")
+                if record[name] is None:
+                    return None
             for name in ("entry_timestamp", "exit_timestamp"):
                 if record.get(name) is not None:
                     record[name] = pd.Timestamp(record[name])
@@ -586,13 +627,14 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
             if bool(getattr(strategies[si], "is_tracker", False)):
                 tracker_seed_owners.add(si)
             history = dict(raw_history)
-            history["trades"] = [trade_record(record) for record in history.get("trades", ())]
-            history["last_trades"] = [(symbol_of(item["symbol"], "seed last trade"),
+            history["trades"] = [record for record in map(trade_record, history.get("trades", ()))
+                                 if record is not None]
+            history["last_trades"] = [item for item in ((symbol_of(item["symbol"], "seed last trade"),
                 _finite(item["profit"], "seed last trade profit"), _finite(item["bars"], "seed last trade bars"),
-                trade_record(item["record"])) for item in history.get("last_trades", ())]
-            history["equity_curve"] = [(historical_row(item[0], "equity curve"),
+                trade_record(item["record"])) for item in history.get("last_trades", ())) if item[3] is not None]
+            history["equity_curve"] = [item for item in ((historical_row(item[0], "equity curve point"),
                 _finite(item[1], "seed historical equity"), _finite(item[2], "seed historical net equity"))
-                for item in history.get("equity_curve", ())]
+                for item in history.get("equity_curve", ())) if item[0] is not None]
             for name in ("equity", "equity_peak", "drawdown_bars", "commission_paid", "analytic_carry"):
                 history[name] = _finite(history[name], f"seed historical {name}")
             for name in ("period_entries", "period_exits", "period_wins", "period_losses",
@@ -600,6 +642,10 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
                 if name in history:
                     history[name] = _finite(history[name], f"seed historical {name}")
             strategy_history[si] = history
+        if dropped:
+            _LOG.warning("seed strategy history: dropped %s (no bar of this run at or before them, or after the "
+                         "seed bar); positions and stops are unaffected", ", ".join(
+                             f"{count} {what}" for what, count in sorted(dropped.items())))
         if strategy_history:
             rows.setdefault(seed_row, []).append(("strategy_history", strategy_history))
 
@@ -618,10 +664,8 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
         keys.add(key)
         strategy, symbol, bar, action, side, order_type = parse_order_key(key)
         what = f"fill correction {key!r}"
-        if order_type == "stop_limit":
-            # The backtest fills a stop-limit entry as a stop or a limit, so no cap fits it,
-            # and live does not place stop-limit orders.
-            raise ValueError(f"{what}: stop-limit orders have no fill correction")
+        if order_type == "stop_limit" and action != "entry":
+            raise ValueError(f"{what}: a stop-limit order is an entry")
         si = strategy_of(strategy, what)
         j = symbol_of(symbol, what)
         row = row_of(bar, f"{what} target bar")
@@ -655,7 +699,8 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
 
                 entry_row = execution_row(deferred_ts)
                 position = (si, j, position_side * quantity, entry_row)
-                kind = order_type if deferred_price is not None else None
+                # A stop-limit's fill the bars cannot place executed as its limit (it works as one once triggered).
+                kind = ("limit" if order_type == "stop_limit" else order_type) if deferred_price is not None else None
                 before_bar = deferred_price is not None and bool(_get(fill, "deferred_before_bar"))
                 in_gap = deferred_price is not None and bool(_get(fill, "deferred_in_gap"))
                 parts = tuple((execution_row(ts), _finite(qty, f"{what} part quantity", positive=True),
@@ -672,9 +717,12 @@ def resolve_step_inputs(options: Mapping[str, Any] | None, portfolio: Any) -> St
                 )
             else:
                 entry_key = (row, si, j, position_side, order_type)
-                entry_caps[entry_key] = quantity
+                # A stop-limit keeps its own identity (its physical fill below); its cap applies to whichever
+                # leg the core resolves the fill to (W2-4 R3; one entry order per owner and symbol a bar).
+                for kind in (("stop", "limit") if order_type == "stop_limit" else (order_type,)):
+                    entry_caps[(row, si, j, position_side, kind)] = quantity
                 rows.setdefault(row, []).append(("entry", si, j, order_type, quantity))
-                if deferred_ts is None and not targets[si] and order_type in ("stop", "limit"):
+                if deferred_ts is None and not targets[si] and order_type in ("stop", "limit", "stop_limit"):
                     physical = float(_get(fill, "physical_quantity", 0.0))
                     if math.isfinite(physical) and min(physical, quantity) > 1e-12:
                         raw_price = _get(fill, "average_fill_price")

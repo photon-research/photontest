@@ -1,7 +1,7 @@
 """Daily NextOpen / NextClose entries on hourly bars when a symbol lacks some of the fill
 day's bars (plan step 7, f7a feature 3), loop (bar_core='off') and core (bar_core='auto').
 
-RealTest 2.0.99.22 (job c9cc5c25, and S5-2 jobs 0ca286b3, 2f6eb95b): a NextOpen fills at
+RealTest (job c9cc5c25, and S5-2 jobs 0ca286b3, 2f6eb95b): a NextOpen fills at
 the symbol's first bar from the next day's first bar on (a later bar that day, or the next
 day it trades); a NextClose fills at the symbol's last bar of the day holding its next bar,
 and places no order ("no data") when the symbol lacks that day's first bar. Cases in

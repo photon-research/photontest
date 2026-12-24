@@ -451,7 +451,7 @@ def build_missing_bar_source_rows(
     available_period_index: object | None = None,
 ) -> np.ndarray:
     """Per-symbol execution rows of a coarse (e.g. Daily on hourly bars) NextOpen or NextClose
-    market entry for symbols that lack some base bars (RealTest 2.0.99.22, f7a job c9cc5c25,
+    market entry for symbols that lack some base bars (RealTest, f7a job c9cc5c25,
     S5-2 jobs 0ca286b3, 2f6eb95b): a NextOpen fills at the symbol's first bar from the next
     period's first row on; a NextClose fills at the symbol's last bar of the period holding its
     next bar (RealTest places no order, "no data", when the symbol lacks that period's first

@@ -2,9 +2,9 @@
 
 Date: 2026-11-07
 
-Photon V3 is the only PhotonTest engine. `run_backtest_advanced_fast` is retained as
-the stable dispatcher name and routes to V3; `advanced_fast` is a deprecated alias, not
-a second engine. Omit `engine` in new configuration. Requests for the removed V1/V0
+Photon V3 is the only PhotonTest engine. Run it with `pt.run_backtest`;
+`pt.run_backtest_advanced_fast` is an older name of the same function. `engine="advanced_fast"` is a
+deprecated alias, not a second engine. Omit `engine` in new configuration. Requests for the removed V1/V0
 engines raise the migration error described by the options validator.
 
 ## Quick reference
@@ -14,7 +14,7 @@ engines raise the migration error described by the options validator.
 | Backtest engine | Photon V3, selected by omission or the supported Photon alias |
 | Engine entry point | `photontest.engine.run.run_backtest` |
 | Backtest core | `core`: Rust by default for research backtests; Python is the reference and the whole-run fallback ([Rust core](#rust-core)) |
-| Stable top-level dispatcher | `pt.run_backtest_advanced_fast` (legacy-named), routed to V3; only the `engine="advanced_fast"` alias is deprecated |
+| Public Python function | `pt.run_backtest` (older name: `run_backtest_advanced_fast`), routed to V3; only the `engine="advanced_fast"` alias is deprecated |
 | GUI | PhotonDesk |
 | Protocol strategies | Adapter/runtime surface for Python strategies, not a second selectable engine |
 | V1/V0 bodies | Removed 2026-07-30 |
@@ -207,8 +207,9 @@ backtest written in Rust. It follows the Python engine's rules
 - The `core` engine option (`"rust"`, `"python"` or `"rust_only"`, which refuses a Python fallback) selects it. Backtests
   default to `"rust"`: the research entry points (managed and PhotonDesk runs, RTS Test and
   Optimize, script sweeps, the research optimizers, the CLI) and, since 2026-11-25, the engine's
-  own `run_backtest` and `run_backtest_advanced_fast` without `core`. Live trading, Orders, Scan,
-  step sessions and runs with live step inputs use Python.
+  own `run_backtest` and `pt.run_backtest` without `core`. Live trading steps on Rust by default
+  (`portfolio_options.core: python` keeps a deployment on Python, since 2026-12-20). `-orders` tries
+  Rust first. Scan, step sessions and runs with live step inputs use Python without `core`.
 - `photontest/engine/rust/dispatch.py` chooses the core for each backtest. When the Rust
   core cannot run the whole backtest exactly (it raises `RustUnsupported`, the run uses
   Python strategy hooks, or the extension is not installed), the whole run goes to Python.
@@ -220,6 +221,19 @@ backtest written in Rust. It follows the Python engine's rules
 
 Option details: [`ENGINE_OPTIONS_QUICK_REF.md`](ENGINE_OPTIONS_QUICK_REF.md#backtest-core-core).
 
+**Event holdings (internal, for whole scripts as parts of a weights book).** The private run option
+`_event_holdings` makes a Rust run a model run that returns, per row and symbol, the holdings after the row's close
+and the holdings after the next open, plus the account equity (no trades or curves). The next open is a dry run:
+after the close the core saves the book (open positions, cash, working orders, run counters), runs the next row's
+open phase with every symbol's bar read as the Orders synthetic bar (O = H = L = C = the decision close; static
+values and formulas read on it take the decision bar's), records the holdings and puts the book back, then runs the
+row for real. A symbol whose data ends, or misses the next row, still gets its synthetic bar, and no balance interest
+accrues for the night after the decision close, so the record never depends on the next row. `_event_next_timestamp` adds the session after the last row so the last row gets its open.
+It runs on the Rust core only (no Python fallback) and skips the column reuse store. It refuses target mode,
+intraday bars, P&L attribution, futures margin, Orders runs and live step inputs, and orders decided or sized on
+their own fill bar (`use_prev_bar_for_entries=False` entries, `entry_quantity_expr_timing='fill_bar'`). Pyramid
+adds, rebalance trims and exit drains fill at the close, so they are not part of the next-open holdings.
+
 PhotonDesk `SweepService` is a compatibility adapter, not an alternate engine: it keeps
 its frontend event and SQLite contract while new optimization routes through the
 canonical research and OptimizationService layers.
@@ -227,7 +241,7 @@ canonical research and OptimizationService layers.
 ## Dispatch flow
 
 ```text
-run_backtest_advanced_fast(strategies, data, options)
+pt.run_backtest(strategies, data, options=...)
     |
     +--> engine omitted or Photon alias --> photontest.engine.run.run_backtest (V3)
     +--> engine v1 or legacy -----------> migration error (removed)
@@ -270,7 +284,7 @@ photontest/
 |   |-- numba_cache.py            numba cache staleness stamps
 |   |-- python_portfolio.py       Python strategies on the engine (`run_backtest_protocol`)
 |   `-- core/                     compiled bar core (see above)
-|-- engine_advanced_fast.py       legacy-named V3 dispatcher (`run_backtest_advanced_fast`)
+|-- engine_advanced_fast.py       `pt.run_backtest`, which routes to V3
 |-- indicators_v2.py              retained shared indicator library only
 |-- advanced_strategy.py           DSL strategy object
 |-- python_strategy.py             Python strategy base class

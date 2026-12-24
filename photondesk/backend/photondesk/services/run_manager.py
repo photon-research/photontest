@@ -34,11 +34,13 @@ from photondesk.config import (
     MAX_RESULT_BYTES,
     MAX_RUN_SECONDS,
 )
+from photondesk.services.run_stats import run_periods_per_year
 from photondesk.services.run_store import RunStore
 from photontest.app_services.services.engine_options_schema import DEFAULT_ENGINE
 from photontest.app_services.worker.host import WorkerHost
 from photontest.app_services.worker.protocol import decode_event
 from photontest.diagnostics import build_diagnostic
+from photontest.metrics.trade_metrics import trade_facts
 
 # Bounded pub/sub (L5). Each WS subscriber gets a bounded queue so a slow/stalled
 # client can't grow it without limit (memory leak under a fast-producing run).
@@ -149,6 +151,10 @@ def clear_cancel(run_id: str) -> None:
 
 class RunCancelledError(Exception):
     """Raised inside ``_run_core`` when a run has been cancelled."""
+
+
+def _json_bytes(value) -> int:
+    return len(json.dumps(value, default=str, allow_nan=False, separators=(",", ":")).encode("utf-8"))
 
 
 class RunLimitError(RuntimeError):
@@ -296,38 +302,11 @@ def _derive_pnl_pct(t: dict) -> float:
     return 0.0
 
 
-def _excursion_dollars(t: dict, key: str) -> float | None:
-    """The engine's excursion ``key`` (``mae_pnl``/``mfe_pnl``) in money.
-
-    The engine reports both as a signed FRACTION of the entry value (the worst/best
-    move from the execution fill to a bar's low/high), not dollars. PhotonDesk shows
-    them as money, so scale by the trade's entry value ``|shares| * entry_price *
-    point_value``. ``None`` when the fraction or the entry value is missing.
-    """
-    frac = _coerce_float(t.get(key))
-    entry = _coerce_float(t.get("entry_price"))
-    shares = _coerce_float(t.get("shares"))
-    if frac is None or not entry or not shares:
-        return None
-    point_value = _coerce_float(t.get("point_value")) or 1.0
-    value = frac * abs(shares) * entry * point_value
-    return value if math.isfinite(value) else None
-
-
 def _derive_r_multiple(t: dict) -> float | None:
-    """Per-trade R-multiple: realized ``pnl`` per unit of risk taken (L3).
-
-    A run declares no per-trade initial risk (no stop distance), so the risk taken
-    is the trade's maximum adverse excursion in money: the deepest unrealized loss
-    reached before the exit (``mae_pnl`` after ``_excursion_dollars``).
-    ``r_multiple = pnl / |MAE $|`` gives the reward-to-risk read (a +2R winner made
-    twice its worst open loss; a loser that exits at its worst point is -1R).
-    Returns ``None`` when there is no adverse excursion (missing, zero or a
-    favorable-only trade) or no usable ``pnl``, since the ratio is undefined; the
-    UI renders that as a dash rather than 0 or inf. Expects ``mae_pnl`` in money.
-    """
+    """Profit over the trade's worst point, both in money: +2 made twice its deepest open loss, -1 closed at it. No stop
+    distance is involved. ``None`` when the run recorded no worst point below zero."""
     pnl = _coerce_float(t.get("pnl"))
-    mae = _coerce_float(t.get("mae_pnl"))
+    mae = _coerce_float(t.get("worst_point"))
     if pnl is None or mae is None or mae >= 0.0:
         return None
     r = pnl / -mae
@@ -359,8 +338,8 @@ def _normalize_trades(trades: list[dict] | None) -> list[dict]:
     (bug #2). A finite engine-supplied ``pnl_pct`` is preserved as-is.
 
     Per-trade depth (L3): surface ``quantity`` (= ``|shares|``, the contract name
-    the frontend reads), convert the engine's ``mae_pnl``/``mfe_pnl`` (fractions of
-    the entry value) to money, and derive ``r_multiple`` from ``pnl`` and the money
+    the frontend reads), add ``trade_facts`` (costs, worst and best point in money,
+    which ``mae_pnl``/``mfe_pnl`` hold here too), and derive ``r_multiple`` from ``pnl`` and the money
     MAE when the engine omits it. Finite engine-supplied ``quantity``/``r_multiple``
     values are preserved as-is.
     """
@@ -380,9 +359,9 @@ def _normalize_trades(trades: list[dict] | None) -> list[dict]:
                 shares = _coerce_float(t.get("shares"))
                 if shares is not None:
                     t["quantity"] = abs(shares)
-            for key in ("mae_pnl", "mfe_pnl"):
-                if key in t:
-                    t[key] = _excursion_dollars(t, key)
+            facts = trade_facts(t)
+            t.update(facts, **{key: facts.get(name) for key, name in (("mae_pnl", "worst_point"), ("mfe_pnl", "best_point"))
+                               if key in t})
             if _coerce_float(t.get("r_multiple")) is None:
                 t["r_multiple"] = _derive_r_multiple(t)
         normalized.append(t)
@@ -394,7 +373,6 @@ def _equity_series_from_result_model(result_model) -> dict:
     equity_series = {
         "dates": result_model.equity_dates,
         "curves": result_model.equity_curves,
-        "drawdowns": getattr(result_model, "drawdowns", None),
         "exposure": getattr(result_model, "exposure", None),
     }
     temporal_contract = getattr(result_model, "temporal_contract", None)
@@ -408,9 +386,14 @@ def _equity_series_from_result_model(result_model) -> dict:
     session_labels = getattr(result_model, "session_labels", None)
     if isinstance(session_labels, list):
         equity_series["session_labels"] = session_labels
+    if year := run_periods_per_year(equity_series, equity_series["dates"] or []):  # the rolling Sharpe of the page reads it
+        equity_series["trading_days_per_year"] = year
     realtest_accounting = getattr(result_model, "realtest_accounting", None)
     if isinstance(realtest_accounting, dict):
         equity_series["realtest_accounting"] = realtest_accounting
+    strategy_percent = getattr(result_model, "strategy_percent", None)
+    if isinstance(strategy_percent, dict):
+        equity_series["strategy_percent"] = strategy_percent
     return equity_series
 
 
@@ -613,16 +596,9 @@ class RunManager:
             if is_run_cancelled(run_id) or not self._store.mark_running(run_id):
                 return
             _publish_run_event(run_id, {"type": "started", "run_id": run_id})
-            # While the startup warm-up still compiles the Python engine, a run on
-            # that engine says why it can take minutes. Rust-core runs (the default
-            # when the core is installed) do not wait for it.
+            # A run that may first compile the Python engine says why it can take minutes.
             run_options = (rts or {}).get("engine_options") if rts is not None else (portfolio_config or {}).get("engine_options")
-            warmup_note = (
-                "engine warm-up still running: a first run may compile the engine (minutes)"
-                if self._warmup is not None and self._warmup.running
-                and self._warmup.needed_for(run_options)
-                else None
-            )
+            warmup_note = self._warmup.run_note(run_options) if self._warmup is not None else None
             if warmup_note:
                 emit_payload({"type": "progress", "phase": "engine", "percent": 0,
                               "message": warmup_note.capitalize()})
@@ -766,10 +742,41 @@ class RunManager:
             clear_cancel(run_id)
             self._slots.release()
 
+    def _within_limit(self, run: dict) -> dict:
+        """A finished run is kept: an hourly one above half the limit with daily values, one above the limit without some
+        parts, the trades last. ``equity_series.note`` says so. Its key numbers are of the whole result."""
+        size, limit, data = _json_bytes(run), self._max_result_bytes - 1_000, run["strategy_data"]  # room for the note
+        if size > limit / 2 and run["equity_series"].get("is_intraday"):
+            from photondesk.services.run_stats import daily_values
+
+            series, trades, ends = daily_values(run["equity_series"], run["trades"])
+            series["note"] = "The curves and the exposure show daily values, because this run is large. The key numbers come from every bar."
+            data = {**data, "positions_count": None,
+                    **({"leftover_cash": [data["leftover_cash"][bar] for bar in ends]} if data.get("leftover_cash") else {})}
+            run = {**run, "equity_series": series, "trades": trades, "strategy_data": data}
+            size = _json_bytes(run)
+
+        def account(values):
+            return {key: value for key, value in (values or {}).items() if not key.startswith("Strategy: ")}
+
+        series, rts, whole, left_out = run["equity_series"], run["rts"], size, []
+        for name, change in (
+                ("the strategies' curves", {"equity_series": {**series, "strategy_percent": None, "curves": account(series["curves"]),
+                                                              "exposure": account(series.get("exposure"))}}),
+                ("the stats history", {"rts": {**rts, "tables": {k: v for k, v in rts["tables"].items() if k != "stats"}} if (rts or {}).get("tables") else rts}),
+                ("the refused entries", {"strategy_data": {**data, "refused_entries": None}}),
+                ("the target's orders and fills", {"target": None}), ("the trades", {"trades": []})):
+            if size > limit and (less := _json_bytes({**run, **change})) < size:
+                run, size = {**run, **change}, less
+                left_out.append(name)
+        if left_out:
+            run["equity_series"]["note"] = (
+                f"This run is too large to keep whole ({whole / 1e6:.0f} MB, the limit is {self._max_result_bytes / 1e6:.0f} MB). Left out: {', '.join(left_out)}. "
+                "The key numbers come from the whole run. A larger PHOTONDESK_MAX_RESULT_BYTES keeps more. " + series.get("note", "")).strip()
+        return run
+
     def _check_result_budget(self, payload: dict) -> None:
-        payload_bytes = len(json.dumps(
-            payload, default=str, allow_nan=False, separators=(",", ":")
-        ).encode("utf-8"))
+        payload_bytes = _json_bytes(payload)
         if payload_bytes > self._max_result_bytes:
             raise RunLimitError(
                 f"[PHOTONDESK_RUN_LIMIT] Result is {payload_bytes} bytes; "
@@ -848,12 +855,14 @@ class RunManager:
         strategy_data = {
             "strategy_metrics": _list_of_dicts(getattr(result_model, "strategy_metrics", None)),
             "strategy_metric_states": _list_of_dicts(getattr(result_model, "strategy_metric_states", None)),
-            "exposure": _dict_or_none(getattr(result_model, "exposure", None)),
             "positions_count": _dict_or_none(getattr(result_model, "positions_count", None)),
             "pnl_attribution": raw_attribution if isinstance(raw_attribution, dict) else None,
             "refused_entries": raw_refusals if isinstance(raw_refusals, list) else None,
         }
-        persisted_payload = {
+        leftover_cash = getattr(result_model, "leftover_cash", None)
+        if isinstance(leftover_cash, list):
+            strategy_data["leftover_cash"] = leftover_cash
+        kept = self._within_limit({
             "metrics": result_model.portfolio_metrics,
             "benchmark_metrics": benchmark_metrics,
             "equity_series": equity_series,
@@ -862,19 +871,10 @@ class RunManager:
             "target": target,
             "receipt": receipt,
             "rts": rts,
-            **strategy_data,
-        }
-        self._check_result_budget(persisted_payload)
-        published = self._store.complete_run(
-            run_id=run_id, metrics=result_model.portfolio_metrics,
-            equity_series=equity_series, trades=trades, duration_ms=duration_ms,
-            logs=log_entries, receipt=receipt,
-            entry_signal_matches=entry_signal_matches,
-            target=target,
-            benchmark_metrics=benchmark_metrics,
-            strategy_data=strategy_data,
-            rts=rts,
-        )
+            "strategy_data": strategy_data,
+        })
+        self._check_result_budget(kept)
+        published = self._store.complete_run(run_id=run_id, duration_ms=duration_ms, logs=log_entries, **kept)
         if published:
             _publish_run_event(run_id, {"type": "completed", "run_id": run_id})
             self._store.reclaim_terminal_runs(keep_latest=self._max_retained_runs)
@@ -961,6 +961,7 @@ class RunManager:
 
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
+                    warnings.simplefilter("ignore", ResourceWarning)  # Python's own clean-up, of whatever ran before
                     result_model = adapter.run_full_backtest(run_id, spec, emit)
 
                 for w in caught:

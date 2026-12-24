@@ -12,9 +12,10 @@
 
 import { useMemo } from "react";
 import MetricHelp from "@/components/common/MetricHelp";
-import { normalizeDisplayMetrics, type MetricPolarity } from "@/utils/metricFormat";
-import { FALLBACK_REGISTRY, useMetricRegistry, type MetricColumnMeta } from "@/utils/metricRegistry";
+import { normalizeDisplayMetrics, num2, type MetricPolarity } from "@/utils/metricFormat";
+import { FALLBACK_REGISTRY, notRecorded, useMetricRegistry, type MetricColumnMeta } from "@/utils/metricRegistry";
 import { benchmarkComparison, benchmarkVerdict, BENCHMARK_METRIC_KEYS, finiteOrNull, VERDICT_CLASS } from "@/utils/benchmarkStats";
+import { KEY_NUMBERS } from "./StatCards";
 import type { BenchmarkMetrics, MetricState, MetricStates } from "@/types/run";
 
 interface Props {
@@ -45,6 +46,9 @@ function valueColor(value: number, polarity: MetricPolarity): string {
   return "text-slate-200";
 }
 
+/** Shown once, in the strip above; a script's ROR is its yearly return again. */
+const IN_STRIP = new Set<string>(KEY_NUMBERS);
+
 // Keys (registry keys) the backend benchmark payload can supply.
 const BENCH_KEYS = new Set<string>(BENCHMARK_METRIC_KEYS);
 
@@ -74,9 +78,10 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
     // Preserve registry order within each group; only include present metrics.
     for (const meta of metas) {
       const key = meta.key;
+      if (IN_STRIP.has(key) || (key === "ROR" && display.ROR === display.CAGR)) continue;
       const value = display[key];
       const state = metricStates?.[key];
-      if ((value === undefined || value === null || Number.isNaN(value)) && !state) continue;
+      if (((value === undefined || value === null || Number.isNaN(value)) && !state) || notRecorded(key, value)) continue;
       const list = out.get(meta.group) ?? [];
       list.push({
         key,
@@ -106,6 +111,7 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
   }
 
   const benchLabel = benchmark?.label ?? null;
+  const correlation = benchmark ? finiteOrNull(benchmarkMetrics?.relative?.Correlation) : null;
 
   return (
     <div className="px-3 py-2" data-testid="full-stats-table">
@@ -116,6 +122,12 @@ export default function FullStatsTable({ metrics, metricStates, benchmarkMetrics
         >
           Benchmark comparison unavailable
           {benchmarkMetrics.diagnostic ? `: ${benchmarkMetrics.diagnostic}` : ""}
+        </div>
+      )}
+      {correlation !== null && (
+        <div className="mb-2 text-mini text-slate-400" data-testid="benchmark-correlation"
+          title="How closely the run's daily returns move with the benchmark: 1 is together, 0 is no link, -1 is opposite.">
+          Correlation with {benchLabel}: <span className="font-mono text-slate-200">{num2(correlation)}</span>
         </div>
       )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

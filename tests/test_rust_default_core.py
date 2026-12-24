@@ -70,7 +70,7 @@ def test_plain_backtest_runs_on_rust(run):
 
 def test_refused_form_falls_back_with_one_warning():
     rows, fallbacks = _run(UNSUPPORTED)
-    assert [str(w.message) for w in fallbacks] == [f"Rust core fell back to Python: {REASON}"]
+    assert [str(w.message) for w in fallbacks] == [f"This run uses the slower Python engine: {REASON}."]
     assert all(r["core_path"] == "python" for r in rows)
     assert all(r["core_fallback"] == {"requested": "rust", "reason": REASON} for r in rows)
 
@@ -129,3 +129,26 @@ def test_an_allocator_trace_request_runs_on_python_with_its_reason():
 
     with _pytest.raises(RustFallbackRefused, match="allocator traces"):
         _run({"core": "rust_only", "trace_strategies": ["Demo"]})
+
+
+@pytest.mark.parametrize("name", ["daily_daily_hourly", "minute_source_hourly"])
+def test_the_examples_with_two_bar_sizes_run_on_the_fast_engine(name, capsys):
+    import runpy
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[1] / "examples" / "intraday_mtf"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", CoreFallbackWarning)
+        runpy.run_path(str(folder / f"{name}.py"), run_name="__main__")
+    assert "final equity" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["bollinger_bands_strategies", "enhanced_strategies"])
+def test_the_strategy_examples_use_what_the_fast_engine_has(name, capsys):
+    import runpy
+    from pathlib import Path
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", CoreFallbackWarning)
+        runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples" / f"{name}.py"), run_name="__main__")
+    assert "slower Python engine" not in capsys.readouterr().out

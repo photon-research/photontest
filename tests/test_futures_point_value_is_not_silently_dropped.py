@@ -56,9 +56,9 @@ def test_a_per_symbol_point_value_mapping_is_refused_not_coerced() -> None:
         validate_photon_options({"point_value": {"ES": 50.0}})
 
 
-def test_declared_multiplier_that_the_engine_would_ignore_stops_the_run() -> None:
-    """Declaring 50 while the engine would apply 1.0 must raise, not silently misprice."""
-    with pytest.raises(ValueError, match="would not apply"):
+def test_declared_multiplier_that_conflicts_with_an_explicit_scalar_stops_the_run() -> None:
+    """Declaring 50 next to an explicit scalar 1.0 is a contradiction: refused, not silently priced either way."""
+    with pytest.raises(ValueError, match="conflicts with"):
         run_backtest(
             [_strategy()], _panel(), initial_capital=1_000_000.0,
             options={
@@ -71,6 +71,18 @@ def test_declared_multiplier_that_the_engine_would_ignore_stops_the_run() -> Non
                 "point_value": 1.0,
             },
         )
+
+
+def test_a_declared_multiplier_applies_without_a_scalar() -> None:
+    """Stage 4a: the declared 50 is applied on every path (the scalar is the value of undeclared symbols)."""
+    def final(options) -> float:
+        result = run_backtest([_strategy()], _panel(), initial_capital=1_000_000.0, options={
+            "account_model": "usd_futures_margin", "asset_class": "futures",
+            "instrument_metadata_by_symbol": {"ES": {"point_value": 50.0, "currency": "USD"}}, **options})
+        result = result[0] if isinstance(result, list) else result
+        return float(result["equity_curve"][-1])
+
+    assert final({}) == final({"point_value": 50.0})
 
 
 def test_a_matching_scalar_is_accepted() -> None:

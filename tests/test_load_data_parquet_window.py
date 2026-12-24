@@ -356,3 +356,20 @@ def test_arrow_panel_takes_object_typed_timestamps(tmp_path, monkeypatch):
     actual, expected, used = _general_and_arrow(path, monkeypatch)
     assert used
     _assert_exact(actual, expected)
+
+
+def test_a_test_runs_on_a_panel_whose_stored_index_holds_plain_dates(tmp_path):
+    """The crypto sample is such a file: pandas gives its Arrow days back as ``datetime.date`` objects."""
+    import photontest as pt
+
+    days = pd.bdate_range("2024-01-02", periods=40)
+    close = np.linspace(100, 120, 40)
+    frame = pd.DataFrame({"O": close, "H": close + 1, "L": close - 1, "C": close, "V": 1000.0, "symbol": "AAA"})
+    frame.assign(date=days.date).set_index(["date", "symbol"]).to_parquet(tmp_path / "plain.parquet")
+    frame.assign(date=days).set_index(["date", "symbol"]).to_parquet(tmp_path / "stamps.parquet")
+    script = tmp_path / "trend.rts"
+    script.write_text("Settings:\n    StartDate: Earliest\n    EndDate: Latest\n    BarSize: Daily\n\nStrategy: S\n    EntrySetup: C > C[1]\n"
+                      "    ExitRule: BarsHeld >= 3\n    Quantity: 10\n")
+    trades = [pt.run_rts(script, data=str(tmp_path / f"{name}.parquet"), trial_log=False,
+                         engine_options={"core": "rust_only"}).results[0]["trades"] for name in ("plain", "stamps")]
+    assert len(trades[0]) > 3 and [trade["pnl"] for trade in trades[0]] == [trade["pnl"] for trade in trades[1]]

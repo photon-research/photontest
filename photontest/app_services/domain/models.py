@@ -246,11 +246,17 @@ class ResultModel:
     # The result["learn"] block of a run with Learn items (photontest.learn.report): forecast skill and notes.
     # Left out of the payload when None, so a run without Learn keeps its exact keys.
     learn: Optional[dict[str, Any]] = None
+    # The account's money that no strategy owns, per bar. Left out of the payload when None.
+    leftover_cash: Optional[list[float]] = None
+    # Per strategy curve key what its percentages are measured on (metrics.calculator PERCENT_KEYS and a script
+    # run's REALTEST_ACCOUNTING_KEYS). None: an older run, measured on an equal share of the account.
+    strategy_percent: Optional[dict[str, dict[str, Any]]] = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
-        if payload["learn"] is None:
-            del payload["learn"]
+        for key in ("learn", "leftover_cash", "strategy_percent"):
+            if payload[key] is None:
+                del payload[key]
         return payload
 
     def to_persisted_dict(self) -> dict[str, Any]:

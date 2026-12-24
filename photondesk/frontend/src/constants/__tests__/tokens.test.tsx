@@ -79,13 +79,13 @@ describe("EquityCurve theme-awareness", () => {
 
   it("renders dark-theme font color when theme is dark", () => {
     useThemeStore.setState({ theme: "dark" });
-    render(<EquityCurve equitySeries={SERIES} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} />);
     expect(layoutColor().font.color).toBe(tokensFor("dark").textMuted); // "#94a3b8"
   });
 
   it("renders light-theme font color when theme is light", () => {
     useThemeStore.setState({ theme: "light" });
-    render(<EquityCurve equitySeries={SERIES} />);
+    render(<EquityCurve script="s1" equitySeries={SERIES} />);
     expect(layoutColor().font.color).toBe(tokensFor("light").textMuted); // "#475569"
   });
 });

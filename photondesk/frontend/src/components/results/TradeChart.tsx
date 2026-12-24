@@ -14,6 +14,7 @@ import type { OhlcBar, TradeRecord } from "@/types/run";
 import { useThemeStore } from "@/stores/themeStore";
 import { tokensFor as semanticTokensFor, type Theme } from "@/constants/tokens";
 import ChartPanel from "@/components/common/ChartPanel";
+import { money } from "@/utils/metricFormat";
 import type { ChartTable } from "@/utils/chartData";
 import { downloadBlob } from "@/utils/download";
 
@@ -188,7 +189,7 @@ function fmtDepth(v: number | null | undefined, fmt: (n: number) => string): str
 /** True when a trade carries any L3 per-trade depth field worth showing. */
 export function hasTradeDepth(trade: TradeRecord | null): boolean {
   if (!trade) return false;
-  return [trade.quantity, trade.mae_pnl, trade.mfe_pnl, trade.r_multiple].some(
+  return [trade.quantity, trade.worst_point, trade.best_point, trade.r_multiple].some(
     (v) => v !== undefined,
   );
 }
@@ -308,16 +309,17 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
             <span className="text-slate-500">Qty </span>
             {fmtDepth(trade!.quantity, (n) => String(n))}
           </span>
-          <span title="Maximum Adverse Excursion (deepest unrealized loss, $)" className="text-red-400">
-            <span className="text-slate-500">MAE </span>
-            {fmtDepth(trade!.mae_pnl, (n) => `${n >= 0 ? "+" : ""}${n.toFixed(0)}`)}
+          {[trade!.worst_point, trade!.best_point, trade!.r_multiple].some(Number.isFinite) && <>
+          <span title="The worst point of this trade's profit, in money" className="text-red-400">
+            <span className="text-slate-500">Worst </span>
+            {fmtDepth(trade!.worst_point, (n) => `${n >= 0 ? "+" : ""}${money(n)}`)}
           </span>
-          <span title="Maximum Favorable Excursion (best unrealized gain, $)" className="text-emerald-400">
-            <span className="text-slate-500">MFE </span>
-            {fmtDepth(trade!.mfe_pnl, (n) => `${n >= 0 ? "+" : ""}${n.toFixed(0)}`)}
+          <span title="The best point of this trade's profit, its exit included, in money" className="text-emerald-400">
+            <span className="text-slate-500">Best </span>
+            {fmtDepth(trade!.best_point, (n) => `${n >= 0 ? "+" : ""}${money(n)}`)}
           </span>
           <span
-            title="R-multiple (realized PnL / max adverse excursion)"
+            title="The trade's profit over its worst point; no stop distance is involved"
             className={
               typeof trade!.r_multiple === "number" && Number.isFinite(trade!.r_multiple)
                 ? trade!.r_multiple >= 0
@@ -326,8 +328,10 @@ export default function TradeChart({ bars, trade, equityDates, theme }: Props) {
                 : "text-slate-500"
             }
           >
-            {fmtDepth(trade!.r_multiple, (n) => `${n.toFixed(2)}R`)}
+            <span className="text-slate-500">Profit / worst point </span>
+            {fmtDepth(trade!.r_multiple, (n) => `${n.toFixed(2)}x`)}
           </span>
+          </>}
         </div>
       )}
     </ChartPanel>

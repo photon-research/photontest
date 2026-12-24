@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from photontest import AdvancedStrategy, load_yfinance, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, load_yfinance, run_backtest
 
 
-ENGINE_OPTIONS = {"engine": "photon"}
+ENGINE_OPTIONS = {"engine": "photon", "allocator_mode": "realtest", "selector_mode": "realtest"}
 
 
 def create_momentum_with_time_stop() -> AdvancedStrategy:
@@ -115,7 +115,7 @@ def run_enhanced_strategy_test(
         df = load_yfinance(symbol, period=period)
         print(f"Loaded {len(df)} days of {symbol} data")
 
-        results = run_backtest_advanced_fast(
+        results = run_backtest(
             strategy,
             df,
             initial_capital=initial_capital,
@@ -222,7 +222,7 @@ def demonstrate_quantity_types():
     
     for strategy in strategies:
         try:
-            results = run_backtest_advanced_fast(strategy, df, 100000.0, options=ENGINE_OPTIONS)
+            results = run_backtest(strategy, df, 100000.0, options=ENGINE_OPTIONS)
             return_pct = (results['final_equity'] / 100000.0 - 1) * 100
             print(f"{strategy.name:<15} {strategy.qty_type:<10} {strategy.quantity:<10} "
                   f"{len(results['trades']):<8} {return_pct:<9.2f}%")
@@ -269,7 +269,7 @@ def demonstrate_slippage_impact():
     
     for strategy in strategies:
         try:
-            results = run_backtest_advanced_fast(strategy, df, 100000.0, options=ENGINE_OPTIONS)
+            results = run_backtest(strategy, df, 100000.0, options=ENGINE_OPTIONS)
             return_pct = (results['final_equity'] / 100000.0 - 1) * 100
             slippage_desc = strategy.slippage or "None"
             print(f"{strategy.name:<15} {slippage_desc:<15} {len(results['trades']):<8} "

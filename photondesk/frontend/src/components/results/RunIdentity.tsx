@@ -37,7 +37,7 @@ export default function RunIdentity({ run }: { run: RunResult }) {
 
   return (
     <div
-      className="flex flex-shrink-0 flex-wrap items-center gap-x-2 px-3 py-1 text-mini text-slate-500 border-b border-slate-800"
+      className="flex flex-wrap items-center gap-x-2 text-mini text-slate-500"
       data-testid="run-identity"
     >
       <span title={run.id}>Run <span className="font-mono">{run.id.slice(0, SHORT)}</span></span>

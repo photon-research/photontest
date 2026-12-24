@@ -1,6 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import { useState } from "react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 
 vi.mock("@/utils/csv", () => ({
   downloadCsv: vi.fn(),
@@ -19,6 +18,7 @@ vi.mock("@/utils/download", () => ({
 const exportRunCodeMock = vi.fn();
 vi.mock("@/api/runs", () => ({
   exportRunCode: (...args: unknown[]) => exportRunCodeMock(...args),
+  runFileUrl: vi.fn(),
 }));
 
 const getRunCachedMock = vi.fn();
@@ -26,15 +26,15 @@ vi.mock("@/stores/runCache", () => ({
   getRunCached: (...args: unknown[]) => getRunCachedMock(...args),
 }));
 
-const getRunBenchmarkMock = vi.fn();
+// By itself the page asks for SPY; most tests have no prices.
+const getRunBenchmarkMock = vi.fn(async (..._args: never[]): Promise<unknown> => ({ equity: null, benchmark_metrics: { status: "unavailable" } }));
 vi.mock("@/api/compare", async (original) => ({
   ...(await original<typeof import("@/api/compare")>()),
-  getRunBenchmark: (...args: unknown[]) => getRunBenchmarkMock(...args),
+  getRunBenchmark: (...args: never[]) => getRunBenchmarkMock(...args),
 }));
 
 const overviewProps = vi.fn();
 const monthlyProps = vi.fn();
-const rollingProps = vi.fn();
 vi.mock("../OverviewTab", () => ({
   default: (props: {
     baseline?: { run: { id: string; metrics: unknown }; pinned: boolean } | null;
@@ -95,30 +95,32 @@ vi.mock("../SymbolsTab", () => ({
     </div>
   ),
 }));
+vi.mock("../HonestyLine", () => ({ default: () => <div data-testid="honesty-line" /> }));
+vi.mock("../report/SignalPage", () => ({ default: () => <div data-testid="signal-page" /> }));
+vi.mock("@/hooks/useScriptReport", () => ({ useScriptReport: () => ({ job: null, error: null, active: false, start: vi.fn(), cancel: vi.fn() }) }));
 vi.mock("../robustness/RobustnessTab", () => ({
   default: (p: { sessionId: string; runIsVariant?: boolean }) => <div data-testid="robustness-tab" data-session={p.sessionId} data-variant={String(!!p.runIsVariant)} />,
 }));
 vi.mock("../alone/AloneTab", () => ({
   default: (p: { sessionId: string }) => <div data-testid="alone-tab" data-session={p.sessionId} />,
 }));
-vi.mock("../MonthlyTab", () => ({
-  default: (p: { window?: { label: string } | null }) => monthlyProps(p) ?? <div data-testid="monthly-tab" data-window={p.window?.label ?? ""} />,
-}));
+vi.mock("../MonthlyHeatmap", () => ({ default: (p: object) => monthlyProps(p) ?? <div data-testid="monthly-table" /> }));
+vi.mock("../ReturnSpread", () => ({ default: () => <div data-testid="return-spread" /> }));
 vi.mock("../PeriodsTab", () => ({
   default: (p: { onPick: (period: { kind: string }) => void }) => (
     <div data-testid="periods-tab"><button data-testid="pick-1y" onClick={() => p.onPick({ kind: "1y" })}>1Y</button></div>
   ),
 }));
-vi.mock("../RollingTab", () => ({ default: (p: object) => rollingProps(p) ?? <div data-testid="rolling-tab" /> }));
+vi.mock("../RollingTab", () => ({ default: () => <div data-testid="rolling-tab" /> }));
 vi.mock("../CorrelationTab", () => ({ default: () => <div data-testid="correlation-tab" /> }));
-vi.mock("../ExposureTab", () => ({
-  default: function ExposureTabMock({ run }: { run: { id: string } }) {
-    const [mountedFor] = useState(run.id);
-    return <div data-testid="exposure-tab" data-mounted-for={mountedFor} />;
-  },
+vi.mock("../BreakdownTab", () => ({ default: () => <div data-testid="breakdown-tab" /> }));
+vi.mock("../RebalanceTab", () => ({ default: () => <div data-testid="rebalance-tab" /> }));
+vi.mock("../alone/RefusedEntries", () => ({ default: () => <div data-testid="refused-entries" /> }));
+vi.mock("../ExposureChart", () => ({
+  default: () => <div data-testid="exposure-tab" />,
 }));
 vi.mock("../AnalysisTab", () => ({
-  default: () => <div data-testid="analysis-tab" />,
+  default: (p: { section: string }) => <div data-testid="analysis-tab" data-section={p.section} />,
 }));
 vi.mock("../JournalTab", () => ({
   default: () => <div data-testid="journal-tab" />,
@@ -146,7 +148,6 @@ const COMPLETED_RUN: RunResult = {
   equity_series: {
     dates: ["2020-01-02"],
     curves: { Combined: [100000] },
-    drawdowns: { Combined: [0] },
   },
   trades: [],
   duration_ms: 1500,
@@ -162,6 +163,9 @@ const FAILED_RUN: RunResult = {
   equity_series: null,
   trades: null,
 };
+
+// happy-dom has the observer but never calls it: these panels are on screen.
+vi.stubGlobal("IntersectionObserver", undefined);
 
 describe("ResultsPanel", () => {
   it("shows placeholder when run is null", () => {
@@ -201,6 +205,11 @@ describe("ResultsPanel", () => {
     // COMPLETED_RUN has trades: [] — surface actionable guidance.
     expect(screen.getByText(/0 trades/i)).toBeTruthy();
     expect(screen.getAllByText(/entry condition/i).length).toBeGreaterThan(0);
+  });
+
+  it("says what a very large run was saved without", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, equity_series: { ...COMPLETED_RUN.equity_series!, note: "Left out: the trades." } }} />);
+    expect(screen.getByRole("note").textContent).toBe("Left out: the trades.");
   });
 
   it("surfaces engine warnings in the 0-trades guidance", () => {
@@ -294,18 +303,47 @@ describe("ResultsPanel", () => {
     expect(screen.getByText(/saved without its fills; run it again/i)).toBeTruthy();
   });
 
-  it("renders the result tabs for a completed run, without empty ones (G3)", () => {
-    render(<ResultsPanel run={COMPLETED_RUN} />);
-    // No target positions: no Rebalance; reconciliation is its own tool now.
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
-      "Overview", "Runs", "Trades", "Symbols", "Strategies", "Breakdown", "Periods", "Monthly", "Rolling", "Correlation", "Exposure",
-      "Analysis", "Journal",
-    ]);
+  const tabNames = (list: string) => within(screen.getByRole("tablist", { name: list })).getAllByRole("tab").map((t) => t.textContent);
+  const openFold = (id: string) => { const fold = screen.getByTestId(id) as HTMLDetailsElement; fold.open = true; fireEvent(fold, new Event("toggle")); };
+  const openTab = (...names: string[]) => names.forEach((name) => fireEvent.click(screen.getByRole("tab", { name })));
+
+  it("has six tabs for every run, and each tab the views the run has", () => {
+    const { unmount } = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s1" allRuns={[]} />);
+    const six = ["Overview", "Trades", "Strategies", "Periods", "Robustness", "Runs"];
+    expect(tabNames("Run results")).toEqual(six);
+    openTab("Strategies");
+    expect(tabNames("Strategies views")).toEqual(["All", "By symbol", "Breakdown", "Correlation"]);
+    openTab("Robustness");
+    expect(screen.queryByRole("tablist", { name: "Robustness views" })).toBeNull();
+    expect(screen.getByText(/These questions read scripts, and this is a portfolio/)).toBeTruthy();
+    expect(screen.queryByTestId("fold-sweep")).toBeNull();
+    expect(screen.getByTestId("fold-walkforward")).toBeTruthy();
+    // One view alone needs no second row.
+    openTab("Trades");
+    expect(screen.queryByRole("tablist", { name: "Trades views" })).toBeNull();
+    unmount();
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, kind: "rts_test", target: { fills: [], trade_episodes: [] } } as unknown as RunResult} sessionId="s1" allRuns={[]} />);
+    expect(tabNames("Run results")).toEqual(six);
+    openTab("Strategies");
+    expect(tabNames("Strategies views")).toEqual(["All", "By symbol", "Breakdown", "Correlation", "Weights", "Alone"]);
+    // A weights book opens on its weights.
+    expect(screen.getByTestId("rebalance-tab")).toBeTruthy();
+    openTab("Robustness");
+    expect(tabNames("Robustness views")).toEqual(["This result", "Signal"]);
+    openTab("Trades");
+    expect(tabNames("Trades views")).toEqual(["Closed trades", "Refused entries"]);
   });
 
-  it("shows Rebalance only for a run with target positions", () => {
-    render(<ResultsPanel run={{ ...COMPLETED_RUN, target: { fills: [], trade_episodes: [] } } as unknown as RunResult} />);
-    expect(screen.getByRole("tab", { name: "Rebalance" })).toBeTruthy();
+  it("opens Strategies by symbol for one strategy, on the table for several, and comes back to the view it was left on", () => {
+    const { unmount } = render(<ResultsPanel run={COMPLETED_RUN} />);
+    openTab("Strategies");
+    expect(screen.getByTestId("symbols-tab")).toBeTruthy();
+    openTab("Correlation", "Trades", "Strategies");
+    expect(screen.getByTestId("correlation-tab")).toBeTruthy();
+    unmount();
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, equity_series: { dates: ["2020-01-02"], curves: { Combined: [2], "Strategy: A [alloc]": [1], "Strategy: B [alloc]": [1] } } }} />);
+    openTab("Strategies");
+    expect(screen.getByTestId("strategies-tab")).toBeTruthy();
   });
 
   it("puts every export under one Export menu", () => {
@@ -329,23 +367,8 @@ describe("ResultsPanel", () => {
 
   it("switches to TradesTab on click", () => {
     render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByText("Trades"));
+    fireEvent.click(screen.getByRole("tab", { name: "Trades" }));
     expect(screen.getByTestId("trades-tab")).toBeTruthy();
-  });
-
-  it("switches to StrategiesTab on click", () => {
-    render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByText("Strategies"));
-    expect(screen.getByTestId("strategies-tab")).toBeTruthy();
-  });
-
-  it.each([
-    ["Symbols", "symbols-tab"], ["Periods", "periods-tab"], ["Monthly", "monthly-tab"], ["Rolling", "rolling-tab"],
-    ["Correlation", "correlation-tab"], ["Exposure", "exposure-tab"],
-  ])("switches to the %s tab on click", (tab, testId) => {
-    render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: tab }));
-    expect(screen.getByTestId(testId)).toBeTruthy();
   });
 
   it("shows Metrics CSV button for completed run", () => {
@@ -387,48 +410,36 @@ describe("ResultsPanel", () => {
     expect(screen.queryByRole("button", { name: /probe/i })).toBeNull();
   });
 
-  it("shows the RTS core used and its fallback reason", () => {
+  it("keeps the core and its fallback reason, and what the page adds, under Details", () => {
     const rts = {
       ...COMPLETED_RUN,
       kind: "rts_test" as const,
       rts: { kind: "rts_test" as const, tables: {}, files: [], warnings: [], core_path: "python", core_fallback: { requested: "rust", reason: "unsupported input" } },
     };
-    render(<ResultsPanel run={rts} />);
+    const { rerender } = render(<ResultsPanel run={rts} details={<p>the runs</p>} />);
+    expect(screen.queryByTestId("rts-core-result")).toBeNull();
+    fireEvent.click(screen.getByTestId("run-details-toggle"));
+    expect(screen.getByText("the runs")).toBeTruthy();
     expect(screen.getByTestId("rts-core-result").textContent).toContain("Core: python");
     expect(screen.getByTestId("rts-core-result").textContent).toContain("Fallback: unsupported input");
+    // A failed run keeps the way to the other runs.
+    rerender(<ResultsPanel run={{ ...rts, status: "failed", metrics: null, error_message: "no data" }} details={<p>the runs</p>} />);
+    expect(screen.getByText("the runs")).toBeTruthy();
+    localStorage.clear();
   });
 
-  it("Robustness and Alone and missed are tabs of RTS sessions only", () => {
-    const { unmount } = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s1" />);
-    expect(screen.queryByRole("tab", { name: "Robustness" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Alone and missed" })).toBeNull();
-    unmount();
-    const rts = { ...COMPLETED_RUN, kind: "rts_test" as const };
-    render(<ResultsPanel run={rts} sessionId="s1" allRuns={[]} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Robustness" }));
-    expect(screen.getByTestId("robustness-tab").getAttribute("data-session")).toBe("s1");
+  it("a script's sweep gets its portfolio and says whether the run is a variant", () => {
+    render(<ResultsPanel run={{ ...COMPLETED_RUN, kind: "rts_test" }} sessionId="s1" allRuns={[]} />);
+    openTab("Robustness");
+    expect(screen.queryByTestId("robustness-tab")).toBeNull();
+    openFold("fold-sweep");
+    expect(screen.getByTestId("robustness-tab").getAttribute("data-session")).toBe(COMPLETED_RUN.session_id);
     expect(screen.getByTestId("robustness-tab").getAttribute("data-variant")).toBe("false");
-    fireEvent.click(screen.getByRole("tab", { name: "Alone and missed" }));
-    expect(screen.getByTestId("alone-tab")).toBeTruthy();
-  });
-
-  it("renders Analysis tab on click", () => {
-    render(<ResultsPanel run={COMPLETED_RUN} />);
-    const tab = screen.getByText("Analysis");
-    expect(tab).toBeTruthy();
-    fireEvent.click(tab);
-    expect(screen.getByTestId("analysis-tab")).toBeTruthy();
-  });
-
-  it("switches to JournalTab on click", () => {
-    render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByText("Journal"));
-    expect(screen.getByTestId("journal-tab")).toBeTruthy();
   });
 
   it("strategy row selection switches to Trades and applies the strategy filter", () => {
     render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByText("Strategies"));
+    openTab("Strategies", "All");
     fireEvent.click(screen.getByTestId("select-strategy-btn"));
     // Now on the Trades tab, with the filter pre-set to "Beta".
     const tradesTab = screen.getByTestId("trades-tab");
@@ -441,7 +452,7 @@ describe("ResultsPanel", () => {
   // A Symbols-tab row click switches to Trades and pre-fills the symbol filter.
   it("symbol row selection switches to Trades and applies the symbol filter", () => {
     render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Symbols" }));
+    openTab("Strategies", "By symbol");
     fireEvent.click(screen.getByTestId("select-symbol-btn"));
     const tradesTab = screen.getByTestId("trades-tab");
     expect(tradesTab).toBeTruthy();
@@ -454,13 +465,6 @@ describe("ResultsPanel", () => {
     render(<ResultsPanel run={COMPLETED_RUN} />);
     fireEvent.click(screen.getByTestId("overview-symbol-btn"));
     expect(screen.getByTestId("trades-tab").getAttribute("data-symbol-filter")).toBe("IWM");
-  });
-
-  it("the Exposure tab starts again for another run", () => {
-    const view = render(<ResultsPanel run={COMPLETED_RUN} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Exposure" }));
-    view.rerender(<ResultsPanel run={{ ...COMPLETED_RUN, id: "r002" }} />);
-    expect(screen.getByTestId("exposure-tab").getAttribute("data-mounted-for")).toBe("r002");
   });
 
   // X14: clicking a trade marker on the Overview equity curve opens that trade
@@ -552,8 +556,8 @@ describe("ResultsPanel", () => {
       expect(params.get("session")).toBe("s001");
       expect(params.get("run")).toBe("r001");
       expect(params.get("tab")).toBe("trades");
-      fireEvent.click(screen.getByRole("tab", { name: "Strategies" }));
-      await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBe("strategies"));
+      openTab("Strategies", "Correlation");
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBe("correlation"));
     });
 
     it("an agent's tab for the shown run survives the later run-completed reset to Overview", async () => {
@@ -570,10 +574,40 @@ describe("ResultsPanel", () => {
       await waitFor(() => expect(screen.getByTestId("overview-tab")).toBeTruthy());
     });
 
-    it("an old link to the Charts tab opens Monthly", async () => {
-      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "charts" } });
+    it("a panel behind another tab never writes its run over the address", async () => {
+      let tell: (entries: { isIntersecting: boolean }[]) => void = () => {};
+      vi.stubGlobal("IntersectionObserver", class { constructor(cb: typeof tell) { tell = cb; } observe() {} disconnect() {} });
+      window.history.replaceState(null, "", "/?session=other&run=r9&tab=trades");
       render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} />);
-      await waitFor(() => expect(screen.getByTestId("monthly-tab")).toBeTruthy());
+      await act(async () => {});
+      expect(new URLSearchParams(window.location.search).get("run")).toBe("r9");
+      act(() => tell([{ isIntersecting: true }]));
+      expect(new URLSearchParams(window.location.search).get("run")).toBe("r001");
+      vi.stubGlobal("IntersectionObserver", undefined);
+    });
+
+    // Every name a link, an agent or a bookmark ever used for a tab.
+    it.each([
+      ["runs", "Runs", "runs-compare-tab"], ["symbols", "Strategies", "symbols-tab"], ["strategies", "Strategies", "strategies-tab"],
+      ["breakdown", "Strategies", "breakdown-tab"], ["correlation", "Strategies", "correlation-tab"], ["rebalance", "Strategies", "rebalance-tab"],
+      ["alone", "Strategies", "alone-tab"], ["periods", "Periods", "periods-tab"], ["monthly", "Periods", "monthly-table"],
+      ["charts", "Periods", "monthly-table"], ["rolling", "Periods", "rolling-tab"], ["exposure", "Periods", "exposure-tab"],
+      ["analysis", "Robustness", "analysis-tab"], ["Robustness", "Robustness", "robustness-page"], ["sweep", "Robustness", "robustness-tab"],
+      ["signal", "Robustness", "signal-page"], ["journal", "Runs", "journal-tab"],
+    ])("a link to %s opens its place in %s, with its dates", async (link, tab, shows) => {
+      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: link, period: "2020-02-01..2020-02-29" } });
+      const dates = Array.from({ length: 90 }, (_, i) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10));
+      const run = { ...COMPLETED_RUN, kind: "rts_test", target: { fills: [], trade_episodes: [] }, equity_series: { dates, curves: { Combined: dates.map((_, i) => 1000 + i) } } } as unknown as RunResult;
+      render(<ResultsPanel run={run} sessionId="s001" allRuns={[]} />);
+      await waitFor(() => expect(screen.getByTestId(shows)).toBeTruthy());
+      expect(within(screen.getByRole("tablist", { name: "Run results" })).getByRole("tab", { selected: true }).textContent).toBe(tab);
+      expect(screen.getByTestId("period-span").textContent).toBe("2020-02-01 → 2020-02-29");
+    });
+
+    it("a view the run does not have shows the first one of its tab", async () => {
+      useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "refused" } });
+      render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={[]} />);
+      await waitFor(() => expect(screen.getByTestId("trades-tab")).toBeTruthy());
     });
   });
 
@@ -612,16 +646,21 @@ describe("ResultsPanel", () => {
       useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: "periods", period: "2020-02-01..2020-02-29" } });
       render(<ResultsPanel run={LONG_RUN} sessionId="s001" allRuns={[]} />);
       await waitFor(() => expect(screen.getByTestId("periods-tab")).toBeTruthy());
-      expect(screen.getByTestId("period-span").textContent).toContain("2020-02-01 → 2020-02-29 · 29 bars");
+      expect(screen.getByTestId("period-span").textContent).toBe("2020-02-01 → 2020-02-29");
       fireEvent.click(screen.getByTestId("pick-1y"));
       expect(screen.getByRole("radio", { name: "1Y" }).getAttribute("aria-checked")).toBe("true");
     });
 
-    it("hides the period bar on tabs that show the whole run", () => {
+    it("shows the key numbers and the period on every tab, and says when a tab shows the whole run", () => {
       render(<ResultsPanel run={LONG_RUN} />);
+      openTab("Runs", "Journal");
       expect(screen.getByTestId("period-bar")).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Journal" }));
-      expect(screen.queryByTestId("period-bar")).toBeNull();
+      expect(document.querySelector("[data-kpi='Sharpe']")).toBeTruthy();
+      expect(screen.queryByRole("note")).toBeNull();
+      fireEvent.click(screen.getByRole("radio", { name: "1Y" }));
+      expect(screen.getByRole("note").textContent).toContain("This view shows the whole run.");
+      fireEvent.click(screen.getByRole("tab", { name: "Trades" }));
+      expect(screen.queryByRole("note")).toBeNull();
     });
   });
 
@@ -644,7 +683,7 @@ describe("ResultsPanel", () => {
 
     beforeEach(() => {
       clearBenchmarks();
-      useBenchmarkStore.setState({ symbol: undefined });
+      useBenchmarkStore.setState({ choices: {} });
       getRunBenchmarkMock.mockReset();
       getRunBenchmarkMock.mockImplementation(async (_run: string, symbol: string, request: object | null) => answer(symbol, request));
     });
@@ -653,9 +692,34 @@ describe("ResultsPanel", () => {
       render(<ResultsPanel run={BENCH_RUN} />);
       expect(overview().run).toBe(BENCH_RUN);
       expect(overview().benchmarkMetrics).toBeUndefined();
-      fireEvent.click(screen.getByRole("tab", { name: "Monthly" }));
+      openTab("Periods");
       expect(monthlyProps.mock.lastCall![0].equitySeries).toBe(BENCH_RUN.equity_series);
       expect(getRunBenchmarkMock).not.toHaveBeenCalled();
+    });
+
+    it("shows SPY by itself when the run's own data hold it, and asks for nothing else", async () => {
+      const run = { ...BENCH_RUN, id: "r009", benchmark_metrics: null, equity_series: { ...BENCH_RUN.equity_series!, curves: { Combined: [100, 102, 101, 105] } } };
+      render(<ResultsPanel run={run} />);
+      expect(overview().run).toBe(run);
+      await waitFor(() => expect(curves()).toEqual(["Combined", "Benchmark: SPY"]));
+      expect(overview().benchmarkMetrics.benchmark.CAGR).toBe(0.08);
+      expect((picker() as HTMLSelectElement).value).toBe("SPY");
+      expect(getRunBenchmarkMock.mock.calls).toEqual([["r009", "SPY", null, true]]);
+      pick("none");
+      expect(curves()).toEqual(["Combined"]);
+    });
+
+    it("says nothing about SPY when the data do not hold it", async () => {
+      getRunBenchmarkMock.mockImplementation(async (_run: string, symbol: string) => ({
+        ...answer(symbol, null), equity: null, benchmark_metrics: { status: "unavailable", diagnostic: "SPY was not found." },
+      }));
+      const run = { ...BENCH_RUN, id: "r010", benchmark_metrics: null, equity_series: { ...BENCH_RUN.equity_series!, curves: { Combined: [100, 102, 101, 105] } } };
+      render(<ResultsPanel run={run} />);
+      await waitFor(() => expect(getRunBenchmarkMock).toHaveBeenCalled());
+      await act(async () => {});
+      expect((picker() as HTMLSelectElement).value).toBe("none");
+      expect(screen.queryByText(/SPY was not found/)).toBeNull();
+      expect(overview().benchmarkMetrics).toBeUndefined();
     });
 
     it("takes the old benchmark away at once, then shows the picked curve and numbers", async () => {
@@ -679,22 +743,19 @@ describe("ResultsPanel", () => {
       // The whole run's numbers never stand in for the period's.
       expect(overview().benchmarkMetrics).toBeNull();
       await waitFor(() => expect(overview().benchmarkMetrics?.benchmark.CAGR).toBe(0.07));
-      expect(getRunBenchmarkMock).toHaveBeenLastCalledWith("r001", "SPY", { start: "2024-01-01", end: "2024-06-03" });
+      expect(getRunBenchmarkMock).toHaveBeenLastCalledWith("r001", "SPY", { start: "2024-01-01", end: "2024-06-03" }, false);
       expect(overview().run.equity_series.curves["Benchmark: SPY"]).toEqual([100, 104, null, 108]);
     });
 
-    it("stays on Overview and Monthly; exports keep the saved run", async () => {
+    it("is picked from every tab and drawn on Overview and Periods; exports keep the saved run", async () => {
       const { downloadCsv } = await import("@/utils/csv");
-      useBenchmarkStore.setState({ symbol: "SPY" });
+      useBenchmarkStore.setState({ choices: { [BENCH_RUN.session_id]: "SPY" } });
       render(<ResultsPanel run={BENCH_RUN} />);
       await waitFor(() => expect(curves()).toContain("Benchmark: SPY"));
       fireEvent.click(screen.getByTestId("results-export-menu"));
       fireEvent.click(screen.getByTitle("Export metrics CSV"));
       expect((vi.mocked(downloadCsv).mock.calls.at(-1)?.[2] as string[][]).map((r) => r[0])).toContain("InformationRatio");
-      fireEvent.click(screen.getByRole("tab", { name: "Rolling" }));
-      expect(screen.queryByTestId("benchmark-picker")).toBeNull();
-      expect(rollingProps.mock.lastCall![0].equitySeries).toBe(BENCH_RUN.equity_series);
-      fireEvent.click(screen.getByRole("tab", { name: "Monthly" }));
+      openTab("Periods");
       expect(screen.getByTestId("benchmark-picker")).toBeTruthy();
       await waitFor(() => expect(Object.keys(monthlyProps.mock.lastCall![0].equitySeries.curves)).toContain("Benchmark: SPY"));
     });
@@ -706,9 +767,9 @@ describe("ResultsPanel", () => {
       { id: "r002", run_number: 2, status: "completed" },
       { id: "r003", run_number: 3, status: "failed" },
     ] as unknown as import("@/types/run").RunSummary[];
-    const view = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} compareSignal={0} />);
+    const view = render(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} />);
     expect(screen.queryByTestId("runs-compare-tab")).toBeNull();
-    view.rerender(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} compareSignal={1} />);
+    view.rerender(<ResultsPanel run={COMPLETED_RUN} sessionId="s001" allRuns={runs} openTab={{ view: "runs" }} />);
     const tab = screen.getByTestId("runs-compare-tab");
     expect(tab.getAttribute("data-focus")).toBe("r002");
     expect(tab.getAttribute("data-signal")).toBe("1");

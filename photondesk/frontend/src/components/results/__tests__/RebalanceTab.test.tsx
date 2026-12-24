@@ -22,16 +22,16 @@ describe("RebalanceTab", () => {
             symbol: "SPY",
             target_quantity: 10,
             approved_delta: 4,
-            reason: "planned",
+            reason: "constrained",
           }],
           orders: [{ metadata: { target_adjustment_id: "a1" } }],
           fills: [{ adjustment_id: "a1", signed_quantity: 4 }],
           trade_episodes: [],
           metrics: {
-            requested_notional: 400,
+            requested_notional: 8774412.0012,
             filled_notional: 400,
-            turnover: 0.04,
-            tracking_error_notional: 0,
+            turnover: 62.2008,
+            tracking_error_notional: 541111,
           },
         }}
       />,
@@ -41,7 +41,11 @@ describe("RebalanceTab", () => {
     expect(screen.getByText("SPY")).toBeTruthy();
     expect(screen.getByText("1 order / 1 fill")).toBeTruthy();
     expect(screen.getByText("open")).toBeTruthy();
-    expect(screen.getByText("2024-01-02T00:00:00")).toBeTruthy();
+    expect(screen.getByText("2024-01-02")).toBeTruthy();
+    expect(screen.getByText("Asked for, all orders").nextSibling?.textContent).toBe("8,774,412");
+    expect(screen.getByText("Traded, times the starting account").nextSibling?.textContent).toBe("62.2");
+    expect(screen.queryByText("Tracking error")).toBeNull();
+    expect(screen.getByText("constrained").title).toContain("not exactly what the target asked for");
   });
 
   it("says when no target changes were required", () => {

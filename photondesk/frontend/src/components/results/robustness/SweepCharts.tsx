@@ -7,7 +7,7 @@ import { buildChartLayout, colorForIndex, tokensFor } from "@/constants/tokens";
 import { useThemeStore } from "@/stores/themeStore";
 import ChartPanel from "@/components/common/ChartPanel";
 import { formatMetric, metricLabel, normalizeDisplayMetrics } from "@/utils/metricFormat";
-import { numberLabel, pctFromWritten, percentile } from "@/utils/scriptSweepStats";
+import { axisPosition, numberLabel, pctFromWritten, percentile } from "@/utils/scriptSweepStats";
 import type { ScriptJobRow, ScriptMetric, ScriptMetrics, ScriptSweepAnalysis } from "@/types/scriptSweep";
 
 const config = { responsive: true, displayModeBar: false };
@@ -79,25 +79,31 @@ export function GridHeatmap({ analysis, names, written, metric }: { analysis: Sc
   }, [analysis, metric]);
   if (grid.xs.length < 2 || grid.ys.length < 2) return null;
   const [xName, yName] = names;
+  // Equal cells in number order; the axes count cells so the written pair can sit between two values tried.
+  const axis = (name: string, values: number[]) => {
+    const shown = values.map((_, i) => i).filter((i) => i % Math.ceil(values.length / 12) === 0);
+    return { title: { text: numberLabel({ name, line: 0 }).label }, zeroline: false,
+      tickvals: shown, ticktext: shown.map((i) => String(Number(values[i].toPrecision(6)))) };
+  };
   return (
     <ChartPanel title="Two numbers together" filename={`sweep-heatmap-${metric}`} className="h-[260px]"
       data={() => ({ headers: [xName, yName, metric], rows: analysis.grid.map((p) => [p.x, p.y, shownMetric(p.metrics, metric)]) })}>
       <Plot
         data={[
-          { x: grid.xs.map(String), y: grid.ys.map(String), z: grid.z, type: "heatmap" as const,
+          { z: grid.z, customdata: grid.ys.map((y) => grid.xs.map((x) => [x, y])) as never, type: "heatmap" as const,
             // Red is worse, green better (a deeper drawdown is worse).
             colorscale: [[0, tokens.negative], [0.5, tokens.surfaceAlt], [1, tokens.positive]], reversescale: metric === "MaxDD",
             colorbar: { thickness: 8, title: { text: metricLabel(metric) }, tickfont: { color: tokens.textMuted, size: 9 }, ...(metric === "CAGR" ? { tickformat: ".1%" } : {}) },
-            hovertemplate: `${numberLabel({ name: xName, line: 0 }).label} %{x}<br>${numberLabel({ name: yName, line: 0 }).label} %{y}<br>${metricLabel(metric)} %{z}<extra></extra>` },
+            hovertemplate: `${numberLabel({ name: xName, line: 0 }).label} %{customdata[0]}<br>${numberLabel({ name: yName, line: 0 }).label} %{customdata[1]}<br>${metricLabel(metric)} %{z}<extra></extra>` },
           ...(written[xName] !== undefined && written[yName] !== undefined ? [{
-            x: [String(written[xName])], y: [String(written[yName])], type: "scatter" as const, mode: "markers" as const, name: "As written",
+            x: [axisPosition(grid.xs, written[xName])], y: [axisPosition(grid.ys, written[yName])], type: "scatter" as const, mode: "markers" as const, name: "As written",
             marker: { symbol: "circle-open", size: 16, color: tokens.text, line: { width: 2 } }, hoverinfo: "name" as const,
           }] : []),
         ]}
         layout={buildChartLayout(theme, {
           margin: { ...margin, b: 50 }, showlegend: false,
-          xaxis: { title: { text: numberLabel({ name: xName, line: 0 }).label }, type: "category" },
-          yaxis: { title: { text: numberLabel({ name: yName, line: 0 }).label }, type: "category" },
+          xaxis: axis(xName, grid.xs),
+          yaxis: axis(yName, grid.ys),
         })}
         config={config} style={plotStyle}
       />
@@ -153,14 +159,14 @@ export function ReturnDrawdownScatter({ rows, written }: { rows: ScriptJobRow[];
       <Plot
         data={[
           { x: points.map((p) => p.dd), y: points.map((p) => p.cagr), text: points.map((p) => `#${p.id}`), type: "scatter" as const, mode: "markers" as const, name: "Variants",
-            marker: { color: tokens.accent, size: 7, opacity: 0.8 }, hovertemplate: "%{text}<br>Max DD %{x:.2f}%<br>CAGR %{y:.2%}<extra></extra>" },
+            marker: { color: tokens.accent, size: 7, opacity: 0.8 }, hovertemplate: "%{text}<br>Worst fall %{x:.1f}%<br>Per year %{y:.1%}<extra></extra>" },
           ...(wc !== null && wd !== null ? [{ x: [Math.abs(wd)], y: [wc], type: "scatter" as const, mode: "markers" as const, name: "As written",
-            marker: { symbol: "circle-open", size: 14, color: tokens.text, line: { width: 2 } }, hovertemplate: "As written<br>Max DD %{x:.2f}%<br>CAGR %{y:.2%}<extra></extra>" }] : []),
+            marker: { symbol: "circle-open", size: 14, color: tokens.text, line: { width: 2 } }, hovertemplate: "As written<br>Worst fall %{x:.1f}%<br>Per year %{y:.1%}<extra></extra>" }] : []),
         ]}
         layout={buildChartLayout(theme, {
           margin, showlegend: false,
           xaxis: { title: { text: "Max drawdown (%)" }, ticksuffix: "%" },
-          yaxis: { title: { text: "CAGR" }, tickformat: ".1%" },
+          yaxis: { title: { text: "Per year" }, tickformat: ".1%" },
         })}
         config={config} style={plotStyle}
       />

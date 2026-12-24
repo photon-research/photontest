@@ -89,7 +89,7 @@ if __name__ == "__main__":
 
     ensure_repo_root_on_path()
 
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
 
     data = load_data_source(
         PORTFOLIO_CONFIG["data_source"],
@@ -97,7 +97,7 @@ if __name__ == "__main__":
         end=PORTFOLIO_CONFIG["end_date"],
         symbols=DEFAULT_SYMBOLS,
     )
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         create_strategy(),
         data,
         initial_capital=PORTFOLIO_CONFIG["initial_capital"],

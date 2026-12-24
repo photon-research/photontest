@@ -1,6 +1,6 @@
 """RealTest sizing base for ThisClose, NextOpen and NextClose entries (plan step 5, item 1).
 
-RealTest 2.0.99.22 evaluates S.Alloc at the start of each date, so an entry sizes from the
+RealTest evaluates S.Alloc at the start of each date, so an entry sizes from the
 account at the close of the bar before its fill bar: the decision bar's close for NextOpen and
 NextClose, the previous close for ThisClose (jobs 23b0e684, 8abbbb05, afa29b90 in
 S5-1_sizing_base of docs/plans/core_step_sessions/realtest_settlement_20261001/cases.tar.gz). Photon's

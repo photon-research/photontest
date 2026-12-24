@@ -65,6 +65,7 @@ export default defineConfig({
         PHOTONDESK_DB_PATH: path.join(tmpRoot, "photondesk.db"),
         // Script history and other Desk data stay out of the owner's real folder.
         PHOTONDESK_DATA_DIR: path.join(tmpRoot, "data"),
+        PHOTONDESK_SCRIPTS_DIR: path.join(tmpRoot, "scripts"),
         PHOTONDESK_DATA_DIRS: e2eDataDir,
         PHOTONDESK_EXAMPLES_DIR: path.resolve("../../examples/dsl_strategies"),
         PYTHONPATH: [backendDir, repoRoot].join(path.delimiter),

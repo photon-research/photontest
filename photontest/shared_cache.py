@@ -18,6 +18,7 @@ import pandas as pd
 
 from .data_validation import validate_ohlcv_frame
 from .realtest_normalize import FLOAT64_METADATA_COLUMNS
+from .user_frame import read_frame
 
 
 # Input columns converted and written together while building the matrices.
@@ -151,6 +152,21 @@ def file_backed_cache_pickle(cache: "SharedDataCache", directory: str) -> bytes:
     return pickle.dumps(lean, protocol=pickle.HIGHEST_PROTOCOL)
 
 
+def single_symbol_panel(df: pd.DataFrame) -> pd.DataFrame:
+    """A frame of one symbol, indexed by date only (``load_yfinance("SPY")``), as the ``(date, symbol)`` frame both engines
+    run on. The name comes from its ``symbol`` column, else it is SINGLE. The rows keep their order."""
+    named = df.get("symbol")
+    panel = df.copy()
+    for column in ("O", "H", "L", "C"):
+        if column not in panel.columns:
+            raise ValueError(f"Missing required column '{column}' in single-symbol DataFrame")
+    if "V" not in panel.columns:
+        panel["V"] = 0.0
+    panel["symbol"] = str(named.iloc[0]) if named is not None else "SINGLE"
+    panel = panel.reset_index().rename(columns={panel.index.name or "index": "date"})
+    return panel.set_index(["date", "symbol"])
+
+
 @dataclass
 class SharedDataCache:
     """Contiguous OHLCV matrices and mappings for fast engines.
@@ -220,6 +236,7 @@ class SharedDataCache:
             memory_guard_mode = "strict"
         if symbol_skip_mode not in {"strict", "warn", "off"}:
             symbol_skip_mode = "off"
+        df = read_frame(df)
         if hasattr(df.index, "levels") and "symbol" in df.index.names:
             return cls._from_multiindex(
                 df,
@@ -234,22 +251,8 @@ class SharedDataCache:
                 columns=columns,
             )
         else:
-            # Single symbol: fabricate symbol dimension of size 1
-            single_symbol = df.get("symbol")
-            symbol = str(single_symbol.iloc[0]) if single_symbol is not None else "SINGLE"
-            mi = df.copy()
-            # Ensure OHLCV standardized columns exist
-            required = ["O", "H", "L", "C"]
-            for c in required:
-                if c not in mi.columns:
-                    raise ValueError(f"Missing required column '{c}' in single-symbol DataFrame")
-            if "V" not in mi.columns:
-                mi["V"] = 0.0
-            mi["symbol"] = symbol
-            mi = mi.reset_index().rename(columns={mi.index.name or "index": "date"})
-            mi = mi.set_index(["date", "symbol"]).sort_index()
             return cls._from_multiindex(
-                mi,
+                single_symbol_panel(df).sort_index(),
                 dtype=dtype,
                 validation_mode=validation_mode,
                 symbol_skip_mode=symbol_skip_mode,

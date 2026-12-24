@@ -25,6 +25,7 @@ from collections import OrderedDict
 import threading
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 _PRIMARY_KEYS = ("Combined", "Portfolio")
@@ -75,6 +76,48 @@ def intraday_bar_fields(series: dict, start: int = 0, stop: int | None = None) -
     return fields
 
 
+def run_periods_per_year(series: dict, dates: list) -> int | None:
+    """The run's own periods per year, for each window and each strategy of it: the engine's calendar rule over every stored bar
+    (and session label). None leaves it to the metrics."""
+    from photontest.metrics.calculator import calendar_periods_per_year
+
+    intraday = series.get("is_intraday")
+    if not intraday and str(series.get("timeframe") or "").strip().lower() not in ("", "1d"):
+        return None
+    bars = intraday_bar_fields(series) if intraday else {"bar_dates": dates}
+    return calendar_periods_per_year(bars["bar_dates"], series.get("trading_days_per_year"), bars.get("session_labels"))
+
+
+def daily_values(series: dict, trades: list[dict]) -> tuple[dict, list[dict], list[int]]:
+    """An intraday run's series by trading day, its trades with day numbers and the last bar of each day, by the roll-up its metrics use: the last value
+    of a day, a day's profit and its highest point. Exposure is the day's average, so its average stays the run's."""
+    from photontest.metrics.intraday_aggregation import _ReportSessionCache, aggregate_results_to_daily, reporting_session_frame
+
+    dates, bars, cache = series["dates"], {**intraday_bar_fields(series), "is_intraday": True}, _ReportSessionCache()
+    frame = reporting_session_frame({**bars, "equity_curve": [1.0] * len(dates)})
+    ends = frame["bar_index"].to_numpy()
+    starts, day_of = np.r_[0, ends[:-1] + 1], np.searchsorted(ends, np.arange(len(dates))).tolist()
+
+    def rolled(curve, kept):
+        row = aggregate_results_to_daily({**bars, "equity_curve": curve, **kept}, _session_cache=cache)
+        names = [*kept, *(["realtest_session_high"] if "realtest_session_high" in row else [])]
+        row["realtest_first_entry_date"] = _day(row.get("realtest_first_entry_date") or "") or None
+        return {name: [None if v != v else v for v in row[name]] if isinstance(row[name], list) else row[name] for name in names}
+
+    curves = {key: np.asarray(curve, dtype=float)[ends].tolist() if curve else curve for key, curve in series["curves"].items()}
+    days = {**{key: value for key, value in series.items() if key not in ("session_labels", "session_policy", "bars_per_session")},
+            "dates": frame["session_key"].tolist(), "is_intraday": False, "timeframe": "1d", "daily_values": True, "curves": curves,
+            "exposure": {key: (np.add.reduceat(np.asarray(values, dtype=float), starts) / np.diff(np.r_[starts, len(dates)])).tolist()
+                         for key, values in (series.get("exposure") or {}).items() if values}}
+    if series.get("realtest_accounting"):
+        days["realtest_accounting"] = rolled(series["curves"][primary_curve_key(curves)], series["realtest_accounting"])
+    if series.get("strategy_percent"):
+        days["strategy_percent"] = {key: rolled(series["curves"][key], kept) if series["curves"].get(key) else kept
+                                    for key, kept in series["strategy_percent"].items()}
+    return days, [{**trade, **{key: day_of[int(trade[key])] for key in ("entry_date_idx", "exit_date_idx") if key in trade}}
+                  for trade in trades], ends.tolist()
+
+
 def window_indices(dates: list[str], start: str | None, end: str | None) -> tuple[int, int] | None:
     """Inclusive bar index range for ``[start, end]`` or None when empty."""
     days = [_day(d) for d in dates]
@@ -106,6 +149,30 @@ def _rebased_trade(trade: dict, offset: int) -> dict:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             out[key] = max(int(value) - offset, 0)
     return out
+
+
+def has_cash_flows(accounting: dict | None, run_curve: Any) -> bool:
+    """Whether the run's equity moved by money that was no profit: a deposit or a withdrawal."""
+    if not accounting:
+        return False
+    start = float(accounting["realtest_start_equity"])
+    expected = start + np.cumsum(np.asarray(accounting["realtest_period_profit"], dtype=float))
+    return not np.allclose(run_curve, expected, rtol=0, atol=max(0.01, abs(start) * 1e-7))
+
+
+def percent_curves(series: dict) -> dict[str, list]:
+    """The stored curves of the strategies whose percentages are not on their own dollar curve, by curve key."""
+    return {key: item["equity_curve_percent"] for key, item in (series.get("strategy_percent") or {}).items()
+            if item.get("equity_curve_percent")}
+
+
+def window_percent(percent: dict, i0: int, i1: int) -> dict[str, Any]:
+    """A stored strategy's percent curve for bars ``[i0, i1]`` and the bar before; NaN where it has no percentage."""
+    if not percent.get("equity_curve_percent"):
+        return {}
+    grown = [float("nan") if v is None else float(v) for v in percent["equity_curve_percent"][max(i0 - 1, 0):i1 + 1]]
+    grows = i0 > 0 and percent.get("realtest_compounded") is not False  # else every window measures on the same start
+    return {"equity_curve_percent": grown, "percent_start": grown[0] if grows else percent["percent_start"]}
 
 
 def compute_window_metrics(run: Any, start: str | None = None, end: str | None = None) -> dict[str, Any]:
@@ -142,6 +209,30 @@ def compute_window_metrics(run: Any, start: str | None = None, end: str | None =
     }
 
 
+def window_accounting(accounting: dict, dates: list, i0: int, i1: int, intraday: bool) -> dict[str, Any]:
+    """An RTS Test row's stored RealTest accounting for bars ``[i0, i1]``, as the engine's metrics read it."""
+    profit = list(accounting["realtest_period_profit"])
+    first = accounting.get("realtest_first_entry_date")
+    if first is not None and not intraday:
+        first = _day(first)  # daily bars are stored by date; the entry may keep its time and zone
+    if first is not None and i0 > 0 and pd.Timestamp(first) < pd.Timestamp(dates[i0]):
+        # Held when the window opens: it compounds from the opening-capital bar before it.
+        first = dates[i0 - 1]
+    # A run that does not compound measures every window on the same start; its drawdown falls from what it had by then.
+    prior, grows = float(sum(profit[:i0])), accounting["realtest_compounded"]
+    return {
+        **accounting,
+        "realtest_start_equity": float(accounting["realtest_start_equity"]) + (prior if grows else 0.0),
+        "realtest_prior_profit": 0.0 if grows else prior,
+        "realtest_first_entry_date": first,
+        "realtest_period_profit": profit[i0:i1 + 1],
+        "realtest_period_allocation": list(accounting["realtest_period_allocation"])[i0:i1 + 1],
+        **({"realtest_session_high": accounting["realtest_session_high"][i0:i1 + 1]} if "realtest_session_high" in accounting else {}),
+        # Intraday bars keep the equity's timestamps; the calculator rolls the periods up to sessions.
+        **({} if intraday else {"bar_dates": list(dates[i0:i1 + 1])}),
+    }
+
+
 def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: int) -> tuple[dict, dict]:
     from photontest.app_services.adapters.photontest_adapter import calculate_metrics_safe
     from photontest.result_contract import normalize_metric_values
@@ -172,36 +263,15 @@ def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: in
         "timeframe": series.get("timeframe"),
         "trading_days_per_year": series.get("trading_days_per_year") or 252,
     }
-    timeframe = str(series.get("timeframe") or "").strip().lower()
-    if series.get("is_intraday") or timeframe in ("", "1d"):
-        # Periods per year are the run's: the engine's calendar rule over every stored bar (and
-        # session label), so each window annualizes like the run itself (Wave D2).
-        from photontest.metrics.calculator import calendar_periods_per_year
-
-        run_bars = intraday_bar_fields(series) if series.get("is_intraday") else {"bar_dates": dates}
-        results["annualization_periods_per_year"] = calendar_periods_per_year(
-            run_bars["bar_dates"], results["trading_days_per_year"], run_bars.get("session_labels"))
+    results["annualization_periods_per_year"] = run_periods_per_year(series, dates)
     if series.get("is_intraday"):
         results.update(intraday_bar_fields(series, offset, i1 + 1))
     accounting = series.get("realtest_accounting")
     if accounting:
-        profit = list(accounting["realtest_period_profit"])
-        first = accounting.get("realtest_first_entry_date")
-        if first is not None and not series.get("is_intraday"):
-            first = _day(first)  # daily bars are stored by date; the entry may keep its time and zone
-        if first is not None and i0 > 0 and pd.Timestamp(first) < pd.Timestamp(dates[i0]):
-            # Held when the window opens: it compounds from the opening-capital bar before it.
-            first = dates[i0 - 1]
-        results.update(
-            accounting,
-            realtest_start_equity=float(accounting["realtest_start_equity"]) + float(sum(profit[:i0])),
-            realtest_first_entry_date=first,
-            realtest_period_profit=profit[i0:i1 + 1],
-            realtest_period_allocation=list(accounting["realtest_period_allocation"])[i0:i1 + 1],
-        )
-        if not series.get("is_intraday"):
-            # Intraday bars keep the equity's timestamps; the calculator rolls the periods up to sessions.
-            results["bar_dates"] = list(dates[i0:i1 + 1])
+        results.update(window_accounting(accounting, dates, i0, i1, bool(series.get("is_intraday"))))
+    rows = list((series.get("strategy_percent") or {}).values())
+    if len(rows) == 1:  # the run's only strategy is its account row
+        results.update(window_percent(rows[0], i0, i1))
     metrics = calculate_metrics_safe(results, initial_capital=initial)
     stored_exposure = series.get("exposure") or {}
     if stored_exposure.get("Combined"):
@@ -219,6 +289,8 @@ def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: in
         for key in ("AvgExposure", "AvgExposure_1y", "MaxExposure"):
             if key in exposure_metrics:
                 metrics[key] = exposure_metrics[key]
+    if series.get("daily_values"):
+        metrics["MaxExposure"] = None  # of single hours, which are not kept
     return normalize_metric_values(metrics, trade_pnls=[t.get("pnl") for t in trades])
 
 
@@ -323,25 +395,28 @@ def period_returns(run: Any, freq: str, openings: dict[str, float] | None = None
 
     Each period's return is its last equity over the previous period's last
     equity (the first period uses the run's initial capital, or the curve's
-    entry in ``openings``), minus one.
+    entry in ``openings``), minus one. A strategy's returns are on the money it sizes from.
+    A script row uses its recorded bar returns, added up when it does not compound.
     """
+    from photontest.metrics.calculator import recorded_returns, stored_row, total_return
+
     rule = _FREQ_RULES.get(freq)
     if rule is None:
         raise StatsInputError("freq must be one of M, Q, Y")
     series = run.equity_series or {}
     dates = series.get("dates") or []
-    curves = series.get("curves") or {}
+    curves = {**(series.get("curves") or {}), **percent_curves(series)}
     if not dates or not curves:
         raise StatsInputError(f"run {run.id} has no stored equity curve")
     index = pd.to_datetime([_day(d) for d in dates])
     stored_initial = (run.metrics or {}).get("Initial Capital")
     labels: list[str] | None = None
     out: dict[str, list[float | None]] = {}
+    primary = primary_curve_key(curves)
     for name, values in curves.items():
         frame = pd.Series([float(v) if v is not None else float("nan") for v in values], index=index)
         last = frame.groupby(frame.index.to_period(freq)).last()
-        is_primary = name == primary_curve_key(curves)
-        if is_primary and stored_initial:
+        if name == primary and stored_initial:
             opening = float(stored_initial)
         elif openings and name in openings:
             opening = float(openings[name])
@@ -350,10 +425,14 @@ def period_returns(run: Any, freq: str, openings: dict[str, float] | None = None
         previous = last.shift(1)
         previous.iloc[0] = opening
         returns = (last / previous - 1.0) * 100.0
+        item = stored_row(series, name)
+        if item.get("realtest_period_profit"):
+            bars = pd.Series(recorded_returns(item), index=index).groupby(index.to_period(freq))
+            returns = bars.agg(lambda part: total_return(part, item["realtest_compounded"])) * 100.0
         if labels is None:
             labels = [_period_label(p, freq) for p in last.index]
-        out[name] = [None if pd.isna(v) else round(float(v), 6) for v in returns.tolist()]
-    return {"freq": freq, "periods": labels or [], "curves": out, "primary": primary_curve_key(curves)}
+        out[name] = [round(float(v), 6) if np.isfinite(v) else None for v in returns.tolist()]
+    return {"freq": freq, "periods": labels or [], "curves": out, "primary": primary}
 
 
 def _period_label(period: pd.Period, freq: str) -> str:

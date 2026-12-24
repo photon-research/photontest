@@ -27,7 +27,7 @@ describe("MCSummaryTable", () => {
   it("renders a row per metric", () => {
     render(<MCSummaryTable summaryStats={SUMMARY} originalRank={RANK} />);
     expect(screen.getByText("Sharpe")).toBeTruthy();
-    expect(screen.getByText("MaxDD")).toBeTruthy();
+    expect(screen.getByText("Worst fall")).toBeTruthy();
   });
 
   it("renders nothing without summary stats", () => {

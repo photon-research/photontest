@@ -12,12 +12,11 @@ instead of silently running a different economic contract.
 Use `AdvancedStrategy` and the Photon V3 entry point for declarative strategies:
 
 ```python
-from photontest import AdvancedStrategy, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, run_backtest
 from photontest.extern_parser import parse_extern_expression
 ```
 
-`run_backtest_advanced_fast` is a stable historical function name that now
-dispatches only to Photon V3. New lower-level integrations may call
+`run_backtest` runs Photon V3; `run_backtest_advanced_fast` is an older name of the same function. New lower-level integrations may call
 `photontest.engine.run.run_backtest` directly. Omit the `engine` field, or use
 `engine="photon"` where an explicit value is required.
 

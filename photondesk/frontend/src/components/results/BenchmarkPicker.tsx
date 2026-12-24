@@ -1,5 +1,5 @@
 // The benchmark to compare the run with, picked after the run: none, a common
-// ETF or any symbol the backend has prices for. One choice for all runs.
+// ETF or any symbol the backend has prices for. One choice for each script.
 
 import { useRef, useState, type FormEvent } from "react";
 import { useBenchmarkStore, type BenchmarkAnswer } from "@/stores/benchmarkStore";
@@ -16,15 +16,18 @@ const OTHER = "other";
 const FIELD = "pointer-coarse:min-h-[40px] rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-mini text-slate-300";
 
 interface Props {
+  /** The portfolio the choice is for. */
+  sessionId: string;
+  /** The benchmark that shows: chosen, or SPY by itself. Undefined: the saved one, if any. */
+  symbol: string | null | undefined;
   /** Name of the benchmark saved with the run; null when it has none. */
   saved: string | null;
   /** The numbers of the shown period. */
   state: BenchmarkAnswer;
 }
 
-export default function BenchmarkPicker({ saved, state }: Props) {
-  const symbol = useBenchmarkStore((s) => s.symbol);
-  const setSymbol = useBenchmarkStore((s) => s.setSymbol);
+export default function BenchmarkPicker({ sessionId, symbol, saved, state }: Props) {
+  const setSymbol = (next: string | null | undefined) => useBenchmarkStore.getState().setSymbol(sessionId, next);
   // The symbol box: null while it is closed.
   const [text, setText] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);

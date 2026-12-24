@@ -90,9 +90,9 @@ export class ApiHelper {
     return resp.json();
   }
 
-  /** Start a run and wait for its persisted terminal state. */
+  /** Start a run (a new one, also when nothing changed) and wait for its persisted terminal state. */
   async startRun(sessionId: string, timeoutMs = 60000): Promise<any> {
-    const resp = await this.request.post(`${backendBaseUrl}/api/sessions/${sessionId}/run`);
+    const resp = await this.request.post(`${backendBaseUrl}/api/sessions/${sessionId}/run`, { data: { rerun: true } });
     expect(resp.ok()).toBeTruthy();
     const started = await resp.json();
     const runId = started.id;
@@ -241,8 +241,7 @@ export class DeskPage {
    * that no longer exists in the UI, and the sidebar (where the session list lives)
    * is now collapsed by default — so neither is a reliable readiness signal.
    *
-   * On a fresh e2e backend the app seeds + opens the first-launch demo session
-   * ("Momentum Demo"); when a spec pre-creates its own session via the API, the
+   * On a fresh e2e backend the app opens the starter script; when a spec pre-creates its own session via the API, the
    * app opens that one instead. This check works for both without assuming a name.
    *
    * After readiness, expose the Sessions sidebar. The product still starts with
@@ -281,6 +280,7 @@ export class DeskPage {
     await expect(
       this.page
         .getByTestId("run-backtest")
+        .or(this.page.getByTestId("rts-run-test")) // the first-launch script
         .or(this.page.getByRole("button", { name: "Running..." }))
         .first(),
     ).toBeVisible({ timeout: 60000 });
@@ -331,6 +331,13 @@ export class DeskPage {
 
   async switchSidebar(mode: "sessions" | "data" | "settings" | "library") {
     await this.openSidebar(mode);
+  }
+
+  /** Open the run's Details: the other runs, notes, script, data and log of a result. */
+  async openRunDetails() {
+    const toggle = this.page.getByTestId("run-details-toggle");
+    await expect(toggle).toBeVisible({ timeout: 60000 });
+    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
   }
 
   async switchWorkspace(n: 1 | 2 | 3 | 4) {

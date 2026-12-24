@@ -45,11 +45,10 @@ export default function RtsGraphs({ stats }: { stats: RtsTable }) {
   return (
     <div className="flex flex-col gap-2 px-3 py-2" data-testid="rts-graphs">
       {graphs.map((graph) => (
+        <div key={graph.name} className="h-[180px]">
         <ChartPanel
-          key={graph.name}
           title={graph.name}
           filename={`rts-graph-${graph.name}`}
-          className="h-[180px]"
           data={() => wideTable("date", graph.series)}
         >
           <Plot
@@ -58,7 +57,7 @@ export default function RtsGraphs({ stats }: { stats: RtsTable }) {
               y: s.y,
               type: "scatter" as const,
               mode: "lines" as const,
-              name: s.name,
+              name: s.name === "Combined" ? "Account" : s.name,
               line: { color: colorForIndex(i, colorBlindSafe), width: 1.5 },
             }))}
             layout={buildChartLayout(theme, {
@@ -71,6 +70,7 @@ export default function RtsGraphs({ stats }: { stats: RtsTable }) {
             style={{ width: "100%", height: "100%" }}
           />
         </ChartPanel>
+        </div>
       ))}
     </div>
   );

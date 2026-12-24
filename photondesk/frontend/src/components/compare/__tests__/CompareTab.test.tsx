@@ -38,7 +38,7 @@ describe("CompareTab run browser (G5)", () => {
     const list = await screen.findByRole("list", { name: "Runs" });
     await waitFor(() => expect(within(list).getAllByTestId("run-metrics")).toHaveLength(2));
     const first = within(list).getAllByRole("listitem")[0];
-    expect(within(first).getByTestId("run-metrics").textContent).toBe("CAGR 20.00% · DD 9.00% · S 1.50 · 30 tr · 2h ago");
+    expect(within(first).getByTestId("run-metrics").textContent).toBe("year 20.0% · fall 9.0% · S 1.50 · 30 tr · 2h ago");
     expect(within(first).getByTestId("run-baseline-badge")).toBeTruthy();
     expect(within(list).getAllByTestId("run-baseline-badge")).toHaveLength(1);
     const agent = within(list).getAllByTestId("run-agent-badge");

@@ -504,7 +504,7 @@ class _Lowerer:
                         and right.name.lower() not in (self.library.keys() | self.data.keys() | self.parameters.keys()
                             | self.input_fields.keys() | PRICE_FIELDS.keys() | SYNTHESIZED | self.runtime.keys() | self.rt_runtime)):
                     args = (add(Node("synth:native_symbol", ()), set()),
-                            add(Node("synth:symbol_literal", (), right.name), set()))
+                            add(Node("synth:symbol_literal", (), right.name.lstrip("$")), set()))
                     return add(Node(f"cmp{op}", args), self._flags(args))
                 self._compare_depth += 1
                 try:
@@ -1669,7 +1669,7 @@ class _Lowerer:
             return visit(root)  # (root, kind)
         from photontest.engine.compiler import normalize_compile_ast
 
-        # compile_expression normalizes the field (Clamp -> min(max())) before compile_static; a field that is not
+        # compile_expression normalizes the field (Clamp -> rt_min(rt_max())) before compile_static; a field that is not
         # vectorizable runs the per-bar loop, whose scalar dtypes are not those above
         if not _ast_is_vectorizable(normalize_compile_ast(self.parse(str(text)))):
             return refuse("a formula compile_static evaluates bar by bar")[0]
@@ -1834,6 +1834,9 @@ class _Lowerer:
                 if key in self.input_fields:
                     kind = self.source_kinds.get(str(self.input_fields[key]))
                     return kind if kind in ("f32", "f64") else self._dtype(node)
+                if key in {"sessionopen", "sessionhigh", "sessionlow"}:
+                    kind = self.source_kinds.get("O", "f32")  # run.py builds them in the open's dtype
+                    return kind if kind in ("f32", "f64") else "?"
                 # The unresolved MA shorthand reads the same prepared matrix as a direct MA call; an available-bar
                 # alias is run.py's available_bar_matrices indicator (compute_indicators' float32 storage).
                 if (key.startswith("ma_") and _SHORTHAND_INDICATOR.fullmatch(key)) or (
@@ -2344,7 +2347,7 @@ class _Lowerer:
                 return self.variable(canonical)
             if period > 0:
                 return self.series(family, (A.Number(float(period)),))
-        self.program.refusals[f"name:{key}"] += 1
+        self.program.refusals[f"name:{key.lstrip('$')}"] += 1
         return add(Node("name", (), key), set())
 
 

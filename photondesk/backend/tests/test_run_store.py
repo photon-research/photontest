@@ -419,7 +419,8 @@ def test_get_still_loads_result_data(store):
     run = store.get(created.id)
     assert run is not None
     assert run.trades == [{"symbol": "SPY", "pnl": 100}]
-    assert run.equity_series == {"dates": ["2020-01-01"], "curves": {"Portfolio": [100000]}}
+    assert run.equity_series["dates"] == ["2020-01-01"] and run.equity_series["curves"] == {"Portfolio": [100000]}
+    assert run.equity_series["returns"] == {"Portfolio": [0.0]}
 
 
 def test_list_runs_for_sweep_still_loads_result_data(store):

@@ -1,6 +1,6 @@
 """Defect B: Percent and Value entries are sized from the fill price, not the order price.
 
-Native RealTest 2.0.99.22 sizes at setup selection from the OrderPrice (QtyType doc:
+Native RealTest sizes at setup selection from the OrderPrice (QtyType doc:
 "Quantity is calculated ... based on the OrderPrice"; QtyPrice: FillPrice opts into the
 fill price). AAA setup at the Jan 3 close (100),
 NextOpen market fill on Jan 4:

@@ -1,5 +1,846 @@
 # Changelog
 
+## 0.11.0
+
+Released 2026-12-24.
+
+### Check your old results: serious faults, fixed
+
+- **Python strategies on intraday bars: a rule with the time of day could read the day's last prices.** For example
+  `C > O and Hour < 11` on hourly bars: at the first bar the whole rule, `C` too, came from the end of that day. Such a test looks far
+  too good. Each bar now reads itself. What counts within a day (`SessionBar`, `RelVol`) stops and names the setting that it needs.
+  - **You were affected only if all of this is true:** a strategy written in Python (scripts are right); several bars a day; no
+    `timeframe` in the options or in the table's `attrs`, or a `timeframe` of `1d`; a formula with `Hour`, `Minute`, `BarDateTime`, `SessionMin`, `SessionBar`,
+    `RelVol` or a `SameBar` function; and `result["core_path"]` says `python`. PhotonTest 0.10.5 has the fault too.
+  - **To see it:** run the test again with 0.11.0. If its trades change, trust the new ones.
+- **Python strategies that buy at the close: a stop or a target could sell on the same day, at a price from before the purchase.** A day
+  opens at 98, falls to 90 and closes at 102. Bought at 102 with a 5% stop, the position was sold that same day at 96.90. An exit now
+  uses only prices from after its entry; `high_since_entry`, `low_since_entry`, `mae` and `mfe` begin after it too.
+  - **You were affected only if all of this is true:** a strategy written in Python with the default rules (scripts and
+    `selector_mode="realtest"` are right); an entry at the close (`this_close`, `next_close` or `price_on_market="close"`); and an
+    `exit_stop` or `exit_limit`, or a rule that reads one of those four. Both engines and PhotonTest 0.10.5 had the fault.
+  - **To see it:** look for trades that leave on the day they were bought, by a stop or a target. The error went both ways: stops lost
+    too often, targets won too often.
+- **Scripts: `Symbol = SPY` without the dollar sign could trade another symbol.** With GLD, SHY and SPY in the data it bought SHY, the
+  name before SPY in the alphabet, and only said that the run uses the slower engine. The check and the run now stop: "Unknown variable
+  'spy'. Did you mean $SPY?" A data column with that name stays a column.
+  - **You were affected only if** a script compares `Symbol` with a name that has no dollar sign and no quotes. `Symbol = $SPY` and
+    `Symbol = "SPY"` were right, and so is `Symbol == SPY` in Python. PhotonTest 0.10.6 has the fault too.
+    In Python, a symbol's name away from `Symbol` (`Symbol == SPY and C > SPY`) was a number too and now stops.
+  - **To see it:** run the script again with 0.11.0. It stops at the place.
+- **Python strategies: `$SPY` or `"SPY"` beside `Symbol` could trade another symbol or none.** `Symbol == $SPY` never traded, and with GLD,
+  SHY and SPY in the data `InSet(Symbol, $GLD)` bought SHY on the Rust core. Both now mean the symbol, as `Symbol == SPY` does and as in
+  a script, on both engines. A symbol that is not in the data stops the run and is named.
+  - **You were affected only if** a strategy written in Python has `Symbol` beside a name with a dollar sign or in quotes. Scripts are right.
+
+### Changed results and defaults
+
+- **`BarTime`, `BarDate`, `DayOfWeek` and the other words for a bar's date name the moment the bar ends**, as `Hour` and `BarDateTime` do
+  and as RealTest does. PhotonTest's Scan reads them as its Test does. With `BarTimes: Start` (or `bar_label="start"`) a rule on `BarTime` alone read the bar's start, and its end as
+  soon as the script also used `Hour` or an `Extern(~Daily, ...)`. **Numbers move** for such intraday scripts: a rule `BarTime = 947` on
+  1-minute bars now means the bar from 9:46 to 9:47. For the old trades write the time one bar later. Daily bars do not change. Bars
+  stamped at their end do not change. Times stamped in another zone are read in the zone that the run declares, by `timezone` or by a
+  calendar.
+- **PhotonTest brings its own Rust core.** Installing PhotonTest on Python 3.12 or newer now installs the core it was built with
+  (`photon-rust-core` 0.1.4). A run on another core stops and names the command that installs the right one, and
+  `photontest doctor` says the same. Before, an older core ran without a word and could give other results. PhotonLive refuses
+  an enable on another core and names the command; a running book goes on.
+- **Each strategy's return, drawdown, Sharpe and exposure are now percentages of the money it sizes its trades from:** the
+  account, or its own allocation. Dollar figures and trades do not change. `-test`, `report.html` and the Optimize table
+  say "of its allocation" where that is not the account. Deposits count as neither profit nor loss. A script with
+  `Compounded: False` adds its returns up in every table. Older PhotonDesk runs keep their numbers and are labelled.
+- **One calculation behind every number.** The console, the CSV files, `report.html`, shared pages, Optimize, Python,
+  PhotonDesk and the agent tools read the same returns, falls and trades of a run, so a word has one number everywhere.
+  A weights book's sales are trades there too, closed by a target change; before, its trade list was empty.
+  A trade carries its days in `entry_date` and `exit_date`; the bar numbers are in `entry_date_idx` and `exit_date_idx`.
+  Deposits and withdrawals no longer count as profit or loss on shared pages, in `equity.csv` and in the app. A strategy with
+  a fixed `Allocation: 50000` shows its percentages on that money; RealTest's own formulas (`S.DDPct`) and exports keep the
+  account. **Numbers move** in these cases; trades, orders and dollars do not. A reference pack made earlier from a book with
+  a fixed `Allocation` can fail for that reason: make it again with `photontest reference make SCRIPT --out PACK`.
+- **The bar size of intraday bars is read from their times** when you do not say it (option `timeframe`, or the frame's own).
+  Without it a run took every hour for a day: trades were the same, Sharpe and volatility were wrong, and only the Python engine
+  said so. When the times do not make the size clear, both engines ask for it. **Numbers move** for such runs. A live book is
+  not touched, and neither is a run with a clock of its own (`decision_timeframe`, a weekly strategy, a Data item, Extern on weeks):
+  it runs as before and asks for the size.
+- **Weekly and monthly bars: Sharpe, volatility and yearly returns count 52 weeks or 12 months a year.** They counted 252, so a weekly
+  table showed a Sharpe 2.2 times too large, a monthly one up to 5.5 times, without a word. **Numbers move** for such tables; trades
+  do not. A yearly interest rate on such a table is charged once a year; it was a fifth of that on weeks. A number of your own in
+  `trading_days_per_year` still wins. `timeframe: 1w` and `1mo` run on the Rust core, and on
+  daily bars they say what to write for a weekly strategy. A shared page counts 365 days for data that trades on weekends, as
+  the run does.
+- **Daily bars belong to their day.** A table of daily bars stamped at different hours (16:00 for one exchange, 17:00 for another)
+  ran without a single trade and without a word: no two symbols shared a row. Such bars are now put on their days. A table with
+  one hour for all, and bars inside the day, keep their times. The Python engine no longer prints "no explicit representation of
+  timezones" for a table with a time zone.
+- **A strategy without its own `BarSize` decides on the test's bars.** Under `Settings BarSize: Hourly` with 1-minute bars in
+  Import it decided on every minute, on both engines. It decides once an hour now, as the documentation says and as a
+  strategy with `BarSize: Hourly` always did: at the hour's end, filled at the next minute's open. `C[1]`, averages and
+  Data items count hours. Only scripts whose Import has smaller bars than Settings change.
+- **An Import without `BarSize` reads the size from the bars' times.** A minute file under `Settings BarSize: Daily` or `Hourly`
+  was taken for days or hours, bar by bar. The run and `-check` say what was read and what follows: "Read as 1-minute bars; the
+  strategy decides once an hour." Times that do not make the size clear stop the run and ask for `BarSize` in Import.
+- **Import reads times in the `Date` column, and says which rows it leaves out.** A minute file with
+  `2025-01-06 09:31:00` in `Date` and no `Time` column kept one bar a day without a word; all its bars are read now. A
+  second row for the same date and symbol (the first is used), a row without a close, and a symbol of the `IncludeList`
+  that the file does not have are named in the run's notes and by `-check`, which reads the file for it.
+- Rust core (a fix): with data finer than the test, for example 1-minute bars under `BarSize: Hourly`, a strategy with its
+  own `BarSize: Hourly` decided on every minute, and a `Daily` one did not trade when its bars ran around the clock or
+  filled the declared `bars_per_session`. Both decide on whole hours and whole days now, as on the Python engine.
+  A `BarSize: Daily` test on such data also decided on every minute. The Python engine, which decides once a day, runs it
+  now, and the run says so; named Sessions and a declared session boundary stay on the Rust core.
+  A `4-Hour`, `15-Minute` or similar test on smaller bars names that reason too, instead of the bars' start times.
+- Hourly bars of US stocks stamped at their end (the last one, 16:00, holds half an hour) run under a Daily or 4-hour strategy.
+  They stopped with "source intervals must not overlap". Only the last bar of a day may be shorter than the bar size.
+- **`BarsHeld` counts the strategy's own bars** when the strategy is slower than its data (a Daily or 4-hour strategy on hourly bars): the
+  bar the exit fills in, less the bar the entry filled in. After an entry at a close it counted the finished closes, so such a
+  strategy left a day late or early. Daily strategies on daily bars, and any strategy on the data's own bars alone, do not change.
+- **A resting limit or stop order waits through a break of its Session.** With a Session of 08:00-10:00 and 12:00-14:00 the Rust core
+  filled it on a bar at 11:00.
+- **A lunch break is no missing data.** On Tokyo or Hong Kong hours without a calendar a Daily, Weekly or Monthly strategy did not trade at
+  all: every day seemed to have a hole at noon.
+- **`allow_missing_bar=True` works without a written `entry_time`.** With the switch on, an entry waits for its symbol's next bar when the
+  symbol has none on the next row (a stock beside crypto on a weekend, a halt). In a Python strategy that did not write
+  `entry_time` as well, the switch did nothing, on both engines and without a word. The default is as before.
+- **`AllowMissingBar: True` covers limit and stop orders of a strategy on larger bars** (five-minute decisions on one-minute data). Such an
+  order was dropped when its first minute had no bar, although a market order there waited.
+- **A run says how many entries it dropped for want of a bar.** Without that switch an entry is dropped when its symbol has no bar on the next
+  row. One line now counts them, with up to three symbols and the first date, and says what to write: in the terminal, a
+  script's notes, the report page and the app. It does not count a symbol that ended, one the strategy already held, an entry
+  without a free slot, or a strategy that writes False. A weights target that stood only for such a missing bar is counted too.
+  The Rust core has a new build for it.
+- **More tables and files simply work**, the same on both engines: what `yf.download` gives (one or many symbols), dates and symbols in
+  columns, symbol before date, small column names, a table without volume, and one symbol with the newest row first. A script's
+  `DataFile` may be a CSV of one symbol without a Symbol column (the file's name is the symbol), and its columns may be called
+  Datetime, Timestamp or Ticker. What cannot be read says the true reason and what to type: no rows, no dates, a missing
+  column by name, semicolons, times with a time zone, rows out of order.
+- **Dates written as numbers.** A table whose dates are 20240102 ran as a few nanoseconds of 1970: the trades were right, every
+  date and yearly number was not. Such numbers are now read as days. Other numbers (seconds since 1970, row numbers) are refused
+  with a sentence that says what to write.
+- **Both engines say the same about your data.** On the Rust core nothing was said when a symbol's data ended before the test, or
+  when the days hold another number of bars than their bar size gives (a half day, or extended hours). It is said now as on
+  the Python engine, once a run, and the first three ended symbols are named.
+- **A day that Yahoo's list has lost is said.** Now and then Yahoo's daily list lacks a whole day, and a backtest then left it out without
+  a word. The bar this computer read before stays now until the list has the real one; every other such day stays out, and one
+  sentence names the day and the symbols, in a run's notes and in live's log.
+- **The first run works on a day Yahoo has lost.** On 22 December 2026 Yahoo's list had no bar for any fund, and `photontest quickstart`
+  stopped. Up to three such days are now left out for all nine ETFs, and the summary and the report name them.
+- **Changed values:** `S.Trades` and similar count a target strategy's closed positions (before 0). MAE and MFE are the worst
+  and best point of a single trade, exit included, and `n/a` when the run did not record them. `load_yfinance` no longer returns
+  today's unfinished daily bar, and with a list it stops when a symbol has no prices.
+- Formulas (behaviour change): `clamp(x, lo, hi)` (and imported `Bound`) with a missing operand is missing on every path and both
+  cores, as the DSL reference says. It returned a bound on the compiled Python path and the Rust core, so a target
+  formula held a full position where it had no value; it now holds (no decision). `min()`/`max()` still skip a
+  missing operand (documented).
+- **MAE and MFE in a rule work by themselves.** `ExitRule: MAE < -0.02` read 0 for ever unless the option `track_excursions` was
+  on. A script or strategy that reads them now gets them recorded; its trades change where such a rule was silent before.
+- **Weights books: "at least half" of an odd window is rounded up.** `t.inverse_vol(5)` gave a part a share after two of
+  five returns; it now waits for three, as its text says. The same in `t.dispersion_scale`, `t.atr_gate` and the band of
+  `t.hedge`. Only the first dates of a symbol with few bars change.
+- **Weights books at clock times: a decision never fills after the flat time or on the next day.** When no symbol had a
+  bar between a decision and the flat time (or the close), it filled at the next open, whenever that was. It now expires
+  like a day order, and the flat time or the next decision sets the position.
+- **Weights books: `t.rebalance` counts the exchange's sessions.** With the run option `calendar` (`Calendar:` in a
+  script), `"month_end"` and `"week_end"` are the last session of the month and the week, and a number counts sessions.
+  It counted weekdays, so when Good Friday ended March the book traded in April. *Behaviour change* for a book with a
+  `calendar`: the dates next to holidays move to the session before, and a number of days gives other dates (5 is no
+  longer every Friday; write `"week_end"`). A book without a `calendar` trades as before, and a warning names a date that
+  a holiday moved. Live follows the same option. On bars finer than a day the block is refused by name; it traded at the
+  day's first bar. A symbol that has no bar on the rebalance date keeps the weight of its last bar; it was sold when it
+  came back.
+- **Series inputs: a value revised later no longer changes past rows.** When a series file had several stamped rows for
+  one date, the newest one was used on that date's row whenever it was taken. A row now takes the newest value taken by
+  the open it was last decided for (`at: open`: that day's open; `at: close`: the next session's open, so the final
+  value of the evening still replaces the one taken before the close). Files with one row per date read as before.
+- **Weights books: `t.leaf` uses the marks of an `@pt.column` function.** `warmup`, `inputs` and `full_history` left out
+  now come from the function, as they always did in a script's `Leaf(...)`. Before, the Python book ignored them, so one
+  leaf gave two results (a 200-bar average traded before it was ready). An argument you pass still wins. A book that
+  left a marked warm-up out starts later now; one that relied on it being ignored passes `warmup=0`.
+- **Weights books: a symbol listed late trades after its own leaf's warm-up.** It stayed out of the book until it had as
+  many bars as the whole book's longest warm-up (a 500-bar volatility window of the hedge: about two years), while the
+  hedge and the caps already counted it. Books with such symbols trade them earlier now, so their results change.
+- RTS weights books (`DynamicSizing` with `TargetNextOpen` and `TargetThisClose`) no longer take RealTest's default
+  `MaxPerTurn: 1`. It let the book trade one symbol per event, new entries and raises of held symbols alike, so the
+  others waited for later events. A written `MaxPerTurn` still applies.
+- Weights trees: **`t.hedge` results change where a symbol misses a bar.** A missing bar after a symbol's first now
+  counts as an unchanged price, so a held symbol keeps its beta (before, its beta was 0 until a full window without
+  gaps had passed, and its exposure went unhedged). The hedge also works on each event target (close and next open)
+  instead of each slot; the targets are the same up to rounding.
+- Rust core (a fix): a `session_close` exit still pending when the next session began (the symbol had no
+  executable close after its decision) waited for that session's close; it now sells at the new session's first
+  open. Plain `exit_time: "session_close"` books with such a carry-over change (rare: the decision row normally has
+  a close the exit fills at).
+- Rust core (a fix, look-ahead): a Weekly strategy on daily bars under the sequential selector sized its percent
+  entries at the fill price when any symbol missed a day after its first bar, and at the decision close otherwise,
+  so one missing bar late in the data changed entry sizes from the start of the run. It now sizes at the decision
+  close in both cases (the fill price when that close is missing), as the Python engine does. Runs with a missing
+  day under the sequential selector change; the RealTest selector, Daily and other clocks are unchanged.
+- **Point values declared in `instrument_metadata_by_symbol` now apply on every path** (a fix). Before, the Python
+  driver, the run path and the Rust spec read them only with an account model or imported economics, and refused a
+  run whose declared values differed from the scalar `point_value`. Now each declared symbol takes its own value
+  (a per-symbol vector when they differ) and the scalar is the value of undeclared symbols: runs that declared
+  values without a scalar were refused and now run, and a run whose declared values matched the scalar is
+  unchanged. An explicit scalar that differs from a declared value stays a refusal (a contradiction).
+- Yahoo loader (a fix): `load_yfinance` and `load_yfinance_multiple` return daily, weekly and monthly bars with plain
+  dates, like the CSV and flexdata loaders. They came back tied to the exchange's time zone, so a script that compared
+  them with a plain date crashed, and the dual momentum example's month-end targets matched no date (a quiet 0%
+  backtest). A `tz_localize(None, level="date")` line added as a workaround still runs. Intraday Yahoo bars keep the
+  exchange time zone.
+- **Script columns and weights books: look-ahead checks are now opt-in in backtests.** In backtests (and non-live
+  Orders runs), `Column(...)` and `pt.weights(...)` no longer run the look-ahead checks by default (before: on by
+  default, which reran a column or weights book 4 to 5 times). Pass `causal_check="on"` on the `Column(...)` item
+  (RTS: `causal_check = "on"`) or `pt.weights(..., causal_check="on")` to run the look-ahead checks in a backtest.
+  Because the check is off by default in backtests, a weights book's fold now keeps only the node outputs the run
+  reads unless the check is on. Learn audits check columns by default.
+  In live and paper trading the checks are always on. First activation checks the book before order cleanup.
+  Activation refuses explicit `causal_check="off"`. Weights books run a quick cut check each step and a full
+  check daily in a child process. `docs/guides/COLUMNS_AND_LEARN.md`
+  section 6, `docs/guides/WEIGHT_BOOKS.md` sections 3 and 5.
+- **`pt.run_backtest` and `pt.run_rts` are the documented names** for running a strategy and a script;
+  `run_backtest_advanced_fast` still works. **Behaviour change:** `run_rts` refuses engine options it does not know in
+  every mode. A `start_date` or `end_date` that no formula reads now gives a warning.
+
+### Known issues
+
+- Scripts that sell a part of a position (`ExitQty`, `ExitLimitQty`, `ExitStopQty`) round that part down. RealTest rounds to the nearest
+  lot. When half of one share is due, nothing is sold, so the last share stays and keeps its place in `MaxPositions`. The result can
+  look much too good: in one test book the profit was 45,224 instead of 29,049. To see it, look for positions sold in parts whose last
+  trade is a single share that leaves by `ExitRule`. Earlier versions do the same. A later version fixes it. Until then add half a lot,
+  for example `ExitLimitQty: Shares / 2 + 0.5`, and remove it when the changelog says that this is fixed.
+- A position bought during the day by a limit or stop order, with an `ExitStop` or an `ExitLimit`: on the day of the purchase the stop
+  is often not used, or the target is booked although the price reached the stop first. Single trades, holding times and drawdowns can
+  be wrong; the wider the stop, the smaller the effect. There is no way around it. Entries at the open or at the close are not affected.
+  A later version fixes it.
+- When places in the book are limited (`MaxPositions` or a limit on exposure), a symbol that has no bar on the next day is passed over
+  and the next candidate is bought. Nobody could know that the evening before, so the test looks ahead. It needs symbols with missing
+  days, for example halted small stocks. There is no way around it. The orders for the next day are right.
+- `QtyType: Percent` without a `Quantity` line buys about 2,000 times the account instead of 100 % of it. Write the line, for example
+  `Quantity: 100`.
+- The first line of a block without its colon is dropped without a word: `Side Short` right under `Strategy:` gives a long strategy,
+  `MaxPositions 1` right under `StatsGroup:` gives no limit, and `-check` says ok. Check that the first line of each block has its
+  colon.
+- Two `Using:` lines in one `StatsGroup`: only the last one counts, so `MaxPositions` and the other limits miss the strategies of the
+  first. Write all names on one line: `Using: A, B, D`.
+- `Combined(Shares = 0)` in a rule is always true, and so is `Extern(@Other, ...)` when the part before `Shares = 0` has brackets of its
+  own. Write one plain test for each strategy: `Extern(@A, Shares = 0) and Extern(@B, Shares = 0)`.
+- A strategy with `DynamicSizing: True` and no `MaxPerTurn` line buys or raises only one symbol per bar; RealTest has no such limit.
+  Write `MaxPerTurn: 0`. `MaxPositions` and `AllowNoVolume: False` do nothing in such a strategy, and nothing says so. Limit the number
+  of positions by the size: `Quantity: IF(MyRank <= 2, 20, 0)`, with `MyRank: #Rank C` (your own ranking) in the `Data` section.
+- About 35 indicators, among them `CCI`, `Stoc`, `WillR`, `HMA`, `BBPct` and `TR`, count the empty rows of a symbol that has no bar on
+  some days, for example a stock beside a coin that also trades at weekends. A rule on SPY then went from 33 trades to 0. Test symbols
+  with different trading days in separate runs. `MA`, `EMA`, `RSI`, `ATR`, `StdDev` and `Highest` are not affected.
+- Walk-forward of an imported script: net profit, Sharpe and drawdown of an unseen window also count the warm-up days before it (one
+  profit was shown as 12,003 instead of 2,628). The return of each window (`oos_return`) and its account curve (`oos_equity`) are right:
+  use those.
+- Walk-forward warms up 60 bars, so a 200-day average is computed from fewer days and another rule is tested. In Python, pass
+  `warmup_bars=200`, or your longest look-back, and keep the anchored training window (the default). In the optimiser of PhotonDesk the
+  field is "Warmup bars", in the agent tools `warmup_bars`.
+- PhotonDesk: dates or settings that you delete from the text of a portfolio script still apply to its next run. Create a new portfolio
+  with the same text.
+- A stop or limit exactly at a bar's high or low can be missed. The order then fills on a later bar or not at all. Earlier versions do
+  the same. A later version fixes it.
+- The Python engine ignores the cash paid for a delisted stock (`delist_price`) and warns; the Rust core, the default, pays it.
+- A stop or limit exit inside a bar does not free its slot for a `ThisClose` entry on the same bar. When `MaxPositions` of the strategy
+  or its StatsGroup is reached, that entry is skipped; RealTest takes it. This happens in every script and in Python runs with
+  `selector_mode` or `allocator_mode: "realtest"`, on both engines. To see it, run with `include_refused_entries: true`: the skipped entry
+  is listed with `max_positions` and is not among the trades. Entries at the next open are not affected, and one more position in `MaxPositions` also takes the entry.
+
+### New
+
+- **`photontest robust` asks more of a result, most of it without another run.** New answers: *The same holdings, later* (what the
+  closing holdings make 1 to 63 days later) and, for a script that names `EndOfMonth` or `EndOfWeek`, *Another day of the month or
+  week*. Nearby settings are also read in two halves: what the best of the first half made in the second. *Market exposure*
+  shows the benchmark held at the script's average net exposure and both in the benchmark's five deepest falls. New lines:
+  without the best symbol, without the best year, the longest wait for a new high, and how often the account is bought and sold.
+- **Why a run is slow, in plain words.** When the Python engine runs instead of the Rust core, the command line, Python and
+  PhotonDesk say why with the name from your formula: "This run uses the slower Python engine: BBMid is not in the fast engine
+  yet." PhotonDesk shows it beside the running clock. The first such run of an install says that it prepares itself once, about
+  5 to 15 minutes. A misspelled name is only an error now. Five examples that ran on the Python engine run on the Rust core.
+- **PhotonDesk: small strategies are visible beside the account.** With two or more strategies the overview chart has a switch,
+  Strategies: As traded or Same risk. Same risk starts each one at the account's money and multiplies its returns (10 times at
+  most) until it moves as much as the account; the legend names the multiple. Only the picture changes, and the choice is
+  remembered. The account's line is thicker than its strategies.
+- **`-test` prints SPY, bought and held, under your result** when the prices hold SPY.
+- **`photontest quickstart --leverage 1`.** The Classic ETF Portfolio runs at Leverage 1.5, and articles often quote it at 1.
+  The option runs the book at 1, 1.5 or 2 and writes a report of its own. Every quickstart report and the terminal summary now
+  show both settings: 11.7% a year with a 17.3% worst drop at 1.5, 8.2% and 11.6% at 1 (prices to 2026-12-17).
+- **A misspelled name gets a suggestion:** `Unknown variable 'barshedl'. Did you mean barsheld?`
+- **`photontest -check` names a rule that reads a later bar**, such as `C[-1]`, with its place. Only the test itself refused it.
+- **What PhotonTest adds to RealTest is no warning any more.** `Calendar: NYSE` or `AccountType: Cash` used to be yellow in the
+  editor. `photontest -check --realtest` still lists every addition.
+- **`photontest robust SCRIPT`** (`pt.robust`, agent tool `robustness_report`) asks five questions about one result: nearby
+  settings, higher costs, without the best trades, resampled days, and what the market did. Each answer has its numbers,
+  how they were made and, where the data give a reason, what to look at closer.
+- **`photontest signal SCRIPT`** (`pt.signal`, agent tool `signal_report`) shows what prices did after a formula: by rank for a
+  `SetupScore`, against other days for an `EntrySetup`. Entries are priced as the script would get them, errors allow for
+  overlapping outcomes, and a formula that reads later bars is refused.
+- **PhotonTest counts your tries.** A script's tests are counted across versions, and a result says how many there were.
+  **Behaviour change:** the count line replaces the deflated Sharpe ratio (DSR) in the script output.
+- **Set days aside.** `--holdout-start DATE` keeps the newest days out of every test, optimize and report of a script until
+  you open them once with a reason (`--open-holdout "why"`).
+- **Free Yahoo prices in any script.** `DataSource: Yahoo` with an `IncludeList` in the script, or
+  `--data yahoo:SPY,QQQ` on the command line, for agents and as PhotonDesk's default data. Daily prices, adjusted for
+  splits and dividends. They are saved after the first download and refreshed after a new market close; a shorter
+  answer from Yahoo never replaces saved prices. A symbol Yahoo does not know stops the run, and the run names symbols
+  whose last close is not published yet. `load_yfinance` also takes a list of symbols, and an end date alone loads the
+  history up to it. `photontest reference make` refuses Yahoo prices: save them to a file first.
+- **Yahoo's missing last close is filled.** On some mornings Yahoo's daily list lacks yesterday's close, although its quote has it.
+  Tests, order sheets and live now take it from the quote when the quote is of that session, and say so. Before, the last day was
+  missing until Yahoo listed it.
+- **`photontest data check FILE`** (or a script, or `yahoo:SPY,QQQ`; also `pt.data_check`, the app's Quality tab and an agent tool)
+  says in plain words what looks wrong in your prices: impossible or repeated bars, one odd bar, a split left in, prices that end
+  early, missing days and bars, empty cells, a long list in which hardly any symbol ever ended. It changes nothing.
+- **Optimize shows its answer.** `-optimize` says how many tests it will run, prints the 10 best and writes every test
+  to `trials.csv`; PhotonDesk and the agent tools show the same table, with the score column also when the script
+  defines it itself. Data with a time zone works. **Behaviour change:** a script that never uses `{x}` now varies every
+  parameter that has several values; with nothing to vary it stops and says how.
+- **Test and Scan output.** `-test` prints each year, and `-test --output DIR` adds `report.html`. Money outside the
+  strategies is one line, not a strategy, also in `summary.csv`. Scan accepts Data names such as `Rsi2`. Result files
+  never replace a file the run read; they get a name that starts with `photontest_` instead.
+- **Order sheets (`-orders`).**
+  - A book that trades at the close now gets a sheet. It is marked INCOMPLETE, lists what needs that close, and gets no
+    broker CSV.
+  - Sheets run on the Rust core, so the first one no longer waits for a compile. If Rust cannot run the script, the
+    Python engine writes the sheet and says why.
+  - A sheet made from old prices says so and gets no broker CSV. PhotonTest can tell with Yahoo prices and with a
+    `Calendar` in the script.
+  - Symbols that are not US stocks or ETFs are refused, NYSE holidays are skipped (with your own price file: those of
+    the script's `Calendar`), and a sheet never replaces a file the script reads. Class shares such as BRK-B get the
+    right broker symbol.
+  - Sales of a target strategy say (Target). The percentage beside an entry follows the account's value when the size
+    follows the account.
+- **Order sheets say what they assume.** The first lines name a passed open, old prices, open decisions, an entry limit the
+  broker does not know (also one that strategies share), and symbols that are no US stock or ETF; then there is no broker file.
+  The sheet ends with the simulated account it sizes on and the net per symbol. No export replaces a file the script reads.
+- **`photontest evening`: tomorrow's orders from what your broker really shows.** For people who place their orders by hand. One
+  command asks one question for all your scripts, "What does your broker show now?", and writes the orders for the next open. It
+  handles partial fills, forgotten orders, missed evenings, splits, dividends and halted stocks, and says what it cannot follow.
+- **Order sheets: only one of two exits may fill.** A stop and a target for the same shares now say that they must be entered as
+  one OCO order. A template without a column for a price or a link its orders need gets no broker file, and the sheet says which:
+  the Chartist template is such a case when the sheet has a stop. A symbol whose prices ended while the book held it is named.
+  Limit and stop entries without an exit stop or target get their sheet from the fast core.
+- **One check before every run.** `-test`, `-optimize`, `-scan` and `-orders` start with what `-check` prints: all misspelled
+  names at once, with their lines. The check asks the engine which names exist, so it is never stricter than a run.
+- **How much money fits?** The sixth answer of `photontest robust` says at which account size the script's own orders become a
+  noticeable part of what a symbol usually trades in a day, and which symbol is full first.
+- **`pt.write_report(result, "results")`** writes the page and tables of a script Test for a run of Python strategies.
+- **`AccountType: Cash` for scripts** (a PhotonTest addition): the account never borrows to buy. A buy that costs more than the
+  free cash is cut to what the cash pays for. Without the line a script may borrow, as before.
+- **Rule exits during the day, the closing auction at the close.** The engine option `flatten_exit:
+  "session_close"` beside `flatten_bars_before_close: k` (Rust core; the Python engine refuses it by name) sends what
+  is still held when the bar k bars before the close ends through the `session_close` route instead of the window's
+  market exits: before close - 11:30 at the session close (the `close_auction` print when the data has it; live a
+  MOC), until close - 3:00 at the next bar's open. A decision bar at or after close - 3:00 is refused, full and half
+  days. Rule exits, stops and limits act until the closing exit is pending (live cancels the stop or limit when the
+  MOC goes). Live: a PhotonOMS equities book with auction orders on the Rust core; exit stops and limits are refused
+  only when sleeves share symbols, and a MOC decision needs 2 grid events before the MOC send deadline. Example: `examples/intraday/breakout_auction_close.py`. `"next_open"` (the default)
+  is unchanged.
+- **Optimize** ranks settings that never lost first (JSON says `"no losses"`), and the smallest average loss first. It names
+  strategy and symbol, counts the closed positions of target strategies, and a parameter may be called `NetProfit`.
+- **Scan knows the names a Test knows**: calendar names, the bar counter, session prices and `Symbol = $SPY`. `Date` and
+  `Hour` inside the `Data:` section still work only in a Test.
+- **New warning about week, month, quarter and year ends.** `-check` and the run notes warn when a daily script reads them
+  without a `Calendar`.
+- **PhotonDesk.** Script runs have a trade chart and "Why?", which explains why a trade was taken. Sweeps with even steps
+  keep whole numbers whole.
+- **PhotonDesk's first start.** It opens on working examples and your own scripts folder. Get free daily prices on the
+  Data page. Optimize, Scan and Orders are buttons. Adding a folder twice no longer locks the database. With the Rust
+  core there is no engine compile at the start, and a run that falls back to the Python engine says so at once. A Desk
+  started again on the same `--port` works at once; before, a page kept by the browser could get 403 for every call.
+- **PhotonDesk: six result tabs** (Overview, Trades, Strategies, Periods, Robustness, Runs); old links still work. SPY shows
+  beside the key numbers when the data or the saved Yahoo prices hold it. New pages for the Robustness and Signal reports, and
+  a line under the key numbers: tries, days set aside, best five trades, costs. "Why?" shows both rules and what the trade cost.
+- **PhotonDesk keeps your running tests.** A second Desk on a busy port says so and stops before it touches the first one's
+  runs, and two Desks on two ports can share one data folder. After Get Prices, a symbol that is a day behind is named.
+- **PhotonDesk keeps very large runs.** An hourly run near the size limit is saved with daily values for its curves, a larger one
+  without some parts, and the page says so; the key numbers always come from every bar. Before, such a run ended without a result.
+- **Claude Code plugin and agent skill.** `/plugin marketplace add photon-research/photontest`, then
+  `/plugin install photontest@photon-research`, adds the backtesting skill and the MCP server together.
+- **Agent tools:** the files a script names must lie in the allowed folders too. An agent prepares a share page and publishes it only
+  when the server was started with `--enable-sharing`. `sk(...)` in a script takes scikit-learn models or classes of your own
+  trusted module, nothing else. Their HTML report is now the page that `-test --output` writes.
+- **Agent tools (MCP).**
+  - Regime analysis, trade patterns and `describe_dataset` work again.
+  - **Behaviour change:** Monte Carlo resamples returns by default (`method="shuffle"` for the trade order), and no
+    longer counts deposits and withdrawals as gains or losses.
+  - Target strategies show their fills and turnover, and an Optimize run through PhotonDesk returns its ranked table.
+  - A data path given to a tool must be inside the allowed folders, also when PhotonDesk is open.
+  - The documented setup is now `photontest mcp --profile rts`.
+- **Weights books on a part of the account.** `pt.weights("Core", BOOK, weight=0.45)` trades a book on 45 % of the
+  account, beside your other strategies; `pt.latest_weights` and the live log show the weights after it. In a script, a
+  StatsGroup `Budget: 45` now works on a strategy with `Weights` (or `TargetNextOpen` and `TargetThisClose`) and gives the
+  same fills. It was refused with "no explicit Quantity to scale". See the
+  [reference](docs/reference/WEIGHT_BOOKS_REFERENCE.md#4-the-sleeve).
+- **Weights books on minute bars: decision times.** `slot=t.times("09:31", "every 5m 09:35-11:15", flat="11:20")` says when
+  a part trades and when it is flat, and `bars.tf("5m", fn)` or `bars.tf("1d", fn)` reads the last finished coarser bar or
+  day in a leaf or any column. In a script: `Slot: Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` in a
+  `Node:`, and `photontest -check` names a time that cannot work. MCP's
+  `list_columns` and `t.describe` show the times of each part. Start with the guide
+  ([a part that trades during the day](docs/guides/WEIGHT_BOOKS.md#a-part-that-trades-during-the-day)) and
+  `examples/weight_books/opening_book.py`. Backtests only for now
+  ([reference](docs/reference/WEIGHT_BOOKS_REFERENCE.md#decision-times-books-on-minute-bars)). *Behaviour change:* the
+  `day` and `overnight` slots on bars finer than a day are refused; they silently traded at every bar's open and close.
+- **Scripts: `Weights: Core` trades a `Node:`.** One strategy field in place of four (`DynamicSizing`, `QtyType`,
+  `TargetNextOpen`, `TargetThisClose`), whatever the Node's slot. The four lines still work and give the same fills.
+- **Weights books: pass the book you built.** `pt.weights("Core", t.book(...))` takes the book itself, with no trusted
+  module and no environment variable, and returns one object that a run takes beside your other strategies:
+  `pt.run_backtest_advanced_fast([core, dip], data)`. Its columns travel with it. `strategies, columns = pt.weights(...)`
+  and `"module:NAME"` work as before, and `"module:NAME"` may now name a plain `t.book(...)`.
+- **`pt.latest_weights(core, data)`: what to hold next.** One row per symbol with the weights after the last close and
+  after the next open, from the same computation as a run.
+- **Weights books: parts weighted by risk.** `combine=t.inverse_vol(60)` (`InverseVol` in a script) gives each part of a
+  node a share by one over its volatility; the parts' weights are their risk budgets.
+- **Weights books: rebalance dates.** `t.rebalance("month_end")`, `"week_end"` or a number of sessions (`Rebalance` in a
+  script) takes a node's weights on those dates only and keeps the shares in between, also in a node with a `weight`
+  (`weight=0.7`). Costs, other nodes and rules strategies beside it still cause small corrections; the
+  [reference](docs/reference/WEIGHT_BOOKS_REFERENCE.md#node-overlays) says how to avoid them.
+- **New run option `check_columns`.** `True` runs the look-ahead check of every script column and weights book of a
+  backtest that does not set `causal_check` itself, so a book written only in a script (`Node:` sections) can be
+  checked without Python.
+- Weights books: `DynamicSizing` (target-mode) scripts run as script parts, such as `examples/rts/books/complete_demo.rts`
+  (target owners beside rules sleeves), formula targets with `TargetNextOpen` and `TargetThisClose`, and weights
+  scripts whose strategy changes how their Nodes trade (costs, caps, `MaxPerTurn`, drift bands, other strategies).
+  Their next-open target is planned in the dry-run open at the decision close, as in their own run. Only a pure
+  weights script still nests as its Nodes; a model one may not hold `Script(...)` parts in its own Nodes.
+- Weights books: a whole RTS script as a part of a book (`Script("file.rts", Name = value)` as the only part of a
+  `Node:`, `t.script(...)` in Python). The script runs as a model on its own capital on the book's daily bars (Rust
+  core) and adds its weights after each close and next open: its holdings valued at the decision close over its own
+  equity, the next open from a dry run priced at that close. It reads the book data's columns its own Columns
+  declare as inputs and, with `Dividends: True`, the dividend column. Its Include and list files are embedded in the book's
+  spec; the book's look-ahead check covers it; `-check` refuses what a script part cannot hold by name and warns once
+  when its stops or limits would act only at an event (`docs/RTS_LANGUAGE.md`, "Scripts as parts"). A script that
+  is a weights book itself nests as its Nodes (`<part>__<node>`, times the part's weight) instead of running, at any
+  depth; its own strategy settings are refused by name. Paths in the spec are relative to the Node's file, an
+  `Import` section in an `Include` file is refused, and live and paper refuse a script part without a `StartDate`
+  inside the history.
+- Weights trees: library blocks `gross_cap`, `scale`, `weekday_scale`, `vol_ratio`, `dispersion_scale`, `atr_gate`
+  (node overlays), `symbol_caps`, `pair_netting`, `min_change`, `event_window`, `stress_scale`, `drawdown_ladder`
+  (event overlays) and the helper `to_slots`; `priority(tiers=...)`, `interval_cap(separate=True)` and
+  `hedge(threshold, side, vol_lookbacks, vol_weights)`; a combiner that names `bars` gets the bars. Each block, now
+  `vol_target`, `drawdown_brake` and `priority` too, refuses invalid input by name (`lookback=1`, `limit=0` and
+  negative budgets were accepted before), also for a value a sweep passes at run time. A `Node:` block value may be a
+  mapping (`margin = {"SPY": 0.5}`): the reader no longer drops it as a brace comment. See
+  `docs/guides/WEIGHT_BOOKS.md` section 2.
+- **Real daily bars beside minute bars, on the Rust core and live.** `tf_data: {"1d": daily_frame}` on an intraday
+  run feeds `Daily(x)` at lag 1 or more from the supplied rows (with their own history before the first minute bar,
+  and their extra columns, `Daily(AtrZ)`); `Daily(x, 0)` stays built from the minutes. The Rust core now runs the
+  plain form (one Daily frame with exactly the run's symbols and no strategy, Session or Data clock) with the Python
+  engine's result; it fell back to Python before. Live and paper read the daily input
+  from a file the data job writes, `portfolio_options.tf_data: {"1d": {"data_source": "/absolute/path"}}`, at each
+  event; a symbol without the previous session's row is reported `symbol_data_stale` and enters nothing from
+  `Daily()`. See `docs/reference/MIXED_TIMEFRAME_BACKTESTS.md`, "A daily input beside minute bars".
+- **Weights books: parallel leaves.** The run option (and live `portfolio_options`) `fold_workers: N` forks N worker
+  processes for a weights fold's leaves; the parent keeps the combiners, overlays, holds, script parts and event
+  overlays, so the numbers equal the serial fold's bit for bit. Backtests, Orders runs, the look-ahead check's reruns
+  and live steps use it; the live daily check's child folds serially. Linux with the fork start method only
+  (elsewhere serial, one log line). A dead worker or a leaf stalled for 120 s finishes the fold serially with one
+  warning, and the process's later folds are serial at once (live: Warning `weights_fold_serial`, digest only);
+  workers die at the fold's end and at a live step's bound. Default 1 (today's serial fold). `docs/guides/WEIGHT_BOOKS.md`, "Parallel leaves".
+- **New guide: [Scripts on one page](docs/guides/SCRIPTS_ON_ONE_PAGE.md)**: one complete script, the words used most, when orders
+  fill, sizes, and the five mistakes the check finds most. A misspelled section (`Stratgy:`) is named with its line, and a
+  script that holds only a Benchmark runs.
+- **A lesson notebook: find the look-ahead.** `examples/notebooks/look_ahead.ipynb` runs one seasonal rule twice on random prices. The
+  version whose averages include later years wins on all 100 sets of prices; the clean one does not. It ends with a test
+  that catches the mistake and an exercise.
+- **Docs: RealTest-style scripts.** `docs/PHOTONTEST_AND_REALTEST.md` now lists what PhotonTest reads, its additions,
+  its own rules and what it does not support, without describing RealTest's own behaviour. The docs and import
+  messages no longer cite RealTest build numbers. The guide to comparing against a RealTest install and the
+  per-rule comparison pages left the public docs. Import messages that changed wording: `&`/`|`, `DaysHeld` and
+  other parse errors, `AccountType: Cash`, `RiskFreeRate`, `RandomSeed`, TestScan statistics and a few refusals.
+- **New page: [move a weight book from another framework](docs/guides/WEIGHT_BOOK_PORTING.md).** A complete example with a
+  long and a short group, a regime switch, a volatility target, inverse volatility, monthly and daily parts and a part
+  that trades during the day. It says which block does what, where you write a function yourself, what inverse
+  volatility ignores, what minute books refuse and what can trade on paper.
+- **Weight books guide: scripts and live setup.** The guide shows its daily book as a complete script, how a script book goes
+  live and what a new account buys first; the reference shows what the daily panel file must look like. The
+  recipe that copies a script's tree into a module prints Python now; the JSON it printed did not load with a `false`
+  or `null` in it. The tree carries the strategy's `Budget`, so the book on paper has the size it has in the script.
+- **The weight books guide is one page now**, with a table that says which form of weights you need, a separate
+  [reference](docs/reference/WEIGHT_BOOKS_REFERENCE.md) and [recipes](docs/guides/WEIGHT_BOOK_RECIPES.md) for Kelly
+  sizing, a rolling Sharpe weight, a value-at-risk cap and a beta target.
+- **Docs.** New pages: supported platforms, "Can I trade my style with this?", and "Which way should I use?" with a
+  glossary. Old internal pages left the public docs.
+
+### Live trading
+
+- **Live: the yes to a deploy is for the preview it answers, on every account.** For a JSON or Python book on an account live
+  trades itself (Alpaca, Binance), `deploy ... --yes` did not compare the account with the report: an order that came in
+  between was cancelled, and a position that had grown was sold whole. Now such a deploy, rollback or history repair is
+  refused before anything is sent, and the refusal names the order or holding that differs. Scripts and PhotonOMS books had
+  this already. A program that calls the API sends `preview_digest` with its `confirm: true`; the refusal says how.
+- **Live: `deploy ID --yes` confirms the report you read, scripts included.** It used to fetch a new one and apply that at
+  once, and a script needed a longer command. Now the command line keeps the report `deploy ID` or `rollback ID` showed, for
+  half an hour and one yes. When something changed since, it shows the new report and stops. A `--yes` without a report shows
+  one and stops too, so a job that ran `--yes` alone needs the command without it first.
+- **Live: a strategy that shorts on a long-only PhotonOMS book is refused by name.** With `allow_short: false` on the book,
+  PhotonOMS refused the first order or stop that could make it short, in the middle of an event. `validate`, the first
+  enable and a deploy now name the book, the strategy and what to change. A weights strategy gets a warning. A deployment
+  that already runs goes on, with `short_not_allowed` in its status.
+- **The last lot of a shared coin is sold.** When one of several strategies left a coin, computer rounding could make its
+  close one lot too small (12.85 - 12.5 = 0.34999999999999964, sold as 0.349). The lot left could never be sold, and another
+  strategy's stop grew over the whole position. A size only float noise below a whole lot now goes to the broker as that lot.
+- **A strategy with a stop and its own symbols list keeps what it bought.** The stop is set after the fill. The next event,
+  or a disable before it, looked for it in the older plan only, took it for missing, cancelled it and sold the position at
+  market. Now live knows this stop too, and sets it again if it is really gone. Strategies without a symbols list were not
+  affected.
+- **After a dividend a daily book decides as a new backtest does.** Yahoo lowers its whole history on an ex-date, and live kept the
+  prices it had stored. At the first event after it the stored bars and the open positions of a book of market orders move to
+  Yahoo's new scale. A book with stops, targets or limits keeps its stored prices, and `validate` and `deploy` say so.
+- **Previews, restarts and deploys run on the book's own engine core.** The preview of a book on the Rust core
+  now runs on Rust, so it shows what the next event decides; before, it ran on Python, and a book only Rust can run
+  (`ValueWhen`, event-timed targets) had no preview. A restart from the cycle log and a deploy right after a restart
+  replay each logged event on the core that decided it. If the installed Rust core cannot replay an event, Python's
+  answer still counts when it is exactly the logged one; else the book halts as before (`engine_core_mismatch`).
+- **Books with many Library items step and restart much faster.** A stop or target priced from the fill reads a few
+  Library items; live now prepares only those and what they read, with the same values, not the whole Library. On an
+  hourly book of 520 symbols and 131 items a restart from the cycle log took 20 seconds per event, before 240.
+- **Live: an exit that is due goes at every event until a fill proves it.** An exit that was refused, filled in part,
+  missed its event or died with the process was sent again at most once, and never when another strategy held the same
+  symbol: its shares stayed at the broker as `unowned_position` or `model_broker_drift`, and the other strategy could
+  take them over. The book now keeps one record of due exits, by strategy and shares, through restarts and deploys. The
+  other strategy keeps its own shares, on the same or the opposite side. `exit_unfilled` says how many shares, of which
+  strategy and since when, and pages as `exit_overdue` once two events and ten minutes could not close them.
+- **Live: a stop that filled is not placed again beside another strategy in the same symbol.** At the next event live took it
+  for missing and placed it again on the shares of the other strategy. With the price still through the stop, the other
+  strategy's shares were sold too.
+- **Live: a position keeps its stop while an event cancels resting entries.** Entries that rest on a position's exit side
+  make its stop a plain order. Every event cancels those entries first, and the protection pass then swapped the stop for a
+  reduce-only one at the same price, the old one first: seconds without a stop, once per event. The working stop now
+  stays; the event's own protection decides again once its new entries are known.
+- **Live: a flip at the close that is too large for the PhotonOMS book's size limit still sells the old side.** An order that
+  turns a position round and is refused with `limit_exceeded` (`max_position_notional`, `max_order_notional`) now sends its
+  exit alone, as after a refused short. The old position stayed until the next event.
+- **Live: after a deploy the book knows the orders it has sent since.** When a deploy took the book over from its real
+  holdings, orders of the events before the version's first new bar were not found: shares the next close event bought
+  read as an unexplained split the morning after (`corporate_action_unexplained`) and stayed frozen, and an exit it
+  sent did not count as tried. The opening now carries the broker's holdings and the last order recorded before it:
+  every later one is the book's own, whenever its event was due, also through a restart. A first version that lost its
+  cycle log no longer counts an older sale twice.
+- **Live: a held symbol that is frozen pages.** When the price source restates a held symbol's stored bars, or sends no bar
+  for five sessions, no exit goes from it. That was only a warning (`bar_restated`, `symbol_data_stale`);
+  `frozen_symbol_held` now pages with the shares, their owners and whether a stop works at the broker.
+- **Live: every day in money.** The daily report writes one line and one small file per book and day: what live made, what the
+  backtest made on the same bars, the gap, and what made it (carried over, size, missed fills, fill price, costs, unexplained).
+  A day reads OK, Look or Act. PhotonDesk opens a deployment on the new **Today** tab with it; the digest starts with the same
+  sentence, `GET /deployments/{id}/days` serves the files, and agents have `get_day_report`. Daily books of US stocks and ETFs are
+  compared; other books show their live side. The limit for the gap is `notifications.digest.gap_limit_bps` (default 20).
+- **Live: the account's value over time** (`GET /deployments/{id}/equity`), from the snapshots the daemon stores anyway.
+- **Live: the kill switch says what it does.** It stops scheduled exits too, so open positions stay open under their protective
+  stops; the dialog and the guide say so. To get out, flatten as well.
+- **Live: a book's first fills on a Friday are in Friday's report.** On direct brokers the first report could miss them.
+- **Live: a weights book is written once.** A portfolio function returns `pt.weights(...)` as it is, and the deployment
+  takes the strategies, columns and parameters from it; the config no longer lists the columns. Before, a parameter set
+  in Python did not reach live unless it was copied into the config by hand. A config that lists the columns keeps
+  working and keeps its version; columns given in both places are refused by name.
+- **Faster live minute events.** One event of an intraday book asked the exchange calendar for the same sessions about
+  ten times, 1.3 to 2.8 s in all. The answer is now kept.
+- **Live: an `at: open` series works across an exchange holiday.** A daily deployment without
+  `portfolio_options.calendar` looked for a value dated on the holiday and bought nothing on the next session. A US
+  equities deployment with such a series now uses the `XNYS` calendar when it names none.
+- **Live: a Python weights book that reads a script from disk is refused at a deploy.** A module that builds
+  `t.script(...)` was archived without the `.rts` file, so an edited script would have traded without approval. The
+  deploy now names the file and the way out (`Node:` sections with `t.from_rts`, whose tree holds the script's text).
+- **Live: a close-entry book's scheduled exits go at an open without market data.** When the panel lacked the previous
+  session at the open (`market_data_incomplete`), the engine did not step, so a position held only overnight stayed
+  through the day. The open now steps on the forming bars the previous close event decided on. It stays reduce-only: the
+  exits due at that open go, no entry is sent, and the fault is reported as before. The stepped row keeps its forming
+  bar until the next repin (cycle record key `forming_symbols`, on such events only). After a restart since that close
+  the open holds, as before. Events with their data are unchanged.
+- **Live: a weights sleeve's day part exits at a close without market data.** With no forming bar for the book
+  (`close_event_no_forming_bar`, `market_data_incomplete`) the close event sent nothing and the day part stayed
+  overnight. The close now steps on the last stored bar with the weights fold taken as failed: only the weights owners'
+  exits go, down to their continuing book. No entry is sent, and rules sleeves in the same book hold as before.
+- **Live events look up the venue session once a day.** Every order of an event resolved the venue calendar again
+  (about 60 ms each). The daemon now keeps the sessions it resolved (up to 1,024 days, half days and holidays
+  included). Orders and deadlines are the same.
+- **Live: a plan's order timeline is written in one commit.** Every order of a plan committed its own timeline row
+  between the decision and the send. The decision rows now go into the store in one transaction, after the plan itself
+  is committed and before the first order goes. The recorded rows are the same.
+- **Live daily report: it runs on the core that decided the day.** The report replayed and re-ran every book on the
+  Python core, so the report of a book with `target_events` (a weights sleeve, for example) failed. It now uses the
+  core each event logged (Rust by default). A book stepped on Python reports as before.
+- **Live: a daily look-ahead check that could not run is no longer kept as a leak.** When a rerun of a weights book
+  failed inside the daily check (for example out of memory), its owner became reduce-only until a later check passed.
+  Now the last result stands, with `weights_check_missed`, as `docs/guides/WEIGHT_BOOKS.md` section 8 says.
+- **Live: no false `target_fifo_unreconciled` when a target position reverses at the open.** The warning compared
+  the closed side's lots with an owner that is flat until its new side fills. Lots and orders are unchanged.
+- **Live: a restart between the open fills and the close event keeps a target owner's lots.** The close event replaced
+  the lots of a symbol that had filled at the last close with the engine's older ones, and reported
+  `target_fifo_unreconciled` until the owner closed. Orders and quantities were not affected.
+- **Live: an `.rts` script runs as it is.** A daily script of US stocks and ETFs that buys and sells at the open can be deployed
+  by its file: `portfolio_path: /path/to/book.rts`. PhotonLive steps the same engine as the test, names each feature it cannot trade
+  yet with its line, and starts only after you have read what it may buy. A script without `AccountType` may start when its test
+  never borrowed: it is run both ways, and where the orders differ, day and symbol are named.
+- **Live: "Paper trade this" in PhotonDesk** (also `photontest-live paper SCRIPT` and an agent tool) checks a tested script against
+  your paper account and creates its deployment, not started. `configs/paper.yaml` replaces `configs/alpaca_paper.yaml`.
+- **Live: Halt never waits for another book.** While one book was being started, Halt, disable, flatten and account reads of every
+  other book on the same daemon waited until it was ready. They answer at once now. A kill switch, a disable or a halt that comes
+  while a book prepares ends that start before it trades.
+- **Live: paper or live is checked against the account.** A deployment marked `paper` whose keys belong to a real-money account is
+  refused at its next enable, never while it runs. The mark can be corrected in the configuration without a new deployment. A
+  daemon without a token answers only its own computer, and a token is never sent over plain http to a public address.
+- **Live: a daemon that is busy starting a book** answers with one sentence instead of errors, and each event's helper thread closes
+  its database connection (before, two files stayed open per event until the daemon stopped).
+- **Live: a moved stop that is already through the market closes its position at once.** When an event moved a stop and
+  the venue refused the new one as already triggered, the position was closed only after the event's other orders: more
+  than three minutes without a stop on a book of many symbols. The close now goes first. A close that fills in part has
+  the rest closed before the entries too. Alpaca's refusal of such a stop ("stop price must be less than current
+  price") now counts as triggered as well (before: the position stayed open without a stop), and before the open the
+  close goes into the opening auction. `photontest_live/README.md`, `stop_through_market`
+- **Live: the second part of an emergency close is booked at its own price.** A close that filled in two parts, seen by two
+  events, booked the second part at the average price of the whole order.
+- **Live: today's volume before the close is a full-day estimate.** A daily stock book that decides before the close
+  now reads the forming day's `V` as an estimate of the full day's volume (before: the volume traded so far, about 40%
+  low at 15:45 New York). The estimate divides by the share of the day the stock has usually traded by that minute.
+  Finished days, crypto, futures and backtests are unchanged. The log names one stock's traded and
+  estimated volume per read. `photontest_live/README.md`
+- **Live: the bars of each close decision are kept.** `close_bars/<deployment_id>/<session>.parquet` in the daemon's data
+  folder holds the forming bars a close-entry book decided on, for the last 60 sessions.
+- **Live: a large book needs far less memory and time per event.** Each event prepared the book's Library items two
+  extra times and dropped the result, and a restart kept the opening's bars in memory twice while it warmed. On a
+  517-symbol hourly book a restart plus one event now peaks at 5.4 GB (before: 10.2) and takes half the time. Orders
+  are unchanged.
+- **Live: a book that reads its previous exit levels or trade values can be deployed over held positions.** The saved
+  state now carries each held position's `PrevExitStop`/`PrevExitLimit` level with the bar that set it, and its
+  `EntryTradeValue`, on both cores. Before, a deploy, a history roll or a grown universe refused such a book as soon as
+  it held a position, and so did a broker entry booked on a later bar. A trailing stop continues at its level. A
+  position whose level the saved state does not know (its earlier version had no such rule) is still refused by name:
+  close it before the new book takes over. A missing `EntryTradeValue` only leaves the trade record's value empty.
+  Rust also no longer refuses two other books over held positions: one with a self-referencing `Data`/Library item
+  (it was taken for a `PrevExitStop` read), and one with a stop or limit entry on a Daily clock over intraday bars.
+  A stop or limit that a Daily clock set for the day keeps its price through a restart inside that day, on both cores;
+  before, a partial exit could fill a second time that day. A strategy whose rules the new version changes sets its
+  new stop and limit at once.
+- **Live trading steps on the Rust core by default.** A live or paper deployment without `portfolio_options.core`
+  now steps on Rust (before: Python). `core: python` keeps a deployment on the Python core. A running deployment
+  without `core` whose session was decided on Python keeps Python through restarts and re-enables, and moves to Rust
+  at its next deploy (an engine upgrade is a deploy): set `core: python` first to keep it where it is. `enable` and
+  `deploy` refuse a book the Rust core cannot run (for example `Round(...)`), naming Rust's reason and `core: python`.
+- **Live: sizes that read positions or the account step on Rust.** A `Quantity` (or target formula) that reads
+  positions or the portfolio, for example a hedge sleeve's `quantity_expr: -Extern(@Long, PositionSum(Shares *
+  FillPrice * BETA))` or `0.1 * Equity / C`, was refused live on the Rust core; it now steps there, as its backtest
+  runs. The refusal guarded only a trade label: the Python engine sizes an ordinary entry again after its fill to mark
+  the trade `reduced` (with `target_shares`), so the cores can label such a trade differently; orders, positions and
+  accounting are the same. A hedge on Rust sizes from the positions filled at the decision close, so after the other
+  sleeve's exit it follows one bar later than on the Python core.
+- PhotonLive (legal text): `photontest-live accept-terms` shows the live trading terms version 2026-12-20, the same
+  text as the Legal page. Enabling a real-money deployment asks for the new acceptance once; running deployments are
+  not affected (the check runs only at enable).
+- Live stop-limit entries: a book on a PhotonOMS route sends an entry with both a stop and a limit as one
+  stop-limit order (IBKR STP LMT, Alpaca stop_limit, crypto STOP_LIMIT) that lives one bar (`entry_order_days` 1;
+  another value, a direct route, or `QtyPrice: OrderPrice` refuses such a strategy at activation). Its fill feedback
+  keeps the order's own key; a broker fill on a bar whose data missed the trigger is booked at the broker's price on
+  both cores (the physical-fill recovery), as the limit it executed as. A direct route still drops a resolved
+  stop-limit entry by name (`stop_limit_entry_unsupported`).
+- Live session_close day trades: an owner whose exit rule is true from the entry bar with exit_time
+  `session_close` is a day trade (as `this_close`); on an intraday book its resting entries stop at the session's last
+  decision bar (the bar ending at close - 3:00 keeps none and sends none). The Rust trade record reads a book's
+  exit_time default normalized (`SessionClose`).
+- Live: **a deployment states its pre-open decision time** with the schedule key `pre_open_minutes` (whole minutes
+  before the open, 5 to 60, default 15: 09:15), as `pre_close_minutes` does for the close. The open event decides as
+  of that time, so an input written shortly before the open (a `series` with `at: open`) is read and later rows are
+  ignored. A deployment that sets the key trades its pre-open entries only in the opening auction: an entry of the
+  pre_open event too late for the MOO cutoff is skipped as `entry_missed` instead of going at market after the open;
+  exits and intraday grid events are unchanged.
+  Deployments without the key are unchanged.
+- Live (a fix): a `pre_open_minutes` or `pre_close_minutes` changed by a deploy or a restart after that session's
+  open or close step ran made a second trigger for the same session, which ran the step again (an auction order
+  could be sent twice). The session's step that ran now holds the slot (`event_coalesced`); the new lead runs from
+  the next session. A run holds the slot only with a committed step or an order that may have reached the broker; one
+  whose cleanup failed before stepping holds nothing.
+- Live (fixes to the above): a daily input file that does not read keeps the columns the book reads (missing), so
+  only their readers hold and the other strategies step (a `Daily(Col)` reader stopped the whole step before); a
+  session missing inside the file reads missing instead of an older day (only the minute bars' trading sessions
+  count: no blank Sunday row for overnight futures); each cycle record logs the previous session's daily row it used
+  (text columns as text, names matched without regard to case), and a replay or restart reads that row, so a later
+  repair of yesterday's row never changes a logged decision (a repaired older row still can: the data job should not
+  rewrite history); a pre-open entry that crosses the MOO cutoff during the final account read before the send is
+  skipped as `entry_missed` there instead of going at market.
+- Live (a fix, protection): an auction close that fills short (MOO, MOC, or the market resend of a missed one) now
+  gives every owner it cut back the shares it did not close, once, each with its own stop, on a shared symbol too
+  (before, only a flip or a sole owner's MOO kept its rest protected; a shared owner's rest had no stop until the
+  next event). A stop PhotonOMS already restored for exactly an owner's rest is kept, not replaced. A symbol several
+  owners close to zero at the open takes its stops off before the auction. A symbol no owner holds that the broker
+  still holds is kept as it is and paged once while only reduce-only stops of ours on the reducing side work there,
+  on every account family, through an event too and whatever drift is recorded (before, its stop was cancelled).
+  A `flatten_exit: "session_close"` MOC that fills short gives the rest the stop it had before the MOC went.
+- Live: a flip at the open on an auction route (PhotonOMS) no longer loses its new side to a reduce-only exit kept on
+  the old side. Such exits are cancelled before the auction batch is sent; once confirmed gone the flip goes and the
+  new side gets its protection after its fill (the old side is unprotected until the auction). A refused or uncertain
+  cancel keeps the exit, and the new side is missed as before.
+- Live: **futures books on PhotonOMS (IBKR)** (`broker_config.instrument_family: futures`). A book of daily
+  `next_open` target owners trades continuous research symbols (`MES.n.0`) while the broker holds dated contracts:
+  each symbol trades the one contract of its root the book holds, or the switch rule's current contract (the first
+  quarterly contract expiring more than N days ahead, default 7) when flat; everything the broker reports is renamed
+  1:1; nothing is stored. The per-order 3 x equity limit prices the contract multiplier; each contract is checked
+  once against the broker's instrument read; two contracts in one root hold that root (`futures_contracts_conflict`);
+  rolls are by hand until roll orders exist (`futures_roll_due`, `futures_roll_overdue`). See the live README,
+  "Futures books", and `examples/live/futures_target_paper.yaml`.
+- Live: a close-route book (close entries, target owners at the close, weights books) may decide its close earlier,
+  a stopgap for a close step too slow for the window: `pre_close_minutes` from 13 (15:47, the default route) up to
+  30, for example 15 (15:45). The forming data end D moves with the event (40 s after it; recorded in the forming
+  row's `decision_end` and the plan's `times`); the entry freeze, the MOC deadline and the exit budget stay tied to
+  the close. The cost is a less fresh forming bar. Books on 13 are unchanged. `tools/bench_live_close.py` takes
+  `--pre-close-minutes` and reports `slack` (frozen plan to the entry freeze).
+- Weights sleeves in live and paper: each event logs, per weights column, the target it traded, each node's
+  row, the continuing book and a reduce-only flag (the close event's block with its frozen close plan); on rows the
+  session already traded the book gives the logged targets, so a revised or final bar never rewrites a traded target.
+  A failed node holds its last logged row (`weights_node_held`, Warning, subject `<owner>/<node>`); a failed fold gives
+  the last continuing book and makes that owner reduce-only at that event (a failed open also on every rerun of its
+  row; a replay keeps each logged row's flag) (`weights_fold_failed`, Degraded). The book gets a new output in live steps, `book_continuing` (the event overlays on
+  the close_to_close slot alone). **Behaviour change:** a weights book's `book_open` is missing only where it equals a
+  non-zero `book_close`; a zero stays an explicit zero (a closing exit that did not fill is retried at the open).
+  Backtest results are otherwise unchanged; books without a weights tree are unchanged.
+- Live fix: a close owner that buys a symbol at the close and sells it at the next open, two nights in a row, no
+  longer gets `broker_positions_stale` at the second open (its overnight exit was skipped). A filled close order that
+  adds or crosses zero now counts as our own later entry, like a filled open entry; a real stale list still holds
+  the symbol. A reducing close order is now itself the last close the list is compared with (it records the
+  position it was sized from), so a stale list after a close sale is never sold a second time; a later close from
+  the same quantity that is confirmed unfilled leaves the close before it as the one compared with.
+- `tools/bench_live_close.py` measures a weights book's live close event (stub broker, the real batch and runtime,
+  a half day included): forming fetch, column, Rust core, step, planning and sending, with the p50 and p95. The
+  weights-book guide gives the numbers (section 7): books up to about 300 symbols with 10 years of history fit the
+  close window today.
+- Live open flips: on a symbol an open event also reduces, an exposure-increasing market entry (a flip's new side,
+  a same-side replacement) now goes with its event, MOO beside its close part on a route with opening-auction orders
+  (direct Alpaca and crypto keep market orders), where it went as a day market order that PhotonOMS refused before
+  the open. Whoever owns them (a target owner reversing itself, alone or beside other owners, a flip across owners, a
+  same-side replacement, an order several owners share), the event's cleanup closes and the auction entries on their
+  side are booked exit-first by fill feedback and the protection pass alike, and what an auction close did not close
+  stays with the target owners it cut, split by the engine's owner weights; the protection pass applies a flip once
+  its closes and entries are final (a close proven never sent holds nothing) and writes that correction with the
+  finished entries. A target owner's entry fill (an internal crossing included) first completes its own unfinished
+  exit.
+- Live target owners at the close: a close settlement updates the owner's stored FIFO lots (from the engine's settled
+  lots), so `target_fifo_unreconciled` no longer fires after a clean close fill.
+
+### Smaller changes and fixes
+
+- **Backtests: results are built faster.** Turning the trades into records takes about a third of the time it did, on both cores,
+  and a run on many symbols starts faster. 500 symbols over 20 years: about 1.5 to 1.2 seconds; a run with 124,000 trades: about
+  half the time. Every result is the same.
+- **Agents: a review checklist** (`docs/agent/REVIEW_CHECKLIST.md`), ten checks with the command that gives the evidence.
+- **Orders runs and live steps on the Rust core take `fee_bps` and `impact_model`.** Before, a book with either was
+  refused live.
+- **Orders runs on the Rust core take futures with margins from an imported symbol file.** Before, such a book was
+  refused. A held position keeps the margin it was opened with; one taken over from the broker gets its symbol's margin.
+- **A backtest of one symbol from Yahoo runs on the Rust core.** `run_backtest(strategy, load_yfinance("SPY"))`, a table by date only,
+  stopped with an error when the core was installed. Both engines now read it the same way, and `write_report(..., data=...)` takes
+  the same table.
+- **`--write-stream` includes a weights book's fills.** The export of a run read fills from trades, and a weights book or
+  another target strategy has fills but no trades. The equity was right, while its fills, holdings and fees were missing.
+  All are in the files now, so a run of rules beside a weights book ends at the account's own positions, cash and fees.
+- **`--write-stream` works on intraday runs.** Every session was dated 1970-01-01, so the export of any intraday run, with
+  rules alone too, stopped with an error. No fill of an intraday run is labelled an auction. A delisting that paid
+  nothing is exported at a price of 0.
+- **The sample weights book shares its account with a sleeve of limit orders**, 60 % and 40 %, in Python and in the script,
+  and the [guide](docs/guides/WEIGHT_BOOKS.md) shows both forms. It also says now that each strategy's percentages are of
+  the whole account.
+- **`photontest expand` writes `Weights:` as it was.** Beside another short form it also wrote the fields `Weights` stands
+  for, and the result did not run.
+- **Look-ahead checks cut the history where a column says something new.** A weights part that trades at month ends could
+  read the next close and pass, because the three dates the history is cut at were days it did not trade. For each such
+  date it is now also cut at the last bar before it where a target changed.
+- **Weights books at clock times: the look-ahead check also catches a rule that compares two later prices.** It cuts the
+  history at decisions of up to six clock times, targets of zero included, and moves each later price by its own amount.
+  A check takes about a fifth longer.
+- **Look-ahead checks: a remembered pass names the daily input a fold worker read.** With `fold_workers` above 1, new
+  `tf_data` days beside the same minute bars could reuse an earlier pass in the same process.
+- **Weights books need split-adjusted prices, and a run on raw ones says so.** On raw prices with a `split_ratio` column
+  the blocks take a split for a price move. One info line, in `pt.summary` too, names the first split.
+- **`pt.latest_weights` leaves out a row dated on a market holiday** when the options name a `calendar`, as the run does.
+- **Scripts: an item named like a built-in is refused as such.** A parameter called `Days` got a list of naming rules; the
+  message now says that `Days` is a built-in name.
+- **Weights books: weights above the account's limit are named.** A book that asked for 150 % ran at 100 % without a
+  word. One info line, in `pt.summary` too, now gives the size asked, the limit and the options that raise it
+  (`enable_leverage`, `max_leverage`). The fills are as before.
+- **Weights books: a failed look-ahead check names the part that reads ahead.** It named the book's open target and a
+  symbol the leaking part never held (the hedge, say). It now names the first node that fails, before the nodes above it
+  and the book, with its leaves and overlays and a symbol it holds.
+- **A refused column or book parameter lists the valid names**, the nearest ones first.
+- **Weights books: a run that did not check for look-ahead says so.** One line in the run's notes and in `pt.summary`
+  names the option `check_columns=True`. `pt.summary` also no longer says that no entry signals matched when a target
+  strategy traded.
+- **Scripts as parts of a weights book: the check says how each one runs**, as its own Nodes or as a model on its own
+  capital.
+- **Weights books: the look-ahead check needs little more memory than the fold.** It held every node's outputs of the
+  full run and of each rerun at once, several times the fold's own memory on a book with many nodes. It now makes each
+  output only while it is compared; it compares the same outputs with the same tests. A live step also no longer keeps
+  every node's whole table to log its last row.
+- **Look-ahead checks: a remembered pass names when a series is known.** In one PhotonTest process, a pass with a series
+  known at the close could skip the check of the same book and values known only before the next open.
+- **Weights books: three small gaps between Python, `Node:` sections and `Column(...)` closed.** Two blocks of one kind
+  (two hedges, say) work in `t.node` and `t.book`, the second as `hedge_2`; a leaf may return its one output as a dict,
+  as a column may; and a script part's IncludeList and ExcludeList match the book's symbols in any letter case.
+- **Weights books: a script part's own `Column(...)` can read a dated series.** The same column worked in a normal run
+  and stopped the book with a `KeyError` inside `Script(...)` / `t.script(...)`.
+- **Weights books: an infinite weight stops the run and names the part.** A leaf, combiner or overlay that divided by
+  zero gave a zero target, which closed the holding. In live the node now holds its last good row, as for any part that
+  fails. A missing weight still counts as 0, and a value inside a leaf's own warm-up is not used.
+- **Weights books: a hedge or gate symbol that listed late passes the look-ahead check.** `hedge`, `atr_gate`,
+  `stress_scale` and `dispersion_scale` stopped the check with "no prices for ..." when their symbol listed after one of
+  the check's cut dates, so live could not activate the book. On history cut before the listing they now do what they do
+  on those dates of the full run: no hedge, scale 1. A symbol the data never has is still refused.
+- **Weights books: a backtest that reads an `at: open` series always runs the open-time look-ahead test.** Such a value
+  is known only before the next open. A close target that used it (a leaf outside the `day` slot, or the one common
+  scale of `interval_cap`) gave an excellent backtest with no warning, and live then refused the book. The run now stops
+  and names the output. Use the `day` slot and `interval_cap(..., separate=True)`; `causal_check="off"` skips the test.
+  With the checks on, the test now looks at a day the open targets trade, so a monthly part is tested too.
+- **Weights books: a block in the wrong place is refused when the book is built, and `book_continuing` is no output.**
+  `t.node(..., overlays=[t.hedge(...)])` built and then failed inside the run; `t.node` and `t.book` now name the
+  mistake ("hedge is an event overlay, not a node overlay"). The continuing book a live step trades toward when its
+  fold fails is logged as before (`continuing` in the weights block) and is no longer listed as a column output (no
+  backtest could read it).
+- **Files are safer.** An export of a script replaces only a file that begins like that export. PhotonDesk signs a browser in from
+  its icon or the page `photondesk` names; the bare address asks for the start code. The app's database, script history, saved runs
+  and share previews are readable by their owner only.
+- **Smaller fixes:** rounding a fill to the price step is no longer shown as a cost. `PHOTONTEST_TRIAL_REGISTRY_PATH=off` keeps no
+  count file anywhere, also in the app's optimizer and for agents. A failed reference pack says when only percentages of a fixed
+  `Allocation` moved. The shipped crypto sample runs again.
+- **Deposits and withdrawals are no profit** in the app's bootstrap, the regime analysis and the rolling test either.
+- **Weights books:** `pt.summary` prints one line per strategy and node, and a book that was cut to what the account may
+  hold says so.
+- **Agent tools** refuse files outside the allowed folders also when engine options or a saved portfolio name them.
+- **Smaller:** script stats files print `n/a` instead of `nan%`; runs of saved portfolios on Yahoo prices also name symbols
+  whose last close is missing; the exposure of a strategy with an `Allocation` is measured on that allocation.
+- **Target-mode result assembly: single-pass build and NumPy metrics.** Rust-core target runs now build the final
+  `target` result records in one pass directly from the core's arrays (skipping intermediate dataclasses and payload
+  copies), compute target notional and count metrics from NumPy, and skip building an unused `PORTFOLIO` target
+  payload on single-strategy runs when `return_portfolio` is off. Every returned result row keeps its own lists,
+  record dicts, policy dicts and metrics, and every key, value and order of `result["target"]` is unchanged.
+- **Weights books: free cyclic fold garbage after a pooled fold.** When `fold_workers` is above 1, the fold now
+  runs one garbage collection after its inner frame exits so cyclic fold closures promoted to generation 2 by the
+  worker pool's `gc.freeze()` / `gc.unfreeze()` do not keep `bars` and declared-input frames alive through later
+  engine phases.
+- **Weights books: fold workers run further ahead.** With `fold_workers` above 1, the workers go on with later leaves
+  while the fold waits for a slow leaf or runs its own combiners and overlays: up to 9 leaves per worker beyond the
+  one the fold takes next (was 3), so the fold's process may hold up to 9 x workers finished leaf frames. Measured on
+  a 96-node book (979 symbols, 2,756 rows, 2 workers): fold 88 -> 82 s, peak memory +0.4 GB; results identical.
+- **Weights books: a backtest keeps only the node outputs it reads.** A backtest's fold keeps the book's own outputs
+  and each tracker's node, and drops every other node's weights once its parent has combined them, so a book with
+  many nodes no longer holds rows x symbols x 8 bytes twice per node, nor aligns each one for the engine. When the
+  backtest opts into the look-ahead check, the fold keeps every output to compare every node. The outputs the run
+  reads, and so every result, do not change. `docs/guides/WEIGHT_BOOKS.md`, section 3.
+- Rust core (internal): an event-holdings model run (private option `_event_holdings`) records each row's holdings
+  after its close and after a dry-run next open on a saved copy of the book, priced at the decision close and
+  reading nothing of the next row; groundwork for whole scripts as parts of a weights book. Target-mode strategies
+  are included: the dry run plans their NextOpen batch on a saved copy of the target book (a next-row split is not
+  read). Other runs are unchanged.
+- Rust core: target-mode futures backtests. A supplied roll-cost matrix now runs on Rust for target sleeves: each
+  held target slot pays or receives the roll on its own side, as on the Python engine; such runs fell back to Python
+  and their results do not change. An authored `RollCost` on a target strategy is new on Rust (the Python engine
+  refuses it). FuturesMargin now runs with target sleeves
+  on Rust: target fills keep principal accounting, each target lot freezes its FuturesMargin at its decision, also when a volume-capped
+  remainder opens on a later bar (released oldest first), and the target cash check, a target formula's `Cash` and StatsGroup `MinFreeCash` read the
+  futures free cash, so the margin bounds the size. A target sleeve beside a rules sleeve with FuturesMargin was
+  refused on Rust and fell back to Python, whose target cash check reads the plain cash: on Rust such a book now
+  sizes against the collateral view (a result change for those runs). FuturesMargin on a target strategy itself is
+  new (the Python engine refuses it). The `futures_margin` maintenance model covers target slots, and
+  `schedule_conservative` liquidates them with the target liquidation, as on Python (the same open's batch buys the
+  position back while the target asks for it). An n/a FuturesMargin drops only that adjustment's opening part. Orders
+  runs and live trading still refuse FuturesMargin and the maintenance model with target owners.
+- Rust core: `SessionOpen`, `SessionHigh` and `SessionLow` run as direct operands of `+ - * /` in formulas (they
+  fell back to Python, or refused with `core="rust_only"`).
+
 ## 0.10.6
 
 - `photontest quickstart` and the free starter pack run again on a day Yahoo has lost. On 22 December 2026 Yahoo's list had no
@@ -46,15 +887,14 @@
   a price-order strategy or a ThisClose/NextClose strategy beside it stay on Python with the option.
 - Rust core: a known delisting's cash payout (`delist_price`) now books at its declared price under
   `slippage_model='sqrt_impact'` and `impact_model` too, as without them (no slippage, fee, impact or rounding); the
-  size-priced exit path used to price it again. Rust only: the Python engine ignores `delist_price`
-  (KNOWN_BUGS Delist-Price-1).
+  size-priced exit path used to price it again. Rust only: the Python engine ignores `delist_price`.
 - Rust core, target mode with separate strategy cash and balance interest: a NextOpen or NextClose target formula
   that reads `Cash` now sizes from the strategy's cash at the previous close, before the night's interest, as the
   Python engine does. The Rust core read it after the interest, so the target could differ by a few shares.
 - Rust core, target mode: a ThisClose or NextClose target sleeve beside an ordinary sleeve with intraday ExitStop or
   ExitLimit now runs on Python. The Python engine runs the close target orders before the bar's intraday stop and
   limit exits, the Rust core after them, so a target could trade a bar apart when such an exit filled earlier in the
-  bar (KNOWN_BUGS Target-Close-Order-1). The results are Python's until the Python order is fixed.
+  bar. The results are Python's until the Python order is fixed.
 - Rust core, sequential selector: a Quantity formula that reads `Cash` (for example `IIF(Cash >= 9000, 20, 0)`) now
   runs on Python. The Python engine sizes each order at its fill, with the cash left after the bar's earlier fills;
   the Rust core read the cash at allocation, so a bar with several entries could size them differently. The RealTest
@@ -72,7 +912,7 @@
   from Python to Rust. Still on Python: Reduce beside group exposure caps, scheduled NextClose entries with
   strategy-equity sizing, group caps over a target member, OrderSum with `setupskip_uses_prev_close_equity`.
   A tracker's OrderSum `FillFraction` reads its own S.Alloc beside combined equity too, as on Python (Rust read the
-  account's there). (543 row 6)
+  account's there).
 - **Live: close entries and limit entries in one book.** A book that enters at the close (ThisClose market entries)
   may now also hold resting limit or stop entry strategies, for example a month-end buy at the close beside a
   next-session limit dip. Such a book's close event cancels its working limit and stop entries before it plans
@@ -148,11 +988,11 @@
 - Docs: a Google Colab quick-start notebook, `examples/notebooks/photontest_quickstart.ipynb`, with an Open in Colab
   badge in the README. It installs PhotonTest from PyPI, runs `photontest quickstart` on free daily prices, shows the
   key numbers and an equity chart, then changes the rotation's score and compares the two runs.
-- Rust core, Orders mode (owner 563, row 63): a book that buys at the close steps on Rust, as on Python. The live
+- Rust core, Orders mode: a book that buys at the close steps on Rust, as on Python. The live
   close step's `close_decision_bar` (ThisClose entries uncapped by the bar's fill feedback, the close decisions
-  recorded) and `close_settlements` (named cells take no native close action; each leg closes or opens exactly its
+  recorded) and `close_settlements` (named cells take no close action of their own; each leg closes or opens exactly its
   settled shares at the close and is reported) run in Rust Orders mode, and so does a deferred exit fill
-  (`deferred_exit_ts`, booked at the next good bar's start, W5 #2). With either close input a released ThisClose
+  (`deferred_exit_ts`, booked at the next good bar's start). With either close input a released ThisClose
   entry is sized without the same-close exit proceeds, as on Python (research keeps the RealTest rule). Before, these
   inputs were refused on Rust, so such a book could not be enabled on the Rust core.
   A proven exit (a settled or deferred exit fill) books exactly its shares on Rust, as on Python. An
@@ -177,9 +1017,9 @@
   their wall time through the cycle log across DST.
 - A symbol `Extern($SYM, f)` in a Data item on another clock (a `BarSize: Daily` block of an hourly book) whose
   formula has a value where SYM has no bar (`BarDate`, `BarDateTime`, a constant, `NoNaN(C, 2)`) runs on the Rust core
-  (543 row 3, other clock; it used to hand the run to Python). Rust equals the Python loop: a period of that clock
+  (it used to hand the run to Python). Rust equals the Python loop: a period of that clock
   without any of SYM's bars (a missing day, before SYM lists, after it ends) is nan, a period with some of its bars has
-  the value (RealTest guide 13158, 9531-9532). Still refused on Rust: such a formula with a lag or window when SYM
+  the value. Still refused on Rust: such a formula with a lag or window when SYM
   misses a row after its first bar, and a time of day (`BarDateTime`, `BarTime`, `Hour`, `Minute`) inside such an
   Extern on a weekly or monthly clock (the two cores stamp those periods differently).
 
@@ -212,7 +1052,7 @@
   one-line install, `claude mcp add photontest -- photontest mcp` adds it to an agent.
 - `photontest mcp` starts the MCP server, the same as `photontest-mcp`. The server now reports PhotonTest's version to
   MCP clients (it reported the MCP SDK's).
-- Rust core, Orders mode (owner 563: everything on Rust): target-mode books step on Rust, as on Python. On the synthetic
+- Rust core, Orders mode: target-mode books step on Rust, as on Python. On the synthetic
   bar each target fill's FIFO legs are order rows (the close leg an exit, the open leg an entry); the seed carries each
   target position's lots and the planner's prior targets and working orders, and a seed with them runs on Rust; live
   fill feedback caps each target leg by its order's fill, books a target exit beyond the model as a target liquidation,
@@ -231,7 +1071,7 @@
   supplied timeframe bars (`tf_data`), with a Library item named C, an Extern inside them or them inside an Extern
   (Python rejects both), `Highest`/`Lowest`/`PercentRank` of them in a strategy formula (Python fails there), an
   offset, a window or a filtered `#` aggregate of them on a panel with missing bars, with strict warm-up, and when
-  their columns would need more than 4 GiB (543 row 59).
+  their columns would need more than 4 GiB.
 - A runtime `StrategyScore`, `EntryScore` or `SetupScore` runs on the Rust core when it reads the settled strategy
   statistics (`S.TWEQ`, `S.NetPct[1]`, `S.DDPct`, also periods back) or, for StrategyScore and EntryScore, `NetExp`
   and its parts on the bar's opening book; a SetupScore reads them through `Extern(@Strategy, ...)` or
@@ -242,20 +1082,19 @@
   evaluation"); it now runs. Still refused on Rust (the run goes to Python): scores reading `S.Positions`, `Cash`,
   `Equity`, `OrderSum` or other book state that moves between turns (RealTest re-scores at each turn, both cores
   once per bar), a StrategyScore reading market data, the sequential selector, strategy clocks, Sessions, NextClose
-  entries and target mode. `SetupSum` in `SetupScore` now runs on the Python loop as RealTest measured it (RES-6):
+  entries and target mode. `SetupSum` in `SetupScore` now runs on the Python loop with a fixed rule:
   the running count of the bar's setups in symbol order, the scored one included; it used to raise. Inside
-  `Extern`/`Combined` it is still refused, and Rust still refuses `SetupSum`. (543 P1-b6, rows 12, 27, 28)
+  `Extern`/`Combined` it is still refused, and Rust still refuses `SetupSum`.
 - A strategy that is the first member of several StatsGroups with a `MaxNewPos` formula (for example its own
-  `MaxNewPos` formula and a shared group budget) runs on the Rust core (543 P3-b7, row 30; it used to hand the run to
+  `MaxNewPos` formula and a shared group budget) runs on the Rust core (it used to hand the run to
   Python, results are the Python loop's): each group's formula is evaluated on its own and checked against that
   group's count. **Behaviour change (Rust only):** a `MaxNewPos` formula reading the caller's own position
   memory (`BarsSinceEntry`, `BarsSinceExit`) is now refused on Rust; it read the best-ranked candidate's
-  symbol, the Python loop cannot run it, and RealTest gives capacity formulas no symbol context (native probe
-  pending). Still refused on Rust: a `MaxNewPos` formula with `ThisClose` entries or a close-entry first member
+  symbol, the Python loop cannot run it, and a capacity formula has no symbol of its own. Still refused on Rust: a `MaxNewPos` formula with `ThisClose` entries or a close-entry first member
   (both cores), Cash or the equity statistics in one on a coarser or named clock, and entries decided at different
   closes in one bar.
 - Rust core, capital sizing (`capital_factor` or `fixed_sizing_capital`) after the account equity falls to zero or
-  below (543 rows 66a-66d): the run now stays on Rust and does what the Python loop does. New entries are blocked
+  below: the run now stays on Rust and does what the Python loop does. New entries are blocked
   (an entry sizes zero and is reported as `zero_sizing`, or `qty_zero_after_sizing` with the sequential selector;
   a RealTest order sized earlier is refused at its fill as `capital_sizing_equity_nonpositive`), exits keep
   running, and the `capital_sizing_equity_nonpositive` warning comes once. The check runs at the open and at the
@@ -282,7 +1121,7 @@
   book when its prices exist. `photontest doctor` ends with a pointer to it. The Starter Book's optional
   single-stock sleeve was removed. PhotonDesk's built frontend ships with the source, so `photondesk` runs without
   Node.js. `examples/strategy_library/rotation/dual_momentum.py` is now `equity_momentum_switch.py`.
-- Live daemons, `portfolio_options.core: rust` (DECISIONS 563/576): no event reruns on Python any more. A Rust
+- Live daemons, `portfolio_options.core: rust`: no event reruns on Python any more. A Rust
   refusal or failure at an event fails that step (`engine_cycle_failed`, reduce-only, nothing sent; the two
   missed-open refusals still halt). Enable and deploy, which already refused a book the Rust core cannot run, also
   try a book that enters at the close in its close-event shape, so such a book is refused while it asks for Rust.
@@ -290,12 +1129,12 @@
   runs on Rust too; it ran on Python. A portfolio rollback keeps the deployment's core; it dropped it, so a
   rolled-back Rust book stepped on the default core until the next restart.
 
-- RTS tests with `MarkToMarket: False` or `EndOfTestExits: False` now run on the Rust core (543 row 4). Their reports
+- RTS tests with `MarkToMarket: False` or `EndOfTestExits: False` now run on the Rust core. Their reports
   read the per-bar dividends or the open positions at the end, which Rust did not return, so every such script
   fell back to the Python loop. Rust now returns both; trades, curves and reports equal the Python loop. No values
   change. `SavePositionsAs` with `EndOfTestExits: True` and `S.FuturesMargin`/`S.FreeCash`/`S.Interest` in reports
   still fall back.
-- Exit levels run on the Rust core in more forms (543 P3-b2; they used to hand the run to Python, results are the
+- Exit levels run on the Rust core in more forms (they used to hand the run to Python, results are the
   Python loop's): `{TIF: Day}` on `ExitStop` / `ExitLimit` on the test clock (no effect there) and on a sub-daily
   strategy clock (the Day level is frozen for its logical session, a bar level for its owner period, each level on
   its own key); NetExp and its parts in a resting `ExitStop` / `ExitLimit` on a strategy clock or a Session; close- and
@@ -303,7 +1142,7 @@
   native or Session clock, which read the `NextOpen` rule's decision row and qualify on its close. Still refused on
   Rust: a Day exit level on a Daily or coarser clock or on a test-clock strategy beside a strategy clock, `ThisClose` / `NextClose` levels on a
   coarser clock, target and Orders mode. Book totals (`Combined(PositionSum(...))`, `OrderSum`) in an exit level
-  stay refused by both cores (RealTest documents OrderSum for entry formulas only; native probe pending).
+  stay refused by both cores.
   Fixed on Rust (results are now the Python loop's): a `NextOpen` `ExitStop` / `ExitLimit` that fills at the open
   pays its own `StopSlip` / `LimitSlip` (read on the fill bar), not `OpenSlip`, also on the test clock; on a strategy
   clock or a Session its exit time is the execution bar's start (the open), not its end.
@@ -317,7 +1156,7 @@
   Still on Python: scheduled NextClose entries with strategy-equity sizing, group caps over a target member,
   OrderSum with `setupskip_uses_prev_close_equity`.
   A tracker's OrderSum `FillFraction` reads its own S.Alloc beside combined equity too, as on Python (Rust read the
-  account's there). (543 row 6)
+  account's there).
 - Rust core: a working entry order under a PriceRound formula (`PriceRound: If(...)`) that rests past its bar
   (`entry_order_days > 1`) rounds its level again on each later bar with that bar's step, as the Python engine does.
   Under the RealTest selector the Rust core kept the step of the order's first bar, so a step that changed while the
@@ -336,22 +1175,21 @@
   dates; no such formula was found. Data with integer bar dates refuses them. `TradeStat*(value, count, symbol)`,
   the third argument keeping the trades on one symbol (`Symbol`: its own), now runs on Rust too (it ran on the
   Python loop only; the Python bar core still hands such a run to the loop; a text or Extern filter such as `"SPY"` stays
-  on Python, as does an RTS symbol reference, KNOWN_BUGS TradeStat-Symbol-RTS-1). **Behaviour change:** a filtered
+  on Python, as does an RTS symbol reference). **Behaviour change:** a filtered
   `TradeStat` over `T.QtyIn` or `T.NetPct` after partial exits now reads Rust's per-piece values on Rust (`T.QtyIn`
-  the piece's own quantity, as RealTest; the Python loop reads the whole entry's, KNOWN_BUGS Trade-Record-1), as
+  the piece's own quantity, as RealTest; the Python loop reads the whole entry's), as
   the unfiltered form already did. Rust refuses `T.DateIn`/`T.DateOut` on non-UTC calendar
   dates, as it does `EntryDate`.
 - Strategy statistics read inside formulas (`S.TWEQ`, `S.NetPct`, `S.DDPct`, `S.DDDlr`, drawdowns, own, StatsGroup
   and Combined) now include the carry a strategy's positions earn or pay in a shared account (dividends, futures
-  funding, roll costs, financing), as RealTest and the Rust core do and as `Graphs`/`Results` already showed
-  (native `combined_dividends_statistics`). Behaviour change on the Python loop and Numba core: a shared-cash book
+  funding, roll costs, financing), as RealTest and the Rust core do and as `Graphs`/`Results` already showed. Behaviour change on the Python loop and Numba core: a shared-cash book
   that reads its own or a group's statistics in a formula and holds such carry now gets the carry-inclusive value.
-  An own-basis strategy's statistics allocation now uses the same net previous row on every core (Rust too). (543 X1)
+  An own-basis strategy's statistics allocation now uses the same net previous row on every core (Rust too).
 - Own-basis sizing in a shared account (`S.Equity` read in a formula, `Allocation: S.Equity * k` and its `S.Alloc`)
   now includes the carry the strategy's positions earn or pay (dividends, futures funding, roll costs, financing),
   as RealTest's per-strategy `S.Equity` does and as the strategy's `Graphs`/`Results` curve already showed. Behaviour
   change on every core (Python loop, Numba core, Rust): a book that sizes from its own equity beside other strategies
-  in one account and holds such carry trades different sizes (the `combined_dividends_statistics` book with
+  in one account and holds such carry trades different sizes (an example book with
   `Allocation: S.Equity * 0.5` buys 10, 50, 310 shares where it bought 10, 40, 170). A sole strategy's
   explicit `Allocation: S.Equity * k` now counts its positions' carry too (its `S.Equity` in a formula already read
   the account's postings). Where a run carries no RealTest compounding metadata (Python API strategies), an own-basis strategy's
@@ -359,11 +1197,11 @@
   percent drawdowns (`S.DDPct`, `S.MaxDDPct`). Separate accounts (`StartPercent`) and
   `Combined(S.Equity)` sizing are unchanged. Another strategy's equity read through `Extern(@name, S.Equity)` (and
   its `Cash`) includes that strategy's carry too, at the decision close for a NextOpen setup (Python loop and Numba
-  core; Rust refuses a strategy scope's Equity/Cash read). (543 D1)
+  core; Rust refuses a strategy scope's Equity/Cash read).
 - `FeesList` / `CashList` owner flows run on the Rust core (it used to hand the whole run to Python). The amounts
   post at the start of their session, before its fills, so a same-day deposit can fund an order. The equity
-  statistics read in formulas leave CashList amounts out (as native `wave_v/cashlist`); before, Python refused those
-  reads. `S.DDDlr`/`S.MaxDDDlr` with a `FeesList` stay refused on every core until a native probe. (543 row 22)
+  statistics read in formulas leave CashList amounts out; before, Python refused those
+  reads. `S.DDDlr`/`S.MaxDDDlr` with a `FeesList` stay refused on every core.
 - Rust core: runs that went to Python now run on Rust with the same results: `rt_rank_mode="realtest"`,
   `qty_type="fraction"` (the order's dollars are Quantity times the account's cash, or the strategy's own cash with
   separate cash; fraction under the sequential selector, with pyramiding, in Orders mode or on a strategy clock
@@ -374,7 +1212,7 @@
   too): `S.Exposure` in a trading formula marks a held symbol at the formula bar's own close; on a malformed bar
   (`data_validation_mode` warn/off) that is the supplied close, or the fill price when the close is missing, as
   the Python loop does (Rust used to carry the last valid close). The trade-count statistics (`S.Entries`, `S.WinPct`, ...) stay refused on
-  intraday bars on both cores until RealTest's intraday answer is measured.
+  intraday bars on both cores.
 - `accrue_funding=True` on perpetuals without a `funding_rate` column raises its error on the Rust path directly (the
   run no longer goes to Python to fail there). Changed: with `asset_class="crypto_linear_perp"` (or perpetual
   instrument metadata) and no `account_model`, the Rust core used to run such a backtest without funding; it now
@@ -400,7 +1238,7 @@
   when x had a value without the bar: `Extern($BTCUSDT, BarDateTime) = BarDateTime` was true on every row, also
   where BTCUSDT had no bar, and `Extern($SYM, NoNaN(C, 0))` was 0. Lags and windows in x count SYM's own bars, as
   before. Such Data items on the test's own clock now run on the Rust core with the same values; they fell back to
-  Python. A native RealTest check follows.
+  Python.
 - Rust core: a Data item whose lag or window reads values a symbol has before it lists (`NoNaN(C, 0)[5]`,
   `MA(NoNaN(C, 0), 20)`) runs on Rust on late-listed symbols, with Python's values; it fell back to Python. Still on
   Python: the same read in a recursive Data item, on a Data or Session clock other than the test's, over a
@@ -410,7 +1248,6 @@
   profit: a deposit of 1000.01 on a flat book used to make `S.DDBars` 1 on every core while the report showed 0.
   A seed restored mid-run (Orders step inputs) books its corrected history against the previous row as the bar
   began, so a corrected fill loss counts in the statistics again (Python loop; Rust refuses S.* reads with a seed).
-  (543 X1 review)
 - `walk_forward_script(end=...)`: every run (candidates, stitched, baseline and the shared load) now hides the bars
   after `end` as a sealed holdout does, so `EndDate: Latest` and `NumBars` count from the last bar on or before `end`
   and the result equals a run on the file cut at `end` (bars after `end` used to move every window, and a long tail

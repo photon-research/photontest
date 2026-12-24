@@ -21,12 +21,14 @@ import RtsSourceEditor from "./RtsSourceEditor";
 import RtsDiskBar from "./RtsDiskBar";
 import { useRtsFile } from "./useRtsFile";
 import ScriptHistoryDialog from "@/components/history/ScriptHistoryDialog";
+import PaperDialog from "@/components/live/PaperDialog";
+import { liveTradingEnabled } from "@/constants/featureFlags";
 import OptimizeCreator, { type OptimizeRunMode } from "@/components/optimize/OptimizeCreator";
 import ExpressionReference from "./ExpressionReference";
 import ProbeResults from "./ProbeResults";
 import { EmptyState } from "@/components/common/Loading";
 import { getSession, updateSession, updateSessionSource, regenerateSessionSource, validateSession, type ValidationResult } from "@/api/sessions";
-import { startRun, listRuns, getRun, cancelRun, probeSession, exportSessionCode, type RunRecordOptions } from "@/api/runs";
+import { startRun, listRuns, getRun, cancelRun, probeSession, exportSessionCode, type RunRecordOptions, type RunStartOptions } from "@/api/runs";
 import { downloadTextFile } from "@/utils/download";
 import { getRunCached, invalidateRun, invalidateSessionRunCache, type RunNotesSaved } from "@/stores/runCache";
 import { useResultsViewStore } from "@/stores/resultsViewStore";
@@ -50,6 +52,7 @@ import { openDefaultDataSetting } from "@/api/settings";
 import type { RtsCheckResult } from "@/types/rts";
 import { UNTITLED_SCRIPT } from "@/constants/words";
 import { runHint } from "@/utils/runKeys";
+import { RecordContext, type RecordKey } from "@/components/results/RecordBox";
 import { takeRunOnOpen } from "@/utils/starterScript";
 
 // Results owns the Plotly-heavy analysis surface. Loading it only when a session
@@ -57,12 +60,15 @@ import { takeRunOnOpen } from "@/utils/starterScript";
 // initial preload graph while preserving the existing session/results contract.
 const ResultsPanel = lazy(() => import("@/components/results/ResultsPanel"));
 const RtsTablesView = lazy(() => import("@/components/results/RtsTablesView"));
-const RunIdentity = lazy(() => import("@/components/results/RunIdentity"));
+const RunHeader = lazy(() => import("@/components/results/RunHeader"));
 
 interface Props {
   sessionId: string;
   name: string;
 }
+
+/** Editor and results stand side by side from here on: a 1050 px window less its 56 px side bar. */
+const SIDE_BY_SIDE_PX = 994;
 
 // X24: per-session persistence key for the editor "focus" (maximize results)
 // toggle. Scoped to sessionStorage so it survives tab switches/reloads within a
@@ -179,8 +185,8 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
 
   const [resultsViewReset, setResultsViewReset] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
-  // C: jump to the Runs workbench with the newest run focused.
-  const [compareSignal, setCompareSignal] = useState(0);
+  // C jumps to the Runs workbench, the Robustness button to its tab: a new object opens it.
+  const [openTab, setOpenTab] = useState<{ view: "runs" | "robustness" | "signal" }>();
   // A past run's script shown read-only in the editor ("reopen a past version").
   const [viewing, setViewing] = useState<RunSource | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
@@ -261,11 +267,27 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     }
   }, [sessionId]);
 
-  const editorFocusRef = useRef(editorFocus);
-  editorFocusRef.current = editorFocus;
-  const handleToggleEditorFocus = useCallback(() => {
-    setEditorFolded(!editorFocusRef.current);
+  // Too narrow for both, one of them shows: what was picked last, else the results once there are some.
+  const [narrow, setNarrow] = useState(false);
+  const [narrowPick, setNarrowPick] = useState<"editor" | "results" | null>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    // A tab behind another one has no width and keeps its layout.
+    const observer = new ResizeObserver(() => { if (root.clientWidth > 0) setNarrow(root.clientWidth < SIDE_BY_SIDE_PX); });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  const showResults = !narrow || (narrowPick ?? (resultsRun ? "results" : "editor")) === "results";
+  const showEditor = narrow ? !showResults : !editorFocus;
+  const showEditorNow = useCallback(() => {
+    setEditorFolded(false);
+    setNarrowPick("editor");
   }, [setEditorFolded]);
+  const handleToggleEditorFocus = () => {
+    if (narrow) setNarrowPick(showEditor ? "results" : "editor");
+    else setEditorFolded(showEditor);
+  };
 
   const buildConfigFromSession = useCallback((session: Awaited<ReturnType<typeof getSession>>): PortfolioConfig => {
     const base = defaultPortfolioConfig();
@@ -510,6 +532,8 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     setSourceText(session.source_text ?? "");
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [paperOpen, setPaperOpen] = useState(false);
+  const closePaper = useCallback(() => setPaperOpen(false), []);
   const rtsFile = useRtsFile({
     sessionId,
     enabled: isRts && !!originPath,
@@ -688,7 +712,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
 
   // Start a run of the saved session and follow it; `kind` picks an RTS operation.
   const submitRun = useCallback(async (
-    persistedConfig: PortfolioConfig | null, kind?: RtsRunKind, options?: RunRecordOptions, rerun = false,
+    persistedConfig: PortfolioConfig | null, kind?: RtsRunKind, options?: RunStartOptions, rerun = false,
   ) => {
     // Clear any prior rerun diff; the completion effect repopulates it.
     setRerunDiff(null);
@@ -730,11 +754,12 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   }, [sessionId, config.engine_options]);
 
   // Authored RTS: save the text, then run it as a Test, Optimize or Scan.
-  const handleRtsRun = useCallback(async (kind: RtsRunKind, rerun = false) => {
+  const handleRtsRun = useCallback(async (kind: RtsRunKind, rerun = false, opening?: RunStartOptions) => {
     if (runInFlightRef.current || runningId) return;
     // No data source at all: the toolbar points at Settings, Default data.
     if (rtsNoSourceRef.current) return;
     runInFlightRef.current = true;
+    setNarrowPick("results");
     setViewing(null);
     setNotice(null);
     setReused(null);
@@ -751,7 +776,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     }
     // Only a Test has results to break down; the options are off unless ticked.
     const asked = Object.values(recordOptions).some(Boolean);
-    await submitRun(null, kind, kind === "rts_test" && asked ? recordOptions : undefined, rerun);
+    await submitRun(null, kind, kind === "rts_test" && (asked || opening) ? { ...recordOptions, ...opening } : undefined, rerun);
   }, [runningId, saveSourceNow, submitRun, recordOptions]);
 
   // First start: the starter script runs once by itself, the same as pressing Run.
@@ -779,6 +804,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     // No data source: Run waits for one (the picker is highlighted).
     if (!configRef.current.data_source?.trim()) return;
     runInFlightRef.current = true;
+    setNarrowPick("results");
     // A run always runs the current version, not a past one being viewed.
     setViewing(null);
     setNotice(null);
@@ -907,7 +933,10 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   const paletteKeys = useShortcutStore((s) => s.getKeys("palette"));
   const toggleEditorKeys = useShortcutStore((s) => s.getKeys("toggleEditor"));
   const compareKeys = useShortcutStore((s) => s.getKeys("compare"));
-  const handleJumpToCompare = useCallback(() => setCompareSignal((v) => v + 1), []);
+  const handleJumpToCompare = useCallback(() => {
+    setNarrowPick("results");
+    setOpenTab({ view: "runs" });
+  }, []);
   const sessionShortcuts = useMemo(
     () => ({
       [runKeys]: handleRun,
@@ -916,7 +945,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
       ...(toggleEditorKeys ? { [toggleEditorKeys]: handleToggleEditorFocus } : {}),
       ...(compareKeys ? { [compareKeys]: handleJumpToCompare } : {}),
     }),
-    [runKeys, handleRun, isRts, handleSaveScript, toggleEditorKeys, handleToggleEditorFocus, compareKeys, handleJumpToCompare],
+    [runKeys, handleRun, isRts, handleSaveScript, toggleEditorKeys, narrow, showEditor, setEditorFolded, compareKeys, handleJumpToCompare], // eslint-disable-line react-hooks/exhaustive-deps
   );
   useKeyboardShortcuts(sessionShortcuts);
 
@@ -1058,11 +1087,11 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     getRunSource(request.runId)
       .then((source) => {
         setViewing(source);
-        setEditorFolded(false);
+        showEditorNow();
         setNotice(null);
       })
       .catch(() => setNotice("Could not load that run's script."));
-  }, [viewRequest, sessionId, setEditorFolded]);
+  }, [viewRequest, sessionId, showEditorNow]);
 
   // A past version was restored (here or from another view): reload the
   // portfolio. Pending debounced saves are dropped so they cannot overwrite it.
@@ -1203,6 +1232,63 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     return () => window.removeEventListener("photondesk:toggle-editor-mode", handler as EventListener);
   }, [sessionId, mode, handleModeChange]);
 
+  // The tick boxes beside the views of a Test (P&L breakdown, refused entries, best and worst point).
+  const record = useMemo(() => isRts ? {
+    on: { ...recordOptions, track_excursions: !!config.engine_options.track_excursions },
+    set: (key: RecordKey, on: boolean) => {
+      if (key === "track_excursions") handleRtsEngineOptionChange(key, on || undefined);
+      else setRecordOptions((options) => ({ ...options, [key]: on }));
+    },
+    openDays: (reason: string, again: boolean) => { void handleRtsRun("rts_test", false, { open_holdout: reason, ...(again ? { reopen: true } : {}) }); },
+    refresh: () => { listRuns(sessionId).then(setRuns).catch(() => {}); },
+  } : null, [isRts, recordOptions, config.engine_options, handleRtsEngineOptionChange, handleRtsRun, sessionId]);
+
+  // The reports start from a Test: the one shown, else the newest (only a Test has trades to count).
+  const testRunId = resultsRun?.kind === "rts_test" && resultsRun.status === "completed" ? resultsRun.id
+    : [...runs].reverse().find((r) => r.status === "completed" && r.trades != null)?.id;
+  const openReport = async (view: "robustness" | "signal") => {
+    if (!testRunId) return;
+    setNarrowPick("results");
+    if (testRunId !== resultsRun?.id) await handleSelectRun(testRunId);
+    setOpenTab({ view });
+  };
+
+  // About the portfolio, in the Details of whichever run is shown.
+  const details = (
+    <>
+      <RunHistoryStrip runs={runs} activeRunId={activeRunId} onSelectRun={handleSelectRun} />
+      <div className="flex flex-wrap items-center gap-x-3">
+        <SessionNotesField label="Portfolio notes" notes={notes} onChange={handleNotesChange} />
+        {displayLogs.length > 0 && (
+          <button type="button" onClick={() => setLogsExpanded((v) => !v)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+            {logsExpanded ? "Hide Logs" : "Show Logs"}
+          </button>
+        )}
+      </div>
+      {/* X16: what the last rerun changed against the run before it */}
+      {rerunDiff && (
+        <div className="max-h-[30vh] overflow-y-auto">
+          <RunRerunDiff
+            key={rerunDiff.id}
+            sessionId={sessionId}
+            currentRunId={rerunDiff.currentRunId}
+            previousRunId={rerunDiff.previousRunId}
+            onClose={() => setRerunDiff(null)}
+          />
+        </div>
+      )}
+    </>
+  );
+  const title = (
+    <EditableTitle
+      value={sessionName}
+      onSave={handleRename}
+      placeholder={UNTITLED_SCRIPT}
+      className="max-w-[240px] truncate text-sm font-semibold text-slate-200"
+    />
+  );
+  const toggleLabel = narrow ? (showEditor ? "Show results" : "Show editor") : showEditor ? "Hide editor" : "Show editor";
+
   return (
     <div
       ref={rootRef}
@@ -1230,15 +1316,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         }
       }}
     >
-      <div className="flex items-center gap-2 px-3 pt-1.5 pb-0.5">
-        <EditableTitle
-          value={sessionName}
-          onSave={handleRename}
-          placeholder={UNTITLED_SCRIPT}
-          className="text-lg font-semibold text-slate-200"
-        />
-        <SessionNotesField notes={notes} onChange={handleNotesChange} />
-      </div>
+      {!isRts && <div className="px-3 pt-1">{title}</div>}
       <RemovedOptionsBanner sessionId={sessionId} config={config} onSave={saveConfigNow} />
       {validationResult && (
         <ValidationBanner
@@ -1254,8 +1332,13 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
           saving={sourceSaveState === "saving"}
           running={running || !!runningId}
           onRun={(kind) => { void handleRtsRun(kind); }}
+          title={title}
+          onReport={testRunId ? (view) => { void openReport(view); } : null}
+          // An included file can hold the section too.
+          hasScan={/^\s*(Scan|Include)\s*:/im.test(sourceText)}
+          hasSignal={/^\s*(SetupScore|EntrySetup|Include)\s*:/im.test(sourceText)}
           onToggleFocus={handleToggleEditorFocus}
-          editorCollapsed={editorFocus}
+          toggleLabel={toggleLabel}
           {...(originPath ? {
             fileSaveState: rtsFile.saveState,
             fileSaveError: rtsFile.saveError,
@@ -1265,12 +1348,13 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
             onRunOnSaveChange: setRunOnSave,
             onHistory: () => setHistoryOpen(true),
           } : {})}
-          recordOptions={recordOptions}
-          onRecordOptionsChange={setRecordOptions}
           engineOptions={config.engine_options}
           onEngineOptionChange={handleRtsEngineOptionChange}
           needsData={rtsNoSource}
           onSetData={openDefaultDataSetting}
+          onPaper={originPath && liveTradingEnabled() ? () => setPaperOpen(true) : undefined}
+          paperWaits={rtsFile.saveState !== "saved" ? "Save the script first"
+            : runs.some((r) => r.status === "completed") ? null : "Test the script first"}
         />
       ) : (
       <EditorToolbar
@@ -1315,10 +1399,13 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         onToggleOptimize={() => setOptimizeVisible((v) => !v)}
         optimizeVisible={optimizeVisible}
         onToggleFocus={handleToggleEditorFocus}
-        editorCollapsed={editorFocus}
+        toggleLabel={toggleLabel}
       />
       )}
 
+      {isRts && originPath && paperOpen && (
+        <PaperDialog sessionId={sessionId} path={originPath} onClose={closePaper} />
+      )}
       {isRts && originPath && (
         <ScriptHistoryDialog
           sessionId={sessionId}
@@ -1366,7 +1453,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
       {runUsedOtherVersion && shownRunSource && (
         <div role="status" data-testid="run-used-other-version" className="flex flex-wrap items-center gap-2 px-3 py-1 border-b border-sky-900 bg-sky-950/40 text-mini text-sky-200">
           <span className="flex-1">Run #{shownRunSource.run_number} used a different version of this script than the editor shows.</span>
-          <button type="button" onClick={() => { setViewing(shownRunSource); setEditorFolded(false); }} className="rounded border border-sky-700 px-2 py-0.5 hover:bg-sky-900/60 cursor-pointer">
+          <button type="button" onClick={() => { setViewing(shownRunSource); showEditorNow(); }} className="rounded border border-sky-700 px-2 py-0.5 hover:bg-sky-900/60 cursor-pointer">
             Show that version
           </button>
         </div>
@@ -1411,93 +1498,6 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         </div>
       )}
 
-      {/* Editor zone */}
-      <ResizablePanel defaultHeight={300} minHeight={120} maxHeight={600} collapsed={editorFocus}>
-        {configLoading ? (
-          <div className="h-full flex items-center justify-center text-tiny text-slate-500">
-            Loading session...
-          </div>
-        ) : viewing ? (
-          viewing.source_format === "rts" ? (
-            <RtsSourceEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} readOnly />
-          ) : viewing.source_format === "json" ? (
-            <RawJsonEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} readOnly />
-          ) : (
-            <PtsSourceEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} diagnostics={[]} readOnly />
-          )
-        ) : isRts ? (
-          <RtsSourceEditor
-            key="rts"
-            sessionId={sessionId}
-            value={sourceText}
-            onChange={handleSourceTextChange}
-            originPath={originPath}
-            onRun={handleRun}
-            onSave={() => { void handleSaveScript(); }}
-            onCheckResult={handleRtsCheck}
-            onOpenPalette={handleOpenPalette}
-            runKeys={runKeys}
-            paletteKeys={paletteKeys}
-          />
-        ) : mode === "guided" ? (
-          <StrategyEditor
-            strategies={config.strategies}
-            onChange={handleStrategiesChange}
-            portfolioConfig={config}
-          />
-        ) : sourceFormat === "pts" ? (
-          <PtsSourceEditor
-            value={sourceText}
-            onChange={handleSourceTextChange}
-            diagnostics={sourceDiagnostics}
-            onRun={handleRun}
-            onOpenPalette={handleOpenPalette}
-            runKeys={runKeys}
-            paletteKeys={paletteKeys}
-          />
-        ) : (
-          <RawJsonEditor
-            value={sourceText}
-            onChange={handleSourceTextChange}
-            diagnostics={sourceDiagnostics}
-            onRun={handleRun}
-            onOpenPalette={handleOpenPalette}
-            runKeys={runKeys}
-            paletteKeys={paletteKeys}
-          />
-        )}
-      </ResizablePanel>
-
-      {mode === "source" && !isRts && (
-        <details className="border-b border-slate-800 bg-slate-950 px-3 py-2">
-          <summary className="cursor-pointer select-none text-tiny font-medium text-slate-300">
-            RealTest Audit
-          </summary>
-          <div className="mt-2 max-h-[75vh] overflow-y-auto">
-            <RealTestAuditPanel />
-          </div>
-        </details>
-      )}
-
-      {/* Revert button when source is invalid (only show if no validation banner already visible) */}
-      {sourceSyncStatus === "invalid" && !validationResult && (
-        <div className="px-3 py-1.5 bg-amber-950/50 border-b border-amber-800 flex items-center gap-2">
-          <span className="text-mini text-amber-300">Source has errors — run is blocked.</span>
-          <button
-            onClick={handleRevert}
-            className="px-2 py-0.5 text-mini font-medium rounded bg-amber-700 text-white hover:bg-amber-600 cursor-pointer"
-          >
-            Revert to Last Runnable
-          </button>
-        </div>
-      )}
-
-      {/* Expression reference (X3: click-to-insert into the focused editor) */}
-      <ExpressionReference
-        visible={referenceVisible}
-        onInsert={(text) => insertIntoFocusedEditor(text)}
-      />
-
       {/* Run progress */}
       <RunProgressBar
         {...progress}
@@ -1507,42 +1507,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         warnCount={warnCount}
         onCancel={runningId ? () => { void handleCancelRun(); } : undefined}
       />
-      {/* Standalone log toggle when progress bar is hidden but historical logs exist */}
-      {!progress.phase && displayLogs.length > 0 && (
-        <div className="px-3 py-1 border-b border-slate-800 flex items-center gap-2 text-mini">
-          {warnCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-900/50 text-amber-400 font-medium">
-              {warnCount} {warnCount === 1 ? "warning" : "warnings"}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setLogsExpanded((v) => !v)}
-            className="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-300 hover:bg-slate-800 cursor-pointer"
-          >
-            {logsExpanded ? "Hide Logs" : "Show Logs"}
-          </button>
-        </div>
-      )}
       {logsExpanded && <RunLogConsole logs={displayLogs} truncated={logsTruncated} />}
-
-      {/* Run history strip */}
-      <RunHistoryStrip
-        runs={runs}
-        activeRunId={activeRunId}
-        onSelectRun={handleSelectRun}
-      />
-
-      {/* X16: inline diff-on-rerun — config/metric delta vs. the previous run */}
-      {rerunDiff && (
-        <RunRerunDiff
-          key={rerunDiff.id}
-          sessionId={sessionId}
-          currentRunId={rerunDiff.currentRunId}
-          previousRunId={rerunDiff.previousRunId}
-          onClose={() => setRerunDiff(null)}
-        />
-      )}
 
       {/* Sweep creator (on-demand) */}
       {sweepVisible && (
@@ -1569,44 +1534,135 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         </div>
       )}
 
-      {/* Results zone. While a run is in progress the last finished results
-          stay readable (dimmed) instead of being replaced by a spinner. */}
-      <div className="flex-1 min-h-0 flex flex-col">
-        {resultsRun ? (
-          <Suspense
-            fallback={(
-              <div className="h-full flex items-center justify-center text-tiny text-slate-500">
-                Loading results…
-              </div>
-            )}
-          >
-            {showingPrevious && (
-              <div role="status" className="flex-shrink-0 px-3 py-1 border-b border-slate-800 bg-indigo-950/40 text-mini text-indigo-200">
-                Run #{activeRunResult?.run_number} in progress · showing run #{resultsRun.run_number} until it finishes
-              </div>
-            )}
-            {resultsRun.kind === "rts_test" && resultsRun.rts && (
-              <div className="flex-shrink-0 max-h-[45%] overflow-auto border-b border-slate-800">
-                <RtsTablesView sessionId={sessionId} run={resultsRun} />
-              </div>
-            )}
-            <div className={`flex-1 min-h-0 transition-opacity ${showingPrevious ? "opacity-60" : ""}`}>
-              {resultsRun.rts && resultsRun.kind !== "rts_test" ? (
-                <>
-                  <RunIdentity run={resultsRun} />
-                  <RtsTablesView sessionId={sessionId} run={resultsRun} />
-                </>
+      {/* The editor on the left, the results on the right; one of them when there is no room for both. */}
+      <div className="flex-1 min-h-0 flex">
+        <ResizablePanel storageKey="photondesk:editor-width" defaultPercent={34} mode={!showEditor ? "hidden" : narrow ? "full" : "side"} label="Editor width">
+          <div className="h-full flex flex-col">
+            <div className="flex-1 min-h-0 overflow-hidden">
+              {configLoading ? (
+                <div className="h-full flex items-center justify-center text-tiny text-slate-500">
+                  Loading session...
+                </div>
+              ) : viewing ? (
+                viewing.source_format === "rts" ? (
+                  <RtsSourceEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} readOnly />
+                ) : viewing.source_format === "json" ? (
+                  <RawJsonEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} readOnly />
+                ) : (
+                  <PtsSourceEditor key={`view-${viewing.run_id}`} value={viewing.source_text ?? ""} onChange={() => {}} diagnostics={[]} readOnly />
+                )
+              ) : isRts ? (
+                <RtsSourceEditor
+                  key="rts"
+                  sessionId={sessionId}
+                  value={sourceText}
+                  onChange={handleSourceTextChange}
+                  originPath={originPath}
+                  onRun={handleRun}
+                  onSave={() => { void handleSaveScript(); }}
+                  onCheckResult={handleRtsCheck}
+                  onOpenPalette={handleOpenPalette}
+                  runKeys={runKeys}
+                  paletteKeys={paletteKeys}
+                />
+              ) : mode === "guided" ? (
+                <StrategyEditor
+                  strategies={config.strategies}
+                  onChange={handleStrategiesChange}
+                  portfolioConfig={config}
+                />
+              ) : sourceFormat === "pts" ? (
+                <PtsSourceEditor
+                  value={sourceText}
+                  onChange={handleSourceTextChange}
+                  diagnostics={sourceDiagnostics}
+                  onRun={handleRun}
+                  onOpenPalette={handleOpenPalette}
+                  runKeys={runKeys}
+                  paletteKeys={paletteKeys}
+                />
               ) : (
-              <ResultsPanel run={resultsRun} sessionId={sessionId} sessionName={sessionName} allRuns={runs} onDeleteRun={handleDeleteRun} viewResetSignal={resultsViewReset} compareSignal={compareSignal} onProbe={() => { void handleProbe(); }} probing={probing} engineOptions={config.engine_options} />
+                <RawJsonEditor
+                  value={sourceText}
+                  onChange={handleSourceTextChange}
+                  diagnostics={sourceDiagnostics}
+                  onRun={handleRun}
+                  onOpenPalette={handleOpenPalette}
+                  runKeys={runKeys}
+                  paletteKeys={paletteKeys}
+                />
               )}
             </div>
-          </Suspense>
-        ) : (
-          <EmptyState
-            title="No results yet"
-            description={runHint(isRts)}
-          />
-        )}
+            {mode === "source" && !isRts && (
+              <details className="border-b border-slate-800 bg-slate-950 px-3 py-2">
+                <summary className="cursor-pointer select-none text-tiny font-medium text-slate-300">
+                  RealTest Audit
+                </summary>
+                <div className="mt-2 max-h-[75vh] overflow-y-auto">
+                  <RealTestAuditPanel />
+                </div>
+              </details>
+            )}
+
+            {/* Revert button when source is invalid (only show if no validation banner already visible) */}
+            {sourceSyncStatus === "invalid" && !validationResult && (
+              <div className="px-3 py-1.5 bg-amber-950/50 border-b border-amber-800 flex items-center gap-2">
+                <span className="text-mini text-amber-300">Source has errors — run is blocked.</span>
+                <button
+                  onClick={handleRevert}
+                  className="px-2 py-0.5 text-mini font-medium rounded bg-amber-700 text-white hover:bg-amber-600 cursor-pointer"
+                >
+                  Revert to Last Runnable
+                </button>
+              </div>
+            )}
+
+            {/* Expression reference (X3: click-to-insert into the focused editor) */}
+            <ExpressionReference
+              visible={referenceVisible}
+              onInsert={(text) => insertIntoFocusedEditor(text)}
+            />
+          </div>
+        </ResizablePanel>
+        {/* While a run is in progress the last finished results stay readable
+            (dimmed) instead of being replaced by a spinner. */}
+        <div className={showResults ? "flex-1 min-w-0 flex flex-col" : "hidden"}>
+          <RecordContext.Provider value={record}>
+            {resultsRun ? (
+              <Suspense
+                fallback={(
+                  <div className="h-full flex items-center justify-center text-tiny text-slate-500">
+                    Loading results…
+                  </div>
+                )}
+              >
+                {showingPrevious && (
+                  <div role="status" className="flex-shrink-0 px-3 py-1 border-b border-slate-800 bg-indigo-950/40 text-mini text-indigo-200">
+                    Run #{activeRunResult?.run_number} in progress · showing run #{resultsRun.run_number} until it finishes
+                  </div>
+                )}
+                <div className={`flex-1 min-h-0 transition-opacity ${showingPrevious ? "opacity-60" : ""}`}>
+                  {resultsRun.rts && resultsRun.kind !== "rts_test" ? (
+                    <div className="h-full flex flex-col">
+                      <RunHeader run={resultsRun} sessionName={sessionName} details={details} warnings={warnCount} />
+                      <RtsTablesView run={resultsRun} />
+                    </div>
+                  ) : (
+                  <ResultsPanel run={resultsRun} sessionId={sessionId} sessionName={sessionName} allRuns={runs} onDeleteRun={handleDeleteRun} viewResetSignal={resultsViewReset} openTab={openTab} details={details} warnings={warnCount} onProbe={() => { void handleProbe(); }} probing={probing} engineOptions={config.engine_options} />
+                  )}
+                </div>
+              </Suspense>
+            ) : (
+              <>
+                <div className="border-b border-slate-800 px-3 py-1 text-mini">{details}</div>
+                <EmptyState
+                  title="No results yet"
+                  description={runHint(isRts)}
+                />
+              </>
+            )}
+          </RecordContext.Provider>
+        </div>
       </div>
       <ConfirmDialog
         open={!!rtsFile.needsUtf8}

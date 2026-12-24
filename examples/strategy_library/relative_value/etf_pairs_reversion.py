@@ -84,7 +84,7 @@ if __name__ == "__main__":
 
     ensure_repo_root_on_path()
 
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
     from photontest.app_services.adapters.photontest_adapter import build_advanced_strategies_from_config
 
     portfolio = build_portfolio_config()
@@ -94,7 +94,7 @@ if __name__ == "__main__":
         end=portfolio.end_date,
     )
     strategies = build_advanced_strategies_from_config(portfolio)
-    results = run_backtest_advanced_fast(
+    results = run_backtest(
         strategies,
         data,
         initial_capital=portfolio.initial_capital,

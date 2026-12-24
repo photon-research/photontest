@@ -105,7 +105,9 @@ def level_unique(index: pd.MultiIndex, level: int | str) -> pd.Index:
     codes = np.asarray(index.codes[k])
     if len(codes) and codes.min() < 0:
         return index.get_level_values(k).unique()
-    return index.levels[k][pd.unique(codes)]
+    labels = index.levels[k]
+    seen = pd.unique(codes[:8 * len(labels)])  # a panel's first rows usually hold every symbol
+    return labels[seen if len(seen) == len(labels) else pd.unique(codes)]
 
 
 def clear() -> None:

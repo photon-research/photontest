@@ -39,6 +39,7 @@ test.describe("Strategy drill-down (Phase 2)", () => {
     const maximize = page.getByRole("button", { name: /Hide editor/ });
     if (await maximize.isVisible().catch(() => false)) await maximize.click();
     await page.getByRole("tab", { name: "Strategies", exact: true }).click();
+    await page.getByRole("tab", { name: "All", exact: true }).click();
     return run;
   }
 
@@ -58,7 +59,7 @@ test.describe("Strategy drill-down (Phase 2)", () => {
 
     const stats = page.getByRole("grid", STATS);
     await expect(stats.locator("tbody tr")).toHaveCount(3, { timeout: 20000 });
-    await expect(stats.locator("tr[data-footer-row]")).toContainText("Portfolio");
+    await expect(stats.locator("tr[data-footer-row]")).toContainText("Account");
     for (const row of engineRows) {
       const tr = stats.locator("tbody tr", { hasText: row.strategy });
       // Same values as the engine, only formatted (no browser re-derivation).

@@ -1,7 +1,12 @@
 // Textbook demo book, long form (plain RealTest). Guide: docs/guides/RTS_SHORTHAND.md
 
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, IWM, GLD, TLT
+    StartDate: 2004-11-18
+    EndDate: Latest
+
 Settings:
-    DataFile: etf_demo.parquet
     AccountSize: 1000000
     StartDate: Earliest
     EndDate: Latest

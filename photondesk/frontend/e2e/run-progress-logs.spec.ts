@@ -80,6 +80,7 @@ test.describe("Run Progress & Log Console", () => {
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 60000 });
 
     // Log toggle should be visible (may say "Hide Logs" if auto-expanded due to warnings)
+    await desk.openRunDetails();
     const toggle = logToggle(page);
     await expect(toggle).toBeVisible({ timeout: 10000 });
 
@@ -109,6 +110,7 @@ test.describe("Run Progress & Log Console", () => {
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 60000 });
 
     // Ensure log console is visible
+    await desk.openRunDetails();
     const toggle = logToggle(page);
     await expect(toggle).toBeVisible({ timeout: 10000 });
     if ((await toggle.textContent())?.includes("Show")) {
@@ -164,6 +166,7 @@ test.describe("Run Progress & Log Console", () => {
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 60000 });
 
     // Run pill in history should show warning badge (⚠N)
+    await desk.openRunDetails();
     const runPill = page.locator("[data-run-id]").first();
     await expect(runPill).toBeVisible({ timeout: 10000 });
     await expect(runPill.locator('[title="1 warning"]')).toBeVisible();
@@ -176,6 +179,7 @@ test.describe("Run Progress & Log Console", () => {
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 60000 });
 
     // Log toggle should exist before reload
+    await desk.openRunDetails();
     await expect(logToggle(page)).toBeVisible({ timeout: 10000 });
 
     // Reload to lose WebSocket state, then re-open the session from the sidebar.
@@ -186,6 +190,7 @@ test.describe("Run Progress & Log Console", () => {
     await expect(page.locator("[data-kpi]").first()).toBeVisible({ timeout: 15000 });
 
     // Log toggle should persist (loaded from persisted RunOut.logs)
+    await desk.openRunDetails();
     const toggle = logToggle(page);
     await expect(toggle).toBeVisible({ timeout: 10000 });
 

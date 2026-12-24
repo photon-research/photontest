@@ -1,0 +1,29 @@
+// sample_scripts.rts: a weights book with a whole script as one of its parts (Script, a PhotonTest extension).
+// The Trend Node is a leaf of sample_book.py; the Swing Node holds the script script_parts/ma_cross.rts, which runs as a
+// model on its own capital and adds its weights after each close and next open. The root adds them up and caps the
+// overnight and day holdings. Reference: docs/reference/WEIGHT_BOOKS_REFERENCE.md ("Scripts as parts").
+// First: python make_sample_data.py, and trust the module of the leaf:
+//   export PHOTONTEST_TRUSTED_COLUMN_MODULES=sample_book PYTHONPATH=$PWD/examples/weight_books
+
+Parameters:
+    FastLen: 10
+
+Settings:
+    DataFile: weight_book_demo.csv
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Node: Trend
+    Slot: CloseToClose
+    Parts: Leaf("sample_book:trend", lookback = 60)
+
+Node: Swing
+    Parts: Script("script_parts/ma_cross.rts", Fast = FastLen)
+
+Node: Core
+    Parts: 0.6 * Trend, 0.4 * Swing
+    EventOverlays: IntervalCap(overnight = 1.0, day = 1.2)
+
+Strategy: Book
+    Weights: Core

@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   lttbIndices,
-  downsampleSeries,
   downsampleXY,
   DEFAULT_DOWNSAMPLE_CAP,
 } from "../downsample";
@@ -48,40 +47,6 @@ describe("downsample - lttbIndices", () => {
     }
     expect(idx[0]).toBe(0);
     expect(idx[idx.length - 1]).toBe(y.length - 1);
-  });
-});
-
-describe("downsample - downsampleSeries", () => {
-  it("caps output to <= threshold", () => {
-    const y = makeWave(50000);
-    const out = downsampleSeries(y, 5000);
-    expect(out.length).toBeLessThanOrEqual(5000);
-  });
-
-  it("uses DEFAULT_DOWNSAMPLE_CAP (5000) by default", () => {
-    const y = makeWave(50000);
-    const out = downsampleSeries(y);
-    expect(DEFAULT_DOWNSAMPLE_CAP).toBe(5000);
-    expect(out.length).toBeLessThanOrEqual(5000);
-  });
-
-  it("preserves the first and last data points", () => {
-    const y = makeWave(20000);
-    const out = downsampleSeries(y, 1000);
-    expect(out[0]).toBe(y[0]);
-    expect(out[out.length - 1]).toBe(y[y.length - 1]);
-  });
-
-  it("preserves global extrema (the planted min/max spikes survive)", () => {
-    const y = makeWave(20000);
-    const out = downsampleSeries(y, 1000);
-    expect(Math.max(...out)).toBe(1e6);
-    expect(Math.min(...out)).toBe(-1e6);
-  });
-
-  it("returns the same array reference when within the cap (no copy)", () => {
-    const y = [1, 2, 3];
-    expect(downsampleSeries(y, 5000)).toBe(y);
   });
 });
 

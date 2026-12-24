@@ -32,10 +32,12 @@ from functools import partial
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 from numbers import Real
 import random
 import re
+import signal
 import tempfile
 import time
 
@@ -83,7 +85,7 @@ def _numbers(index, root):
     date_input = next((index.value_text(e) for e in reversed(index.entries)
                        if e.section in {"settings", "testsettings"} and e.key == "dateinput"), "MDY")
     sections = {"strategy", "benchmark", "template", "data", "library", "parameters",
-                "settings", "testsettings", "statsgroup", "combined"}
+                "settings", "testsettings", "statsgroup", "combined", "node"}
     from photontest.rts_import import ensemble_calls
     # Inline Ensemble calls with the same text are one axis (B26): a number in one of them is linked to the others.
     uses = Counter(key for entry in index.entries if entry.key is not None and entry.section in {"strategy", "data"}
@@ -137,6 +139,9 @@ def _numbers(index, root):
                 if i and tokens[i - 1][1] == "-" and (i == 1 or tokens[i - 2][1].lower() in {",", "to", "step", "(", "=", ":", "+", "-", "*", "/", ">", "<"}):
                     start = tokens[i - 1][2]
                 spans.append((start, end))
+        # The length of a shorthand such as MA20: no number of its own, so only a caller that names it moves it.
+        short = {match.span(1) for match in _SHORTHAND.finditer(value)} if entry.section != "parameters" else set()
+        spans += sorted(short)
         chars = index._value_chars(entry)
         linked = [(start, end) for start, end, key, _ in ensemble_calls(value) if uses[key] > 1]
         for start, end in spans:
@@ -151,7 +156,10 @@ def _numbers(index, root):
                 name = f"{loc.file}::{name}"
             first, last = chars[start][1], chars[end - 1][1]
             rows.append({"name": name, "value": float(value[start:end].replace(" ", "")),
-                         **asdict(loc), "_effective": (first[0] + 1, first[1] + 1, last[0] + 1, last[1] + 2)})
+                         **asdict(loc), "_effective": (first[0] + 1, first[1] + 1, last[0] + 1, last[1] + 2),
+                         "_at": (entry.section, entry.key, value, start, end)})
+            if (start, end) in short:
+                rows[-1]["_shorthand"] = True
             call = next((value[a:b] for a, b in linked if a <= start < b), None)
             if call is not None:
                 rows[-1]["_linked"] = call
@@ -160,7 +168,7 @@ def _numbers(index, root):
 
 def list_numbers(script, *, source_text=None):
     path, _, index, _ = _snapshot(script, source_text)
-    return [{k: v for k, v in row.items() if not k.startswith("_")} for row in _numbers(index, path)]
+    return [{k: v for k, v in row.items() if not k.startswith("_")} for row in _numbers(index, path) if "_shorthand" not in row]
 
 
 def _replace(text, patches):
@@ -208,17 +216,17 @@ def _variant(path, effective, files, rows, replacements):
 
 
 def prepare_sweep(script, numbers=None, *, source_text=None, mode="list", values=None,
-                  pct=10, n=5, seed=0, workers=1, data=None, engine_options=None):
+                  pct=10, n=5, seed=0, workers=1, data=None, engine_options=None, file_bindings=None):
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4:
         raise ValueError("workers must be an integer between 1 and 4")
     if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 10000:
         raise ValueError("n must be an integer between 1 and 10000")
     if not math.isfinite(pct) or pct < 0:
         raise ValueError("pct must be finite and nonnegative")
-    path, parsed, index, files = _snapshot(script, source_text)
+    path, parsed, index, files = _snapshot(script, source_text, file_bindings)
     rows = _numbers(index, path)
     lookup = {row["name"]: row for row in rows}
-    selected = list(numbers) if numbers is not None else [name for name in lookup if "_linked" not in lookup[name]]
+    selected = list(numbers) if numbers is not None else [name for name in lookup if not {"_linked", "_shorthand"} & lookup[name].keys()]
     if not selected or len(set(selected)) != len(selected) or any(name not in lookup for name in selected):
         raise ValueError("Select distinct names returned by list_numbers")
     _refuse_linked(rows, selected)
@@ -232,6 +240,9 @@ def prepare_sweep(script, numbers=None, *, source_text=None, mode="list", values
         base = lookup[name]["value"]
         delta = abs(base) * pct / 100
         axes[name] = values.get(name, [base] if n == 1 else [base - delta + 2 * delta * i / (n - 1) for i in range(n)])
+        if mode == "pct" and name not in values and float(base).is_integer():
+            # A whole number (a length, a count) stays whole; steps that round to the same one run once.
+            axes[name] = list(dict.fromkeys(float(math.floor(value + 0.5)) for value in axes[name]))
         if not axes[name] or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in axes[name]):
             raise ValueError("values must contain nonempty finite numeric lists")
     if mode == "random":
@@ -270,36 +281,12 @@ def prepare_sweep(script, numbers=None, *, source_text=None, mode="list", values
     for i, combo in enumerate(combos):
         variant = _variant(str(path), parsed.effective_source, files, rows, combo)
         jobs.append({"variant_id": str(i + 1), "numbers": combo, "path": str(path),
-                     **variant, "data": data, "engine_options": engine_options})
+                     **variant, "data": data, "engine_options": engine_options,
+                     **({"file_bindings": file_bindings} if file_bindings else {})})
     return {"kind": "script", "mode": mode, "workers": workers, "seed": seed,
-            "numbers": [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows],
-            "selected": selected, "files": files, "data": data, "jobs": jobs,
-            "family": _variant(str(path), parsed.effective_source, files, rows,
-                               {row["name"]: 0 for row in rows})["files"],
-            "data_identity": _data_identity(path, parsed, data)}
-
-
-def calendar_dates(values):
-    """Dates of a result's daily rows: engine session labels (YYYYMMDD integers, as intraday runs report them) are
-    calendar days, not nanoseconds since 1970; anything else goes to ``pd.to_datetime``."""
-    import pandas as pd
-    from photontest.metrics.intraday_aggregation import _engine_session_dates
-    days = _engine_session_dates(list(values))
-    return days if days is not None else pd.DatetimeIndex(pd.to_datetime(values))
-
-
-def account_returns(row, daily):
-    """Daily account returns of a result row: period profit over the prior day's equity, so a deposit is no return.
-
-    ``daily`` is the row's end-of-day equity. A row without the RTS period ledger has no external flows to remove.
-    """
-    import pandas as pd
-
-    previous = daily.shift(1, fill_value=float(row["initial_capital"]))
-    profit = row.get("realtest_period_profit")
-    if profit is None or len(profit) != len(daily):
-        return daily / previous - 1.0
-    return pd.Series(profit, index=daily.index, dtype=float) / previous
+            "numbers": [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows
+                        if "_shorthand" not in row or row["name"] in selected],
+            "selected": selected, "files": files, "data": data, "jobs": jobs}
 
 
 def _resolved_path(text, script):
@@ -317,6 +304,7 @@ def _resolved_path(text, script):
 def run_variant(job, *, _loaded_data=None):
     from photontest.realtest_execution import run_rts
     from photontest.app_services.worker.worker_main import _rts_result_model
+    from photontest.metrics.calculator import calendar_dates, daily_returns
     import pandas as pd
 
     started = time.monotonic()
@@ -341,7 +329,8 @@ def run_variant(job, *, _loaded_data=None):
                              _loaded_data=_WORKER_DATA if _loaded_data is None else _loaded_data,
                              output_dir=folder, file_bindings={**inputs, **bindings},
                              include_refused_entries=job.get("unit", {}).get("kind") == "portfolio",
-                             holdout_start=job.get("holdout_start"))
+                             holdout_start=job.get("holdout_start"), trial_log=False,  # its caller counts it
+                             _costs=job.get("costs") or {}, _book=job.get("book"))
         portfolio = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
         model = _rts_result_model(job["variant_id"], job["path"], result.results)
         daily_result = portfolio
@@ -351,26 +340,28 @@ def run_variant(job, *, _loaded_data=None):
         dates = calendar_dates(daily_result.get("daily_dates", daily_result["bar_dates"]))
         daily = pd.Series(daily_result["equity_curve"], index=dates).groupby(dates.normalize()).last()
         trades = []
-        bar_dates = pd.to_datetime(portfolio["bar_dates"])
         for trade in model.trades:
             normalized = {**trade, "strategy_name": trade.get("strategy", trade.get("strategy_name"))}
-            for key in ("entry_date", "exit_date"):
-                value = normalized.get(key)
-                if isinstance(value, Real) and not isinstance(value, bool) and float(value).is_integer():
-                    bar = int(value)
-                    normalized[key + "_idx"] = bar
-                    normalized[key] = bar_dates[bar].isoformat() if 0 <= bar < len(bar_dates) else None
+            for key in ("entry_date", "exit_date"):  # with a time of day, as the entries of a report name them
+                if normalized.get(key) is not None:
+                    normalized[key] = pd.Timestamp(normalized[key]).isoformat()
             trades.append(normalized)
         model.trades = trades
         row.update(status="completed", metrics=model.portfolio_metrics,
                    core_path=portfolio.get("core_path", "python"), core_fallback=portfolio.get("core_fallback"),
                    equity={"dates": [d.date().isoformat() for d in daily.index], "values": daily.tolist(),
-                           "returns": account_returns(daily_result, daily).tolist()},
+                           "returns": daily_returns(portfolio).tolist()},
                    trades=trades, data_used=result.data_used, result_model=model.to_dict(),
                    resolved_source_sha256=_source_hash(job.get("files") or
                        _snapshot(job["path"], job["execution_text"])[3]))
         if job.get("unit", {}).get("kind") == "portfolio":
             row["refused_entries"] = result.refused_entries or []
+        if note := (getattr(result, "trial_log", None) or {}).get("holdout_note"):
+            row["holdout_note"] = note
+        if "costs" in job:  # a job of research.robust
+            from photontest.research.robust import run_facts
+            row["facts"] = run_facts(result.results, fills=bool(job.get("fills")))
+            return row
     except Exception as exc:
         row.update(status="failed", error=str(exc))
     row["duration_ms"] = int((time.monotonic() - started) * 1000)
@@ -409,12 +400,13 @@ def reusable_data_used(script, *, source_text=None, data=None, engine_options=No
 
     path, parsed, index, _ = _snapshot(script, source_text)
     default = script_default_data(parsed, data)
-    config, notes = import_rts(path, _script=parsed, default_data=default)
+    holdout_start = script_holdout(path, index, parsed, default)
+    config, notes = import_rts(path, _script=parsed, default_data=default, holdout_start=holdout_start)
     if config.get("datasets"):
         return None  # StoreValue and Prices: rows have no stored-data identity yet: a catalog correction must rerun
     options = dict(config.get("engine_options") or {})
     options.update(engine_options or {})
-    if (not Path(config["data_source"]).is_file() or options.get("tf_data")
+    if (not os.path.isfile(config["data_source"]) or options.get("tf_data")
             or any(item.key in {"datavaluefile", "feeslist"} for item in index.entries)):
         return None
     recipe = select_import_csv_recipe(config, source_path=path, data_path=config["data_source"])
@@ -428,7 +420,7 @@ def reusable_data_used(script, *, source_text=None, data=None, engine_options=No
                    start_date=config.get("start_date") or "1900-01-01",
                    end_date=config.get("end_date") or "2100-01-01",
                    initial_capital=float(config.get("initial_capital", 100000)), engine_options=options)
-    return _rts_data_used(config, load_data(spec), _rts_default_data_used(notes, default))
+    return _rts_data_used(config, load_data(spec, holdout_start=holdout_start), _rts_default_data_used(notes, default))
 
 
 def _summary_row(row):
@@ -437,37 +429,116 @@ def _summary_row(row):
             if key not in {"result_model", "refused_entries"}}
 
 
-def _data_identity(path, parsed, data):
+_SHORTHAND = re.compile(r"(?<![\w.$@])(?:MA|EMA|RSI|ATR|ROC|ADX|CCI)(\d+)(?![\w.(])", re.I)
+_REPORT_SECTIONS = frozenset({"graphs", "results", "scan", "charts", "notes", "optimizesettings", "scansettings",
+                              "orderssettings"})
+_LITERAL_OR_NUMBER = re.compile(r"""("[^"]*"|'[^']*')|((?:(?<=[=<>(,*/+\-:^])|^)-)?(?<![\w.$?@#])(?:\d+\.?\d*|\.\d+)"""
+                                r"(?:e[+-]?\d+)?(?![\w.])", re.I)
+# Engine options that choose how a run is computed or what it also records, never what it trades.
+_SAME_RESULT_OPTIONS = frozenset({"core", "bar_core", "engine", "include_refused_entries", "include_pnl_attribution",
+                                  "include_allocator_debug", "return_portfolio", "account_ledger_audit"})
+
+
+def _file_names(value):
+    """``value`` with every path cut to its file name: moving a file is no other data."""
+    if isinstance(value, dict):
+        return {str(key): _file_names(item) for key, item in value.items()}
+    return re.split(r"[\\/]", str(value).strip().strip('"'))[-1].casefold() if isinstance(value, (str, os.PathLike)) else value
+
+
+def ensemble_axes(authored):
+    """The Parameters (lowercase) whose whole list an Ensemble of the script runs."""
+    return {str(name).casefold() for ensemble in authored.ensembles for name, _ in ensemble.axes}
+
+
+def research_identity(index, authored, *, data=None, bindings=None, engine_options=None):
+    """What a run tries: its ``family``, and the parts ``setup_hash`` turns into one distinct setup.
+
+    The family is the script's rules (Includes expanded; without comments, report sections, output names and the
+    script's own path) with every number, date and Parameters list blanked, plus the data by file name. A new name, a
+    comment or fresh prices keep it; a changed rule starts another. The setup adds the numbers, each Parameter's value (its
+    whole list when an Ensemble runs every value), the dates, where each file binding leads and the engine options that can change a result, so Test, Optimize, a sweep and a
+    walk-forward that run one setup name it the same."""
+    from photontest.research.trial_registry import strategy_hash
+    from photontest.rts_import import _PATH_FIELDS, RTS_SETTINGS_POLICY, _parse_rt_parameter_values
+
+    ignored = {name.casefold() for name, (status, _) in RTS_SETTINGS_POLICY.items() if status == "ignored"}
+    paths = {name.casefold() for name in _PATH_FIELDS}
+    whole = ensemble_axes(authored)
+    rules, numbers, parameters = [], [], {}
+    for entry in index.entries:
+        if entry.section in _REPORT_SECTIONS or entry.section in {"settings", "testsettings"} and entry.key in ignored:
+            continue
+        value = "" if entry.key is None else index.value_text(entry)
+        blank = value
+        if entry.section == "parameters" and entry.key is not None:
+            try:
+                parameters[entry.key] = value if entry.key in whole else float(_parse_rt_parameter_values(value, expand=False)[1])
+            except ValueError:
+                parameters[entry.key] = value
+            blank = value = ""
+        elif entry.key in {"startdate", "enddate"}:
+            blank = ""
+        elif entry.key in paths:
+            blank = value = _file_names(value)
+        else:
+            value = re.sub(r"\s*([^\w\s$#@.?\"'])\s*", r"\1", value)
+            blank = _LITERAL_OR_NUMBER.sub(lambda found: found[1] or "0", value)
+            value = _LITERAL_OR_NUMBER.sub(lambda found: found[1] or repr(float(found[0])), value)
+        rules.append((entry.section, entry.name, entry.key, blank.casefold()))
+        numbers.append(value.casefold())
+    source = {key: value for key, value in data.items() if key != "origin"} if isinstance(data, dict) else data
+    return {"family": "v2:" + strategy_hash([rules, _file_names(source)]), "numbers": numbers, "parameters": parameters,
+            "bindings": {str(key): str(Path(value).expanduser().resolve()) for key, value in (bindings or {}).items()},
+            "options": {key: value for key, value in (engine_options or {}).items()
+                        if value is not None and key not in _SAME_RESULT_OPTIONS}}
+
+
+def setup_hash(identity, *, parameters=None, **extra):
+    """One distinct setup of ``identity``'s family: with ``parameters`` in place of the script's own values, and the
+    window, strategy or symbol (``extra``) an Optimize splits by."""
+    from photontest.research.trial_registry import strategy_hash
+    values = {**identity["parameters"], **{str(name).casefold(): float(value) for name, value in (parameters or {}).items()}}
+    return strategy_hash([identity["family"], identity["numbers"], values, identity["bindings"], identity["options"],
+                          {key: value for key, value in extra.items() if value}])
+
+
+def book_family(script, source_text=None, data=None, file_bindings=None):
+    """The family of a whole script, for runs of a part of it: they belong to its project."""
     from photontest.rts_check import script_default_data
-    dataset = data if data is not None else script_default_data(parsed)
-    imported = asdict(parsed.source_model.import_settings)
-    identity = {"default": dataset, "import": imported, "local_files": []}
-    candidates = [dataset] if isinstance(dataset, str) else list((dataset or {}).values())
-    candidates.extend(imported.get(key) for key in ("csv_file", "data_file"))
-    for candidate in candidates:
-        if isinstance(candidate, str):
-            local = Path(candidate).expanduser()
-            if not local.is_absolute():
-                local = path.parent / local
-            if local.is_file():
-                info = local.stat()
-                identity["local_files"].append((str(local.resolve()), info.st_size, info.st_mtime_ns))
-    return identity
+    _, authored, index, _ = _snapshot(script, source_text, file_bindings)
+    return research_identity(index, authored, data=script_default_data(authored, data))["family"]
 
 
-def register_trials(plan, registry_path=None, jobs=None):
-    from photontest.research.cli import _default_registry_path
-    from photontest.research.trial_registry import TrialRegistry, registry_key, strategy_hash, param_space_hash, data_fingerprint
+def script_holdout(path, index, authored, data, start=None, book=None):
+    """The first day a run of this script must leave out (``holdout.project_holdout``), or None; ``start`` cuts it earlier."""
+    from photontest.realtest_execution import _rts_trial_start
+    from photontest.research.holdout import project_holdout
+    return project_holdout(_rts_trial_start(index, authored, path, False, data=data, book=book)["keys"], start=start, keep=False)["start"]
 
-    hashes = [strategy_hash({"execution": j["execution_text"], "files": j["files"]}) for j in (jobs if jobs is not None else plan["jobs"])]
-    key = registry_key(strategy_hash=strategy_hash(plan["family"]), param_space_hash=param_space_hash(plan["selected"]),
-                       objective="Sharpe", data_fingerprint=data_fingerprint(plan["data_identity"]))
-    registry = TrialRegistry(registry_path or _default_registry_path())
-    try:
-        registry.record_trials(key, hashes)
-        return {"registry_key": key, "n_trials": registry.trial_count(key)}
-    finally:
-        registry.close()
+
+def log_jobs(jobs, rows, trial_log=None):
+    """Count jobs in the family of the first one's script once they ran: every one was tried, those with a result finished. The counts, and
+    ``count_note`` when there is something to say (they could not be counted)."""
+    from photontest.realtest_execution import _rts_input_bindings, _rts_trial_start
+    from photontest.research.tries import log_tries
+    from photontest.rts_check import script_default_data
+    setups, start = [], None
+    for job in jobs:
+        _, authored, index, _ = _snapshot(job["path"], job["execution_text"], job.get("file_bindings"))
+        own = _rts_trial_start(index, authored, job["path"], trial_log, data=script_default_data(authored, job.get("data")),
+                               bindings=_rts_input_bindings(authored, job.get("file_bindings")),
+                               engine_options=job.get("engine_options"), book=job.get("book"))
+        start = start or own
+        setups.append(setup_hash(own, end=job.get("holdout_start")))
+    if start is None or start["path"] is None:
+        return {}
+    finished = {setup: {"sharpe": (row.get("metrics") or {}).get("Sharpe"), "first_day": row["equity"]["dates"][0],
+                        "last_day": row["equity"]["dates"][-1]} for setup, row in zip(setups, rows)
+                if row["status"] == "completed" and row["equity"]["dates"]}
+    counts, note = log_tries(start["path"], start["family"], setups, finished, keys=start["keys"], wait=True,
+                             last_day=max((line["last_day"] for line in finished.values()), default=""))
+    return {**({"registry_key": start["family"], **counts} if counts else {}), **({"count_note": note} if note else {})}
 
 
 def summarize_sweep(plan, rows):
@@ -513,7 +584,7 @@ def _shared_sweep_data(jobs):
             bindings = _rts_input_bindings(authored, job.get('file_bindings'))
             config, notes = import_rts(path, _script=authored, file_bindings=bindings,
                                        default_data=default, read_bars=False)
-            _raise_rts_refusal(index, notes, config)
+            _raise_rts_refusal(index, notes, config, default, engine_options=job.get('engine_options'))
             options = {**(config.get('engine_options') or {}), **(job.get('engine_options') or {})}
             # These expressions are evaluated after managed loading. Resolved
             # stock/event/rate bindings and every loader option remain in the key.
@@ -534,7 +605,8 @@ def _shared_sweep_data(jobs):
                 return None
             identity = key
             if first is None:
-                first = (path, authored, bindings, default, job.get('engine_options'), job.get('holdout_start'))
+                first = (path, authored, bindings, default, job.get('engine_options'),
+                         script_holdout(path, index, authored, default, job.get('holdout_start'), job.get('book')))
         path, authored, bindings, default, options, holdout_start = first
         config, notes = import_rts(path, _script=authored, file_bindings=bindings, default_data=default,
                                    holdout_start=holdout_start)
@@ -547,6 +619,7 @@ def _shared_sweep_data(jobs):
 def _initialize_variant_worker(data, workers):
     from photontest_bootstrap import initialize_research_worker
     initialize_research_worker(workers)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is the caller's: a worker ends its run and stops quietly
     global _WORKER_DATA
     _WORKER_DATA = data
 
@@ -557,7 +630,7 @@ def execute_plan(plan, *, registry_path=None, on_result=None, cancelled=None):
     # Bounded batches also let Desk cancellation stop future submissions.
     workers = plan["workers"]
     from photontest.research.optimizer import _parent_spawn_environment
-    shared_data = None if cancelled and cancelled() else _shared_sweep_data(plan['jobs'])
+    shared_data = plan["frame"] if "frame" in plan else None if cancelled and cancelled() else _shared_sweep_data(plan['jobs'])
     pool = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                                initializer=_initialize_variant_worker, initargs=(shared_data, workers)) if workers > 1 else None
     try:
@@ -565,8 +638,6 @@ def execute_plan(plan, *, registry_path=None, on_result=None, cancelled=None):
             if cancelled and cancelled():
                 break
             jobs = plan["jobs"][start:start + workers]
-            if plan["kind"] == "script":
-                stamp = register_trials(plan, registry_path, jobs)
             if pool:
                 with _parent_spawn_environment():
                     results = pool.map(run_variant, jobs)
@@ -581,11 +652,14 @@ def execute_plan(plan, *, registry_path=None, on_result=None, cancelled=None):
     finally:
         if pool:
             pool.shutdown()
-    if plan["kind"] == "alone":
-        return summarize_alone(plan, rows)
+        if plan["kind"] == "script":
+            stamp = log_jobs(plan["jobs"][:len(rows)], rows, registry_path)
     if plan["kind"] == "rows":
         return rows
-    return {**summarize_sweep(plan, rows), **stamp, "seed": plan["seed"]}
+    cut = {"holdout_note": note} if (note := next((row["holdout_note"] for row in rows if "holdout_note" in row), None)) else {}
+    if plan["kind"] == "alone":
+        return {**cut, **summarize_alone(plan, rows)}
+    return {**cut, **summarize_sweep(plan, rows), **stamp, "seed": plan["seed"]}
 
 
 def sweep_script(script, numbers=None, *, registry_path=None, **kwargs):
@@ -614,7 +688,7 @@ def prepare_alone(script, *, source_text=None, workers=1, data=None, portfolio=N
         units = [("strategy", name, [name]) for name in names] + [("statsgroup", name, members) for name, members in groups.items() if members]
     else:
         units = _named_units(parsed, names, only)
-    shared = {"data": data, "engine_options": engine_options,
+    shared = {"data": data, "engine_options": engine_options, "book": book_family(path, source_text, data, file_bindings),
               **{key: value for key, value in (("file_bindings", file_bindings), ("holdout_start", holdout_start))
                  if value}}
     jobs = []
@@ -805,7 +879,8 @@ def run_script(script, *, params=None, keep=None, drop=None, source_text=None, *
     from photontest.realtest_execution import run_rts
 
     text = variant_source(script, params=params, keep=keep, drop=drop, source_text=source_text)
-    return run_rts(script, source_text=text, **run_rts_kwargs)
+    return run_rts(script, source_text=text, _book=book_family(
+        script, source_text, run_rts_kwargs.get("data"), run_rts_kwargs.get("file_bindings")), **run_rts_kwargs)
 
 
 def _trade_key(trade):

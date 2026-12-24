@@ -6,6 +6,7 @@ needed by the photon pipeline and apply stable defaults.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -110,6 +111,7 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "maintenance_action_mode",
     "maintenance_max_attempts",
     "flatten_bars_before_close",  # engine.session_risk
+    "flatten_exit",
     "daily_loss_limit",
     "account_interest_model",
     "risk_free_rate_series",
@@ -228,6 +230,18 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "learn_export_path",  # write the Learn forecasts as a DataValueFile layout CSV
     "learn_audit",  # photontest learn audit: placebo and cut test per Learn item ({})
     "learn_values",  # live and paper: given Learn forecasts (learn.prepass.given_outputs); no fit runs
+    "weights_log",  # live and paper: a weights book's logged blocks (photontest.tree._live)
+    "fold_workers",  # weights books: forked workers computing a fold's leaves (photontest.tree._pool); 1 = serial
+    "_weights_check",  # live weights steps: {column key: why} the daily full look-ahead check failed (never logged)
+    "_weights_full_check",  # the daily full look-ahead check of a live weights book (photontest_live.weights_check)
+    "check_columns",  # True: the look-ahead check of every Column item (and weights book) that does not say
+    "_live_step",  # set only by the live cycle and its replay: a Rust Orders run returns the slim step result
+    "_event_holdings",  # script parts: a Rust model run returning each row's holdings after its close and next open
+    "_event_next_timestamp",  # with _event_holdings: the session after the last row, so the last row gets its open
+    "series",  # dated input series that are not symbols (photontest.series): {name: {path|values, at, stale}}
+    "series_asof",  # live and paper: the event's decision time; series rows taken after it are ignored
+    "series_seen",  # live replays: a logged event's decision-row facts per series (photontest.series.align)
+    "target_reduce_only",  # live: {target owner: [decision row timestamps]} on which it only reduces (Rust core)
     "learn_primaries",  # trade targets' primaries that only their first pass runs (learn.prepass.primary_trades)
     "learn_first_pass",  # learn compare: the full script's primaries and options for each variant's first pass
     "_learn_core",  # set by the Rust glue's Learn call: the core a trade target's first pass runs on
@@ -319,7 +333,7 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "split_matrix",
 }
 
-# Options removed in 0.10.0 (native RealTest 2.0.99.22, F1b): the value equal to the remaining
+# Options removed in 0.10.0 (native RealTest, F1b): the value equal to the remaining
 # behaviour is dropped, any other value is an error.
 _ANY_VALUE = object()
 REMOVED_OPTIONS: dict[str, Any] = {
@@ -720,6 +734,20 @@ def validate_photon_options(
         if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or k < 1:
             raise ValueError("options['flatten_bars_before_close'] must be an integer of at least 1")
         opts_in["flatten_bars_before_close"] = int(k)
+    if opts_in.get("flatten_exit") is not None:
+        if opts_in["flatten_exit"] not in ("next_open", "session_close"):
+            raise ValueError("options['flatten_exit'] must be 'next_open' or 'session_close'")
+        if opts_in.get("flatten_bars_before_close") is None:
+            raise ValueError("options['flatten_exit'] needs flatten_bars_before_close (the bars before the close "
+                             "it exits in)")
+    if opts_in.get("fold_workers") is not None:
+        workers = opts_in["fold_workers"]
+        if isinstance(workers, bool) or not isinstance(workers, (int, np.integer)) or workers < 1:
+            raise ValueError("options['fold_workers'] must be an integer of at least 1 (1: the fold runs serially)")
+        opts_in["fold_workers"] = int(workers)
+    if opts_in.get("check_columns") not in (None, True, False):
+        raise ValueError("options['check_columns'] must be True or False (True: run the look-ahead check of every "
+                         f"script column that does not set causal_check), not {opts_in['check_columns']!r}")
     if opts_in.get("daily_loss_limit") is not None:
         try:
             loss = float(opts_in["daily_loss_limit"])
@@ -865,6 +893,7 @@ def validate_photon_options(
     # snake-case wins when both supplied (same alias rule as FuturesMargin).
     if "PointValue" in opts_in and "point_value" not in opts_in:
         opts_in["point_value"] = opts_in["PointValue"]
+    refuse_point_value_conflict(opts_in, opts_in.get("instrument_metadata_by_symbol"))
     # WS3.4.c: RT-cased TickSize/RollCostBps -> snake-case (driver reads snake-case only).
     # snake-case wins when both supplied. tick_size then aliases fill_price_round_step
     # (pure alias, zero new fill math); explicit fill_price_round_step wins.
@@ -1509,12 +1538,42 @@ def refuse_look_ahead_options(options: Mapping[str, Any]) -> None:
         raise ValueError("Look-ahead options are refused: " + "; ".join(look_ahead) + ".")
 
 
+def refuse_point_value_conflict(options: Mapping[str, Any], metadata: Mapping[str, Any] | None) -> None:
+    """Refuse an explicit scalar ``point_value``/``PointValue`` that differs from a point value declared in
+    ``instrument_metadata_by_symbol``: the scalar is the value of undeclared symbols, so a differing one is a
+    contradiction. Imported economics keep their own rule (``resolve_backtest_point_value``)."""
+    explicit = options.get("point_value", options.get("PointValue"))
+    if explicit is None or isinstance(explicit, Mapping) or (options.get("realtest_data_bindings") or {}).get("economics"):
+        return
+    try:
+        scalar = float(explicit)
+    except (TypeError, ValueError):
+        return  # the scalar's own coercion reports it
+    conflicting = sorted(
+        (str(symbol), float(meta.get("point_value", meta.get("multiplier"))))
+        for symbol, meta in dict(metadata or {}).items()
+        if isinstance(meta, Mapping) and meta.get("point_value", meta.get("multiplier")) is not None
+        and abs(float(meta.get("point_value", meta.get("multiplier"))) - scalar) > 1e-9
+    )
+    if conflicting:
+        raise ValueError(
+            f"options['point_value']={scalar:g} conflicts with the point values declared in "
+            f"instrument_metadata_by_symbol: {conflicting}. Each declared symbol takes its own value and the "
+            "scalar is the value of undeclared symbols: drop the scalar or make it match."
+        )
+
+
 def resolve_backtest_point_value(
     options: Mapping[str, Any],
     instrument_metadata: Mapping[str, Any] | None = None,
     symbols: Sequence[str] | None = None,
 ) -> float | np.ndarray:
-    """Keep homogeneous runs scalar; align imported heterogeneous metadata to symbols."""
+    """The run's point value: a scalar for a homogeneous run, else one value per symbol.
+
+    Point values declared in ``instrument_metadata_by_symbol`` (``point_value`` or ``multiplier``)
+    apply to their symbols on every path; the others take the run's scalar ``point_value``.
+    Imported RealTest economics keep their own rule (undeclared symbols 1, an explicit conflicting
+    scalar refused)."""
     point_value_options = {
         key: value for key, value in options.items()
         if key in {"point_value", "PointValue", "strict_exceptions"}
@@ -1526,8 +1585,9 @@ def resolve_backtest_point_value(
         if isinstance(meta, Mapping)
         and meta.get("point_value", meta.get("multiplier")) is not None
     }
+    names = [str(symbol) for symbol in (() if symbols is None else symbols)]
     if (options.get("realtest_data_bindings") or {}).get("economics"):
-        values = np.asarray([declared.get(str(symbol), 1.0) for symbol in (() if symbols is None else symbols)], dtype=np.float64)
+        values = np.asarray([declared.get(symbol, 1.0) for symbol in names], dtype=np.float64)
         if values.size:
             explicit = options.get("point_value", options.get("PointValue"))
             if explicit is not None and np.any(values != float(explicit)):
@@ -1537,19 +1597,20 @@ def resolve_backtest_point_value(
             if np.all(values == values[0]):
                 return float(values[0])
             return values
-    mismatched = {
-        symbol: value for symbol, value in declared.items()
-        if abs(value - point_value) > 1e-9
-    }
-    if mismatched:
-        raise ValueError(
-            "instrument_metadata_by_symbol declares point values that the engine "
-            f"would not apply: {sorted(mismatched.items())} against the run's "
-            f"scalar point_value={point_value}. Set options['point_value'] to match a "
-            "homogeneous book; heterogeneous multipliers require imported SymInfoFile metadata. "
-            "Continuing would misprice these contracts silently."
-        )
-    return point_value
+    if not declared:
+        return point_value
+    if not all(math.isfinite(value) and value > 0.0 for value in declared.values()):
+        raise ValueError(f"instrument_metadata_by_symbol point values must be finite and positive: {declared}")
+    if symbols is None:
+        values = np.asarray(sorted(set(declared.values()) | {point_value}), dtype=np.float64)
+        if values.size > 1:
+            raise ValueError("instrument_metadata_by_symbol declares point values that differ from the run's "
+                             f"scalar point_value={point_value}, and no symbol order was given to apply them")
+        return point_value
+    values = np.asarray([declared.get(symbol, point_value) for symbol in names], dtype=np.float64)
+    if not values.size or np.all(values == values[0]):
+        return float(values[0]) if values.size else point_value
+    return values
 
 
 __all__ = [

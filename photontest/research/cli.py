@@ -84,7 +84,7 @@ from photontest.research.walk_forward import (
     wfo_window_plan,
     wfo_window_receipt,
 )
-from photontest.research.trial_registry import TrialRegistry
+from photontest.research.trial_registry import TrialRegistry, default_registry_path
 from photontest.research.scan import ScanResult
 
 
@@ -221,28 +221,14 @@ def _environment_fingerprint() -> dict[str, Any]:
     }
 
 
-def _default_registry_path() -> Path:
-    explicit = (
-        os.environ.get("PHOTONDESK_TRIAL_REGISTRY_PATH")
-        or os.environ.get("PHOTONTEST_TRIAL_REGISTRY_PATH")
-    )
-    if explicit:
-        return Path(explicit).expanduser().resolve()
-    data_dir = Path(os.environ.get(
-        "PHOTONDESK_DATA_DIR",
-        str(Path.home() / ".local" / "share" / "photondesk"),
-    )).expanduser()
-    return (data_dir / "trial_registry.db").resolve()
-
-
 def _output_dir(args: argparse.Namespace, config: dict[str, Any]) -> Path:
     return Path(args.output or config.get("output", "photontest-opt-output")).expanduser()
 
 
-def _registry_path(args: argparse.Namespace, config: dict[str, Any], output: Path) -> Path:
+def _registry_path(args: argparse.Namespace, config: dict[str, Any], output: Path) -> Path | None:
     registry_arg = args.registry if args.registry is not None else config.get("registry")
     if registry_arg is None:
-        return _default_registry_path()
+        return default_registry_path()
     registry_path = Path(registry_arg).expanduser()
     if not registry_path.is_absolute():
         registry_path = (
@@ -783,7 +769,7 @@ def _run_sweep(config_path: Path, config: dict, args: argparse.Namespace) -> dic
             "n_cells": len(plan.work_items),
             "results": str(parquet_path),
             "manifest": str(manifest_path),
-            "registry": str(registry_path),
+            "registry": None if registry_path is None else str(registry_path),
             "journal": str(journal_path),
         }
     finally:
@@ -1061,7 +1047,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = _run_sweep(config_path, config, args)
     except Exception as exc:
-        print(f"photontest-opt: {exc}", file=sys.stderr)
+        from photontest.research.cli_options import with_options
+        print(f"photontest-opt: {with_options(str(exc))}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
     return 0

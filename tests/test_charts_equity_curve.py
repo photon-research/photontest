@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from photontest.charts import DrawdownChart, EquityCurveChart
+from photontest.charts import DrawdownChart, EquityCurveChart, create_drawdown_chart
 
 
 def test_equity_curve_drawdown_axis_tickformat_is_numeric_percent():
@@ -83,6 +83,11 @@ def test_drawdown_rolling_intraday_uses_daily_metric_dates():
     assert fig is not None
     assert len(fig.data) > 0
     assert " " not in str(fig.data[0].x[-1])
+
+
+def test_drawdown_chart_draws_the_last_high():
+    fig = create_drawdown_chart({"strategy_name": "s", "equity_curve": [100.0, 110.0, 99.0, 120.0]})
+    assert [list(trace.y) for trace in fig.data if trace.name == "Peak"] == [[100.0, 110.0, 110.0, 120.0]]
 
 
 def test_drawdown_underwater_no_negative_drawdown_does_not_crash():

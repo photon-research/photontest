@@ -1,4 +1,4 @@
-// Rolling statistics for the Rolling and Correlation tabs (G4, plan 4.4).
+// Rolling statistics for the moving windows of Periods and the Correlation view.
 //
 // Equity statistics work on daily closes (the last bar of each day), as the
 // engine's metrics do for intraday runs. A rolling value at day t covers the
@@ -13,11 +13,12 @@
 //   without a loss); win rate: trades with P&L > 0 / trades, in percent.
 
 import { day } from "@/utils/resultPeriod";
+import { depth, steps } from "@/utils/returns";
 import type { TradeRecord } from "@/types/run";
 
 export interface DailyCloses {
   days: string[];
-  values: number[];
+  values: (number | null)[];
 }
 
 /** A saved session label (20250104 or "2025-01-04") as YYYY-MM-DD. */
@@ -31,10 +32,10 @@ function labelDay(label: number | string): string {
  * labels the engine saved (its daily metrics use the same sessions, so a session
  * that starts the evening before stays one day); without labels, by calendar date.
  */
-export function dailyCloses(dates: string[], values: number[], sessionLabels?: (number | string)[] | null): DailyCloses {
+export function dailyCloses(dates: string[], values: (number | null)[], sessionLabels?: (number | string)[] | null): DailyCloses {
   const labels = sessionLabels && sessionLabels.length === dates.length ? sessionLabels : null;
   const days: string[] = [];
-  const out: number[] = [];
+  const out: (number | null)[] = [];
   for (let i = 0; i < dates.length; i += 1) {
     const d = labels ? labelDay(labels[i]) : day(dates[i]);
     if (days.length > 0 && days[days.length - 1] === d) out[out.length - 1] = values[i];
@@ -80,14 +81,17 @@ export interface RollingEquity {
   maxDD: (number | null)[];
 }
 
-export function rollingEquityStats(closes: DailyCloses, months: number, daysPerYear = 252): RollingEquity {
-  const { days, values } = closes;
+/** `closes`: the daily closes of a growth of 100. */
+export function rollingEquityStats(closes: DailyCloses, months: number, daysPerYear = 252, added = false): RollingEquity {
+  const { days } = closes;
+  const values = closes.values.map((v) => v ?? NaN);
+  const returns = steps(closes.values, added);
   const anchors = windowAnchors(days, months);
-  // Prefix sums of daily returns r[i] = v[i] / v[i-1] - 1 (r[0] = 0).
+  // Prefix sums of the daily returns (the first is 0).
   const sum = [0];
   const sq = [0];
   for (let i = 1; i < values.length; i += 1) {
-    const r = values[i - 1] ? values[i] / values[i - 1] - 1 : 0;
+    const r = returns[i] ?? 0;
     sum.push(sum[i - 1] + r);
     sq.push(sq[i - 1] + r * r);
   }
@@ -108,12 +112,12 @@ export function rollingEquityStats(closes: DailyCloses, months: number, daysPerY
     const sd = Math.sqrt(Math.max(variance, 0));
     sharpe.push(sd > 1e-12 ? (mean / sd) * Math.sqrt(daysPerYear) : null);
     const span = (Date.parse(days[t]) - Date.parse(days[a])) / 86_400_000;
-    cagr.push(values[a] > 0 && span > 0 ? (Math.pow(values[t] / values[a], 365.25 / span) - 1) * 100 : null);
+    cagr.push(!(span > 0) ? null : added ? ((values[t] - values[a]) * 365.25) / span : values[a] > 0 ? (Math.pow(values[t] / values[a], 365.25 / span) - 1) * 100 : null);
     let peak = values[a];
     let worst = 0;
     for (let i = a + 1; i <= t; i += 1) {
       peak = Math.max(peak, values[i]);
-      if (peak > 0) worst = Math.min(worst, (values[i] / peak - 1) * 100);
+      worst = Math.min(worst, depth(values[i], peak, added));
     }
     maxDD.push(worst);
   }
@@ -121,7 +125,8 @@ export function rollingEquityStats(closes: DailyCloses, months: number, daysPerY
 }
 
 /** Rolling Pearson correlation of two aligned daily return series (index 0 has no return). */
-export function rollingCorrelation(days: string[], a: number[], b: number[], months: number): (number | null)[] {
+export function rollingCorrelation(days: string[], left: (number | null)[], right: (number | null)[], months: number): (number | null)[] {
+  const [a, b] = [left, right].map((returns) => returns.map((r) => r ?? 0));
   const anchors = windowAnchors(days, months);
   const sA = [0], sB = [0], sAA = [0], sBB = [0], sAB = [0];
   for (let i = 1; i < days.length; i += 1) {
@@ -143,11 +148,6 @@ export function rollingCorrelation(days: string[], a: number[], b: number[], mon
     const den = Math.sqrt(Math.max(va, 0) * Math.max(vb, 0));
     return den > 1e-15 ? Math.max(-1, Math.min(1, cov / den)) : null;
   });
-}
-
-/** Daily returns of closes (index 0 is 0, the day with no previous close). */
-export function closeReturns(values: number[]): number[] {
-  return values.map((v, i) => (i === 0 || !values[i - 1] ? 0 : v / values[i - 1] - 1));
 }
 
 /** P&L as a percent of the capital a trade used (the engine's Expectancy unit), or null. */

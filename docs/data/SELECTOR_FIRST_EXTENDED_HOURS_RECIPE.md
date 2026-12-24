@@ -48,7 +48,7 @@ Minimal PhotonTest-native shape:
 
 ```python
 from photontest.data import load_flexdata
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 from examples.strategy_library.intraday.selector_first_premarket_gap_and_go import create_strategy
 
 symbols = ["AAPL", "NVDA"]
@@ -63,7 +63,7 @@ data = load_flexdata(
     realtime=False,
 )
 
-result = run_backtest_advanced_fast(
+result = run_backtest(
     create_strategy(symbols),
     data,
     initial_capital=100000.0,

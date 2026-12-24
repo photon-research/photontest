@@ -6,7 +6,10 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+from photondesk.db import RUN_LAST_DAY, SCRIPT_RUN
 from photondesk.models import RunListItem, RunOut, RunSummary
+from photondesk.services.run_stats import has_cash_flows, primary_curve_key
+from photondesk.services.strategy_stats import strategy_curve_key
 
 # Whitelist of sortable fields -> SQL ORDER BY expression.
 # Real columns sort directly. L4: sharpe/cagr/max_dd read from denormalized,
@@ -27,7 +30,7 @@ _SORT_EXPRESSIONS: dict[str, str] = {
 
 
 _STRATEGY_DATA_KEYS = (
-    "strategy_metrics", "strategy_metric_states", "exposure", "positions_count",
+    "strategy_metrics", "strategy_metric_states", "positions_count",
     "pnl_attribution", "refused_entries",
 )
 _TARGET_SUMMARY_KEYS = ("_target_fill_count", "_target_episode_count")
@@ -186,6 +189,57 @@ def _legacy_benchmark_metrics(
     )
 
 
+def _with_returns(equity_series: dict | None, metrics: dict | None) -> dict | None:
+    """A run's series with what the app draws and adds up in percent: ``returns`` per curve and bar on the money its
+    percentages are of (null: not available), ``added``, the curves whose returns add up instead of compounding,
+    ``of_allocation`` when the account's own percentages are of an allocation, and ``cash_flows`` when money was paid in or
+    out. A benchmark is only its prices."""
+    from photontest.metrics.calculator import bar_table, stored_row
+
+    if not equity_series or not equity_series.get("curves"):
+        return equity_series
+    out = {**{key: value for key, value in equity_series.items() if key != "drawdowns"}, "returns": {}, "added": []}
+    account = primary_curve_key(equity_series["curves"])
+    for key, curve in equity_series["curves"].items():
+        if key.lower().startswith("benchmark") or not curve or None in curve:
+            continue
+        row = {**stored_row(equity_series, key, (metrics or {}).get("Initial Capital") if key == account else None), "bar_dates": None}
+        out["returns"][key] = [round(v, 12) if v == v else None for v in bar_table(row)["return"].tolist()]
+        if row.get("realtest_compounded") is False:
+            out["added"].append(key)
+        if key == account:
+            out["of_allocation"] = row.get("percent_base") == "allocation"
+            out["cash_flows"] = has_cash_flows(equity_series.get("realtest_accounting"), curve)
+    return out
+
+
+def _older_trade(trade: dict) -> dict:
+    """A trade stored before ``trade_facts`` were kept, with them; PhotonDesk stored its worst and best point in money."""
+    from photontest.metrics.trade_metrics import trade_facts
+
+    points = {"mae_pnl": None, "mfe_pnl": None, "worst_point": trade.get("mae_pnl"), "best_point": trade.get("mfe_pnl")}
+    return {**trade, **trade_facts({**trade, **points})}
+
+
+def _trade_facts(trades: list[dict] | None, target: dict | None) -> dict | None:
+    from photontest.metrics.trade_metrics import best_share, own_fills, traded_and_paid
+
+    own = [t for t in trades or [] if not t.get("is_tracker") and not t.get("tracker") and t.get("account_participating") is not False]
+    known = any("direct_costs" in t or "commission" in t for t in own)
+    return {"best_five_share": best_share(t.get("pnl") for t in own),
+            "costs_paid": traded_and_paid(own, own_fills({"target": target}))[1] if known else None} if own else None
+
+
+def _without_leftover_cash(equity_series: dict | None) -> dict | None:
+    """Older runs stored the account's leftover cash as one more strategy curve: leave it out."""
+    from photontest.result_helpers import LEFTOVER_CASH
+
+    key = strategy_curve_key(LEFTOVER_CASH)
+    if not equity_series or key not in (equity_series.get("curves") or {}):
+        return equity_series
+    return {**equity_series, "curves": {name: values for name, values in equity_series["curves"].items() if name != key}}
+
+
 def _rts_view(rts: dict | None) -> dict | None:
     """An RTS envelope for the API: file names and sizes, not their contents."""
     if not isinstance(rts, dict):
@@ -300,6 +354,13 @@ class RunStore:
             row = self._conn.execute("SELECT result_data FROM runs WHERE id = ?", (run_id,)).fetchone()
         data = _json_loads(row["result_data"]) if row else None
         return data if isinstance(data, dict) else None
+
+    def script_runs_reaching(self, session_id: str, day: str) -> set[str]:
+        """The session's script Tests and Optimizes whose data reach ``day``."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT id FROM runs WHERE session_id = ? AND {SCRIPT_RUN} AND {RUN_LAST_DAY} >= ?", (session_id, day)).fetchall()
+        return {row["id"] for row in rows}
 
     def list_runs_for_sweep(self, sweep_id: str) -> list[RunOut]:
         """Get all runs belonging to a sweep, ordered by run_number."""
@@ -496,6 +557,13 @@ class RunStore:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def rts_bindings(self, run_id: str) -> dict[str, str]:
+        """The files an RTS run was given for paths its script names, without loading its result."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT json_extract(result_data, '$.rts.bindings') FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row and row[0] else {}
+
     def get_source(self, run_id: str) -> dict | None:
         """The run's kept script and resolved config (script fields None before v5)."""
         with self._lock:
@@ -532,14 +600,27 @@ class RunStore:
         ``positions_count``, ``pnl_attribution`` and ``refused_entries``; each is
         None for runs saved before they were kept, for runs that did not ask for
         the last two (engine options), and for sweep or optimization trials.
+        ``leftover_cash`` is there only when the account held money no strategy owns: its value per bar.
         """
+        from photontest.result_helpers import LEFTOVER_CASH, result_row_kind
+
         with self._lock:
             row = self._conn.execute(
                 "SELECT result_data FROM runs WHERE id = ?", (run_id,)
             ).fetchone()
         data = _json_loads(row["result_data"]) if row else None
         data = data if isinstance(data, dict) else {}
-        return {key: data.get(key) for key in _STRATEGY_DATA_KEYS}
+        found = {**{key: data.get(key) for key in _STRATEGY_DATA_KEYS}, "exposure": (data.get("equity_series") or {}).get("exposure") or data.get("exposure")}
+        for key in ("strategy_metrics", "strategy_metric_states"):
+            if found[key]:
+                found[key] = [row for row in found[key] if result_row_kind(row) != "leftover_cash"]
+            # One strategy: older runs saved its numbers under the file's name, its curve under its own.
+            curves = [name for name in (data.get("equity_series") or {}).get("curves") or {} if name.startswith("Strategy: ")]
+            if len(found[key] or ()) == 1 == len(curves):
+                found[key] = [{**found[key][0], "name": curves[0].removeprefix("Strategy: ").removesuffix(" [alloc]")}]
+        leftover = data.get("leftover_cash") or (  # older runs: one more strategy curve
+            (data.get("equity_series") or {}).get("curves") or {}).get(strategy_curve_key(LEFTOVER_CASH))
+        return {**found, "leftover_cash": leftover} if leftover else found
 
     def mark_running(self, run_id: str) -> bool:
         """CAS a queued/pending run into running."""
@@ -822,6 +903,8 @@ class RunStore:
         if result_data:
             equity_series = result_data.get("equity_series")
             trades = result_data.get("trades")
+            if trades and "exit_price" in trades[0] and "slippage_cost" not in trades[0]:
+                trades = [_older_trade(trade) for trade in trades]
         benchmark_metrics = (
             result_data.get("benchmark_metrics") if result_data else None
         )
@@ -844,12 +927,13 @@ class RunStore:
             error_message=row["error_message"],
             metrics=metrics,
             benchmark_metrics=benchmark_metrics,
-            equity_series=equity_series,
+            equity_series=_with_returns(_without_leftover_cash(equity_series), metrics),
             trades=trades,
             entry_signal_matches=(
                 result_data.get("entry_signal_matches") if result_data else None
             ),
             target=(result_data.get("target") if result_data else None),
+            trade_facts=_trade_facts(trades, result_data.get("target") if result_data else None),
             duration_ms=row["duration_ms"],
             created_at=row["created_at"],
             logs=_json_loads(row["logs"]),

@@ -33,7 +33,8 @@ The basis of every number
   resolved the way ``book_report._fills`` resolves it, because the engine does not store the
   open/close class on a trade: a leg carrying an explicit fill timestamp is an intrabar fill and
   becomes ``other``; otherwise the raw (pre-slippage) fill price is compared with that bar's ``O``
-  and ``C``. A bar whose open equals its close cannot tell the two apart, so it is ``other`` too.
+  and ``C``. A bar whose open equals its close cannot tell the two apart, so it is ``other`` too. On an
+  intraday run every fill is ``other``: the result does not say which bars open and close a session.
   ``other`` is the safe side: a combiner never nets an ``other`` fill, so a wrong ``other`` only
   understates netting, while a wrong ``close_auction`` would invent netting that live would not do.
 - ``kind`` is ``limit`` only for a leg the engine filled as a limit order; every other kind
@@ -54,6 +55,20 @@ exits into the last one, which a stream cannot do: each partial exit moved the p
 session.) The entry size is the larger of the episode's exited total and its declared ``qty_in``,
 so a position still open when the data ends keeps its unexited remainder to the last session.
 
+Weight books and other target strategies
+----------------------------------------
+They have fills, not trades. Their fills come from the account row's ``target`` payload: the net fills the
+account traded (``external_fills``) and the closing of a position without an order (a symbol whose data ended, a
+margin call). Each is one row beside the rules' legs:
+
+- ``event`` comes from the fill's own boundary, the open or the close of its daily bar; a closing without an order is
+  ``other``.
+- The rows of one bar stand in the engine's order: a margin sale, the open, the close, a closing without an order.
+- A closing without an order may have a ``price`` of 0: a delisting that paid nothing (a rule's exit too).
+- ``reducing`` is true when the fill only makes the target strategies' net position smaller; one that crosses zero
+  is not.
+- ``kind`` is ``market``.
+
 Exact folding
 -------------
 A combiner rejects a stream whose ``positions.csv`` is not exactly what the fills add up to,
@@ -65,10 +80,12 @@ reader.
 Non-goals
 ---------
 - No P&L is recomputed: ``daily.csv`` copies the engine's curve.
-- ``order_history`` and ``position_history`` are empty in every engine result by design, so fills
+- ``order_history`` and ``position_history`` are empty in every engine result by design, so the fills of rules
   come from round-trip ``trades``; an entry that never exits is invisible to the engine's trade
   list and so to this stream (``meta.json`` reports ``open_position_mark_value`` and
   ``closure_status`` so a reader can see when that happened).
+- A share split that the run applies to a held position (``corporate_action_policy``) is no fill, so the quantities do
+  not follow it. Export runs on split-adjusted prices.
 - Tracker trades are skipped: they are analytics, not positions.
 - Pyramided adds are reported at the episode's first entry bar, because the engine keeps one entry
   bar per position.
@@ -80,11 +97,14 @@ from __future__ import annotations
 import json
 import math
 from decimal import Decimal
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+
+from photontest.metrics.calculator import calendar_periods_per_year
 
 DAY_COLUMNS = ("session", "equity", "capital", "fees", "gross")
 FILL_COLUMNS = ("ts", "session", "event", "symbol", "qty", "price", "cost", "reducing", "kind")
@@ -152,9 +172,9 @@ def _bar_sessions(dates: pd.DatetimeIndex, session_labels: Sequence[Any] | None)
     return [stamp.normalize().date().isoformat() for stamp in dates]
 
 
-def _event(trade: Mapping[str, Any], leg: str, key: tuple, opens, closes) -> str:
+def _event(trade: Mapping[str, Any], leg: str, key: tuple, opens, closes, intraday: bool) -> str:
     """Where a leg filled, by ``book_report``'s rule. ``other`` is the conservative answer."""
-    if trade.get(f"{leg}_timestamp") is not None:
+    if intraday or trade.get(f"{leg}_timestamp") is not None:
         return "other"  # an explicitly stamped fill is intrabar, not an auction
     price = float(trade.get(f"{leg}_price", float("nan")))
     raw = float(trade.get(f"raw_{leg}_price", price))
@@ -166,14 +186,18 @@ def _event(trade: Mapping[str, Any], leg: str, key: tuple, opens, closes) -> str
     return "open_auction" if at_open else "close_auction" if at_close else "other"
 
 
-def _commission(trade: Mapping[str, Any], leg: str) -> Decimal:
-    key = f"{leg}_commission"
-    raw = trade.get(key, trade.get("commission", 0.0) if leg == "exit" else 0.0)
-    charge = _dec(raw or 0.0)
+def _charge(symbol: str, name: str, value: Any) -> Decimal:
+    charge = _dec(value or 0.0)
     if charge < _ZERO:
-        raise ValueError(f"{trade.get('symbol', '?')}: a negative {key} of {charge}; a book "
+        raise ValueError(f"{symbol}: a negative {name} of {charge}; a book "
                          "stream's cost is a charge and cannot be a credit")
     return charge
+
+
+def _commission(trade: Mapping[str, Any], leg: str) -> Decimal:
+    key = f"{leg}_commission"
+    return _charge(str(trade.get("symbol", "?")), key,
+                   trade.get(key, trade.get("commission", 0.0) if leg == "exit" else 0.0))
 
 
 def _bar(trade: Mapping[str, Any], leg: str, count: int) -> int:
@@ -189,13 +213,15 @@ def _bar(trade: Mapping[str, Any], leg: str, count: int) -> int:
 
 
 def fills_table(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame,
-                bar_dates: Sequence[Any], *,
-                session_labels: Sequence[Any] | None = None) -> pd.DataFrame:
-    """One row per fill leg, in time order, as text. ``data`` is the (date, symbol) panel."""
+                bar_dates: Sequence[Any], *, session_labels: Sequence[Any] | None = None,
+                target: Mapping[str, Any] | None = None) -> pd.DataFrame:
+    """One row per fill leg, in time order, as text. ``data`` is the (date, symbol) panel, ``target`` the account
+    row's payload of its target strategies. An intraday run gives its bars' ``session_labels``."""
     dates = pd.DatetimeIndex(pd.to_datetime(list(bar_dates)))
     sessions = _bar_sessions(dates, session_labels)
     opens = data["O"] if "O" in data.columns else None
     closes = data["C"]
+    intraday = session_labels is not None
     # Sorted on the fill's own time, not its text: a reader orders the parsed times.
     rows: list[tuple[pd.Timestamp, int, dict[str, str]]] = []
     for episode in _episodes(trades):
@@ -217,34 +243,76 @@ def fills_table(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame,
                              f"{first.get('entry_date')}")
         entry_cost = sum((_commission(t, "entry") for t in episode), _ZERO)
         rows.append(_leg(first, "entry", side * entered, entry_cost, dates, sessions, opens,
-                         closes))
+                         closes, intraday))
         for trade, quantity in zip(episode, exits, strict=True):
             if quantity <= _ZERO:
                 raise ValueError(f"{symbol}: an exit of {quantity} on bar "
                                  f"{trade.get('exit_date')}")
             rows.append(_leg(trade, "exit", -side * quantity, _commission(trade, "exit"), dates,
-                             sessions, opens, closes))
+                             sessions, opens, closes, intraday))
+    rows += _target_legs(target or {}, dates, sessions, intraday)
     rows.sort(key=lambda row: (row[0], row[1]))
     return pd.DataFrame([row for _, _, row in rows], columns=list(FILL_COLUMNS))
 
 
 def _leg(trade: Mapping[str, Any], leg: str, quantity: Decimal, cost: Decimal,
-         dates: pd.DatetimeIndex, sessions: Sequence[str], opens,
-         closes) -> tuple[pd.Timestamp, int, dict[str, str]]:
+         dates: pd.DatetimeIndex, sessions: Sequence[str], opens, closes,
+         intraday: bool) -> tuple[pd.Timestamp, int, dict[str, str]]:
     bar = _bar(trade, leg, len(dates))
     symbol = str(trade["symbol"])
     price = _dec(trade.get(f"{leg}_price", float("nan")))
-    if price <= _ZERO:
+    kind = str(trade.get(f"{leg}_kind", "") or "").casefold()
+    if price < _ZERO or (price == _ZERO and not (leg == "exit" and kind == "end_of_data")):
         raise ValueError(f"{symbol}: a {leg} fill price of {price} on bar {bar}")
     stamp = trade.get(f"{leg}_timestamp")
     when = pd.Timestamp(stamp) if stamp is not None else dates[bar]
-    kind = str(trade.get(f"{leg}_kind", "") or "").casefold()
-    event = _event(trade, leg, (dates[bar], symbol), opens, closes)
+    event = _event(trade, leg, (dates[bar], symbol), opens, closes, intraday)
     return when, _EVENT_ORDER[event], {
         "ts": when.isoformat(), "session": sessions[bar], "event": event, "symbol": symbol,
         "qty": format(quantity, "f"), "price": str(price), "cost": str(cost),
         "reducing": "true" if leg == "exit" else "false",
         "kind": "limit" if kind == "limit" else "market"}
+
+
+#: The engine's order of a target strategy's fills within a bar; any other boundary closes a position without an order
+#: once the bar is done.
+_BAR_ORDER = {"maintenance_liquidation": -1, "next_open": 0, "this_close": 2, "next_close": 2}
+
+
+def _target_fills(target: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], int, bool]]:
+    """The account's fills of its target strategies in the engine's order: each with its place in the bar and whether
+    it closed a position without an order. The payload's other records split the same shares by strategy."""
+    closed = [fill for fill in target.get("fills") or ()
+              if fill.get("record_type") not in ("target_attribution_fill", "target_external_fill")]
+    fills = [(fill, _BAR_ORDER.get(fill["execution_boundary"], 3), closing)
+             for some, closing in ((target.get("external_fills") or (), False), (closed, True)) for fill in some]
+    return sorted(fills, key=lambda item: (int(item[0]["bar_index"]), item[1]))
+
+
+def _target_legs(target: Mapping[str, Any], dates: pd.DatetimeIndex, sessions: Sequence[str],
+                 intraday: bool) -> list[tuple[pd.Timestamp, int, dict[str, str]]]:
+    rows: list[tuple[pd.Timestamp, int, dict[str, str]]] = []
+    held: dict[str, float] = {}
+    written: dict[str, Decimal] = {}  # the same, rounded
+    for fill, place, closing in _target_fills(target):
+        symbol, bar = str(fill["symbol"]), int(fill["bar_index"])
+        held[symbol] = held.get(symbol, 0.0) + float(fill["signed_quantity"])
+        # The change of the rounded position, so many fractional fills still end at exactly the position.
+        before, after = written.get(symbol, _ZERO), _qty(held[symbol])
+        quantity = after - before
+        if not quantity:
+            continue
+        written[symbol] = after
+        price, cost = _dec(fill["execution_price"]), _charge(symbol, "commission", fill.get("commission"))
+        if price < _ZERO or (price == _ZERO and not closing):
+            raise ValueError(f"{symbol}: a fill price of {price} on bar {bar}")
+        event = "other" if closing or intraday else "close_auction" if place else "open_auction"
+        rows.append((dates[bar], place, {
+            "ts": dates[bar].isoformat(), "session": sessions[bar], "event": event, "symbol": symbol,
+            "qty": format(quantity, "f"), "price": str(price), "cost": str(cost),
+            "reducing": "true" if before * quantity < 0 <= before * after else "false",
+            "kind": "market"}))
+    return rows
 
 
 def session_closes(data: pd.DataFrame, bar_dates: Sequence[Any], sessions: Sequence[str], *,
@@ -338,9 +406,9 @@ def book_stream_tables(results: Sequence[Mapping[str, Any]], data: pd.DataFrame,
     if not sessions:
         raise ValueError("the account curve has no sessions; a stream needs at least one")
     equity = dict(zip(sessions, curve["values"]))
-    trades = row.get("trades") or []
+    trades, target = row.get("trades") or [], row.get("target") or {}
 
-    fills = fills_table(trades, data, row["bar_dates"], session_labels=row.get("session_labels"))
+    fills = fills_table(trades, data, row["bar_dates"], session_labels=row.get("session_labels"), target=target)
     closes = session_closes(data, row["bar_dates"], sessions,
                             session_labels=row.get("session_labels"))
     positions = positions_table(fills, closes, sessions)
@@ -356,11 +424,13 @@ def book_stream_tables(results: Sequence[Mapping[str, Any]], data: pd.DataFrame,
         "engine": "photontest", "capital": capital_text,
         "start": sessions[0], "end": sessions[-1],
         "commit": "", "data_snapshot": "", "cost_model": "commission_only", "currency": "USD",
-        "sessions_per_year": int(row.get("trading_days_per_year") or 252),
+        "sessions_per_year": calendar_periods_per_year(sessions, row.get("trading_days_per_year")),
         # Extra keys: a reader of the contract ignores them, a person reading the file does not.
         "fills_cost_basis": "commission charged on that leg; slippage is in daily.csv equity only",
-        "slippage_total": _num(sum(float(t.get("slippage", 0.0) or 0.0) for t in trades
-                                   if not t.get("tracker"))),
+        # A trade's slippage is its effect on profit: negative is a cost.
+        "slippage_total": _num(sum(float(t.get("slippage", 0.0) or 0.0) for t in trades if not t.get("tracker"))
+                               + sum(float((f["formula_price"] - f["execution_price"]) * f["signed_quantity"]
+                                           * f.get("point_value", 1.0)) for f, _, _ in _target_fills(target))),
         "open_position_mark_value": None if mark is None else _num(mark),
         "closure_status": str(summary.get("closure_status", "not_verified")),
     }
@@ -392,15 +462,24 @@ def write_book_stream(results: Sequence[Mapping[str, Any]], data: pd.DataFrame,
     return written
 
 
-def load_script_panel(script: str | Path, *, data: str | Mapping[str, Any] | None = None,
-                      engine_options: Mapping[str, Any] | None = None,
-                      file_bindings: Mapping[str, str | Path] | None = None,
-                      source_text: str | None = None) -> pd.DataFrame:
-    """The (date, symbol) panel an RTS script reads, for marking a stream's positions.
+def load_script_panel(script: str | Path, **options: Any) -> pd.DataFrame:
+    """The (date, symbol) panel an RTS script reads, for marking a stream's positions (options: ``script_prices``).
 
     A run result does not carry its data panel, so a caller that has only the script and its
     result loads the panel here (the same way ``book_report`` does) and passes it to
     ``write_book_stream``. This reads the bars again; it is the price of exporting a stream.
+    """
+    return script_prices(script, **options)[1]
+
+
+def script_prices(script: str | Path, *, data: str | Mapping[str, Any] | None = None,
+                  engine_options: Mapping[str, Any] | None = None,
+                  file_bindings: Mapping[str, str | Path] | None = None,
+                  source_text: str | None = None, start: str | None = None,
+                  end: str | None = None) -> tuple[Any, pd.DataFrame]:
+    """The run specification of an RTS script and the (date, symbol) prices it reads, without the days set aside.
+
+    ``start`` and ``end`` read only those dates instead of the script's whole period.
     """
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.realtest_execution import (
@@ -408,16 +487,19 @@ def load_script_panel(script: str | Path, *, data: str | Mapping[str, Any] | Non
     )
     from photontest.rts_check import script_default_data
     from photontest.rts_import import import_rts
-    from photontest.rts_variants import _snapshot
+    from photontest.rts_variants import _snapshot, script_holdout
 
     path, parsed, index, _ = _snapshot(script, source_text)
-    config, notes = import_rts(path, _script=parsed,
-                               file_bindings=_rts_input_bindings(parsed, file_bindings),
-                               default_data=script_default_data(parsed, data))
+    default = script_default_data(parsed, data)
+    aside = script_holdout(path, index, parsed, default)
+    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, file_bindings),
+                               default_data=default, holdout_start=aside)
     _raise_rts_refusal(index, notes, config)
-    return load_data(_rts_data_spec(config, engine_options))
+    spec = _rts_data_spec(config, engine_options)
+    spec = replace(spec, start_date=start or spec.start_date, end_date=end or spec.end_date)
+    return spec, load_data(spec, holdout_start=aside)
 
 
 __all__ = ["DAY_COLUMNS", "FILL_COLUMNS", "POSITION_COLUMNS", "book_stream_tables", "daily_table",
-           "fills_table", "load_script_panel", "positions_table", "session_closes",
+           "fills_table", "load_script_panel", "positions_table", "script_prices", "session_closes",
            "write_book_stream"]

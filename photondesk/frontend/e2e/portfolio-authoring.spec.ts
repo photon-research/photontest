@@ -7,7 +7,7 @@ test.describe("Portfolio authoring", () => {
 
   test("user can create a blank portfolio test in the UI, edit it, run it, and see results", async ({ desk, page }) => {
     await desk.goto();
-    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("button", { name: "+ New", exact: true }).click();
     await page.getByText("Blank PTS Script").click();
 
     const strategyName = page.locator('input[value="Starter Strategy"]').first();

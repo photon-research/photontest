@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  curveOpening,
   periodFromUrl,
   periodToUrl,
   presetAvailable,
@@ -8,9 +7,7 @@ import {
   resolveWindow,
   shiftDay,
   tradeInWindow,
-  windowDrawdown,
   windowIndices,
-  windowValues,
 } from "../resultPeriod";
 import type { EquitySeries, TradeRecord } from "@/types/run";
 
@@ -38,27 +35,15 @@ describe("resultPeriod", () => {
     expect(windowIndices(dates, "2024-01-04", null)).toBeNull();
   });
 
-  it("opens a window at the previous bar's equity, or the initial capital at bar 0", () => {
+  it("finds the bars of a range, and shows the whole run when none fall inside", () => {
     const series: EquitySeries = { dates: ["2024-01-01", "2024-01-02", "2024-01-03"], curves: { Combined: [101, 99, 105] } };
-    const part = resolveWindow({ kind: "custom", start: "2024-01-02", end: "2024-01-03" }, series, 100)!;
-    expect([part.i0, part.i1, part.opening, part.full]).toEqual([1, 2, 101, false]);
+    const part = resolveWindow({ kind: "custom", start: "2024-01-02", end: "2024-01-03" }, series)!;
+    expect([part.i0, part.i1, part.full]).toEqual([1, 2, false]);
     expect(part.request).toEqual({ start: "2024-01-02", end: "2024-01-03" });
-    const all = resolveWindow({ kind: "all" }, series, 100)!;
-    expect([all.i0, all.i1, all.opening, all.full, all.request]).toEqual([0, 2, 100, true, null]);
+    const all = resolveWindow({ kind: "all" }, series)!;
+    expect([all.i0, all.i1, all.full, all.request]).toEqual([0, 2, true, null]);
     // A range outside the run shows the whole run.
     expect(resolveWindow({ kind: "custom", start: "2030-01-01", end: "2030-02-01" }, series)!.period).toEqual({ kind: "all" });
-    // The drawdown peak starts at the opening value.
-    expect(windowDrawdown(series.curves.Combined, part, part.opening)).toEqual([((99 - 101) / 101) * 100, 0]);
-  });
-
-  it("keeps a missing value missing, never 0", () => {
-    const series: EquitySeries = { dates: days("2024-01-01", 5), curves: { Combined: [1, 1, 1, 1, 1] } };
-    const win = resolveWindow({ kind: "custom", start: "2024-01-02", end: "2024-01-05" }, series)!;
-    const bench = [null, null, 50, null, 40];
-    expect(curveOpening(bench, win, false)).toBeNull();
-    expect(windowValues(bench, win, 25)).toEqual([null, 200, null, 160]);
-    expect(windowDrawdown(bench, win, null)).toEqual([null, 0, null, -20]);
-    expect(windowDrawdown(bench, win, 100)).toEqual([null, -50, null, -60]);
   });
 
   it("keeps a trade in the window when it exits inside it", () => {

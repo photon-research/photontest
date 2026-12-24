@@ -22,9 +22,8 @@ if not hasattr(core, "run_backtest"):
     pytest.skip("the installed Rust core has no engine", allow_module_level=True)
 
 # CCC misses the whole of day 2 (GAPS); the other symbols keep the day on the grid
-# GAPS without a day's first or last bar, for a Daily strategy: Rust's rules for a day without its last bar or its
-# first bars are Rust-only (KNOWN_BUGS Daily-Intraday-1, test_daily_last_hour_fill.py), so the strict compare keeps
-# the shapes both cores agree on: the whole missing day 2 of CCC and the mid-day holes
+# GAPS without a day's first or last bar, for a Daily strategy: a price order on a day without its first bars is Rust-only
+# (KNOWN_BUGS Daily-Intraday-1), so the strict compare keeps the whole missing day 2 of CCC and the mid-day holes
 DAY_GAPS = tuple(gap for gap in GAPS if gap[2] not in (0, -1))
 EXPRESSIONS = ["C > Extern(~{d}, MA(C, 2))", "C > Extern(~{d}, C[1])", "C > Extern(~{d}, C)",
                "Extern(~{d}, H[2]) > Extern(~{d}, L)", "C > Extern(~{d}, Highest(H, 3))"]
@@ -59,9 +58,7 @@ def test_daily_strategy_beside_a_test_clock_extern_reader(bar):
 
 @pytest.mark.parametrize("bar,declared", [("30m", True), ("30m", False), ("15m", True)])
 def test_close_fill_bars_held_in_a_run_managed_by_a_daily_extern(bar, declared):
-    # A Daily Extern puts the run on [PY]'s scheduled clock path (no Daily strategy in it): a test-clock ThisClose fill
-    # starts BarsHeld at 0 ([PY] _entry_bars_held), so a NextOpen BarsHeld >= 1 exit waits one more bar. The core
-    # started it at 1 unless a Daily or native-clock strategy was in the run (sweep 8i XG, silent on main).
+    # A Daily Extern puts the run on [PY]'s scheduled clock path (no Daily strategy in it): BarsHeld counts as without it.
     frame = _frame(bar, GAPS)
 
     def build():

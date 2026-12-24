@@ -1,8 +1,8 @@
 """The worked shorthand example: ``examples/rts/demo/``.
 
-``demo_long.rts`` is a small textbook book on generic ETFs in plain RealTest, reading ``etf_demo.parquet``;
+``demo_long.rts`` is a small textbook book on generic ETFs in plain RealTest, reading Yahoo prices;
 ``demo_short.rts`` is the same book with PhotonTest shorthand (Default, Symbols, Hold, Ensemble). On a synthetic
-``etf_demo.parquet`` they make the same trades, equity and positions. The guide ``docs/guides/RTS_SHORTHAND.md``
+``etf_demo.parquet`` in their place they make the same trades, equity and positions. The guide ``docs/guides/RTS_SHORTHAND.md``
 quotes the files, the ``-check`` output and the ``expand`` output; its blocks must match them.
 """
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import io
 import re
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +51,9 @@ def book(tmp_path_factory) -> Path:
     folder = tmp_path_factory.mktemp("demo")
     etf_demo_panel().to_parquet(folder / "etf_demo.parquet")
     for path in EXAMPLE.glob("*.rts"):
-        shutil.copy(path, folder / path.name)
+        text = re.sub(r"Import:\n.*?\nSettings:\n", "Settings:\n    DataFile: etf_demo.parquet\n", path.read_text(), flags=re.S)
+        assert "etf_demo.parquet" in text
+        (folder / path.name).write_text(text)
     return folder
 
 

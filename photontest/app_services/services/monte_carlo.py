@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 import numpy as np
 from ..domain.models import ResultModel
-from .analytics import account_trades
+from .analytics import account_trades, result_returns
 from .walk_forward import _resolve_periods_per_year
 
 
@@ -176,10 +176,7 @@ def run_returns_bootstrap_monte_carlo(
         return _empty_mc_result(
             n_simulations, "returns_bootstrap", result.equity_dates, initial_capital
         )
-    equity_arr = np.asarray(equity, dtype=float)
-    returns = np.nan_to_num(
-        np.diff(equity_arr) / equity_arr[:-1], nan=0.0, posinf=0.0, neginf=0.0
-    )
+    returns = result_returns(result)
     core_result = core.monte_carlo_returns(
         returns,
         block_size=1,
@@ -191,7 +188,7 @@ def run_returns_bootstrap_monte_carlo(
         core_result,
         method="returns_bootstrap",
         initial_capital=initial_capital,
-        original_curve=equity,
+        original_curve=(float(initial_capital) * np.cumprod(np.r_[1.0, 1.0 + returns])).tolist(),
         dates=list(result.equity_dates),
     )
 
@@ -222,8 +219,7 @@ def calculate_sensitivity_analysis(
     
     # Calculate returns for Sharpe
     if len(equity) > 1:
-        returns = np.diff(equity) / np.array(equity[:-1])
-        returns = np.nan_to_num(returns, nan=0)
+        returns = result_returns(result)
         periods_per_year = _resolve_periods_per_year(result, None, result.equity_dates)
         original_sharpe = (np.mean(returns) * periods_per_year) / (np.std(returns) * np.sqrt(periods_per_year)) if np.std(returns) > 0 else 0
     else:

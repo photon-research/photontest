@@ -42,6 +42,7 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
         _rts_default_data_used, _rts_input_bindings, run_rts,
     )
     from photontest.rts_check import refusal_at, refusal_from_exception, script_default_data
+    from photontest.rts_variants import script_holdout
 
     def refuse(message: str, path: str = "_portfolio.offsets", code: str = "offsets.refused"):
         return refusal_at(index, path, message, code)
@@ -65,9 +66,11 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
         default_data = script_default_data(authored, data)
     except ValueError as exc:
         raise refusal_from_exception(index, exc, file=str(source), code="data.default") from exc
+    if script_holdout(source, index, authored, default_data):
+        raise refuse("Days of this script are set aside, and offset sets cannot leave them out yet (v1)")
     config, notes = _import_rts_located(source, index, file_bindings=_rts_input_bindings(authored, file_bindings),
                                         mode=mode, _script=authored, default_data=default_data)
-    _raise_rts_refusal(index, notes, config)
+    _raise_rts_refusal(index, notes, config, default_data, mode=mode, engine_options=engine_options)
     options = config.get("engine_options") or {}
     bar = options.get("timeframe")
     if bar not in _BARS:
@@ -137,7 +140,7 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
                                          "bar_label": "end", "bar_offset_minutes": 0},
                          include_refused_entries=include_refused_entries,
                          include_pnl_attribution=include_pnl_attribution,
-                         _loaded_data=frame, _account_size=account, _parameter_overrides=spec.params or None)
+                         _loaded_data=frame, _account_size=account, _parameter_overrides=spec.params or None, trial_log=False)
         for row in result.results:
             row["bar_offset_minutes"] = spec.offset
             contract = row.get("temporal_contract")

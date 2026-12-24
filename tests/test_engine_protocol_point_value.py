@@ -231,7 +231,10 @@ def test_exit_cash_and_pnl_use_contract_dollars(multi, exit_kind, exit_price, si
 
 @pytest.mark.parametrize("engine", ["protocol", "driver"])
 @pytest.mark.parametrize("case", ["missing_scalar", "conflict", "mapping", "multiplier_alias"])
-def test_unapplied_multiplier_is_refused_on_both_paths(engine, case):
+def test_a_declared_multiplier_is_applied_on_both_paths(engine, case):
+    """Stage 4a: the per-symbol value declared in instrument_metadata_by_symbol is applied on every path
+    (the run's scalar is the value of undeclared symbols); a per-symbol mapping as the scalar and an explicit
+    scalar that conflicts with a declared value stay refused."""
     options = _options()
     if case == "missing_scalar":
         options.pop("point_value")
@@ -243,15 +246,23 @@ def test_unapplied_multiplier_is_refused_on_both_paths(engine, case):
         options.pop("point_value")
         options["instrument_metadata_by_symbol"]["ESM24"]["multiplier"] = 50
         options["instrument_metadata_by_symbol"]["ESM24"].pop("point_value")
-    exception, message = (TypeError, "per-symbol mapping") if case == "mapping" else (ValueError, "would not apply")
-    with pytest.raises(exception, match=message):
+
+    def run(run_options):
         if engine == "protocol":
-            run_backtest_protocol(MoneyProbe(), _probe_panel(), options=options)
-        else:
-            run_backtest(
-                AdvancedStrategy(name="driver_probe", side="long", entry_setup="C > 0", exit_rule="bars_held >= 1"),
-                _probe_panel(), options=options,
-            )
+            return run_backtest_protocol(MoneyProbe(), _probe_panel(), options=run_options)
+        return run_backtest(
+            AdvancedStrategy(name="driver_probe", side="long", entry_setup="C > 0", exit_rule="bars_held >= 1"),
+            _probe_panel(), options=run_options,
+        )
+
+    if case in {"mapping", "conflict"}:
+        exception, message = (TypeError, "per-symbol mapping") if case == "mapping" else (ValueError, "conflicts with")
+        with pytest.raises(exception, match=message):
+            run(options)
+        return
+    result, declared = run(options), run(_options())
+    result, declared = (item[0] if isinstance(item, list) else item for item in (result, declared))
+    assert result["final_equity"] == declared["final_equity"] != result["initial_capital"]
 
 
 def test_scalar_alias_and_cache_metadata_are_resolved():

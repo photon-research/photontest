@@ -13,7 +13,6 @@ from photontest.engine.rust.compare import compare_results
 pytest.importorskip("photon_rust_core")
 
 from tests.test_rust_core_p7c import HOURLY, _hourly  # noqa: E402
-from tests.rust_core_reference import daily_last_row_bars_held  # noqa: E402
 
 
 def _daily():
@@ -43,6 +42,5 @@ def test_test_clock_beside_daily_on_a_grid_missing_hours(case):
     rows = candidate if isinstance(candidate, list) else [candidate]
     assert all(row["core_path"] == "rust" for row in rows), rows[0].get("core_fallback")
     assert len((reference[0] if isinstance(reference, list) else reference)["trades"]) > 0
-    report = compare_results(reference, candidate, kind="case", exact=True,
-                             expected=daily_last_row_bars_held(reference, candidate, frame, options))
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()

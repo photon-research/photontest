@@ -161,7 +161,7 @@ def test_rust_core_reads_the_same_window_sessions(case):
         stamps = pd.DatetimeIndex([pd.Timestamp(f"2025-01-{d:02d} 09:30") + pd.Timedelta(hours=h)
                                    for d in (6, 7) for h in range(7)], tz="UTC")
         frame = _frame(stamps, None)
-        strategy = _first_bar_strategy("DateBars == 7 and BarTime == 1230")
+        strategy = _first_bar_strategy("DateBars == 7 and BarTime == 730")  # 12:30 UTC, on the calendar's clock
         options = {"timeframe": "1h", "calendar": "XNYS"}
     candidate = run_backtest([strategy], frame, 100_000.0, {**OPTIONS, **options, "core": "rust"})
     reference = run_backtest([strategy], frame, 100_000.0, {**OPTIONS, **options, "core": "python"})

@@ -1,5 +1,6 @@
 // Shared display helpers for the live operator screens.
 
+import { ApiError } from "@/api/client";
 import { money, pctFromFraction } from "@/utils/metricFormat";
 
 export const DASH = "—";
@@ -51,6 +52,9 @@ export function LevelBadge({ level }: { level: string | null | undefined }) {
 
 /** The fault code of a status reason such as "symbol_data_stale:SOLUSDT". */
 export const faultCode = (reason: string): string => reason.split(":", 1)[0];
+
+/** The live server is there and did not answer in time, as while it starts a book: a state, not an error. */
+export const isBusy = (error: unknown): boolean => error instanceof ApiError && error.status === 504;
 
 /** Readable text of a failed request: the daemon's `detail` when the body has one. */
 export function errorText(error: unknown): string {

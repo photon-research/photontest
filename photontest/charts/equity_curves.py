@@ -45,10 +45,7 @@ class EquityCurveChart(ChartEngine):
         dates = self.create_date_axis(len(equity_curve), kwargs.get('start_date'), dates=data.get('dates'))
         
         # Calculate drawdown for second subplot
-        peak = np.maximum.accumulate(equity_curve)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            drawdown = (equity_curve - peak) / peak * 100.0
-        drawdown = np.nan_to_num(drawdown, nan=0.0, posinf=0.0, neginf=0.0)
+        drawdown = data['drawdown']
         
         # Main equity curve
         fig.add_trace(
@@ -441,7 +438,7 @@ class EquityCurveChart(ChartEngine):
         # Calculate rolling metrics
         returns_series = pd.Series(calc.returns)
         # Align equity-derived rolling DD to return periods (len = len(returns)).
-        equity_arr = np.asarray(calc.equity_curve, dtype=float)
+        equity_arr = np.asarray(calc.growth, dtype=float)
         equity_series = pd.Series(equity_arr[1:] if equity_arr.size > 1 else equity_arr)
         ppy = int(getattr(calc, "periods_per_year", 252))
         rolling_return = returns_series.rolling(window).mean() * ppy * 100  # Annualized %

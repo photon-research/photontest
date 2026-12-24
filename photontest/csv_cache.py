@@ -333,6 +333,7 @@ def write_cached_frame(
     frame: pd.DataFrame,
     *,
     has_time: bool,
+    notes: Any = (),
 ) -> bool:
     """Atomically persist a finalized ``(date, symbol)`` MultiIndex DataFrame to cache."""
     if not isinstance(frame.index, pd.MultiIndex) or frame.index.nlevels != 2:
@@ -373,6 +374,7 @@ def write_cached_frame(
             "symbol_dtype": str(sym_level.dtype),
             "symbols": [str(s) for s in sym_level.tolist()],
             "has_time": bool(has_time),
+            **({"notes": list(notes)} if notes else {}),
         }
         _atomic_write_feather(data_path, data_table, compression="lz4")
         del data_table, arrays

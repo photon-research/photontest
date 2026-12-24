@@ -142,8 +142,25 @@ def test_a_peek_at_whether_the_next_bar_exists_fails_the_future_change_test():
         has = x["C"].notna()
         return (has & ~has.shift(-1, fill_value=True)).astype(float)
 
-    message = _fails(last_bar_before_a_gap, inputs=_panel(gap=200))
-    assert "future-change test" in message
+    inputs, run = _panel(gap=200), _runner(last_bar_before_a_gap, 0, None, True)
+    assert "cut test" in _fails(last_bar_before_a_gap, inputs=inputs)  # cut at the bar that says it
+    with pytest.raises(CausalCheckError, match="future-change test"):
+        check_column("MomZ", run, inputs, run(inputs), 0, "", tests=("future_change",))
+
+
+def test_a_peek_that_sells_is_caught_where_it_sells():
+    """Bought two thirds in and sold on the second-to-last bar, because the last one falls: a target of zero is a trade too."""
+    inputs = _panel()
+    sold = len(inputs["C"]) - 2
+
+    def sells_before_a_fall(x):
+        out = x["C"] * 0
+        out.iloc[2 * sold // 3:] = 0.5
+        if len(x["C"]) > sold + 1:
+            out.iloc[sold] = 0.0
+        return out
+
+    assert "cut test" in _fails(sells_before_a_fall, inputs=inputs)
 
 
 def test_the_future_change_test_blanks_later_bars_in_every_field():

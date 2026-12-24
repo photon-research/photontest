@@ -98,6 +98,9 @@ def _source_blocks(index: SourceIndex) -> list[list[str]]:
 
 
 def _lowered_blocks(index: SourceIndex, parsed, lowered) -> list[list[str]]:
+    from photontest.rts_nodes import _WEIGHTS_FOR
+
+    stands_for = {field.casefold() for field in _WEIGHTS_FOR}
     by_block: dict[str, list] = {}
     for strategy in lowered.strategies:
         block = strategy.ensemble.block if strategy.ensemble is not None else strategy.name
@@ -113,8 +116,17 @@ def _lowered_blocks(index: SourceIndex, parsed, lowered) -> list[list[str]]:
     for i, (header, end) in enumerate(headers):
         if header.section in {"strategy", "benchmark"}:
             for strategy in by_block.get(header.name, []):
+                fields = strategy.fields
+                if parsed.nodes and strategy.budget is not None and set(fields.values()) & set(parsed.node_reads):
+                    file, line = parsed.source_origins[header.start]
+                    raise RtsRefusal([RtsDiagnostic(
+                        str(file), line, 1, line, 1, "error", "script.expand_budget",
+                        f"strategy '{strategy.name}' has a Budget and reads a Node (Weights): plain RealTest text has no "
+                        "way to write that; expand the script without the Budget")])
+                if any(key.casefold() == "weights" for key in fields):  # it stands for the target fields, so not both
+                    fields = {key: value for key, value in fields.items() if key.casefold() not in stands_for}
                 blocks.append([f"{'Benchmark' if strategy.is_benchmark else 'Strategy'}: {strategy.name}",
-                               *(f"    {key}: {value}".rstrip() for key, value in strategy.fields.items())])
+                               *(f"    {key}: {value}".rstrip() for key, value in fields.items())])
         elif header.section == "data":
             if not data_done:
                 blocks.append(["Data:", *(f"    {key}: {value}".rstrip() for key, value in lowered.data_items)])

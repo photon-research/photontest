@@ -159,14 +159,30 @@ def _load_callable(path: str) -> Callable[..., Any]:
     return loaded
 
 
+def recorded_config(spec: NormalizedFeatureProviderSpec) -> dict[str, Any]:
+    """The spec's config as a run records it: JSON, a ``t.book(...)`` record under ``tree`` as its outline."""
+    from photontest.columns import is_book
+
+    config = dict(spec.config)
+    if is_book(config.get("tree")):
+        from photontest.tree import describe
+
+        config["tree"] = describe(config["tree"])
+    return config
+
+
 def _normalize_json_config(raw: Any, *, field_name: str) -> dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, Mapping):
         raise FeatureProviderError(f"{field_name} must be a dict")
     config = dict(raw)
+    from photontest.columns import is_book
+
+    # pt.weights of a book built in this process carries the t.book(...) record itself, the one value that is no JSON
+    checked = {**config, "tree": None} if is_book(config.get("tree")) else config
     try:
-        json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        json.dumps(checked, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     except Exception as exc:  # pragma: no cover
         raise FeatureProviderError(f"{field_name} must be JSON-serializable") from exc
     return config
@@ -191,6 +207,13 @@ def normalize_feature_provider_specs(options: Mapping[str, Any] | None) -> list[
         elif isinstance(raw_spec, Mapping):
             path = str(raw_spec.get("path") or raw_spec.get("builder") or "").strip()
             config = _normalize_json_config(raw_spec.get("config"), field_name=f"feature_providers[{index}].config")
+            # Live preparations and Learn audits run through the backtest engine. Resolve the default on
+            # the normalized copy so both cores, shared outputs and run notes see the same check setting.
+            if opts.get("check_columns") or opts.get("learn_audit") is not None:
+                from photontest.columns import SCRIPT_COLUMN_BUILDER
+
+                if path == SCRIPT_COLUMN_BUILDER and config.get("causal_check") is None:
+                    config["causal_check"] = "on"
         else:
             raise FeatureProviderError(f"feature_providers[{index}] must be a string or dict")
         if not path:
@@ -262,7 +285,8 @@ def load_feature_providers(
             raise FeatureProviderError(str(exc)) from exc
         if engine_mode == "live" and definition.live_support != "supported":
             raise FeatureProviderError(
-                f"feature provider {spec.builder_path} is declared as {definition.live_support!r} and is not live-safe"
+                f"feature provider {definition.name} ({spec.builder_path}) is declared as {definition.live_support!r} "
+                "and is not live-safe"
             )
         for output_name in definition.outputs:
             if output_name in _CORE_MATRIX_NAMES:
@@ -304,7 +328,7 @@ def feature_provider_contract_entries(providers: list[LoadedFeatureProvider]) ->
                 "live_support": provider.definition.live_support,
                 "history_bars_required": int(provider.definition.history_bars_required),
                 "external_dependencies": list(provider.definition.external_dependencies),
-                "config": dict(provider.spec.config),
+                "config": recorded_config(provider.spec),
                 "compatibility_mode": bool(provider.spec.compatibility_mode),
             }
         )
@@ -408,7 +432,7 @@ def compute_feature_providers(
                 "live_support": provider.definition.live_support,
                 "history_bars_required": int(provider.definition.history_bars_required),
                 "external_dependencies": list(provider.definition.external_dependencies),
-                "config": dict(provider.spec.config),
+                "config": recorded_config(provider.spec),
             }
         )
     return emitted_outputs, provenance

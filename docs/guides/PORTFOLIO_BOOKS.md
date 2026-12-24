@@ -474,7 +474,7 @@ Strategy: Dip
 
 ```python
 import pandas as pd
-from photontest.realtest_execution import run_rts
+from photontest import run_rts
 
 result = run_rts("book_vol.rts", include_pnl_attribution=True, engine_options={"core": "rust_only"})
 print(result.core_path)  # rust
@@ -805,7 +805,7 @@ of removing it. The grid describes the run; it does not pick a setting, and it h
 plateau score. For keep-or-drop evidence use the leave-one-out runs of the book report.
 
 ```python
-from photontest.realtest_execution import run_rts
+from photontest import run_rts
 from photontest.research.book_report import build_book_report
 from photontest.research.ensemble_view import ensemble_view
 from photontest.rts_import import parse_rts_file
@@ -830,23 +830,23 @@ In live, each copy is its own owner with its own orders and recon line; see
 
 ## 17. A weights sleeve beside the rule sleeves
 
-A sleeve can also be a weights book: Python functions that return target weights per date and symbol, grouped in
+A sleeve can also trade weights: Python functions that return target weights per date and symbol, blended in a tree of
 nodes with slots (close to close, overnight, day), risk overlays and event overlays such as a hedge or an interval
-cap. One target strategy trades the book at each open and each close, on the same account as the rule sleeves
-(`rule_sleeves` and `data` are your own; `examples/weight_books/run_sample_book.py` is a complete runnable copy):
+cap. One target strategy, the *weights sleeve*, trades the tree at each open and each close, on the same account as the
+rule sleeves (`my_book`, `rule_sleeves` and `data` are your own; `examples/weight_books/run_sample_book.py` is a
+complete runnable copy):
 
 ```text
 import photontest as pt
 
-strategies, columns = pt.weights("Core", "sample_book:SAMPLE_BOOK")
-result = pt.run_backtest_advanced_fast(strategies + rule_sleeves, data, initial_capital=1_000_000,
-                                       options={"core": "rust_only", "feature_providers": columns})
+core = pt.weights("Core", my_book, weight=0.6)  # my_book = t.book(...), on 60 % of the account
+result = pt.run_backtest_advanced_fast([core, *rule_sleeves], data, initial_capital=1_000_000)
 ```
 
-In a script, a `DynamicSizing: True` strategy with `QtyType: Weight`, `TargetNextOpen:` and `TargetThisClose:`
-reading the book's columns is the same sleeve. The whole contract, the overlays and the limits are in the
-[Weight books guide](WEIGHT_BOOKS.md); `examples/weight_books/` runs a sample book beside a rules sleeve. The
-drawdown brake and volatility target of sections 3 and 7 size rule sleeves from their realized equity; the book's
+In a script, `Node:` sections write the tree, a strategy with `Weights: Core` trades it, and a StatsGroup `Budget: 60`
+is that `weight`. Which form fits (a table of
+weights, one formula, a tree) and how to start: the [weight books guide](WEIGHT_BOOKS.md); every block and rule: its
+[reference](../reference/WEIGHT_BOOKS_REFERENCE.md). The drawdown brake and volatility target of sections 3 and 7 size rule sleeves from their realized equity; the book's
 `t.vol_target` and `t.drawdown_brake` work on its model returns inside the book instead.
 
 ## 18. Known limits

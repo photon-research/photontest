@@ -173,9 +173,6 @@ pub struct StrategySpec {
     /// The strategy's formula clock is coarser than the execution grid.
     #[serde(default)]
     pub coarse_clock: bool,
-    /// [PY] same_cadence_hourly: a 1h strategy clock on 1h source bars (NextOpen exit rules read BarsHeld as of the open).
-    #[serde(default)]
-    pub same_cadence_hourly: bool,
     /// A strategy clock of the test's intraday bar size ([PY] compiler.py carry_missing's test clock; a named Session
     /// of that bar size included): a written AllowMissingBar carries its entry (`allow_missing_bar`).
     #[serde(default)]
@@ -259,6 +256,10 @@ pub struct TargetStrategy {
     /// flat (an older core ignores the field and may open: spec.py sends it only for such an owner).
     #[serde(default)]
     pub run_off: bool,
+    /// Decision rows (sorted) on which this owner only reduces (live: its weights fold failed there; the `eligibility`
+    /// rule on every symbol, before the shared allocation). Sent only when non-empty.
+    #[serde(default)]
+    pub reduce_only_rows: Vec<usize>,
 }
 
 /// The run's target policy and constraints ([PY] core/program.py _targets).
@@ -619,6 +620,10 @@ pub struct PortfolioSpec {
     /// open). Empty: off.
     #[serde(default)]
     pub flatten_rows: Vec<u8>,
+    /// flatten_exit "session_close": the window rows take no market exits; at the close of a cutoff row (the
+    /// decision bar) every held position gets a session_close exit by that row's route.
+    #[serde(default)]
+    pub flatten_session_close: bool,
     /// engine.session_risk daily_loss_limit (0: off) and each row's session id.
     #[serde(default)]
     pub daily_loss_limit: f64,
@@ -756,6 +761,10 @@ pub struct PortfolioSpec {
     /// The final row was appended by Orders mode to simulate next-bar market orders.
     #[serde(default)]
     pub orders_mode: bool,
+    /// Event holdings (private run option `_event_holdings`): record each row's holdings after its close and, after a dry-run
+    /// open on a copy of the book priced at that row's close, after the next open (`engine::EventHoldings`).
+    #[serde(default)]
+    pub event_holdings: bool,
     #[serde(default)]
     pub orders_step_inputs: Option<OrdersStepInputs>,
     /// A strategy may enter a symbol another strategy holds on the other side.

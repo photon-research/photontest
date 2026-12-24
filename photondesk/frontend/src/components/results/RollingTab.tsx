@@ -9,6 +9,7 @@ import LineChart, { type LineSeries } from "./LineChart";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { colorForIndex } from "@/constants/tokens";
 import { dailyCloses, rollingEquityStats, rollingTradeStats, type RollingEquity, type RollingTrades } from "@/utils/rolling";
+import { earned, growth } from "@/utils/returns";
 import { ALL_PERIOD, day, primaryCurveKey, resolveWindow, tradeExitIndex, type ResultWindow } from "@/utils/resultPeriod";
 import type { EquitySeries, TradeRecord } from "@/types/run";
 
@@ -35,9 +36,10 @@ export default function RollingTab({ equitySeries, trades, window: windowProp }:
     if (!equitySeries) return null;
     const key = primaryCurveKey(equitySeries.curves);
     if (!key) return null;
-    const closes = dailyCloses(equitySeries.dates, equitySeries.curves[key], equitySeries.session_labels);
+    const own = earned(equitySeries, key);
+    const closes = dailyCloses(equitySeries.dates, growth(own), equitySeries.session_labels);
     const perYear = equitySeries.trading_days_per_year ?? 252;
-    return MONTHS.map((m) => ({ months: m, stats: rollingEquityStats(closes, m, perYear) }));
+    return MONTHS.map((m) => ({ months: m, stats: rollingEquityStats(closes, m, perYear, own.added) }));
   }, [equitySeries]);
 
   const tradeStats = useMemo(() => {
@@ -65,7 +67,7 @@ export default function RollingTab({ equitySeries, trades, window: windowProp }:
     }));
 
   return (
-    <div className="h-full overflow-y-auto" data-testid="rolling-tab">
+    <div data-testid="rolling-tab">
       <div className="px-3 pt-2 text-mini text-slate-500">
         Each point covers the months or trades up to that date, so a window can start before the period. Daily closes; Sharpe and CAGR are annualized as in the engine metrics.
       </div>

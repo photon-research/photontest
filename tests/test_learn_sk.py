@@ -397,3 +397,49 @@ def test_learner_versions_ask_for_the_known_distribution_first(monkeypatch):
     assert versions["scikit-learn"] != "not installed"
     assert set(learners.learner_versions("ridge")) == {"numpy"}
 
+
+
+# --- which classes sk(...) builds -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def small_sklearn(monkeypatch, tmp_path):
+    """A stand-in scikit-learn: an estimator, and what its module imports for itself."""
+    package = tmp_path / "packages" / "sklearn"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "base.py").write_text("class BaseEstimator:\n    pass\n")
+    (package / "linear_model.py").write_text(
+        "from io import FileIO\nfrom sklearn.base import BaseEstimator\nimport numpy as np\n\n\nclass Tag:\n    pass\n\n\n"
+        "class Mean(BaseEstimator):\n    def fit(self, X, y, sample_weight=None):\n        self.mean_ = float(np.mean(y))\n"
+        "        return self\n\n    def predict(self, X):\n        return np.full(len(X), self.mean_)\n")
+    (tmp_path / "packages" / "my_models.py").write_text(
+        "from pathlib import Path\nfrom io import FileIO\nfrom sklearn.linear_model import Mean\n\n\nclass Own(Mean.__mro__[-1]):\n"
+        "    fit, predict = Mean.fit, Mean.predict\n")
+    for name in [name for name in sys.modules if name.partition(".")[0] in ("sklearn", "my_models")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path / "packages"))
+    monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, "my_models")
+    yield tmp_path
+    for name in [name for name in sys.modules if name.partition(".")[0] in ("sklearn", "my_models")]:
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize("target", ["sklearn.linear_model:FileIO", "my_models:FileIO"])
+def test_sk_builds_no_class_that_a_module_only_imports(small_sklearn, target):
+    kept = small_sklearn / "notes.txt"
+    kept.write_text("my notes")
+    with pytest.raises(ValueError, match="FileIO is not a model"):
+        fit({"sk": target, "params": {"file": str(kept), "mode": "w"}}, *_panel(), binary=False, seed=0)
+    assert kept.read_text() == "my notes"
+
+
+@pytest.mark.parametrize("target, works", [
+    ("sklearn.linear_model:Mean", True), ("sklearn.linear_model:Tag", False), ("my_models:Mean", True),
+    ("my_models:Own", True), ("my_models:Path", False)])
+def test_sk_builds_estimators_and_the_trusted_modules_own_classes(small_sklearn, target, works):
+    if works:
+        assert np.isfinite(predict(fit({"sk": target, "params": {}}, *_panel(), binary=False, seed=0), _panel()[0])).all()
+    else:
+        with pytest.raises(ValueError, match="is not a model"):
+            fit({"sk": target, "params": {}}, *_panel(), binary=False, seed=0)

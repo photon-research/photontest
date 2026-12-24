@@ -18,7 +18,6 @@ from photontest.engine.rust.compare import compare_results
 from tests.test_tracker_isolation_r5_coarse_eod import _by_name, _fine_frame, _real, _tracker
 from tests.test_mixed_source_execution import _options
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
-from tests.rust_core_reference import daily_last_row_bars_held
 
 pytest.importorskip("photon_rust_core")
 
@@ -33,13 +32,11 @@ def _items(result):
     return result if isinstance(result, list) else [result]
 
 
-def _both(strategies, frame, options, capital=100_000.0, python=None, rust_only=()):
-    # python: [PY]'s own copies of the strategies (python_close_rule_plus_one); rust_only: Rust-only hand values
+def _both(strategies, frame, options, capital=100_000.0):
     candidate = run_backtest(list(strategies), frame, capital, {**options, "core": "rust"})
-    reference = run_backtest(list(python or strategies), frame, capital, {**options, "core": "python"})
+    reference = run_backtest(list(strategies), frame, capital, {**options, "core": "python"})
     assert all(row["core_path"] == "rust" for row in _items(candidate)), _items(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=[*case1, *rust_only])
+    report = compare_results(reference, candidate, kind="case", exact=True)
     own = compare_results(reference, reference, kind="case", exact=True).accounting_errors
     if own:
         # an accounting identity Python's own result fails (a tracker beside account interest: the strategies' net

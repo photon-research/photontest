@@ -1,4 +1,4 @@
-"""Importer fixes ranked by the F3 real-script census, each settled against native RealTest 2.0.99.22.
+"""Importer fixes ranked by the F3 real-script census, each settled against native RealTest.
 
 Native cases and answers: docs/plans/core_step_sessions/realtest_settlement_20261005_importer/.
 """

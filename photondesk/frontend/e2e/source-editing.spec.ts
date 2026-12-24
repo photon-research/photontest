@@ -24,7 +24,7 @@ test.describe("Source Editing", () => {
     });
     await desk.goto();
     await desk.openSessionFromSidebar(session.id);
-    await page.getByRole("button", { name: "Source" }).click();
+    await page.getByRole("button", { name: "Source", exact: true }).click();
     await expect(page.getByTestId("pts-source-editor")).toBeVisible({ timeout: 5000 });
   });
 
@@ -45,7 +45,7 @@ test.describe("Source Editing", () => {
     await desk.goto();
     await desk.openSessionFromSidebar(session.id);
 
-    await page.getByRole("button", { name: "Source" }).click();
+    await page.getByRole("button", { name: "Source", exact: true }).click();
     await expect(page.getByTestId("pts-source-editor")).toBeVisible();
 
     // Run should succeed for valid config

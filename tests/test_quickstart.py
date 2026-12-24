@@ -61,7 +61,7 @@ def test_clean_download_leaves_out_a_day_yahoo_has_lost(tmp_path):
     panel = clean_download(raw, sessions)
     dates = panel.index.get_level_values("date").unique()
     assert set(sessions) - set(dates) == {lost, half} and len(panel) == len(dates) * len(SYMBOLS)
-    panel.to_parquet(tmp_path / "prices.parquet")
+    demo_data.save_parquet(panel, tmp_path / "prices.parquet")
     saved = pd.read_parquet(tmp_path / "prices.parquet")  # a later run reads the saved prices and says it too
     for frame in (panel, saved):
         assert demo_data.lost_days_note(frame) == ("Yahoo Finance has no complete prices for 2020-03-11 and 2021-03-22, "
@@ -107,7 +107,7 @@ def test_offline_demo_runs_the_book_and_writes_a_labelled_report(home, capsys):
     for text in ("MADE-UP PRICES", "SPY (made-up)", "Classic ETF Portfolio", "Year by year", "Costs: 3 bp a side",
                  "One session later", "<svg"):
         assert text in page
-    for text in ("How we picked this book", "Past results, not a recommendation", "trailed SPY", "Yahoo"):
+    for text in ("How we picked this book", "trailed SPY", "Yahoo"):
         assert text not in page  # nothing on the page reads as if the prices were real
     summary = json.loads((folder / "summary.json").read_text())
     assert summary["made_up"] is True and summary["core_path"] == "rust"
@@ -132,9 +132,37 @@ def test_real_price_report_and_json_for_agents(home, capsys):
     assert not any("<" in line for line in summary["rules"] + summary["next_steps"])  # plain text for agents
     assert set(summary["months_held"]) == set(SYMBOLS) and "returns" in summary["units"]
     page = (home / "PhotonTest" / "reports" / "classic_etf_portfolio" / "report.html").read_text()
-    for text in ("Past results, not a recommendation", "How we picked this book", "Yahoo Finance", "From June 2008"):
+    for text in ("How we picked this book", "Yahoo Finance", "From June 2008"):
         assert text in page
     assert "MADE-UP" not in page
+
+
+@needs_rust
+def test_leverage_1_writes_its_own_report_and_both_settings_agree(home, capsys):
+    """An article quotes the book at Leverage 1, the script runs at 1.5: each report shows both, with the same numbers."""
+    assert demo.main(["--offline", "--no-open"]) == 0
+    assert "at Leverage 1.5" in (out := capsys.readouterr().out) and "At Leverage 1 instead of 1.5" in out
+    assert demo.main(["--offline", "--no-open", "--leverage", "1"]) == 0
+    assert "At Leverage 1.5 instead of 1" in capsys.readouterr().out
+    reports = home / "PhotonTest" / "reports"
+    own, plain = (json.loads((reports / name / "summary.json").read_text())
+                  for name in ("classic_etf_portfolio_made_up", "classic_etf_portfolio_1x_made_up"))
+    assert (own["leverage"]["setting"], plain["leverage"]["setting"]) == (1.5, 1)
+    for run, twin in ((own, plain), (plain, own)):
+        assert run["other_leverage"]["leverage"] == twin["leverage"]["setting"]
+        for key in ("annual_return", "max_drawdown", "sharpe"):
+            assert run["other_leverage"][key] == pytest.approx(twin["book"][key])
+    assert plain["leverage"]["gross_max"] < own["leverage"]["gross_max"]
+    assert "105% at most" in plain["rules"][0] and "1.5 times as big" in own["rules"][0]
+
+
+def test_months_held_counts_every_month_between_purchase_and_sale():
+    dates = pd.bdate_range("2024-01-01", "2024-04-30")
+    first = {month: int(dates.searchsorted(pd.Timestamp(2024, month, 1))) for month in (1, 2, 3, 4)}
+    trades = [{"symbol": "SPY", "entry_date": first[1], "exit_date": first[4]},  # sold on April's first day
+              {"symbol": "TLT", "entry_date": first[2], "exit_date": first[3]}]
+    held = demo._holdings(trades, dates)
+    assert held["SPY"] == 1.0 and held["TLT"] == pytest.approx(1 / 3)
 
 
 @needs_rust

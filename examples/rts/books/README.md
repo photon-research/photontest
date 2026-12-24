@@ -11,16 +11,16 @@ python fetch_data.py --book starter --output data
 photontest -check starter.rts --bind starter.parquet=data/starter.parquet
 photontest -test starter.rts --bind starter.parquet=data/starter.parquet --core rust_only --output runs/starter
 
-python fetch_data.py --book core_satellite --output data
-photontest -check core_satellite.rts --bind core_satellite.parquet=data/core_satellite.parquet
-photontest -test core_satellite.rts --bind core_satellite.parquet=data/core_satellite.parquet --core rust_only --output runs/core_satellite
+photontest -check core_satellite.rts
+photontest -test core_satellite.rts --core rust_only --output runs/core_satellite
 
-python fetch_data.py --book complete_demo --output data
-photontest -check complete_demo.rts --bind complete_demo.parquet=data/complete_demo.parquet
-photontest -test complete_demo.rts --bind complete_demo.parquet=data/complete_demo.parquet --core rust_only --output runs/complete_demo
+photontest -check complete_demo.rts
+photontest -test complete_demo.rts --core rust_only --output runs/complete_demo
 ```
 
-The Complete Demo's Python version runs from the checkout root: `python examples/strategy_library/showcase/complete_demo_portfolio.py examples/rts/books/data/complete_demo.parquet`.
+Core-satellite and the Complete Demo download their own free Yahoo prices on the first run. The Starter Book needs a prepared column, so `fetch_data.py` makes its file.
+
+The Complete Demo's Python version reads a file too. Make it with `python fetch_data.py --book complete_demo --output data`, then run from the checkout root: `python examples/strategy_library/showcase/complete_demo_portfolio.py examples/rts/books/data/complete_demo.parquet`.
 
 Check for `core: rust` in each run. Add `--through YYYY-MM-DD` to the download to set a last session. Yahoo can revise past adjusted bars. See the [Yahoo download parameters](https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html).
 
@@ -37,7 +37,11 @@ Each fill uses 0.01% adverse slippage and zero commission. The RTS test closes h
 - **Sector momentum.** On the same close, rank six sectors above their 200-day average. The score is 70% of the 126-day return plus 30% of the 63-day return. Size the winner between 8% and 25% using that day's trading range. Rebuild at the next open each month and exit sooner at the next open after a close below the average.
 - **IEF defense.** Enter at the next open after month-end and refresh monthly. The 75% target uses the Python code’s same-symbol shares check. It looks for SPY-strategy holdings in IEF, so IEF can be held alongside SPY.
 
-Each fill uses 0.01% adverse slippage and zero commission. The sample uses a range-based size for the sector position. See the [Python book](../../strategy_library/showcase/core_satellite_vol_target.py) and the [comparison notes](gaps.md).
+Each fill uses 0.01% adverse slippage and zero commission. The sample uses a range-based size for the sector position. `AccountType: Cash` keeps it from borrowing. See the [Python book](../../strategy_library/showcase/core_satellite_vol_target.py) and the [comparison notes](gaps.md).
+
+### A Small Book for a Paper Account
+
+[This script](paper_book.rts) is a small one to try on a paper account, not a result to judge. One part holds the two strongest of four broad ETFs above their 200-day average and checks once a week; the other buys a short dip in SPY. It sets `AccountType: Cash` and `Calendar: NYSE`, which live needs. See "Trade an `.rts` script on paper" in the [live guide](../../../photontest_live/README.md).
 
 ### Complete Demo
 

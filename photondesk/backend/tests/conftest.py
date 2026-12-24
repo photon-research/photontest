@@ -21,3 +21,8 @@ os.environ.setdefault(
 )
 os.environ.setdefault("PHOTONTEST_GUI_DATA_DIR", str(_TEST_ROOT / "photontest_gui"))
 os.environ.setdefault("PHOTONTEST_LIVE_DATA_DIR", str(_TEST_ROOT / "live_data"))
+
+import photontest.data as _photontest_data  # noqa: E402  (after the folders above)
+
+# Prices a test downloads or makes up are never saved in the owner's ~/PhotonTest.
+_photontest_data.yahoo_folder = lambda: _TEST_ROOT / "yahoo"

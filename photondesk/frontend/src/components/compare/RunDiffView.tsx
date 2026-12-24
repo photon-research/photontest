@@ -27,8 +27,7 @@ function formatMetricCell(meta: MetricColumnMeta, v: number | null | undefined):
   return meta.format(v);
 }
 
-// Improvement-aware delta coloring (mirrors KpiCards/KeyMetricDeltas
-// deltaColorClass): green = this run got BETTER for the metric's polarity
+// Improvement-aware delta coloring (as in the key numbers): green = this run got BETTER for the metric's polarity
 // regardless of the raw sign (a shrinking drawdown is an improvement even though
 // its raw delta is positive); neutral metrics get a muted delta. Themed tokens
 // (`text-positive`/`text-negative`) so they re-color in light mode.

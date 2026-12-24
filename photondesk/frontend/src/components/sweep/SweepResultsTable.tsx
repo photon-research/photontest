@@ -10,7 +10,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { SweepRunResult } from "@/types/sweep";
 import { gradientNorms, numFmtForUnit, type DataColumn } from "@/components/common/DataTable";
 import { gradientBg } from "@/utils/gradient";
-import { metricMeta, useMetricRegistry, type ResolvedRegistry } from "@/utils/metricRegistry";
+import { metricColumn } from "@/utils/metricColumn";
+import { useMetricRegistry, type ResolvedRegistry } from "@/utils/metricRegistry";
 import { sortSweepRuns } from "@/utils/sweepSort";
 import { useTableKeyboardNav } from "@/hooks/useTableKeyboardNav";
 
@@ -47,25 +48,10 @@ export function sweepColumns(
       align: "left",
       text: (r) => String(r.params[path] ?? ""),
     })),
-    ...SWEEP_METRIC_KEYS.map((key): DataColumn<SweepRunResult> => {
-      const meta = metricMeta(registry, key);
-      const pick = (r: SweepRunResult): number | null => {
-        const v = r.metrics?.[key];
-        return typeof v === "number" && !Number.isNaN(v) ? v : null;
-      };
-      return {
-        key,
-        label: meta.label,
-        title: meta.description || undefined,
-        value: pick,
-        text: (r) => {
-          const v = pick(r);
-          return v === null ? "—" : v === Infinity ? "∞" : v === -Infinity ? "-∞" : meta.format(v);
-        },
-        polarity: meta.polarity,
-        numFmt: numFmtForUnit(meta.unit),
-      };
-    }),
+    ...SWEEP_METRIC_KEYS.map((key) => metricColumn<SweepRunResult>(registry, key, (r) => {
+      const v = r.metrics?.[key];
+      return typeof v === "number" && !Number.isNaN(v) ? v : null;
+    })),
     {
       key: "duration",
       label: "Duration",

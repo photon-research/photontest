@@ -1,78 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
-  dailyReturns,
-  barsPerYear,
-  monthlyReturns,
   yearlyReturns,
-  rollingMean,
-  rollingStdDev,
-  rollingSharpe,
   returnBins,
   fullYears,
-  hasCashFlows,
-  windowMonthlyReturns,
+  earned,
+  falls,
+  growth,
+  monthlyReturns,
+  steps,
 } from "../returns";
-
-describe("dailyReturns", () => {
-  it("computes percentage changes from equity values", () => {
-    const equity = [100, 102, 101, 105];
-    const result = dailyReturns(equity);
-    expect(result).toHaveLength(3);
-    expect(result[0]).toBeCloseTo(0.02, 6);
-    expect(result[1]).toBeCloseTo(-0.0098, 4);
-    expect(result[2]).toBeCloseTo(0.0396, 4);
-  });
-
-  it("returns empty array for single value", () => {
-    expect(dailyReturns([100])).toEqual([]);
-  });
-
-  it("returns empty array for empty input", () => {
-    expect(dailyReturns([])).toEqual([]);
-  });
-});
-
-describe("barsPerYear", () => {
-  it("uses persisted intraday timing and preserves the daily default", () => {
-    expect(barsPerYear({ is_intraday: true, bars_per_session: 7, trading_days_per_year: 252 })).toBe(1764);
-    expect(barsPerYear({ is_intraday: false, trading_days_per_year: 250 })).toBe(250);
-    expect(barsPerYear({})).toBe(252);
-  });
-});
-
-describe("monthlyReturns", () => {
-  it("aggregates daily returns into year-month buckets", () => {
-    const dates = [
-      "2020-01-02",
-      "2020-01-03",
-      "2020-01-31",
-      "2020-02-03",
-      "2020-02-28",
-    ];
-    const equity = [100, 102, 105, 103, 110];
-    const result = monthlyReturns(dates, equity);
-    // Jan: 105/100 - 1 = 0.05, Feb: 110/105 - 1 ≈ 0.04762
-    expect(result).toHaveLength(2);
-    expect(result[0].year).toBe(2020);
-    expect(result[0].month).toBe(1);
-    expect(result[0].ret).toBeCloseTo(0.05, 4);
-    expect(result[1].year).toBe(2020);
-    expect(result[1].month).toBe(2);
-    expect(result[1].ret).toBeCloseTo(0.04762, 4);
-  });
-
-  it("buckets 23:00 UTC bars into their UTC month", () => {
-    const dates = ["2025-01-31T23:00:00Z", "2025-02-01T23:00:00Z", "2025-02-28T23:00:00Z"];
-    const result = monthlyReturns(dates, [100, 110, 121]);
-    expect(result.map(({ year, month }) => [year, month])).toEqual([[2025, 1], [2025, 2]]);
-    expect(result.map(({ ret }) => ret)).toEqual([0, expect.closeTo(0.21)]);
-  });
-
-  it("returns empty array for insufficient data", () => {
-    expect(monthlyReturns([], [])).toEqual([]);
-    expect(monthlyReturns(["2020-01-02"], [100])).toEqual([]);
-  });
-});
 
 describe("yearlyReturns", () => {
   it("compounds the monthly returns within each calendar year (X18)", () => {
@@ -104,33 +40,6 @@ describe("yearlyReturns", () => {
   });
 });
 
-describe("rollingMean", () => {
-  it("computes rolling mean with given window", () => {
-    const vals = [1, 2, 3, 4, 5];
-    const result = rollingMean(vals, 3);
-    expect(result).toHaveLength(5);
-    expect(result[0]).toBeNull();
-    expect(result[1]).toBeNull();
-    expect(result[2]).toBeCloseTo(2, 6);
-    expect(result[3]).toBeCloseTo(3, 6);
-    expect(result[4]).toBeCloseTo(4, 6);
-  });
-});
-
-describe("rollingSharpe", () => {
-  it("computes annualized rolling Sharpe", () => {
-    // Constant returns → Sharpe = mean/std * sqrt(252) → very high
-    const returns = Array(50).fill(0.001);
-    const result = rollingSharpe(returns, 20);
-    // First 19 elements are null
-    expect(result.slice(0, 19).every((v) => v === null)).toBe(true);
-    // Element 19+ should be a very high number (constant returns)
-    expect(result[19]).not.toBeNull();
-    // With constant positive returns, std → 0, Sharpe → Infinity, cap it
-    // Our implementation should handle zero-std gracefully
-  });
-});
-
 describe("returnBins", () => {
   it("buckets returns into histogram bins", () => {
     const rets = [-0.03, -0.01, 0.0, 0.01, 0.02, 0.03, 0.05];
@@ -157,16 +66,15 @@ describe("returnBins", () => {
   });
 });
 
-describe("windowMonthlyReturns", () => {
+describe("monthlyReturns of prices", () => {
   it("leaves out months with a missing bar or no value before them", () => {
     const dates = ["2020-01-10", "2020-01-31", "2020-02-14", "2020-02-28", "2020-03-31", "2020-04-30"];
-    const months = (values: (number | null)[], opening: number | null) =>
-      windowMonthlyReturns(dates, values, 0, 5, opening).map((m) => m.month);
-    expect(months([10, 10, 10, 10, 10, 10], 10)).toEqual([1, 2, 3, 4]);
+    const months = (values: (number | null)[]) => monthlyReturns(dates, { returns: steps(values), added: false }, 0, 5).map((m) => m.month);
+    expect(months([10, 10, 10, 10, 10, 10])).toEqual([1, 2, 3, 4]);
     // The hole in mid February costs that month only; March starts from its end.
-    expect(months([10, 10, null, 10, 10, 10], 10)).toEqual([1, 3, 4]);
-    expect(months([null, 10, 10, 10, 10, 10], null)).toEqual([2, 3, 4]);
-    expect(months([10, 10, 10, null, 10, 10], 10)).toEqual([1, 4]);
+    expect(months([10, 10, null, 10, 10, 10])).toEqual([1, 3, 4]);
+    expect(months([null, 10, 10, 10, 10, 10])).toEqual([2, 3, 4]);
+    expect(months([10, 10, 10, null, 10, 10])).toEqual([1, 4]);
   });
 });
 
@@ -178,13 +86,45 @@ describe("fullYears", () => {
   });
 });
 
-describe("hasCashFlows", () => {
-  const accounting = (profit: number[]) => ({ realtest_start_equity: 1000, realtest_period_profit: profit });
-  it("finds money added or taken out, also when it nets to nothing", () => {
-    expect(hasCashFlows([1000, 1010, 1005], accounting([0, 10, -5]))).toBe(false);
-    expect(hasCashFlows([1000, 1010.004, 1005], accounting([0, 10, -5]))).toBe(false);
-    expect(hasCashFlows([1000, 1510, 1505], accounting([0, 10, -5]))).toBe(true);
-    expect(hasCashFlows([1000, 1510, 1005], accounting([0, 10, -5]))).toBe(true);
-    expect(hasCashFlows([1000, 1510, 1505], null)).toBe(false);
+describe("monthlyReturns", () => {
+  const dates = ["2024-01-02", "2024-01-03", "2024-02-01", "2024-03-01"];
+
+  it("compounds or adds a month's bars", () => {
+    expect(monthlyReturns(dates, { returns: [0.1, 0.1, 0, 0], added: false }, 0, 1)).toEqual([{ year: 2024, month: 1, ret: expect.closeTo(0.21, 9) }]);
+    expect(monthlyReturns(dates, { returns: [0.1, 0.1, 0, 0], added: true }, 0, 1)).toEqual([{ year: 2024, month: 1, ret: expect.closeTo(0.2, 9) }]);
+  });
+
+  it("leaves out the months without an available return", () => {
+    expect(monthlyReturns(dates, { returns: [0.1, 0.1, null, null], added: false }, 0, 3).map((m) => m.month)).toEqual([1]);
+  });
+});
+
+describe("growth and falls", () => {
+  const near = (values: number[]) => values.map((v) => expect.closeTo(v, 9));
+
+  it("grow and fall from the 100 before the first bar", () => {
+    const line = { returns: [0.1, -0.5, 0.2], added: false };
+    expect(growth(line)).toEqual(near([110, 55, 66]));
+    expect(falls(growth(line))).toEqual(near([0, -50, -40]));
+    expect(growth(line, 1, 2)).toEqual(near([50, 60]));
+    expect(falls(growth(line, 1, 2))).toEqual(near([-50, -40]));
+  });
+
+  it("add up, on the starting money, for a run that does not compound", () => {
+    const line = { returns: [1, -0.5, 0.2], added: true };
+    expect(growth(line)).toEqual(near([200, 150, 170]));
+    expect(falls(growth(line), true)).toEqual(near([0, -50, -30]));
+  });
+
+  it("leave a gap where a return is not available", () => {
+    expect(growth({ returns: [0.1, null, null], added: false })).toEqual([expect.closeTo(110, 9), null, null]);
+    expect(falls([110, null])).toEqual([0, null]);
+  });
+
+  it("read the backend's returns, and only a price line from its values", () => {
+    const series = { dates: ["d1", "d2"], curves: { Combined: [100, 300], "Benchmark: SPY": [50, 55] }, returns: { Combined: [0, 0.1] }, added: ["Combined"] };
+    expect(earned(series, "Combined")).toEqual({ returns: [0, 0.1], added: true });
+    expect(earned(series, "Benchmark: SPY")).toEqual({ returns: [0, expect.closeTo(0.1, 9)], added: false });
+    expect(steps([null, 50, null, 55])).toEqual([null, 0, null, expect.closeTo(0.1, 9)]);
   });
 });

@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { diffRuns, type RunDiff } from "@/api/runs";
 import RunDiffView from "@/components/compare/RunDiffView";
-import KeyMetricDeltas from "./KeyMetricDeltas";
 
 interface Props {
   sessionId: string;
@@ -13,13 +12,8 @@ interface Props {
   onClose: () => void;
 }
 
-// X16 + X26 — iteration-feedback panel. After a rerun completes, surface the
-// difference between the new run and the previous completed run right inside the
-// session as ONE inline view: the signature key-metric headline ("Sharpe
-// 0.87 → 1.05", X9/X26) on top, then the config delta + collapsible full metric
-// delta (X16), reusing the same diff endpoint + RunDiffView the Compare tab
-// uses. Self-dismissing on fetch failure so a flaky diff never wedges a stale
-// banner over the results.
+// What the last rerun changed against the completed run before it: the settings and every metric, from the diff the
+// Compare tab uses. The key numbers' own change stands beside them in the strip. Gone when the diff cannot be read.
 export default function RunRerunDiff({ sessionId, currentRunId, previousRunId, onClose }: Props) {
   const [diff, setDiff] = useState<RunDiff | null>(null);
   const [loading, setLoading] = useState(false);
@@ -65,8 +59,6 @@ export default function RunRerunDiff({ sessionId, currentRunId, previousRunId, o
           <X size={13} />
         </button>
       </div>
-      {/* X26: signature key-metric headline ("you changed entry → Sharpe up"). */}
-      <KeyMetricDeltas diff={diff} />
       <RunDiffView diff={diff} loading={loading} />
     </div>
   );

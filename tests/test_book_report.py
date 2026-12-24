@@ -100,8 +100,7 @@ def test_null_control_delta_zero_and_perturbed_fails():
 def _hand_data():
     index = pd.MultiIndex.from_product([pd.to_datetime(["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"]),
                                         ["AAA"]], names=["date", "symbol"])
-    return pd.DataFrame({"O": [9.0, 10.0, 11.0, 12.0], "C": [10.0, 11.0, 12.0, 13.0],
-                         "cm_adv20": [1e6, 2e6, 2e6, 4e6]}, index=index)
+    return pd.DataFrame({"O": [9.0, 10.0, 11.0, 12.0], "C": [10.0, 11.0, 12.0, 13.0]}, index=index)
 
 
 def _hand_trades():
@@ -129,18 +128,22 @@ def test_netting_hand_case():
 
 
 def test_capacity_hand_case():
-    data = _hand_data()
-    dates = list(data.index.get_level_values("date"))
-    table = capacity_table(_hand_trades(), data, dates, {"AB": ["A", "B"], "OnlyA": ["A"]}, scale=10.0)
+    # 20 days of $1 million before the entry, one far larger day (the entry's), then the exit.
+    days = pd.bdate_range("2024-12-02", periods=23)
+    data = pd.DataFrame({"C": 10.0, "V": [1e5] * 20 + [9e9, 1e5, 9e9]},
+                        index=pd.MultiIndex.from_product([days, ["AAA"]], names=["date", "symbol"]))
+    dates = list(days)
+    trades = [{**trade, "entry_date": 20, "exit_date": 22} for trade in _hand_trades()]
+    table = capacity_table(trades, data, dates, {"AB": ["A", "B"], "OnlyA": ["A"]}, scale=10.0)
     only_a = table.set_index("unit").loc["OnlyA"]
-    # Entry 100 x 11 x 10 / 2e6 and exit 100 x 12 x 10 / 4e6.
-    ratios = np.array([100 * 11.0 * 10 / 2e6, 100 * 12.0 * 10 / 4e6])
+    # Entry 100 x 11 x 10 and exit 100 x 12 x 10, both beside a usual day of 1e6.
+    ratios = np.array([100 * 11.0 * 10 / 1e6, 100 * 12.0 * 10 / 1e6])
     assert only_a["fills"] == 2
     assert only_a["p50"] == pytest.approx(np.percentile(ratios, 50))
     assert only_a["p95"] == pytest.approx(np.percentile(ratios, 95))
     assert only_a["max"] == pytest.approx(ratios.max())
     assert table.set_index("unit").loc["AB", "fills"] == 4
-    assert capacity_table(_hand_trades(), data.drop(columns="cm_adv20"), dates, {"AB": ["A", "B"]}) is None
+    assert capacity_table(trades, data.assign(V=0.0), dates, {"AB": ["A", "B"]}) is None
 
 
 def test_report_on_book(book):
@@ -183,7 +186,7 @@ def test_report_on_book(book):
     beta = report["beta"].set_index("unit")
     assert set(beta.index) == {"Book", "AB", "OnlyC"}
     assert isinstance(beta.loc["OnlyC", "beta"], float)
-    assert report["capacity"] is None  # no cm_adv20 column in this data
+    assert report["capacity"].set_index("unit").loc["OnlyC", "p95"] > 0
     assert set(report["stress"]["episode"]) == {"2025 tariff shock"}
 
 

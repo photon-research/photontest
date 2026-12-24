@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from photontest.bar_context import (
+    _intraday_minutes,
     compute_session_ids,
     parse_session_boundary_minutes,
     session_start_instants,
@@ -125,11 +126,16 @@ _CLOCK_CONTEXT_FUNCTIONS = frozenset({
     "extern", "relvol", "samebaravg", "samebarsum", "samebarmin",
     "samebarmax", "samebarmed", "mostrecent",
 })
-_CLOCK_CONTEXT_VARIABLES = frozenset({"sessionmin", "sessionbar", "hour", "minute", "bardatetime"})
+#: A bar's own time, which needs no session and no other bar.
+BAR_TIME_READS = frozenset({"hour", "minute", "bardatetime"})
+_CLOCK_CONTEXT_VARIABLES = frozenset({"sessionmin", "sessionbar"}) | BAR_TIME_READS
+#: Those that count within a day: without the bar size there is none to count in.
+SESSION_CONTEXT_READS = frozenset({"sessionmin", "sessionbar", "relvol", "samebaravg", "samebarsum", "samebarmin",
+                                   "samebarmax", "samebarmed"})
 
 
-def expression_has_clock_context(expression: Any) -> bool:
-    """Whether an expression reads an intraday context value or a timeframe Extern."""
+def expression_has_clock_context(expression: Any, *, besides: frozenset[str] = frozenset()) -> bool:
+    """Whether an expression reads an intraday context value (``besides`` these) or a timeframe Extern."""
     from photontest.expr_ast import FuncCall, UnaryOp, Variable, walk
     from photontest.expr_parser import parse_expression
     if isinstance(expression, str):
@@ -138,7 +144,7 @@ def expression_has_clock_context(expression: Any) -> bool:
             return False
         expression = parse_expression(normalize_expression(expression))
     for node in walk(expression):
-        if isinstance(node, Variable) and node.name.lower() in _CLOCK_CONTEXT_VARIABLES:
+        if isinstance(node, Variable) and node.name.lower() in _CLOCK_CONTEXT_VARIABLES - besides:
             return True
         if isinstance(node, FuncCall) and node.name.lower() in _CLOCK_CONTEXT_FUNCTIONS - {"extern"}:
             return True
@@ -149,7 +155,8 @@ def expression_has_clock_context(expression: Any) -> bool:
     return False
 
 
-def has_expression_clock_bindings(strategies: Sequence[Any], options: Mapping[str, Any]) -> bool:
+def has_expression_clock_bindings(strategies: Sequence[Any], options: Mapping[str, Any], *,
+                                  besides: frozenset[str] = frozenset()) -> bool:
     """Whether authored Data or timeframe Extern needs producer contexts."""
     if options.get("data_definitions") or any(getattr(strategy, "session", None) for strategy in strategies) or any(
         getattr(strategy, "daily_setup", None) not in {None, ""} for strategy in strategies
@@ -160,8 +167,36 @@ def has_expression_clock_bindings(strategies: Sequence[Any], options: Mapping[st
     expressions.extend(getattr(strategy, name, None)
                        for strategy in strategies for name in get_preparable_expression_fields())
     expressions.extend(text for strategy in strategies for _, text in target_event_formulas(strategy))
-    return any(isinstance(expression, str) and expression_has_clock_context(expression)
+    return any(isinstance(expression, str) and expression_has_clock_context(expression, besides=besides)
                for expression in expressions)
+
+
+def formula_words(strategies: Sequence[Any], options: Mapping[str, Any]) -> set[str]:
+    """The words in the texts of the strategies, the Library and the Data items, in lower case."""
+    import re
+
+    texts = [str(value) for st in strategies for value in vars(st).values() if isinstance(value, str)]
+    texts += [str(value) for value in dict(options.get("library") or {}).values()]
+    texts += [str(item.get("expression") or "") for item in dict(options.get("data_definitions") or {}).values()
+              if isinstance(item, Mapping)]
+    return {word.lower() for text in texts for word in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", text)}
+
+
+def bar_time_is_unsaid(strategies: Sequence[Any], options: Mapping[str, Any], data_or_cache: Any) -> bool:
+    """Whether formulas read the time of an intraday bar and nobody said what the time means (``bar_label``)."""
+    facts = [options, *(values for _origin, values in _source_mappings(data_or_cache))]
+    return (not any(_declared(values.get(key)) for values in facts for key in ("bar_label", "session_policy"))
+            and _intraday_minutes(next((values["timeframe"] for values in facts if _declared(values.get("timeframe"))), "1d")) is not None
+            and bool(formula_words(strategies, options) & (BAR_TIME_READS | {"bartime", "time"})))
+
+
+def takes_times_as_stamped(strategies: Sequence[Any], options: Mapping[str, Any], data_or_cache: Any) -> bool:
+    """Whether formulas read Hour, Minute or BarDateTime, nobody said what a bar's time means, and nothing else in the run needs to know."""
+    return (bar_time_is_unsaid(strategies, options, data_or_cache)
+            and not any(getattr(strategy, "decision_timeframe", None) is not None for strategy in strategies)
+            and not _uses_named_session(list(strategies), options)
+            and has_expression_clock_bindings(strategies, options)
+            and not has_expression_clock_bindings(strategies, options, besides=BAR_TIME_READS))
 
 
 def normalize_existing_clock_path(
@@ -346,9 +381,9 @@ def resolve_source_clock_metadata(
             label_origin = "daily_date_label"
         else:
             raise ValueError(
-                "explicit decision_timeframe requires an actual source bar_label "
-                "declaration ('start'/'open' or 'end'/'close'); in an RTS script declare Import BarTimes "
-                "(FlexData's crypto bars are Start), in Python the bar_label option or df.attrs['bar_label']"
+                "SessionMin, SessionBar, RelVol, the SameBar functions, Extern(~...), Data items, Sessions and decision_timeframe "
+                "need to know what a bar's time means: in an RTS script declare Import BarTimes (FlexData's crypto bars are Start), in "
+                "Python add bar_label='start' (the bar begins then) or 'end' as the bar_label option or df.attrs['bar_label']"
             )
     else:
         label = str(label_value).strip().lower()
@@ -1127,7 +1162,18 @@ def _first_observed_source_intervals(
         ends = labels + duration
     else:
         ends = labels
-        starts = labels - duration
+        days, gaps = (labels - pd.Timedelta(1, "ns")).normalize(), np.diff(labels.as_unit("ns").asi8)
+        same_day = np.asarray(days[1:] == days[:-1])
+        last = np.r_[~same_day[1:], True][:len(gaps)]
+        close = np.flatnonzero(same_day & ~last & (gaps > 0) & (gaps < duration.value))
+        if close.size:
+            one, two = labels[close[0]], labels[close[0] + 1]
+            raise ValueError(f"the bars that end at {one:%H:%M} and {two:%H:%M} on {two:%Y-%m-%d} are closer together than "
+                             f"{source_timeframe}, the size of the bars; only the last bar of a day may be shorter. Say the size that they "
+                             "have (BarSize in Import, timeframe in Python)")
+        # The last bar of a day may be shorter (15:30 to 16:00): it starts a whole number of bars after the one before it ended.
+        length = np.where(same_day & last & (gaps > 0) & (gaps % duration.value != 0), gaps % duration.value, duration.value)
+        starts = (labels - pd.to_timedelta(np.r_[duration.value, length][:len(labels)], unit="ns")).as_unit(labels.unit)
     _validate_clock_intervals(starts, ends, field_name="source")
     wall_timezone = str(labels.tz) if labels.tz is not None else None
     return starts, ends, wall_timezone
@@ -1239,6 +1285,31 @@ def _scheduled_last_sessions(session_ids: np.ndarray, timeframe: str, market: st
     return (days.month.to_numpy() != following.month.to_numpy()) | (days.year.to_numpy() != following.year.to_numpy())
 
 
+def _windows_around_breaks(
+    source_starts: pd.DatetimeIndex, source_ends: pd.DatetimeIndex, observed_windows: pd.DataFrame,
+) -> list[list[tuple[pd.Timestamp, pd.Timestamp]]]:
+    """Each observed session as the windows it trades in: cut at hours without bars that no earlier session had bars in
+    (a lunch break). Where an earlier session had one, the hole is missing data and stays inside its window, so the
+    session is incomplete; so is a hole in the first session, which has none before it to tell. Only earlier sessions count: a later one
+    never changes how this one completes."""
+    first = np.searchsorted(source_starts.asi8, pd.DatetimeIndex(observed_windows["start"]).as_unit(source_starts.unit).asi8)
+    session = np.searchsorted(first, np.arange(len(source_starts)), side="right") - 1
+    minute = np.asarray(source_starts.hour * 60 + source_starts.minute)
+    seen_since = np.full(2 * 1440, len(first))  # by minute of the day, twice for a gap over midnight: the first session with a bar
+    np.minimum.at(seen_since, minute, session)
+    seen_since[1440:] = seen_since[:1440]
+    windows = [[(start, end)] for start, end in zip(observed_windows["start"], observed_windows["end"], strict=True)]
+    gaps = np.flatnonzero((source_starts[1:] != source_ends[:-1]) & (session[1:] == session[:-1])) + 1
+    begins = np.asarray(source_ends.hour * 60 + source_ends.minute)[gaps - 1]
+    stops = begins + (source_starts[gaps] - source_ends[gaps - 1]) // pd.Timedelta(minutes=1)
+    for row, begin, stop in zip(gaps.tolist(), begins.tolist(), stops.tolist(), strict=True):
+        if session[row] > 0 and seen_since[begin:stop].min(initial=len(first)) >= session[row]:
+            parts = windows[session[row]]
+            start, end = parts.pop()
+            parts += [(start, source_ends[row - 1]), (source_starts[row], end)]
+    return windows
+
+
 def _periods_per_year_for_first_observed(
     target_timeframe: str,
     options: Mapping[str, Any],
@@ -1287,14 +1358,13 @@ def _build_first_observed_clock_plan(
         observed_windows, session_boundary_time, session_bars
     )
     published_next = None
+    session_windows = _windows_around_breaks(source_starts, source_ends, observed_windows) if timeframe in {"1d", "1w", "1mo"} else []
     if timeframe == "1d":
         period_starts = pd.DatetimeIndex(observed_windows["start"])
         period_ends = pd.DatetimeIndex(observed_windows["end"])
         completion_proven = np.ones(len(period_starts), dtype=bool)
         published_next = ~session_complete
-        period_windows = [[(start, end)] for start, end in zip(
-            observed_windows["start"], observed_windows["end"], strict=True
-        )]
+        period_windows = session_windows
     elif timeframe in {"1w", "1mo"}:
         session_dates = pd.DatetimeIndex(
             pd.to_datetime(
@@ -1314,11 +1384,7 @@ def _build_first_observed_clock_plan(
             first, last = int(rows[0]), int(rows[-1])
             period_starts.append(pd.Timestamp(observed_windows.iloc[first]["start"]))
             period_ends.append(pd.Timestamp(observed_windows.iloc[last]["end"]))
-            period_windows.append([
-                (pd.Timestamp(observed_windows.iloc[row]["start"]),
-                 pd.Timestamp(observed_windows.iloc[row]["end"]))
-                for row in rows
-            ])
+            period_windows.append([window for row in rows for window in session_windows[row]])
         completion_proven = np.ones(len(period_starts), dtype=bool)
         if len(completion_proven) and legacy_plan.leading_incomplete:
             completion_proven[0] = False
@@ -1610,13 +1676,7 @@ def drop_whole_day_sessions(strategies: list[Any], options: dict[str, Any], data
         return strategies
     # Keep it when a formula reads a session flag (declared schedule) or, without a coarser strategy clock (whose
     # scheduled context keeps bar-end calendar values), a calendar value.
-    import re
-
-    texts = [str(value) for st in strategies for value in vars(st).values() if isinstance(value, str)]
-    texts += [str(value) for value in dict(options.get("library") or {}).values()]
-    texts += [str(item.get("expression") or "") for item in dict(options.get("data_definitions") or {}).values()
-              if isinstance(item, Mapping)]
-    names = {word.lower() for text in texts for word in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", text)}
+    names = formula_words(strategies, options)
     if names & {"endofday", "endofweek", "endofmonth", "endofquarter", "endofyear", "barsleft", "datebars",
                 "sessionbarnum", "sessionopen", "sessionhigh", "sessionlow", "sessionvwap",
                 "tradingdaysleftinmonth"}:

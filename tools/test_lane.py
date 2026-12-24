@@ -6,8 +6,8 @@ the tests `tools/select_test_gates.py` maps to the files this branch changed
 (git diff against origin/main, or TEST_LANE_BASE for a branch stacked on another, plus uncommitted and untracked
 files). full: the fast suite plus the PhotonDesk backend tests, once before a merge to
 main. deep: the same with every seed of the engine grids and the whole protection fuzz (PHOTONTEST_DEEP_TESTS=1),
-before a release. Every lane stops if the Rust core does not import (its tests would skip) or, on a branch that
-changed Rust sources, was not built from them (exact source digest). Each lane first compiles the engine core into the numba cache (`photontest warmup`), so
+before a release. Every lane names its Rust core and stops when that does not import (its tests would skip) or is the
+wrong build: not from the Rust sources this branch changed, or another checkout's. Each lane first compiles the engine core into the numba cache (`photontest warmup`), so
 workers do not each compile it. The lane runs on the CPUs of the largest numba feature set (numba keys its cache on
 the CPU's features, and this laptop's two low-power cores differ), so warmup compiles once instead of once per set.
 Before warmup the lane seeds the numba cache from the shared store when the store holds this exact code, and a tree that
@@ -70,20 +70,26 @@ def numba_cpus(python: str, env: dict) -> set[int] | None:
 
 
 def rust_build_problem(python: str, env: dict, paths: list[str]) -> str | None:
-    """Why the Rust tests cannot be trusted. Only a branch that changed Rust sources must test its own build: the
-    shared core may lag main between rebuilds, and that alone must not stop every other branch."""
+    """Why the Rust tests cannot be trusted, or None. Names the core the lane runs with. A core not built from this
+    checkout's sources stops a branch that changed them, and a checkout that borrows another one's environment (76 false
+    failures). The checkout's own core may lag main between rebuilds: that is only said."""
     probe = ("from pathlib import Path; import photon_rust_core as core; "
              "from photontest.doctor import rust_source_digest; "
-             "print(getattr(core, 'SOURCE_DIGEST', ''), rust_source_digest(Path('rust_core')), sep='|')")
+             "print(getattr(core, 'SOURCE_DIGEST', ''), rust_source_digest(Path('rust_core')), core.__file__, sep='|')")
     done = subprocess.run([python, "-c", probe], cwd=ROOT, env=env, text=True, capture_output=True)
+    fix = "Run in this folder: python3.12 -m venv .venv, then its pip install -e . and pip install ./rust_core"
     if done.returncode:
-        return "photon_rust_core does not import, so the Rust tests would skip. Run: pip install ./rust_core"
-    installed, _, source = (done.stdout.strip().splitlines() or [""])[-1].partition("|")
-    changed = sorted(path for path in paths if path.startswith("rust_core/src/") or path in (
-        "rust_core/Cargo.toml", "rust_core/Cargo.lock", "rust_core/build.rs"))
-    if changed and installed != source:
-        return f"{changed[0]} changed, but the installed Rust core was not built from these sources. " \
-               "Run: pip install ./rust_core"
+        return f"photon_rust_core does not import in {python}, so the Rust tests would skip. {fix}"
+    installed, source, path = ((done.stdout.strip().splitlines() or [""])[-1] + "||").split("|")[:3]
+    print(f"Rust core: {installed or 'no build stamp'} ({path or python})", flush=True)
+    if installed != source:
+        changed = any(path.startswith("rust_core/src/") or path in (
+            "rust_core/Cargo.toml", "rust_core/Cargo.lock", "rust_core/build.rs") for path in paths)
+        if changed or not Path(python).is_relative_to(ROOT):
+            return f"This Rust core was not built from {ROOT / 'rust_core'} (its sources are {source}), so the results " \
+                   f"would not be this checkout's. {fix}"
+        print(f"It lags this checkout's rust_core ({source}): a failing Rust test may only mean that. To rebuild: "
+              f"{python} -m pip install ./rust_core", flush=True)
     return None
 
 

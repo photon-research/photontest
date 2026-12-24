@@ -136,7 +136,9 @@ def test_realtime_compat_unknown_symbol_end_is_held_at_its_last_close():
         "symbol": "SYM0", "last_bar": 1, "last_date": None,
         "known_delisting": False, "delist_date": None, "delisting_source": None,
     }]
-    assert any("data ended early, not a known delisting" in str(w.message) for w in caught)
+    # Whoever takes the warnings says them (run_backtest does, once a run); without a taker the simulation does.
+    assert not any("data ended early" in str(w.message) for w in caught)
+    assert any("data ended early, not a known delisting" in payload["message"] for payload in warning_payloads)
     handlers = {payload.get("handler") for payload in warning_payloads}
     assert "symbol_data_end" in handlers
     assert "held_position_nonfinite_close" not in handlers

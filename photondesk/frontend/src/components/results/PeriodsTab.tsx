@@ -22,12 +22,12 @@ import type { MetricStates, RunResult } from "@/types/run";
 
 const COLUMNS: { key: string; label: string }[] = [
   { key: "TotalReturnPct", label: "Return" },
-  { key: "CAGR", label: "CAGR" },
-  { key: "MaxDD", label: "Max DD" },
+  { key: "CAGR", label: "Per year" },
+  { key: "MaxDD", label: "Worst fall" },
   { key: "Sharpe", label: "Sharpe" },
   { key: "MAR", label: "MAR" },
-  { key: "ProfitFactor", label: "PF" },
-  { key: "PctWins", label: "Win" },
+  { key: "ProfitFactor", label: "Profit factor" },
+  { key: "PctWins", label: "Winners" },
   { key: "Expectancy", label: "Expectancy" },
   { key: "Trades", label: "Trades" },
   { key: "AvgExposure", label: "Exposure" },
@@ -147,7 +147,7 @@ export default function PeriodsTab({ run, period, onPick }: Props) {
   };
 
   return (
-    <div className="h-full overflow-auto p-3" data-testid="periods-tab">
+    <div className="overflow-x-auto p-3" data-testid="periods-tab">
       <div className="text-mini text-slate-500 mb-2">
         Engine metrics for each period, computed from this run's bars (no rerun). Click a row to show that period in every tab.
       </div>

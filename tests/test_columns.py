@@ -51,7 +51,7 @@ def checks(monkeypatch):
     """Record each look-ahead check call instead of running it (the checks themselves are WP2's)."""
     calls: list[dict] = []
 
-    def fake_check(alias, run, inputs, full, warmup, key, full_history=()):
+    def fake_check(alias, run, inputs, full, warmup, key, full_history=(), open_inputs=(), tests=()):
         if len(full) == 1:  # one output: unwrap the per-output mappings
             (name,) = full
             run, full, warmup = (lambda subset, rerun=run: rerun(subset)[name]), full[name], warmup[name]
@@ -266,7 +266,7 @@ def test_column_is_a_feature_provider_spec() -> None:
     assert spec == {
         "path": SCRIPT_COLUMN_BUILDER,
         "config": {"alias": "MomZ", "target": "lab.features:momentum", "out": "z",
-                   "params": {"decay": 0.5, "lookback": 60}, "causal_check": "on"},
+                   "params": {"decay": 0.5, "lookback": 60}, "causal_check": None},
     }
     assert list(spec["config"]["params"]) == ["decay", "lookback"]
     normalized = normalize_feature_provider_specs({"feature_providers": [spec]})
@@ -279,6 +279,7 @@ def test_column_is_a_feature_provider_spec() -> None:
 def test_column_alias_defaults_to_out_then_function_name() -> None:
     assert Column("lab.features:momentum", out="z")["config"]["alias"] == "z"
     assert Column("lab.features:momentum")["config"]["alias"] == "momentum"
+    assert Column("lab.features:momentum", causal_check="on")["config"]["causal_check"] == "on"
     assert Column("lab.features:momentum", causal_check="off")["config"]["causal_check"] == "off"
 
 
@@ -461,8 +462,8 @@ def test_resolution_errors_name_the_alias(monkeypatch, kwargs, message) -> None:
 
 def test_a_warmup_function_gets_the_parameters_it_names(checks) -> None:
     cache, mats = _panel()
-    _compute([Column(f"{HERE}:two_lengths", alias="A")], cache, mats)
-    _compute([Column(f"{HERE}:two_lengths", alias="B", slow=3, fast=4)], cache, mats)
+    _compute([Column(f"{HERE}:two_lengths", alias="A", causal_check="on")], cache, mats)
+    _compute([Column(f"{HERE}:two_lengths", alias="B", causal_check="on", slow=3, fast=4)], cache, mats)
     assert [call["warmup"] for call in checks] == [5, 3]
     with pytest.raises(FeatureProviderError, match="'W'.*warmup function"):
         script_column_provider(Column(f"{HERE}:bad_warmup", alias="W")["config"])
@@ -655,7 +656,7 @@ def test_the_adapter_reads_only_what_the_rust_glue_allows(checks, causal) -> Non
 
 def test_the_check_gets_the_inputs_the_full_result_and_a_rerun(checks) -> None:
     cache, mats = _panel()
-    out = _compute([Column(f"{FIXTURES}:rolling_mean", alias="AvgC", window=3)], cache, mats)["AvgC"]
+    out = _compute([Column(f"{FIXTURES}:rolling_mean", alias="AvgC", causal_check="on", window=3)], cache, mats)["AvgC"]
     assert len(checks) == 1
     call = checks[0]
     assert call["alias"] == "AvgC" and call["warmup"] == 3
@@ -677,17 +678,18 @@ def test_the_check_gets_the_inputs_the_full_result_and_a_rerun(checks) -> None:
 def test_the_check_sees_volume_when_read_and_only_up_to_the_test_end(checks) -> None:
     cache, mats = _panel()
     end = pd.DatetimeIndex(cache.all_dates)[9]
-    _compute([Column(f"{HERE}:volume_mean", alias="AvgV")], cache, mats, {"analysis_end": end.isoformat()})
+    _compute([Column(f"{HERE}:volume_mean", alias="AvgV", causal_check="on")], cache, mats,
+             {"analysis_end": end.isoformat()})
     assert list(checks[0]["inputs"]) == ["O", "H", "L", "C", "V"]
     assert len(checks[0]["inputs"]["C"]) == 10 and checks[0]["full"].shape == (10, 3)
 
 
 def test_the_check_key_follows_settings_and_data(checks) -> None:
     cache, mats = _panel()
-    spec = Column(f"{FIXTURES}:rolling_mean", alias="AvgC", window=3)
+    spec = Column(f"{FIXTURES}:rolling_mean", alias="AvgC", causal_check="on", window=3)
     _compute([spec], cache, mats)
     _compute([spec], cache, mats)
-    _compute([Column(f"{FIXTURES}:rolling_mean", alias="AvgC", window=4)], cache, mats)
+    _compute([Column(f"{FIXTURES}:rolling_mean", alias="AvgC", causal_check="on", window=4)], cache, mats)
     changed = {key: value.copy() for key, value in mats.items()}
     changed["C"][-1, 0] *= 1.01
     _compute([spec], cache, changed)
@@ -698,19 +700,36 @@ def test_the_check_key_follows_settings_and_data(checks) -> None:
 
 def test_causal_check_off_skips_the_check(checks) -> None:
     cache, mats = _panel()
+    _compute([Column(f"{FIXTURES}:peek_next_close", alias="Next")], cache, mats)
     _compute([Column(f"{FIXTURES}:peek_next_close", alias="Next", causal_check="off")], cache, mats)
     assert checks == []
 
 
+def test_the_run_option_check_columns_turns_the_check_on_for_every_item_that_does_not_say(checks) -> None:
+    from photontest.engine.options import validate_photon_options
+
+    cache, mats = _panel()
+    specs = [Column(f"{FIXTURES}:peek_next_close", alias="Next"),
+             Column("tests.test_columns:awkward", alias="Off", causal_check="off")]
+    for value, called in ((True, ["Next"]), (False, [])):
+        checks.clear()
+        options = {"feature_providers": specs, "check_columns": value}
+        loaded = load_feature_providers(normalize_feature_provider_specs(options), engine_mode="backtest")
+        compute_feature_providers(loaded, cache, mats, engine_mode="backtest", options=options)
+        assert [call["alias"] for call in checks] == called
+    with pytest.raises(ValueError, match="check_columns.*True or False"):
+        validate_photon_options({"check_columns": "yes"})
+
+
 def test_the_check_runs_through_the_causal_check_module(monkeypatch) -> None:
     """A failing check stops the column with the check's own error (WP2 raises CausalCheckError)."""
-    def failing(alias, run, inputs, full, warmup, key, full_history=()):
+    def failing(alias, run, inputs, full, warmup, key, full_history=(), open_inputs=(), tests=()):
         raise causal_check.CausalCheckError(f"Column {alias!r}: cut test failed")
 
     monkeypatch.setattr(causal_check, "check_column", failing)
     cache, mats = _panel()
     with pytest.raises(FeatureProviderError, match="'Next': cut test failed"):
-        _compute([Column(f"{FIXTURES}:peek_next_close", alias="Next")], cache, mats)
+        _compute([Column(f"{FIXTURES}:peek_next_close", alias="Next", causal_check="on")], cache, mats)
 
 
 # --- the remembered pass ---------------------------------------------------------------------------------------------
@@ -737,7 +756,7 @@ def test_a_remembered_pass_follows_the_column_module_file(tmp_path, monkeypatch)
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, name)
     cache, mats = _panel(n=120)
-    spec = Column(f"{name}:ret", alias="R")
+    spec = Column(f"{name}:ret", alias="R", causal_check="on")
     try:
         _compute([spec], cache, mats)
         path.write_text(_HELPER_MODULE.replace("SHIFT", "-1"))
@@ -751,10 +770,10 @@ def test_a_remembered_pass_follows_the_column_module_file(tmp_path, monkeypatch)
 
 def test_a_remembered_pass_follows_the_resolved_parameters(checks, monkeypatch) -> None:
     cache, mats = _panel()
-    _compute([Column(f"{HERE}:lead_close", alias="Lead")], cache, mats)
-    _compute([Column(f"{HERE}:lead_close", alias="Lead", lead=0)], cache, mats)
+    _compute([Column(f"{HERE}:lead_close", alias="Lead", causal_check="on")], cache, mats)
+    _compute([Column(f"{HERE}:lead_close", alias="Lead", causal_check="on", lead=0)], cache, mats)
     monkeypatch.setattr(lead_close, "__defaults__", (1,))  # same code and file, a new default
-    _compute([Column(f"{HERE}:lead_close", alias="Lead")], cache, mats)
+    _compute([Column(f"{HERE}:lead_close", alias="Lead", causal_check="on")], cache, mats)
     keys = [call["key"] for call in checks]
     assert keys[0] == keys[1] != keys[2]
 
@@ -767,7 +786,7 @@ def test_a_column_without_a_source_file_is_never_remembered(checks, monkeypatch)
     monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, name)
     cache, mats = _panel()
-    _compute([Column(f"{name}:close", alias="Gen")], cache, mats)
+    _compute([Column(f"{name}:close", alias="Gen", causal_check="on")], cache, mats)
     assert len(checks) == 1 and checks[0]["key"] == ""
 
 
@@ -782,7 +801,7 @@ def test_a_ticker_with_no_bar_up_to_the_end_is_not_shown(checks) -> None:
     three = SimpleNamespace(all_dates=cache.all_dates, symbols=["AAA", "BBB", "CCC"])
     three_mats = {key: value[:, :3].copy() for key, value in mats.items()}
     options = {"analysis_end": pd.DatetimeIndex(cache.all_dates)[7].strftime("%Y-%m-%d")}
-    spec = Column(f"{HERE}:gap_filled_mean_return", alias="Avg")
+    spec = Column(f"{HERE}:gap_filled_mean_return", alias="Avg", causal_check="on")
     with_late = _compute([spec], cache, mats, options)["Avg"]
     without = _compute([spec], three, three_mats, options)["Avg"]
     assert np.isfinite(without[:8]).all()
@@ -797,7 +816,7 @@ def test_a_rerun_shows_only_tickers_with_a_bar_in_its_rows(checks) -> None:
     for key in mats:
         mats[key][:6, 2] = np.nan  # CCC's first bar is row 6
     SEEN.clear()
-    out = _compute([Column(f"{HERE}:recorder", alias="Seen")], cache, mats)["Seen"]
+    out = _compute([Column(f"{HERE}:recorder", alias="Seen", causal_check="on")], cache, mats)["Seen"]
     assert list(SEEN[-1].C.columns) == ["AAA", "BBB", "CCC"]
     cut = checks[0]["run"]({key: frame.iloc[:6] for key, frame in checks[0]["inputs"].items()})
     assert list(SEEN[-1].C.columns) == ["AAA", "BBB"]
@@ -905,11 +924,11 @@ def test_a_failed_look_ahead_check_on_rust_is_the_check_error(core) -> None:
     pytest.importorskip("photon_rust_core")
     CALLS.clear()
     with pytest.raises(causal_check.CausalCheckError, match="'Peek'"):
-        _run_core("python", [Column(f"{HERE}:counted", alias="Peek", mode="peek")])
+        _run_core("python", [Column(f"{HERE}:counted", alias="Peek", causal_check="on", mode="peek")])
     on_python = len(CALLS)
     CALLS.clear()
     with pytest.raises(causal_check.CausalCheckError, match="'Peek'") as error:
-        _run_core(core, [Column(f"{HERE}:counted", alias="Peek", mode="peek")])
+        _run_core(core, [Column(f"{HERE}:counted", alias="Peek", causal_check="on", mode="peek")])
     assert "Rust" not in str(error.value)
     assert len(CALLS) == on_python  # the column and its checks ran once, on Rust only
 
@@ -935,7 +954,7 @@ def test_a_warmup_zero_column_is_missing_before_a_late_symbols_first_bar_and_pas
     for key in ("O", "H", "L", "C", "V"):
         mats[key] = mats[key].copy()
         mats[key][:90, late] = np.nan
-    out = _compute([Column("tests.columns_fixtures:up_day", alias="Up")], cache, mats)["Up"]
+    out = _compute([Column("tests.columns_fixtures:up_day", alias="Up", causal_check="on")], cache, mats)["Up"]
     assert np.isnan(out[:90, late]).all()
     assert np.isfinite(out[90:, late]).all()
     assert np.isfinite(out[:, 0]).all()

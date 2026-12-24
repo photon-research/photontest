@@ -9,8 +9,13 @@
 // Each fill pays 0.01% slippage and no commission. The final session sells all holdings.
 // Source: examples/strategy_library/showcase/complete_demo_portfolio.py.
 
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, EFA, EEM, TLT, IEF, GLD, DBC, BIL
+    StartDate: 2007-05-30
+    EndDate: Latest
+
 Settings:
-    DataFile: complete_demo.parquet
     AccountSize: 100000
     StartDate: Earliest
     EndDate: Latest

@@ -5,7 +5,7 @@ fill (else NaN). The highs and lows take the bar's high and low after the open e
 pass (a position opened then takes the whole bar; a re-entry or close-phase fill does not), the closes take the bar's
 close after the re-entry and release passes. The open-phase and intrabar formulas (open exit rules, resting levels and
 their ExitQty, an exit attached to a mid-bar entry) read the prior close's copy (the entry for a position opened this
-bar); the close-phase exits read the live values. Splits divide them. MAE/MFE are 0 without track_excursions.
+bar); the close-phase exits read the live values. Splits divide them. MAE/MFE are recorded when a formula reads them.
 """
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 core = pytest.importorskip("photon_rust_core")
 if not hasattr(core, "run_backtest"):
@@ -34,8 +33,7 @@ def _strict(build, frame, options=RT, capital=100_000.0):
     reference = _rows(run_backtest(build(), frame, capital, {**options, "core": "python"}))
     candidate = _rows(run_backtest(build(), frame, capital, {**options, "core": "rust"}))
     assert all(row["core_path"] == "rust" for row in candidate), candidate[-1].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     assert [row.get("build_warning_details", []) for row in candidate] == [
         row.get("build_warning_details", []) for row in reference]
@@ -265,14 +263,15 @@ def test_daily_strategy_on_hourly_bars(entry_time):
     assert trades
 
 
-# 8. MAE/MFE without track_excursions are 0
+# 8. a formula that reads MAE or MFE records them, with or without track_excursions
 
 
-def test_mae_mfe_are_zero_without_track_excursions():
-    # MFE > 0.01 never fires; MAE == 0 always holds
-    trades = _strict(lambda: [_strategy(exit_rule="MFE > 0.01 or (MAE == 0 and BarsHeld >= 6)",
-                                        exit_stop="if(MAE < -0.02, FillPrice, NaN)")], _frame(seed=1))
-    assert {t["exit_kind"] for t in trades} <= {"market", "end_of_data", "eod"}
+def test_a_formula_records_the_mae_and_mfe_it_reads():
+    build = lambda: [_strategy(exit_rule="MFE > 0.01 or (MAE == 0 and BarsHeld >= 6)",
+                               exit_stop="if(MAE < -0.02, FillPrice, NaN)")]
+    trades = _strict(build, _frame(seed=1))
+    assert "stop" in {t["exit_kind"] for t in trades}
+    assert trades == _strict(build, _frame(seed=1), {**RT, "track_excursions": True})
 
 
 # 9. the reads the core does not reproduce stay refused

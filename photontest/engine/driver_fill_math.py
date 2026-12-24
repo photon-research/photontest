@@ -401,7 +401,7 @@ def round_price_nearest_step(price: float, step: float) -> float:
 
 def realtest_default_tick(price: float) -> float:
     """RealTest's TickSize when a script states no PriceRound and no tick metadata exists:
-    0.01 at or above 1, 0.0001 below (native control, RealTest 2.0.99.30)."""
+    0.01 at or above 1, 0.0001 below (native control, RealTest)."""
     return 0.01 if abs(float(price)) >= 1.0 else 0.0001
 
 

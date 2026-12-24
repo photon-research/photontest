@@ -17,8 +17,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     utf8_pipes()
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in {"--version", "version"}:
+        from photontest import __version__
+
+        print(f"photontest {__version__}")
+        return 0
     if args and args[0] == "-check":
         return _rts_check_main(args[1:])
+    if args and args[0] == "evening":
+        from photontest.orders.evening import main as evening_main
+
+        return evening_main(args[1:])
     if args and args[0] in {"-test", "-scan", "-optimize", "-orders"}:
         return _rts_workflow_main(args[0][1:], args[1:])
     if args and args[0] == "expand":
@@ -64,6 +73,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         mcp_main(args[1:])
         return 0
+    if args and args[0] == "robust":
+        from photontest.research.robust import main as robust_main
+
+        return robust_main(args[1:])
+    if args and args[0] == "signal":
+        from photontest.research.signal_report import main as signal_main
+
+        return signal_main(args[1:])
+    if args and args[0] == "data":
+        from photontest.app_services.services.data_quality import main as data_main
+
+        return data_main(args[1:])
     if args and args[0] == "share":
         from photontest.share_cli import main as share_main
 
@@ -75,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         epilog=(
             "RealTest workflows: photontest -test SCRIPT, -scan SCRIPT, "
             "-optimize SCRIPT, or -orders SCRIPT; photontest -check SCRIPT checks a script "
-            "without reading bars."
+            "without running it. photontest evening SCRIPT makes tomorrow's order sheet from what you really hold."
         ),
     )
     subparsers = parser.add_subparsers(dest="command")
@@ -132,6 +153,19 @@ def main(argv: Sequence[str] | None = None) -> int:
              "Linux); --remove takes it away",
     )
     subparsers.add_parser(
+        "robust",
+        help="ask questions about one result: nearby settings, higher costs, the best trades, a later day, the order of the "
+             "days, the market, how much money fits",
+    )
+    subparsers.add_parser(
+        "signal",
+        help="show what happened after a script's formula was high or low, or after its condition was true",
+    )
+    subparsers.add_parser(
+        "data",
+        help="data check FILE|SCRIPT|yahoo:SPY,QQQ: say in plain words what looks wrong in the prices",
+    )
+    subparsers.add_parser(
         "reference",
         help="reference check [PACK]: check this install and data reproduce a reference run within practical limits; "
              "reference make SCRIPT --out PACK: write one",
@@ -145,7 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-_DATA_HELP = ("dataset for a script without Import: a CSV/Parquet path or a JSON mapping "
+_DATA_HELP = ("dataset for a script without Import: a CSV/Parquet path, yahoo:SPY,QQQ (free daily prices, downloaded "
+              "once and saved) or a JSON mapping "
               "(overrides PHOTONTEST_DEFAULT_DATA and the default_data setting)")
 
 
@@ -162,7 +197,7 @@ def _parse_bindings(values: Sequence[str]) -> dict[str, str]:
 def _rts_check_main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="photontest -check",
-        description="Check a RealTest script with the run's compiler, without reading bars.",
+        description="Check a RealTest script with the run's compiler, without running it. An Import file is read once.",
     )
     parser.add_argument("script", help="Path to a RealTest .rts script")
     parser.add_argument("--json", action="store_true", help="emit the diagnostics as JSON")
@@ -185,7 +220,7 @@ def _rts_check_main(argv: Sequence[str]) -> int:
 
     diagnostics, additions, ensembles = check_rts_with_additions(
         parsed.script, mode=parsed.mode, file_bindings=file_bindings or None, data=parsed.data,
-        realtest=parsed.realtest)
+        realtest=parsed.realtest, read_file=True)
     errors = sum(item.severity == "error" for item in diagnostics)
     warnings = sum(item.severity == "warning" for item in diagnostics)
     if parsed.json:
@@ -199,6 +234,9 @@ def _rts_check_main(argv: Sequence[str]) -> int:
             payload["ensembles"] = ensembles_json(ensembles)
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
+        for item in diagnostics:
+            if item.code == "data.read":
+                print(item.message)
         for item in diagnostics:
             if item.severity in {"error", "warning"}:
                 print(item.format())
@@ -278,7 +316,7 @@ def _learn_run(parsed: argparse.Namespace, options: dict[str, Any]) -> Any:
         warnings.simplefilter("ignore", CoreFallbackWarning)
         return run_rts(parsed.script, mode="test", file_bindings=file_bindings or None, data=parsed.data,
                        engine_options={**options, **({"core": parsed.core} if parsed.core else {})},
-                       holdout_start=parsed.holdout_start)
+                       holdout_start=parsed.holdout_start, trial_log=False)
 
 
 # PhotonLive Pro, the separate live trading package (not in the free PhotonTest).
@@ -408,9 +446,6 @@ def _learn_main(argv: Sequence[str]) -> int:
     return 0
 
 
-_COMPARE_COLUMNS = ("NetProfit", "CAGR", "MaxDD", "Sharpe", "MAR", "Trades")
-
-
 def _learn_compare(parsed: argparse.Namespace) -> int:
     """``photontest learn compare``: each named Strategy or Template run alone (``rts_variants.prepare_alone``)."""
     from photontest.engine.rust.dispatch import CoreFallbackWarning
@@ -471,8 +506,10 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
         description=f"Run a RealTest -{mode} workflow through PhotonTest.",
     )
     parser.add_argument("script", help="Path to a RealTest .rts script")
-    parser.add_argument("--output", help=("Directory for results: -test writes summary.csv, trades.csv and equity.csv "
-                                          "there, beside any files the script requests" if mode == "test"
+    parser.add_argument("--output", help=("Directory for results: -test writes report.html, summary.csv, trades.csv and "
+                                          "equity.csv there, beside any files the script requests" if mode == "test"
+                                          else "Directory for results: -optimize writes trials.csv, one row per test, "
+                                          "beside any files the script requests" if mode == "optimize"
                                           else "Directory for requested output files"))
     parser.add_argument("--json", action="store_true", help="emit a machine-readable summary")
     parser.add_argument(
@@ -484,7 +521,7 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
     )
     parser.add_argument("--data", help=_DATA_HELP)
     parser.add_argument("--core", choices=["python", "rust", "rust_only"], default=None,
-                        help="RTS backtest core (default: rust for Test and Optimize; Scan and Orders use python); "
+                        help="RTS backtest core (default: rust for Test, Optimize and Orders; Scan uses python); "
                              "rust_only stops with an error instead of falling back to python")
     if mode == "test":
         parser.add_argument("--offset", metavar="mNN",
@@ -496,14 +533,19 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
                                  "again to mark the positions)")
     if mode in {"test", "optimize"}:
         parser.add_argument("--trial-log", metavar="PATH",
-                            help="count this run (each Optimize trial) in a trial registry and report the "
-                                 "deflated Sharpe; off by default")
+                            help="count this run (each Optimize trial) in this file instead of the one PhotonTest "
+                                 "keeps on this computer")
+        parser.add_argument("--no-trial-log", dest="trial_log", action="store_false",
+                            help="do not count this run")
         parser.add_argument("--holdout-start", metavar="DATE",
-                            help="end the sample the bar before DATE (a sealed holdout)")
+                            help="set the days from DATE on aside: this and every later run of the script stops before "
+                                 "them")
         parser.add_argument("--open-holdout", metavar="REASON",
-                            help="run on the full range once; the opening is recorded in --trial-log")
+                            help="show the days set aside alone, once, for this one setup; the opening is recorded")
         parser.add_argument("--reopen", action="store_true",
-                            help="allow another --open-holdout of the same holdout (recorded too)")
+                            help="allow another --open-holdout of the same days (recorded too)")
+        parser.add_argument("--new-project", action="store_true",
+                            help="a completely new script under an old name: start its own count and its own days")
     parsed = parser.parse_args(list(argv))
     # One run: keeping its indicator columns for a later run only costs memory. A caller's later runs keep their cache.
     no_reuse = mode == "test" and "PHOTON_RUST_CACHE_GB" not in os.environ
@@ -514,12 +556,16 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
         file_bindings = _parse_bindings(parsed.bind)
 
         # Workflow and engine dependencies stay out of ordinary CLI startup.
+        from photontest.engine.results import DataNotice
         from photontest.engine.rust.dispatch import CoreFallbackWarning
         from photontest.realtest_execution import run_rts
 
         # B19 options reach run_rts only when given.
-        trial_options = {name: value for name in ("trial_log", "holdout_start", "open_holdout", "reopen", "offset")
-                         if (value := getattr(parsed, name, None))}
+        trial_options = {name: value for name in ("trial_log", "holdout_start", "open_holdout", "reopen", "new_project",
+                                                 "offset")
+                         if (value := getattr(parsed, name, None)) or value is False and name == "trial_log"}
+        if mode == "optimize" and not parsed.json:
+            trial_options["announce"] = lambda line: print(line, flush=True)
         with warnings.catch_warnings():
             # A Rust fallback is said once, the moment it happens (before the slower Python run), on stderr; the
             # summary below repeats it on the core line.
@@ -528,9 +574,8 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
 
             def show(message, category, *args, **kwargs):
                 if issubclass(category, CoreFallbackWarning):
-                    print(f"note: {message}. The slower Python engine runs it now; --core rust_only stops instead.",
-                          file=sys.stderr, flush=True)
-                else:
+                    print(f"note: {message} --core rust_only stops instead.", file=sys.stderr, flush=True)
+                elif not issubclass(category, DataNotice):  # the run's notes, printed below, say those
                     shown(message, category, *args, **kwargs)
 
             warnings.showwarning = show
@@ -552,15 +597,32 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
     artifacts = {name: str(path) for name, path in result.artifact_paths.items()}
     table_rows = {name: len(table) for name, table in result.tables.items()}
     notes = getattr(result, "notes", ())
+    optimized = getattr(result, "optimize", None)
     report, result_files = None, {}
+    if parsed.output and mode in {"test", "optimize"}:
+        from photontest.cli_results import input_files
+
+        used = str((result.data_used or {}).get("source") or "")
+        kept = [*artifacts.values(), *input_files(parsed.script, used, file_bindings)]
+    if optimized and parsed.output:
+        from photontest.cli_results import write_trials
+
+        try:
+            result_files = write_trials(result.tables["trials"], parsed.output, kept)
+        except OSError as exc:
+            print(f"error: could not write results to {parsed.output}: {exc}", file=sys.stderr)
+            return 2
     if result.mode == "test":
         from photontest.cli_results import build_report, write_offset_result_files, write_result_files
 
         report = build_report(result.results)
         if parsed.output:
             try:
-                result_files = write_result_files(report, result.results, parsed.output, artifacts.values())
-                result_files.update(write_offset_result_files(result.results, parsed.output))
+                result_files = write_result_files(
+                    report, result.results, parsed.output, kept,
+                    page={"title": Path(parsed.script).stem, "script": str(parsed.script),
+                          "core": result.core_path, "data": used, "spy": result.spy})
+                result_files.update(write_offset_result_files(result.results, parsed.output, kept))
             except OSError as exc:
                 print(f"error: could not write results to {parsed.output}: {exc}", file=sys.stderr)
                 return 2
@@ -593,6 +655,10 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
             offset_set = (result.results[0].get("offset_set") if result.results else None)
             if offset_set is not None:
                 summary["offset_set"] = _json_safe(offset_set)
+        if result.mode == "orders":
+            for name in ("orders", "undecided_at_close"):
+                table = result.tables.get(name)
+                summary[name] = [] if table is None else table.to_dict("records")
         if notes:
             summary["notes"] = list(notes)
         funding = _funding_total(result.results)
@@ -604,21 +670,25 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
         if getattr(result, "trial_log", None) is not None:
             summary["trial_log"] = result.trial_log
         if result.mode == 'optimize':
+            from photontest.cli_results import shown_score
             summary['trials'] = result.optimization.n_trials
             summary['seed'] = result.optimization.seed
             summary['best'] = dict(result.optimization.best.config)
-            summary['score'] = result.optimization.best.objective
+            summary['score'] = shown_score(result.optimization.best.objective)
+            summary.update(optimize=optimized, result_files=result_files)
         print(json.dumps(summary, indent=2, sort_keys=True, default=str))
         return 0
 
+    from photontest.research.cli_options import with_options
     print(f"-{result.mode} status: completed")
     for note in notes:
-        print(f"info: {note}")
+        print(f"info: {with_options(note)}")
     _print_core(result)
     if result.data_used:
         used = result.data_used
-        print(f"data: {used['source']} [{used['origin']}] {used['rows']} rows, {used['symbols']} symbols, "
-              f"{used['first_bar']} .. {used['last_bar']}")
+        source = used['source'] if len(used['source']) <= 200 else used['source'][:200] + "..."
+        print(f"data: {source} [{used['origin']}] {used['rows']} rows, {used['symbols']} symbols, "
+              f"{used['first_bar']} .. {used['last_bar']}" + (f", {used['prices']}" if used.get('prices') else ""))
         missing = used.get("prices_missing") or {}
         if missing.get("total"):
             worst = sorted(missing["by_symbol"].items(), key=lambda item: (-item[1], item[0]))[:5]
@@ -632,17 +702,20 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
         print(f"{name}: {report['count']} entries skipped: Quantity was NaN or infinite "
               f"(first {report['first_date']}, symbols {', '.join(report['symbols'])})")
     trial = getattr(result, "trial_log", None)
-    if trial and trial["holdout_start"]:
-        print(f"holdout: {'OPENED' if trial['holdout_opened'] else 'sealed'} from {trial['holdout_start']}")
     if trial and trial["registry_key"]:
-        print(f"trials in family: {trial['n_trials']} (Sharpe logged for {trial['n_sharpes']})")
-        print(f"DSR: {trial['dsr']:.3f}" if trial["dsr"] is not None else
-              "DSR: insufficient evidence (needs logged Sharpes for at least 2 configurations "
-              "and for half of the family's trials)")
+        from photontest.research.tries import tries_line
+
+        print(tries_line(trial))
     if report is not None:
         from photontest.cli_results import report_lines
 
-        for line in report_lines(report):
+        for line in report_lines(report, result.spy):
+            print(line)
+    if optimized:
+        from photontest.cli_results import optimize_lines
+
+        print("")
+        for line in optimize_lines(optimized):
             print(line)
     for name, path in artifacts.items():
         print(f"{name}: {path}")
@@ -690,6 +763,7 @@ def _funding_total(results) -> float | None:
 
 def _print_refusal(exc: Exception, as_json: bool) -> int:
     """Print a refused run: FILE:LINE:COL per located reason, or the JSON list (exit 2)."""
+    from photontest.research.cli_options import with_options
     from photontest.rts_check import RtsRefusal
 
     diagnostics = list(exc.diagnostics) if isinstance(exc, RtsRefusal) else []
@@ -703,7 +777,7 @@ def _print_refusal(exc: Exception, as_json: bool) -> int:
         for item in diagnostics:
             print(item.format(), file=sys.stderr)
     else:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {with_options(str(exc))}", file=sys.stderr)
     return 2
 
 

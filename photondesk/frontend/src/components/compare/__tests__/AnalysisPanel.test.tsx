@@ -82,7 +82,7 @@ describe("AnalysisPanel", () => {
     expect(a.hovertemplate).toContain("Volatility");
     expect(a.hovertemplate).toContain("CAGR");
     expect(a.hovertemplate).toContain("Expectancy");
-    expect(a.customdata[0].slice(1)).toEqual(["9.50%", "12.00%", "0.60%"]);
+    expect(a.customdata[0].slice(1)).toEqual(["9.50%", "12.0%", "0.60%"]);
     expect(layout.xaxis.ticksuffix).toBe("%");
     expect(layout.yaxis.tickformat).toBe(".1%");
   });
@@ -122,7 +122,7 @@ describe("AnalysisPanel", () => {
 
 describe("axis and size helpers", () => {
   it("formats axes by stored unit", () => {
-    const meta = (unit?: MetricUnit) => ({ key: "k", label: "k", group: "", polarity: "neutral" as const, description: "", format: String, unit });
+    const meta = (unit?: MetricUnit) => ({ key: "k", label: "k", group: "", polarity: "neutral" as const, description: "", format: String, fileLabel: "k", fileFormat: String, unit });
     expect(axisFormat(meta("fraction"))).toEqual({ tickformat: ".1%" });
     expect(axisFormat(meta("pct")).ticksuffix).toBe("%");
     expect(axisFormat(meta("ratio")).tickformat).toBe(".2~f");

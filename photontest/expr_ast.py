@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from typing import Iterator, Union
 
 
@@ -125,8 +126,8 @@ def ast_to_string(node: Expr) -> str:
             return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
         case String(v):
             return json.dumps(v, ensure_ascii=False)
-        case Variable(name):
-            return name
+        case Variable(name):  # Symbol == "BTC/USDT": a symbol that $ cannot spell is written as a text
+            return json.dumps(name[1:], ensure_ascii=False) if name[:1] == "$" and not re.fullmatch(r"\$[^\W\d][\w.]*", name) else name
         case Offset(inner, n):
             return f"{ast_to_string(inner)}[{ast_to_string(n)}]"
         case BinOp(op, left, right):

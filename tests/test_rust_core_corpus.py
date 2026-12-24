@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.rust_core_reference import daily_last_row_bars_held, python_carry_reference  # noqa: F401
+from tests.rust_core_reference import python_carry_reference  # noqa: F401
 
 from tests.engine_corpus import CORPUS, result_items
 from photontest.engine.run import run_backtest
@@ -51,8 +51,7 @@ def test_case_runs_on_rust_and_matches_python(name):
     assert _fallback(candidate) is None
     reference = _run(case, None)
     _, frame, options = case.build()
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     if name in {"daily_extern_skip_pyramid_costs", "daily_weekly_clock_runtime_warnings"}:
         for expected, actual in zip(result_items(reference), result_items(candidate)):

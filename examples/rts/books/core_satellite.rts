@@ -5,9 +5,15 @@
 // Cap each fill at available cash. Close remaining holdings on the final session.
 // Source: examples/strategy_library/showcase/core_satellite_vol_target.py.
 
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, IEF, XLK, XLY, XLV, XLP, XLU, XLI
+    StartDate: 2002-07-30
+    EndDate: Latest
+
 Settings:
-    DataFile: core_satellite.parquet
     AccountSize: 100000
+    AccountType: Cash
     StartDate: Earliest
     EndDate: Latest
     EndOfTestExits: True

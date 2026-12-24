@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
 class DefaultDataUpdate(BaseModel):
-    # A CSV or Parquet file, or a folder of CSV files; empty or null clears the setting.
+    # A CSV or Parquet file, a folder of CSV files, or yahoo:SPY,QQQ; empty or null clears the setting.
     path: str | None = None
 
 
@@ -36,10 +36,13 @@ def get_default_data() -> dict:
 def put_default_data(body: DefaultDataUpdate) -> dict:
     """Save ``default_data`` in the shared settings file (the one the CLI, MCP and runs read)."""
     from photontest.app_services.domain.settings import settings_path
+    from photontest.data import yahoo_symbols
     from photontest.rts_check import resolve_default_data
 
     value = None
-    if body.path and body.path.strip():
+    if yahoo_symbols(body.path):
+        value = {"kind": "yahoo", "symbols": yahoo_symbols(body.path)}
+    elif body.path and body.path.strip():
         path = Path(body.path.strip()).expanduser().resolve()
         if not path.exists():
             raise HTTPException(status_code=422, detail=f"{path} does not exist")

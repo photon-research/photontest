@@ -65,6 +65,15 @@ def test_checked_in_asset_manifest_matches_current_static_tree():
     assert "index.html" in validated["files"]
 
 
+def test_the_service_worker_leaves_the_page_itself_to_the_server():
+    """The page's answer sets the launch cookie. A page from the worker's cache keeps the last launch's cookie, so a
+    Desk restarted on the same port refused every call."""
+    worker = (BACKEND / "photondesk" / "static" / "sw.js").read_text(encoding="utf-8")
+
+    assert "precacheAndRoute" in worker
+    assert "index.html" not in worker and "NavigationRoute" not in worker
+
+
 def test_installed_smoke_accepts_windows_ctrl_break_exit_code():
     smoke = runpy.run_path(str(ROOT / "scripts" / "smoke_photondesk_installed.py"))
 

@@ -363,6 +363,12 @@ async def test_best_run_persists_a_runnable_reproducible_spec(svc, monkeypatch):
 
     base = _base_config()
     base["data_source"] = "yfinance:SPY"   # a REAL, NON-demo_etf data source
+    # Its prices are saved already, so the test needs no internet.
+    import pandas as pd
+    from photontest import data as prices
+
+    days = pd.bdate_range("2015-01-02", pd.Timestamp.now().normalize() - pd.Timedelta(days=1), name="date")
+    prices.save_parquet(pd.DataFrame({"O": 100.0, "H": 101.0, "L": 99.0, "C": 100.0, "V": 1e6}, index=days), prices.saved_yahoo_path("SPY"))
     sess = _seed_session(run_store)
     spec = OptimizeSpec(
         params=[

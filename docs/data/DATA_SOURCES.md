@@ -4,17 +4,64 @@ Start with your own CSV files, the Yahoo Finance loader, or the built-in
 synthetic demo. See the [source install](../../README.md#quick-start)
 for the `data` extra that adds Yahoo Finance and Parquet support.
 
-PhotonTest backtests expect OHLCV in a MultiIndex DataFrame `(date, symbol)` and use `RunSpec.data_source` to load data.
+PhotonTest backtests run on one DataFrame indexed by `(date, symbol)` with the columns O, H, L, C and V, and use `RunSpec.data_source` to load
+data. `run_backtest` also takes the usual other shapes as they are: what `yf.download` returns, dates and symbols in columns (`Date`,
+`Datetime` or `Timestamp`; `Symbol` or `Ticker`), symbol before date, the words Open to Volume in any case, no volume, and one
+symbol by date only. Anything it would have to guess is refused with the line to type.
 
 Run `photontest-example research-journey --output ./photontest-demo-results` to
 check an install offline with synthetic daily and intraday data.
 
 ## Quick chooser
 
-- **Use `yfinance:`** for quick demos or when you don’t want to prepare a local store.
+- **Use `yfinance:`** (or `yahoo:`, the same thing) for free daily prices without preparing any files.
 - **Use CSV paths** for custom datasets or external exports.
 - **Use `demo_etf`** for a built-in test dataset.
 - **Use `binancevision:`** for daily crypto data in a local cache.
+
+## Check the prices first
+
+A wrong price makes a wrong strategy. `photontest data check` says in plain words what looks wrong. It only tells: it changes no
+data and stops no run.
+
+```bash
+photontest data check prices.csv --calendar NYSE   # a CSV or Parquet file
+photontest data check my.rts                       # the prices a script reads
+photontest data check yahoo:SPY,QQQ                # free Yahoo prices
+```
+
+In Python it is `pt.data_check(source, calendar="NYSE")`, also for a `(date, symbol)` frame. In PhotonDesk it is the Quality tab of
+a file on the Data page. Agents call `data_check`. All four give the same report.
+
+| Looks wrong | What it means |
+|---|---|
+| Impossible bars | The high is below the low, the open or close is outside them, a price is zero, negative or missing, or the volume is missing or negative. A run stops at such a bar. |
+| The same bar twice | Two rows for one symbol and time. A run on the file stops; a script's `Import` takes the first row. |
+| One odd bar | The close jumps more than 40% and the next bar is back at the old price, without heavy trading. |
+| A new price level overnight | The price opens more than 40% away and stays there, without heavy trading: a split or spin-off the prices do not allow for, or a symbol that another company took over. |
+
+| Good to know | Why it may be right |
+|---|---|
+| Prices end early | The company left the exchange. With its `DelistDate` (`SymInfoFile` or `DataValueFile`) the symbol is not listed here. |
+| Hardly any symbol ever ended | Futures and currencies do not end. A long list of stocks over many years in which hardly anyone left is usually a list of today's members: it leaves out who failed, and every result on it is better than it could have been. Named from 50 symbols and 300 symbol-years on, when fewer than 1 in 200 ended a year; lists that keep their leavers lose 1 to 5 in 100 a year. |
+| Days without a bar | A halt, or a day without a trade. |
+| Gaps within a day (intraday bars) | Minutes without a trade. A bar counts as due at a time that half of the days have, so a lunch break or a short day is no gap. |
+| No volume on any day | An index has none. |
+| Empty cells in other columns | The first bars of a running number are often empty. A formula finds no value there. |
+
+- **Real crashes are left out.** A crash or a squeeze comes with heavy trading. A jump is named only when the day traded less than 3
+  times its usual shares or value and the move is 3 times the largest of the 20 bars before. On 35,000 US symbols this names about one
+  real crash or bankruptcy per 500 symbols and finds most splits left in the prices of liquid stocks. Look at the closes it prints
+  before you change anything.
+- **Missing days need an exchange.** Give it with `--calendar`: `NYSE`, `LSE`, `TSX`, and `24/7` for crypto. A script's own
+  `Calendar` and the US symbols of Yahoo need none. A symbol with gaps on more than 10 occasions is counted, not listed.
+- **"Ended"** means that the prices stop more than two weeks before the newest ones, here as on an order sheet. A symbol that is
+  only behind shows its missing days instead.
+- **The numbers of each column** (filled, lowest, highest, average) are in the Quality tab, and under `columns` in Python and
+  `--json`.
+- **Prices without volume** are not checked for jumps: a split then looks like a crash.
+- **A Test looks too.** When a jump in its prices looks wrong, its notes say so in one line. The repeated runs of Optimize,
+  `robust` and walk-forward do not look, nor does a Test on more than 3 million bars.
 
 ## Optional PhotonData integration
 
@@ -95,22 +142,45 @@ These are consumed by the GUI/MCP adapter (`photontest/app_services/adapters/pho
   research, contract-binding analysis, accounting, and roll studies.
 - PhotonTest retains entry-rebind and position-roll code as research and
   historical implementation evidence.
-- IBKR dated futures are not a supported scheduled product: there is no current
-  runnable config or operator command, and activation fails before mutation.
+- Live futures books (PhotonOMS on IBKR, daily `next_open` target owners) step on these continuous
+  research symbols and trade the broker's dated contract behind each one (`photontest_live/README.md`,
+  "Futures books"). A futures book's snapshots keep completed bars only, and an open event decides on
+  the previous completed close. Direct IBKR adapters remain unsupported; IBKR goes through PhotonOMS.
 
 ### Column-case note (research vs live)
 
 - **Backtests**: `photontest.data.load_flexdata()` normalizes PhotonData output to `O/H/L/C/V`.
 - **Live pipeline**: `FlexDataProvider` keeps PhotonData's native lowercase OHLCV and the live adapter normalizes later.
 
-## `yfinance:` (quick, no local store)
+## `yahoo:` or `yfinance:` (free daily prices)
 
-Examples:
-- `data_source="yfinance:SPY"`
-- `data_source="yfinance:SPY,QQQ,AAPL"`
+| Where | How |
+|---|---|
+| In a script | `DataSource: Yahoo` and `IncludeList: SPY, QQQ` in the `Import` section |
+| Command line, for a script without `Import` | `photontest -test my.rts --data yahoo:SPY,QQQ` |
+| PhotonDesk | Data page: type the symbols, press **Get**, then copy the lines, start a new script or set them as default data |
+| Python and agent tools | `run_rts(path, data="yahoo:SPY,QQQ")`, or `data_source="yahoo:SPY,QQQ"` |
 
-Requires the `data` or `yfinance` extra and internet access. Downloads are subject
-to rate limits and data revisions. Keep a local copy to reproduce a run.
+- **Prices** are daily and adjusted for splits and dividends: past prices are scaled down for each later dividend.
+  Do not also pay dividends as cash.
+- **Saved files.** Each symbol is downloaded once, with its whole history, to `~/PhotonTest/data/yahoo`. A later run
+  downloads again only after a market close that the file does not hold yet. Yahoo often publishes a close hours after
+  the bell; until then a run asks at most once an hour and its notes name each symbol that lacks the last close. A symbol
+  whose prices have ended is named as ended.
+  Delete a file to download it again.
+- **Good history is kept.** If Yahoo sends clearly less history than the file has, the file stays and a warning says so.
+- **Today's unfinished bar** is never used.
+- **Unknown symbols** stop the run and are named. Without a connection, saved prices still work, with a warning.
+- **Old results can move a little:** a new dividend changes all earlier adjusted prices, and Yahoo corrects its data.
+  Copy the files elsewhere to reproduce a run exactly. `photontest reference make` therefore refuses Yahoo prices:
+  save them to a file first, with `load_saved_yahoo(["SPY"]).to_parquet("prices.parquet")` from `photontest.data`.
+
+It needs the `data` extra: `pip install "photontest[data]"`.
+
+In Python, `pt.load_yfinance("SPY")` downloads one symbol and returns a frame indexed by date.
+`pt.load_yfinance(["SPY", "QQQ"])` returns the `(date, symbol)` frame a backtest of several symbols needs, the same as
+`pt.load_yfinance_multiple`. Both download every time, take intraday intervals, and leave out the `end` day itself.
+An `end` without a `start` returns the whole history up to it.
 
 ## `binancevision:` (crypto cache)
 
@@ -128,6 +198,9 @@ Examples:
 - `data_source="./relative/path.csv"`
 
 Use this for custom datasets (or exports from PhotonData/duckdb).
+
+A file needs a header line with the date (`Date`, `Datetime` or `Timestamp`), Open, High, Low and Close; Volume is optional. A file of
+several symbols also needs `Symbol` or `Ticker`; without that column the file is one symbol, named after the file.
 
 ### CSV load cache
 

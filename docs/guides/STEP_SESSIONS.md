@@ -57,7 +57,7 @@ strategy = pt.AdvancedStrategy(
 def run(end):
     """One ordinary full run on the data up to and including `end`."""
     visible = data[data.index.get_level_values("date") <= end]
-    return pt.run_backtest_advanced_fast(strategy, visible, initial_capital=100_000)
+    return pt.run_backtest(strategy, visible, initial_capital=100_000)
 
 session = StepSession(run)
 first = session.advance(dates[249])          # an ordinary full run on 250 days

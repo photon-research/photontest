@@ -169,7 +169,7 @@ describe("EditorToolbar", () => {
 
   it("renders the focus (maximize results) toggle and calls onToggleFocus (X24)", () => {
     const fn = vi.fn();
-    render(<EditorToolbar {...defaults} onToggleFocus={fn} editorCollapsed={false} />);
+    render(<EditorToolbar {...defaults} onToggleFocus={fn} />);
     const btn = screen.getByRole("button", { name: /hide editor/i });
     expect(btn).toBeTruthy();
     fireEvent.click(btn);
@@ -182,10 +182,9 @@ describe("EditorToolbar", () => {
   });
 
   it("shows a restore affordance when the editor is collapsed (X24)", () => {
-    render(<EditorToolbar {...defaults} onToggleFocus={vi.fn()} editorCollapsed={true} />);
+    render(<EditorToolbar {...defaults} onToggleFocus={vi.fn()} toggleLabel="Show editor" />);
     const btn = screen.getByRole("button", { name: /show editor/i });
     expect(btn).toBeTruthy();
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("calls onFieldChange when data source entered via manual path input", () => {

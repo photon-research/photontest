@@ -100,9 +100,10 @@ def test_starter_opens_the_quickstart_book_when_its_prices_exist(client, scripts
 def test_rts_example_opens_as_the_users_own_copy(client, scripts_dir):
     http, _service, examples = client
     roots = http.get("/api/library/roots").json()
-    assert roots[0]["id"] == "builtin-rts"
+    assert [r["id"] for r in roots] == ["builtin-rts"]  # a missing examples folder is not listed
     tree = http.get("/api/library/browse/builtin-rts").json()
-    assert [c["name"] for c in tree["children"]] == ["trend.rts"]
+    # The two first-run scripts are listed with the examples.
+    assert [c["name"] for c in tree["children"]] == [STARTER_SCRIPT, "classic_etf_portfolio.rts", "trend.rts"]
     loaded = http.get("/api/library/load", params={"root_id": "builtin-rts", "path": "trend.rts"}).json()
     copy = scripts_dir.resolve() / "examples" / "trend.rts"
     assert loaded["origin_path"] == str(copy)
@@ -111,6 +112,39 @@ def test_rts_example_opens_as_the_users_own_copy(client, scripts_dir):
     resp = http.post("/api/library/scripts", json={"root_id": "builtin-rts", "path": "x.rts", "source_text": ""})
     assert resp.status_code == 422
     assert http.delete("/api/library/roots/builtin-rts").status_code == 403
+
+
+def test_first_run_scripts_open_from_the_library_with_their_prices(client, scripts_dir, monkeypatch):
+    from photontest import quickstart as demo
+
+    http, _service, _ = client
+
+    def load(name):
+        return http.get("/api/library/load", params={"root_id": "builtin-rts", "path": name})
+
+    assert load(STARTER_SCRIPT).json()["origin_path"] == str(scripts_dir.resolve() / STARTER_SCRIPT)
+    assert (scripts_dir / STARTER_DATA).is_file()
+
+    def offline(path):
+        raise demo.QuickstartDataError("No connection.")
+
+    monkeypatch.setattr(demo.data, "download", offline)
+    refused = load(demo.SCRIPT_NAME)
+    assert refused.status_code == 422 and "could not be downloaded" in refused.json()["detail"]
+    assert not (scripts_dir / demo.SCRIPT_NAME).exists()
+    monkeypatch.setattr(demo.data, "download", lambda path: demo.data.made_up_panel().to_parquet(path))
+    (scripts_dir / "data").mkdir(exist_ok=True)
+    assert load(demo.SCRIPT_NAME).json()["origin_path"] == str(scripts_dir.resolve() / demo.SCRIPT_NAME)
+    assert (scripts_dir / demo.DATA_FILE).is_file()
+
+
+def test_the_scripts_folder_comes_first_once_it_exists(client, scripts_dir, tmp_path):
+    http, _service, _ = client
+    other = tmp_path / "other"
+    other.mkdir()
+    http.post("/api/library/roots", json={"path": str(other), "label": "Other"})
+    scripts_dir.mkdir(parents=True)  # as `photontest quickstart` leaves it
+    assert [r["label"] for r in http.get("/api/library/roots").json()] == ["Scripts", "Other", "RTS Examples"]
 
 
 def test_session_for_a_file_is_the_one_already_opened(client, tmp_path):

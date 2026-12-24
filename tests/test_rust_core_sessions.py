@@ -5,9 +5,8 @@ import pytest
 
 from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
-from photontest.engine.rust.compare import ExpectedDifference, compare_results
+from photontest.engine.rust.compare import compare_results
 from tests.core_corpus_inputs import corporate_action_inputs
-from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 
 pytest.importorskip("photon_rust_core")
 
@@ -21,31 +20,24 @@ def _items(result):
 def test_named_session_corpus_runs_natively(builder, family):
     fn = getattr(corpus, builder)
     strategies, frame, options, capital = fn(0) if family is None else fn(0, family)
-    # KNOWN_BUGS Daily-Intraday-1 case 3 (Rust-only): s1's ThisClose `BarsHeld >= 4` is read on a day's last row,
-    # which counts the closes held before it, so it exits a day after [PY] ([PY] runs it as `BarsHeld >= 5` for the
-    # strict compare): its S03 long from the 1/9 open has held 1/9, 1/10, 1/13 and 1/14 at 1/15's close.
-    case3 = builder != "coarse_case"
+    # s1 sells at a close with `BarsHeld >= 4`: its S03 long from the 1/9 open leaves on 1/15, the fourth day after.
     with corporate_action_inputs():
         candidate = run_backtest(strategies, frame, capital, {**options, "core": "rust"})
-        python = python_close_rule_plus_one(strategies) if case3 else strategies
-        reference = run_backtest(python, frame, capital, {**options, "core": "python"})
+        reference = run_backtest(strategies, frame, capital, {**options, "core": "python"})
     assert all(row.get("core_path") == "rust" and not row.get("core_fallback") for row in _items(candidate))
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=case1)
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
-    if case3:
+    if builder != "coarse_case":
         first = next(row for row in _items(candidate) if row["strategy_name"] == "s1")["trades"][0]
         assert (first["symbol"], str(first["entry_timestamp"])[:16], str(first["exit_timestamp"])[:16]) == (
             "S03", "2025-01-09 08:00", "2025-01-15 11:00")
 
 
-def _compare(strategies, frame, options, python=None, rust_only=()):
-    # python: [PY]'s own copies of the strategies (python_close_rule_plus_one); rust_only: Rust-only hand values
+def _compare(strategies, frame, options):
     candidate = run_backtest(strategies, frame, 10000.0, {**options, "core": "rust"})
     assert all(row.get("core_path") == "rust" and not row.get("core_fallback") for row in _items(candidate))
-    reference = run_backtest(python or strategies, frame, 10000.0, {**options, "core": "python"})
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind="case", expected=[*case1, *rust_only])
+    reference = run_backtest(strategies, frame, 10000.0, {**options, "core": "python"})
+    report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()
     for expected, actual in zip(_items(reference), _items(candidate)):
         for key in ("session_labels", "session_policy"):
@@ -67,14 +59,12 @@ def test_heterogeneous_native_values_and_offsets(expression):
     strategy = AdvancedStrategy(name='mixed', side='long', decision_timeframe='1d', session='mixed',
                                 entry_setup='True', exit_rule='BarsHeld >= 1', entry_time='this_close',
                                 exit_time='this_close', qty_type='shares', quantity_expr=expression, max_positions=2)
-    # KNOWN_BUGS Daily-Intraday-1 case 3 (Rust-only): the ThisClose `BarsHeld >= 1` read on a day's last row counts
-    # the closes held before it, so A's first long (A's day ends at its 09:30 bar) closes two days after its entry,
-    # at 300 + 3, not at [PY]'s next-day close ([PY] runs it as `BarsHeld >= 2` for the strict compare)
+    # A's first long (A's day ends at its 09:30 bar) closes at the next day's close, 200 + 3
     candidate = _compare(strategy, frame, {'timeframe':'30m', 'sessions':{'mixed':'08:00 - 11:00, A 08:00 - 09:30'},
                                            'liquidate_on_end':True, 'allocator_mode':'realtest',
-                                           'selector_mode':'realtest'}, python=python_close_rule_plus_one([strategy]))
+                                           'selector_mode':'realtest'})
     first = next(t for t in _items(candidate)[0]["trades"] if t["symbol"] == "A")
-    assert (first["entry_price"], first["exit_price"]) == {"C[1]": (203., 403.)}.get(expression, (103., 303.))
+    assert (first["entry_price"], first["exit_price"]) == {"C[1]": (203., 303.)}.get(expression, (103., 203.))
 
 
 @pytest.mark.parametrize("boundary", [None, "18:00"])
@@ -102,8 +92,7 @@ def test_native_named_session_edges(session, dropped):
         candidate = original(strategies, frame, initial_capital, {**(options or {}), 'core':'rust'})
         assert all(row.get('core_path') == 'rust' for row in _items(candidate))
         expected = original(strategies, frame, initial_capital, {**(options or {}), 'core':'python'})
-        case1 = daily_last_row_bars_held(expected, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-        report = compare_results(expected, candidate, kind='case', expected=case1)
+        report = compare_results(expected, candidate, kind='case')
         assert report.passed, report.text()
         return candidate
     from unittest.mock import patch
@@ -152,8 +141,7 @@ def test_existing_session_entrypoints_use_rust(name):
         candidate = original(strategies, frame, initial_capital, {**(options or {}), 'core':'rust'})
         assert all(row.get('core_path') == 'rust' for row in _items(candidate)), candidate
         expected = original(strategies, frame, initial_capital, {**(options or {}), 'core':'python'})
-        case1 = daily_last_row_bars_held(expected, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-        report = compare_results(expected, candidate, kind='case', expected=case1)
+        report = compare_results(expected, candidate, kind='case')
         assert report.passed, report.text()
         for a, b in zip(_items(expected), _items(candidate)):
             for key in ('session_labels', 'session_policy'):
@@ -183,8 +171,7 @@ def test_supplied_daily_ma_after_weekend_preserves_comparison_order():
     candidate = run_backtest(strategies, frame, capital, {**options, 'core':'rust'})
     assert all(row.get('core_path') == 'rust' for row in _items(candidate))
     reference = run_backtest(strategies, frame, capital, {**options, 'core':'python'})
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind='case', expected=case1)
+    report = compare_results(reference, candidate, kind='case')
     assert report.passed, report.text()
 
 
@@ -197,13 +184,11 @@ def test_named_extra_input_samples_last_owner_row():
     strategy = AdvancedStrategy(name='extra',side='long',decision_timeframe='1d',session='s',
                                 entry_setup='okflag > 0',entry_time='this_close',exit_rule='BarsHeld >= 1',
                                 exit_time='this_close',qty_type='shares',quantity_expr='okflag',max_positions=1)
-    # KNOWN_BUGS Daily-Intraday-1 case 3 (Rust-only): the 1/6 close long (7 shares, okflag) reads BarsHeld 0 on 1/7's
-    # last row and closes at 1/8's 316 ([PY]: 1/7's 216; [PY] runs `BarsHeld >= 2` for the strict compare)
+    # bought at 1/6's close (7 shares, okflag), sold at 1/7's
     candidate = _compare(strategy,frame,{'timeframe':'1h','sessions':{'s':'09:00 - 16:00'},'liquidate_on_end':True,
-                                         'selector_mode':'realtest','allocator_mode':'realtest'},
-                         python=python_close_rule_plus_one([strategy]))
+                                         'selector_mode':'realtest','allocator_mode':'realtest'})
     first = _items(candidate)[0]["trades"][0]
-    assert (first["shares"], first["entry_price"], first["exit_price"], first["pnl"]) == (7., 116., 316., 1400.)
+    assert (first["shares"], first["entry_price"], first["exit_price"], first["pnl"]) == (7., 116., 216., 700.)
 
 
 @pytest.mark.parametrize('seed', [2, 3])
@@ -213,8 +198,7 @@ def test_named_session_corpus_with_extra_inputs(seed):
     candidate = run_backtest(strategies, frame, capital, {**options, 'core':'rust'})
     assert all(row.get('core_path') == 'rust' for row in _items(candidate)), candidate
     reference = run_backtest(strategies, frame, capital, {**options, 'core':'python'})
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)  # Daily-Intraday-1 case 1 only
-    report = compare_results(reference, candidate, kind='case', expected=case1)
+    report = compare_results(reference, candidate, kind='case')
     assert report.passed, report.text()
     for left, right in zip(_items(reference), _items(candidate)):
         assert left.get('build_warning_details', []) == right.get('build_warning_details', [])
@@ -299,13 +283,8 @@ def test_a_symbol_session_this_close_rule_does_not_fill_on_a_day_missing_its_tai
     strategy = AdvancedStrategy(name='mixed', side='long', decision_timeframe='1d', session='mixed',
                                 entry_setup='Day == 6', exit_rule='True', entry_time='this_close',
                                 exit_time='this_close', qty_type='shares', quantity=10., max_positions=2)
-    # KNOWN_BUGS Daily-Intraday-1 case 5 (Rust-only): with B's data ending, its 1/6 long holds one close (1/7's 09:30
-    # bar) when liquidated at the end; [PY] counts the empty 1/8 and 1/9 too
-    rust_only = [ExpectedDifference(candidate_values={"bars_held": 1}, predicate=lambda piece: (
-        piece["symbol"] == "B" and piece["entry_date"] == 5))] if ending else []
     _compare(strategy, frame, {'timeframe': '30m', 'sessions': {'mixed': '08:00 - 11:00, B 09:00 - 11:00'},
-                               'liquidate_on_end': True, 'allocator_mode': 'realtest', 'selector_mode': 'realtest'},
-             rust_only=rust_only)
+                               'liquidate_on_end': True, 'allocator_mode': 'realtest', 'selector_mode': 'realtest'})
 
 
 @pytest.mark.parametrize("boundary", [None, "18:00"])

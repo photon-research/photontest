@@ -156,7 +156,7 @@ The contract is implemented by the existing arrays and helpers. A future dedicat
 `OccupantBook` class is not part of the current product claim and is not needed to make
 the current state durable.
 
-## 8. Optional bounded economic books (WS_CAPS)
+## 8. Optional bounded economic books
 
 Ordinary RealTest allocation adds an optional eight-column table for signed net
 dollars, selected-entry dollars/exposure, free cash, and gross symbol/category

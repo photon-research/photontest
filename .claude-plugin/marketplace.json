@@ -1,0 +1,26 @@
+{
+  "name": "photon-research",
+  "description": "PhotonTest: local backtesting for systematic traders, for AI agents.",
+  "owner": {
+    "name": "Photon Research",
+    "url": "https://photonresearch.dev"
+  },
+  "plugins": [
+    {
+      "name": "photontest",
+      "source": "./skills/photontest-backtest",
+      "description": "Backtest trading strategies with PhotonTest: the photontest-backtest skill plus the PhotonTest MCP server (photontest mcp --profile rts, data root = the project folder). Needs PhotonTest installed first: see the skill or photonresearch.dev/photontest.",
+      "homepage": "https://photonresearch.dev/photontest/mcp",
+      "repository": "https://github.com/photon-research/photontest",
+      "license": "MIT",
+      "keywords": ["backtesting", "trading", "realtest", "mcp", "quant"],
+      "category": "finance",
+      "mcpServers": {
+        "photontest": {
+          "command": "photontest",
+          "args": ["mcp", "--profile", "rts", "--data-root", "${CLAUDE_PROJECT_DIR}"]
+        }
+      }
+    }
+  ]
+}

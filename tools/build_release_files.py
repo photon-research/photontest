@@ -57,7 +57,7 @@ def build(out: Path) -> None:
         subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(out), str(source)], env=env,
                        check=True)
 
-    shutil.copyfile(ROOT / "docs" / "guides" / "BETA_INSTALL.md", out / "INSTALL.md")
+    shutil.copyfile(ROOT / "docs" / "dev" / "BETA_INSTALL.md", out / "INSTALL.md")
     shutil.copyfile(ROOT / "AGENTS.md", out / "AGENTS.md")
     (out / "RELEASE.txt").write_text(
         f"PhotonTest backtest beta\ncommit {_git('rev-parse', 'HEAD')}\n"

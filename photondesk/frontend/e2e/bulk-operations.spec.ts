@@ -57,7 +57,7 @@ test.describe("Bulk Operations", () => {
     await deleteBtn.click();
 
     // ConfirmDialog should appear
-    await expect(page.getByText("Delete 2 sessions?")).toBeVisible();
+    await expect(page.getByText("Delete 2 scripts?")).toBeVisible();
     await expect(page.getByText("This cannot be undone")).toBeVisible();
 
     // Confirm deletion

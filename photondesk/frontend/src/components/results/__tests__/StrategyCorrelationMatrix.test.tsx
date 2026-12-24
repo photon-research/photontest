@@ -3,15 +3,15 @@ import { render, screen, within } from "@testing-library/react";
 import StrategyCorrelationMatrix from "../StrategyCorrelationMatrix";
 
 // A's returns: +0.01,+0.02,-0.01 ; B is the exact negative ; C is 2x A (positive).
-const CURVES: Record<string, number[]> = {
-  Alpha: [100, 101, 103.02, 101.9898],
-  Beta: [100, 99, 97.02, 97.9902],
-  Gamma: [100, 102, 106.08, 103.9584],
+const RETURNS: Record<string, number[]> = {
+  Alpha: [0.01, 0.02, -0.01],
+  Beta: [-0.01, -0.02, 0.01],
+  Gamma: [0.02, 0.04, -0.02],
 };
 
 describe("StrategyCorrelationMatrix", () => {
   it("renders an N x N grid with a unit diagonal (1.00)", () => {
-    render(<StrategyCorrelationMatrix curvesByName={CURVES} />);
+    render(<StrategyCorrelationMatrix returnsByName={RETURNS} />);
     const table = screen.getByTestId("correlation-matrix");
     const bodyRows = within(table).getAllByRole("row").slice(1); // drop header row
     expect(bodyRows).toHaveLength(3);
@@ -27,7 +27,7 @@ describe("StrategyCorrelationMatrix", () => {
   });
 
   it("shows -1.00 for anti-correlated strategies and +1.00 for correlated", () => {
-    render(<StrategyCorrelationMatrix curvesByName={CURVES} />);
+    render(<StrategyCorrelationMatrix returnsByName={RETURNS} />);
     const table = screen.getByTestId("correlation-matrix");
     const bodyRows = within(table).getAllByRole("row").slice(1);
     const alphaCells = within(bodyRows[0]).getAllByRole("cell");
@@ -37,20 +37,20 @@ describe("StrategyCorrelationMatrix", () => {
   });
 
   it("shows a hint when fewer than two strategies", () => {
-    render(<StrategyCorrelationMatrix curvesByName={{ Alpha: [100, 101] }} />);
+    render(<StrategyCorrelationMatrix returnsByName={{ Alpha: [100, 101] }} />);
     expect(screen.getByText(/at least two strategies/i)).toBeTruthy();
   });
 
   // L12 — accessibility: non-color-only encoding + ARIA.
   it("gives the matrix table an accessible role and label", () => {
-    render(<StrategyCorrelationMatrix curvesByName={CURVES} />);
+    render(<StrategyCorrelationMatrix returnsByName={RETURNS} />);
     expect(
       screen.getByRole("table", { name: /correlation/i }),
     ).toBeTruthy();
   });
 
   it("encodes the correlation sign/strength with a non-color glyph", () => {
-    const { container } = render(<StrategyCorrelationMatrix curvesByName={CURVES} />);
+    const { container } = render(<StrategyCorrelationMatrix returnsByName={RETURNS} />);
     // Every value cell carries a sign glyph so positive vs negative is readable
     // without the diverging hue (3x3 = 9 cells).
     const glyphs = container.querySelectorAll('[data-testid="corr-glyph"]');
@@ -58,7 +58,7 @@ describe("StrategyCorrelationMatrix", () => {
   });
 
   it("labels cells with the pair, value, and correlation direction", () => {
-    render(<StrategyCorrelationMatrix curvesByName={CURVES} />);
+    render(<StrategyCorrelationMatrix returnsByName={RETURNS} />);
     // Alpha vs Beta is -1.00 -> negative; Alpha vs Gamma is +1.00 -> positive.
     expect(screen.getByLabelText(/Alpha.*Beta.*-1\.00.*negative/i)).toBeTruthy();
     expect(screen.getByLabelText(/Alpha.*Gamma.*1\.00.*positive/i)).toBeTruthy();

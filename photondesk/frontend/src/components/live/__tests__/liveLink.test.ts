@@ -20,6 +20,9 @@ describe("parseLiveLink (daily digest GUI link)", () => {
       deploymentId: "dep-demo", tab: "Account", date: "2026-10-06",
     });
     expect(parseLiveLink("?view=live&deployment=dep1&tab=reconciliation")).toEqual({ deploymentId: "dep1", tab: "Reconciliation", date: null });
+    expect(parseLiveLink("?view=live&deployment=dep1&tab=today&date=2026-12-14")).toEqual({ deploymentId: "dep1", tab: "Today", date: "2026-12-14" });
+    // Older links to the views that are in Today's Details now.
+    for (const tab of ["paper-results", "sleeves"]) expect(parseLiveLink(`?view=live&deployment=dep1&tab=${tab}`)).toHaveProperty("tab", "Today");
     // A dated link without a tab opens the Account view.
     expect(parseLiveLink("?view=live&deployment=dep1&date=2026-10-06")).toEqual({ deploymentId: "dep1", tab: "Account", date: "2026-10-06" });
     expect(parseLiveLink("?view=live&deployment=dep1")).toEqual({ deploymentId: "dep1", tab: null, date: null });

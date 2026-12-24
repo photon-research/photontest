@@ -186,6 +186,14 @@ def test_check_returns_located_errors_without_note_paths(desk, tmp_path):
     assert bad.status_code == 422
 
 
+def test_check_lists_errors_before_warnings(desk):
+    client, _, _ = desk
+    script = ("Settings:\n    TestName: demo\nImport:\n    DataSource: Yahoo\n    IncludeList: SPY\n"
+              "Strategy: A\n    Side: Long\n    EntrySetup: C > Fsat\n    Quantity: 1\n")
+    found = client.post("/api/realtest/check", json={"source_text": script}).json()["diagnostics"]
+    assert [row["severity"] for row in found] == ["error", "warning"]
+
+
 def test_language_reference_comes_from_the_guide(desk):
     client, _, _ = desk
     ref = client.get("/api/realtest/language").json()

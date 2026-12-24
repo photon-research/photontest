@@ -1220,8 +1220,9 @@ def _rewrite_ergonomic_helpers(ast: Expr) -> Expr:
                 if zero_arg_var is not None:
                     return zero_arg_var
                 if low == "clamp" and len(lowered_args) == 3:
+                    # rt_min/rt_max: a missing operand gives missing (DSL reference), as eval_scalar's clamp
                     value, low_bound, high_bound = lowered_args
-                    return FuncCall("min", (FuncCall("max", (value, low_bound)), high_bound))
+                    return FuncCall("rt_min", (FuncCall("rt_max", (value, low_bound)), high_bound))
                 return FuncCall(str(name), lowered_args)
             case BinOp(op, left, right):
                 return BinOp(op, _rw(left), _rw(right))
@@ -2013,7 +2014,7 @@ def _assert_field_runtime_contract(ast: Expr, field_name: str | None) -> None:
             isinstance(child, Variable) and child.name.lower() in {'prevexitstop', 'prevexitlimit'}
             for child in walk(node)
         ):
-            raise ValueError('PrevExitStop/PrevExitLimit in Extern are refused: scoped evaluation order is not native-settled')
+            raise ValueError('PrevExitStop/PrevExitLimit in Extern are refused: scoped evaluation order is not supported')
     # The inner Shares value belongs to the referenced strategy scope, not to
     # the outer entry field.  The Extern contract validates this narrow form;
     # mask it only while applying the outer field's runtime-identifier rules.
@@ -3430,20 +3431,19 @@ def _compile_portfolio(
         # A written AllowMissingBar (True or False) carries a NextOpen/Intraday order of the test's
         # bar size to the symbol's next bar on every intraday bar size, as RealTest does (native
         # bar_policy 1h controls; 8c 30m controls, tt_rules/amb_test_clock); unset keeps PhotonTest's
-        # default (no carry). A Daily clock carries for True (False: the coarse route above). A
-        # coarser intraday clock (4h, or 1h over 30m bars) takes the coarse missing-bar route above.
+        # default (no carry). A Daily clock carries for True (False: the coarse route above). On a
+        # coarser intraday clock (4h, or 1h over 30m bars) a market order takes the coarse
+        # missing-bar route above, and a price order carries here for True.
         # (8c: only 1h bars carried; other bar sizes never.)
         carry_missing = missing_policy is not None and (
-            resolved_clock in {"1d", "daily"} and missing_policy is True
+            (resolved_clock in {"1d", "daily"} or has_price_order) and missing_policy is True
             or resolved_clock not in {"1d", "daily"}
             and _timeframe_code(resolved_clock) == _timeframe_code(opts.get("timeframe", "1d"))
         )
-        if (
-            carry_missing
-            and not live_decision_row
-            and entry_time in {"next_open", "intraday"}
-            and position_mode != "target"
-        ):
+        # An entry without a written time that is decided on the bar before fills on the next bar too.
+        carry_missing = carry_missing and position_mode != "target" and (
+            entry_time in {"next_open", "intraday"} or entry_time is None and bool(use_prev))
+        if carry_missing and not live_decision_row:
             available = _entry_bar_availability()
             carry_from_malformed_setup = permissive_data and not scheduled_clock and symbol_clock_plans is None
             route_key = (id(clock_plan), tuple(id(plan) for plan in symbol_clock_plans or ()))
@@ -3476,12 +3476,7 @@ def _compile_portfolio(
                 carried_entry_rows[route_key] = entry_source_rows
             if scheduled_clock:
                 scheduled_source_rows = entry_source_rows
-        elif (
-            carry_missing
-            and live_decision_row
-            and entry_time in {"next_open", "intraday"}
-            and position_mode != "target"
-        ):
+        elif carry_missing:
             # Live decides at the last row and fills on the next session, which the frame
             # does not hold yet. Map each row to the setup the backtest carries to the
             # following (virtual, always available) bar, so a symbol missing at the
@@ -5215,6 +5210,9 @@ def _compile_portfolio(
         strategy_clock_plans=strategy_clock_plans,
         coarse_execution_bindings=coarse_execution_bindings,
         rt_source_settlement_rows=rt_source_settlement_rows,
+        # The symbol order the caller named (run_backtest sets the same): a direct run_simulation applies
+        # per-symbol values (declared point values) by it.
+        symbols=list(symbols) if symbols is not None else None,
     )
 
 

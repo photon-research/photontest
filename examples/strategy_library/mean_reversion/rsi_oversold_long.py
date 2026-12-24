@@ -65,7 +65,7 @@ PORTFOLIO_CONFIG = {
 if __name__ == "__main__":
     from examples.strategy_library._common import ensure_repo_root_on_path, load_yfinance_data, print_results
     ensure_repo_root_on_path()
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
     
     print("Loading data...")
     data = load_yfinance_data(DEFAULT_SYMBOLS, start="2015-01-01", end="2024-01-01")
@@ -74,7 +74,7 @@ if __name__ == "__main__":
     strategy = create_strategy()
     print(f"Running {strategy.name}...")
     
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         strategy, data,
         initial_capital=100000,
         options={"allocator_mode": "fast"}

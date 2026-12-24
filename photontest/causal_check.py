@@ -2,19 +2,27 @@
 """Look-ahead checks for columns made outside the formula engine.
 
 ``check_column`` reruns a column on altered inputs and compares with the full run:
-- cut test: inputs cut at three dates (the middle, near the end, the second-to-last bar); every value
-  up to and including the cut date must match;
+- cut test: inputs cut at three dates or a few more (``_test_rows``); every value up to and including the cut date must match;
 - future-change test: after a date, prices changed by a seeded factor and a seeded share of bars removed
   (always some on the next bar); earlier values must match;
 - short-history test: only the declared warm-up plus a margin; the values past each symbol's
   own warm-up must match.
+  A column with ``decisions`` (a book with decision times) has it at those instead, twice at each: every later
+  price of every other symbol far up and the others' far down, then the other way round. A rule that reads a later
+  price flips in one of the two, at whatever row it is tested.
+- open-time test (for inputs known before the next open: a series ``at: open``): their value on one row, one whose
+  open targets trade, made missing, then far above and far below every value (three reruns); only that row's
+  ``*_open`` outputs may change.
+
+A one-column input (a series, ``photontest.series``) is cut and changed with the rows; the short-history test sees
+it through the column adapter, which keeps the series' history before the shortened bars.
 A column with several outputs is checked once: each rerun compares every output given (the column adapter gives the
 outputs the run reads), each past its own warm-up; outputs
 declared ``full_history`` skip only the short-history test.
 Values match within a relative tolerance of 1e-9 (1e-6 in the short-history test, where rolling
 statistics round differently because history starts later), and a missing value matches a missing value.
 ``tests`` picks the tests to run (``TESTS``, all by default); the Learn audit runs only the cut test, at its own
-``cuts`` (rows; ``cut_rows`` by default).
+``cuts`` (rows; ``_test_rows`` by default).
 A failure carries the changed cell in ``CausalCheckError.cell``.
 Passes of every test are remembered in this process only (no files), keyed by ``key``. Failures are not.
 The checks cannot see code that reads the clock or a changing outside file.
@@ -35,7 +43,7 @@ _BLANK_SHARE = 0.2
 _SEED = 20261210
 _OFF = 'Fix the column or set causal_check = "off".'
 _PASSED: set[str] = set()
-TESTS = ("cut", "future_change", "short_history")
+TESTS = ("cut", "future_change", "open_time", "short_history")
 
 
 class CausalCheckError(FeatureProviderError):
@@ -59,6 +67,8 @@ def check_column(
     tests: tuple[str, ...] = TESTS,
     cuts: Sequence[int] | None = None,
     full_history: Sequence[str] = (),
+    open_inputs: Sequence[str] = (),
+    decisions: np.ndarray | None = None,
 ) -> None:
     """Raise CausalCheckError when ``run`` peeks; return None on a pass.
 
@@ -67,8 +77,11 @@ def check_column(
     fewer rows or changed values, and returns a float array of shape (len(subset rows), n_symbols) aligned to
     those rows. ``full`` is the result for ``inputs``. ``warmup`` is the declared warm-up in each symbol's own bars.
     For a column with several outputs, ``full``, ``run``'s result and ``warmup`` are mappings by output name, and
-    ``full_history`` names outputs the short-history test skips. An empty ``key`` is never remembered, and
-    neither is a pass of only some ``tests``. ``cuts`` are the rows the cut test cuts at (default ``cut_rows``).
+    ``full_history`` names outputs the short-history test skips. ``open_inputs`` name one-column inputs known before
+    the next row's open (a series ``at: open``): the open-time test changes their value on row t (missing, far above, far
+    below) and only the ``*_open`` outputs of row t may change; it needs no minimum history. An empty ``key``
+    is never remembered, and neither is a pass of only some ``tests``. ``cuts`` are the rows the cut test cuts at (default ``_test_rows``).
+    ``decisions``: the rows at which a book with decision times decides and history may be cut; None: every row.
     """
     unknown = set(tests) - set(TESTS)
     if unknown:
@@ -81,10 +94,16 @@ def check_column(
     close = inputs["C"]
     dates, symbols = close.index, [str(symbol) for symbol in close.columns]
     n, warmup = len(dates), max(warmups.values(), default=0)
-    full = {name: _matrix(alias, full[name] if many else full, close.shape, "for the full history") for name in names}
+
+    def value(values, name, shape, how):  # one output at a time: a book's nodes give hundreds, made when read
+        return _matrix(alias, values[name] if many else values, shape, how)
+
+    def whole_run(name):
+        return value(full, name, close.shape, "for the full history")
+
     margin = max(10, warmup // 4)
     need = 2 * (warmup + margin) + 2
-    if n < need:
+    if n < need and set(tests) != {"open_time"}:
         raise CausalCheckError(
             f"Column {alias!r}: the look-ahead check needs at least {need} bars up to the test end "
             f"(warmup {warmup} plus a margin, twice), but has {n}: load more history or set causal_check = \"off\"."
@@ -99,60 +118,96 @@ def check_column(
             ) from exc
         if many and not (isinstance(values, Mapping) and set(names) <= set(values)):
             raise CausalCheckError(f"Column {alias!r}: the column did not return every output {how}.")
-        return {name: _matrix(alias, values[name] if many else values, subset["C"].shape, how) for name in names}
+        return values
 
-    def compare(test, subset, expected, mask, how, fix, row_offset=0, rtol=RTOL, skip=()):
-        """Rerun on ``subset``; raise on the first cell in ``mask`` (None: all; a function of the output's warm-up)
-        that differs from ``expected``, output by output (outputs in ``skip`` are not compared)."""
-        got = rerun(subset, how)
+    def compare(test, subset, mask, how, fix, row_offset=0, rtol=RTOL, skip=()):
+        """Rerun on ``subset`` (the full run's rows from ``row_offset`` on); raise on the first cell in ``mask`` (None:
+        all; a function of the output's warm-up; a mapping by output) that differs from the full run's, output by output
+        (outputs in ``skip`` are not compared)."""
+        values, shape = rerun(subset, how), subset["C"].shape
         for name in names:
             if name in skip:
                 continue
-            where = mask(warmups[name]) if callable(mask) else mask
-            hit = _first_change(expected[name], got[name], where, rtol)
+            where = mask[name] if isinstance(mask, Mapping) else mask(warmups[name]) if callable(mask) else mask
+            expected = whole_run(name)[row_offset: row_offset + shape[0]]
+            got = value(values, name, shape, how)
+            hit = _first_change(expected, got, where, rtol)
             if hit is None:
                 continue
-            if _first_change(got[name], rerun(subset, how)[name], where, RTOL) is not None:
+            if _first_change(got, value(rerun(subset, how), name, shape, how), where, RTOL) is not None:
                 fix = "Values differ on identical history: is the column random or reading the clock? Seed it."
             row, col = hit
             fix = fix.replace("{warmup}", str(warmups[name]))
             output = f" (output {name!r})" if many else ""
             error = CausalCheckError(
                 f"Column {alias!r}{output}: look-ahead check failed ({test}). For {symbols[col]} on "
-                f"{_day(dates[row + row_offset])} the value is {_show(expected[name][row, col])} in the full run "
-                f"but {_show(got[name][row, col])} {how}. {fix} {_OFF}"
+                f"{_day(dates[row + row_offset])} the value is {_show(expected[row, col])} in the full run "
+                f"but {_show(got[row, col])} {how}. {fix} {_OFF}"
             )
             error.cell = {"test": test, "symbol": symbols[col], "date": _day(dates[row + row_offset]),
-                          "full": float(expected[name][row, col]), "got": float(got[name][row, col]), "how": how}
+                          "full": float(expected[row, col]), "got": float(got[row, col]), "how": how}
             if many:
                 error.cell["output"] = name
             raise error
 
-    rows = cut_rows(n, warmup) if cuts is None else sorted({int(row) for row in cuts})
-    for cut in rows if "cut" in tests else ():
+    changes, open_row = None, 0
+    if cuts is None and n:
+        cuts, changes, open_row, margin = _test_rows(dates, warmup, margin, ((name, whole_run(name)) for name in names),
+                                                     decisions)
+    for cut in sorted({int(row) for row in cuts or ()}) if "cut" in tests else ():
         subset = {k: v.iloc[: cut + 1].copy() for k, v in inputs.items()}
         compare(
-            "cut test", subset, {name: value[: cut + 1] for name, value in full.items()}, None,
+            "cut test", subset, None,
             f"with history cut at {_day(dates[cut])}",
             "The column reads bars after the date it is computed for "
             "(for example shift(-1), bfill, or a statistic over all dates).",
         )
 
     t = n // 2
-    if "future_change" in tests:
+    for row, stop in (changes or {}).items() if "future_change" in tests else ():
+        for flip in (0, 1):
+            compare(
+                "future-change test", _moved_after({k: v.iloc[:stop] for k, v in inputs.items()}, row, flip),
+                np.arange(stop)[:, None] <= row,
+                f"after every price after {_day(dates[row])} moved far up or down",
+                "The column changes when later prices change, so it reads bars after the one it is computed for (an "
+                "unfinished coarser bar counts: read those with bars.tf).",
+            )
+    if "future_change" in tests and changes is None:
         compare(
-            "future-change test", _changed_after(inputs, t), full, np.arange(n)[:, None] <= t,
+            "future-change test", _changed_after(inputs, t), np.arange(n)[:, None] <= t,
             f"after prices after {_day(dates[t])} changed and some later bars were removed",
             "The column changes when later prices change or later bars go missing, so it reads bars after the "
             "date it is computed for.",
         )
+
+    if "open_time" in tests and open_inputs and n:
+        t = open_row  # a part that reads the input on some days only is tested on one of them
+        rows = np.arange(n)[:, None]
+        # missing, then far above and far below every value: any reading of row t (a threshold too) changes
+        for change in ("missing", "large", "large negative"):
+            subset = {k: v.copy() for k, v in inputs.items()}
+            for k in open_inputs:
+                values = subset[k].to_numpy(dtype=float, copy=True)
+                big = 1e3 * (1.0 + np.nanmax(np.abs(values), initial=0.0, where=np.isfinite(values)))
+                values[t] = np.nan if change == "missing" else big if change == "large" else -big
+                subset[k] = pd.DataFrame(values, index=subset[k].index, columns=subset[k].columns)
+            # this row's open outputs may read it (their open comes after it); every other value up to t may not
+            compare(
+                "open-time test", subset,
+                {name: rows < t if name.endswith("_open") else rows <= t for name in names},
+                f"after the open-time input on {_day(dates[t])} was made {change}",
+                "A value known only before the next open (a series with at: open) reaches a target decided at or "
+                "before this close. Read it only in a part whose targets trade at that open (the day slot), and cap each "
+                "holding on its own (interval_cap separate=True).",
+            )
 
     whole = set(full_history) if many else set(names) if full_history else set()
     if "short_history" in tests and set(names) - whole:
         start = n - (warmup + margin)
         subset = {k: v.iloc[start:].copy() for k, v in inputs.items()}
         compare(
-            "short-history test", subset, {name: value[start:] for name, value in full.items()},
+            "short-history test", subset,
             lambda own: _past_own_warmup(subset, own), f"with only the last {n - start} bars (from {_day(dates[start])})",
             "The column depends on where history starts (warmup is {warmup}). If it reads further back, "
             "raise warmup, or declare full_history on the part that reads from the start on purpose. A value may "
@@ -164,9 +219,51 @@ def check_column(
         _PASSED.add(key)
 
 
-def cut_rows(n: int, warmup: int) -> list[int]:
-    """The rows the cut test cuts history at, for ``n`` rows and a warm-up of ``warmup`` bars."""
-    return sorted({n // 2, n - 1 - max(10, int(warmup) // 4), n - 2})
+def _test_rows(dates, warmup, margin, outputs, decisions):
+    """The rows the tests look at: ``(cuts, changes, open row, margin)``. A row trades when some output changes there,
+    to zero too: an exit is a trade. ``outputs`` gives (name, full values) one by one.
+
+    Every row counts (``decisions`` None): the usual three cuts, at the middle, near the end and the second-to-last
+    bar, and for each of them that does not trade the last row before it that does (each its own), so that a part that
+    trades at month ends is tested at some.
+
+    Decision times: per clock time (at most six, spread evenly, the first and the last included) a cut at its first
+    decision from the middle on, whatever its target, and one at the last decision of all; ``changes``, its first
+    decision from the middle on that trades (else that same one), with the row its rerun stops at, two sessions later;
+    ``margin`` from the start of the last session that trades, so that the short-history test compares decisions.
+    ``open row``: the first one from the middle on whose open targets trade."""
+    n, trades, opens = len(dates), np.zeros(len(dates), dtype=bool), np.zeros(len(dates), dtype=bool)
+    for name, values in outputs:
+        held = np.nan_to_num(values)
+        trades |= (np.diff(held, axis=0, prepend=0.0) != 0).any(axis=1)
+        if name.endswith("_open"):
+            opens |= (held != 0).any(axis=1)
+
+    def first(rows, least):
+        return next((int(row) for row in rows if row >= least), None)
+
+    middle, cuts, changes = n // 2, set(), {}
+    open_row = first(np.flatnonzero(opens), middle) or middle
+    if decisions is None:
+        usual = {n - 2, n - 1 - margin, middle}
+        moved = np.flatnonzero(trades)[::-1]
+        moved = moved[moved >= warmup + margin]  # a rerun gets at least its warm-up and a margin
+        for quiet in sorted(usual - set(moved.tolist()), reverse=True):
+            cuts.add(next((int(row) for row in moved if row < quiet and row not in cuts), quiet))
+        return cuts | usual, None, open_row, margin
+    if not decisions.size:
+        return (), {}, open_row, margin
+    clock, days = (dates.hour * 60 + dates.minute).to_numpy()[decisions], dates.normalize()
+    times = np.unique(clock)
+    cuts.add(int(decisions[-1]))
+    for time in times[np.unique(np.linspace(0, len(times) - 1, 6).round().astype(int))]:
+        mine = decisions[clock == time]
+        cut = first(mine, middle) or int(mine[-1])
+        cuts.add(cut)
+        row = first(mine[trades[mine]], middle) or int(np.r_[cut, mine[trades[mine]]][-1])
+        changes[row] = int(days.searchsorted(days[row] + np.timedelta64(3, "D")))
+    session = n - int(days.searchsorted(days[int(np.r_[decisions[-1], np.flatnonzero(trades)][-1])]))
+    return cuts, changes, open_row, max(margin, min(session, (n - 2) // 2 - warmup))
 
 
 def _matrix(alias, values, shape, how):
@@ -194,7 +291,8 @@ def _changed_after(inputs, t):
     """Copies of the inputs with every row after ``t`` changed.
 
     Each later cell is scaled (one factor per cell for O, H, L and C, another for V), and a seeded share of
-    later cells is removed (missing in every field), always including the next bar of every other symbol.
+    later cells is removed (missing in every field), always including the next bar of every other symbol. A split
+    ratio is not a price: it keeps its value (scaling 1.0 would invent a split).
     """
     first = inputs["C"]
     rng = np.random.default_rng(_SEED)
@@ -206,10 +304,34 @@ def _changed_after(inputs, t):
     changed = {}
     for k, frame in inputs.items():
         values = frame.to_numpy(dtype=float, copy=True)
-        values[t + 1:] *= volume if k == "V" else price
-        values[t + 1:][blank] = np.nan
+        if frame.shape[1] == first.shape[1]:
+            if k != "split_ratio":
+                values[t + 1:] *= volume if k == "V" else price
+            values[t + 1:][blank] = np.nan
+        else:  # a series input (one column): its own factors, drawn after the price ones
+            values[t + 1:] *= np.exp(rng.normal(0.0, 0.25, size=values[t + 1:].shape))
+            values[t + 1:][rng.random(values[t + 1:].shape) < _BLANK_SHARE] = np.nan
         changed[k] = pd.DataFrame(values, index=frame.index, columns=frame.columns)
     return changed
+
+
+def _moved_after(inputs, t, flip):
+    """Copies of the inputs with every row after ``t`` moved far up for every other symbol and far down for the rest,
+    each bar's open and close by their own factor (2 to 8 times, seeded), so that later prices change against each
+    other too; the high and the low hold them. ``flip`` 1 the other way round: whatever two later prices a rule
+    compares, their order turns in one of the two. A split ratio keeps its value (as in ``_changed_after``)."""
+    rng = np.random.default_rng(_SEED)
+    shape = (len(inputs["C"]) - t - 1, inputs["C"].shape[1])
+    side = 1 - 2 * ((np.arange(shape[1]) + flip) % 2)
+    own = {k: 4.0 ** (side * (1.0 + rng.uniform(-0.5, 0.5, size=shape))) for k in inputs}
+    changed = {k: frame.to_numpy(dtype=float, copy=True) for k, frame in inputs.items()}
+    for k, values in changed.items():
+        if k != "split_ratio":
+            values[t + 1:] *= own[k]
+    body = (changed["O"][t + 1:], changed["C"][t + 1:])
+    changed["H"][t + 1:] = np.maximum(changed["H"][t + 1:], np.fmax(*body))
+    changed["L"][t + 1:] = np.minimum(changed["L"][t + 1:], np.fmin(*body))
+    return {k: pd.DataFrame(changed[k], index=frame.index, columns=frame.columns) for k, frame in inputs.items()}
 
 
 def _past_own_warmup(subset, warmup):
@@ -226,4 +348,4 @@ def _show(value):
     return "missing" if np.isnan(value) else f"{value:.10g}"
 
 
-__all__ = ["TESTS", "CausalCheckError", "check_column", "cut_rows"]
+__all__ = ["TESTS", "CausalCheckError", "check_column"]

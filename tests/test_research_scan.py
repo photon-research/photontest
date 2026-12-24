@@ -111,7 +111,7 @@ def test_scan_sort_puts_nan_last_in_both_directions(ascending: bool) -> None:
 @pytest.mark.parametrize(
     "columns, match",
     [
-        ({"a": "a + 1"}, "self reference.*'a'"),
+        ({"a": "a + 1"}, "self.reference.*'a'"),
         ({"a": "b + 1", "b": "C"}, "forward reference.*'b'"),
         ({"a": "unknown_value"}, "unknown column 'unknown_value'"),
         ({"a": "TestScan(C)"}, "unsupported TestScan/runtime form"),

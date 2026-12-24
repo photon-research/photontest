@@ -645,6 +645,283 @@
     ],
     "trades": []
    }
+  },
+  {
+   "name": "weight_book_risk_weekly",
+   "kind": "builtin",
+   "builtin": "weight_book_risk_weekly",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "weights": "photontest.examples.weight_book:RISK_BOOK",
+     "name": "RiskBook"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "RiskBook": {
+      "final_equity": 104490.997391,
+      "NetProfit": 4490.997391,
+      "ROR": 0.353666,
+      "MaxDD": 0.0,
+      "Sharpe": 13.267213,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
+   "name": "weight_book_times",
+   "kind": "builtin",
+   "builtin": "weight_book_times",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data(intraday=True)",
+     "path": null,
+     "sha256": "80ce1308dc386f09c2d8eb2b6bda7958f2c4bb3223eb3f7ecd6a665ebe5ccc9a",
+     "size": 3119
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "5m",
+    "core": "rust_only",
+    "calendar": "XNYS",
+    "bar_label": "start",
+    "strategy": {
+     "weights": "photontest.examples.weight_book:TIMES_BOOK",
+     "name": "TimesBook",
+     "options": {
+      "timeframe": "5m",
+      "calendar": "XNYS",
+      "bar_label": "start"
+     }
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "TimesBook": {
+      "final_equity": 100853.925972,
+      "NetProfit": 853.925972,
+      "ROR": 0.537973,
+      "MaxDD": 0.0,
+      "Sharpe": 2248.465737,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
+   "name": "target_futures_daily",
+   "kind": "builtin",
+   "builtin": "target_futures_daily",
+   "data": [
+    {
+     "source": "photontest.examples.futures_target.demo_futures()",
+     "path": null,
+     "sha256": "452549f599a4d4203bec6e2dc00f28ec4929cd745d989fa448dc6ae3ee4904e4",
+     "size": 7384
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "point_value": 5.0,
+    "selector_mode": "realtest",
+    "allocator_mode": "realtest",
+    "roll_cost_policy": "apply",
+    "strategy": {
+     "name": "FuturesTarget",
+     "side": "long",
+     "entry_setup": "",
+     "exit_rule": "",
+     "position_mode": "target",
+     "qty_type": "shares",
+     "quantity_expr": "IIF(C > C[5], 30, -20)",
+     "futures_margin": "4000"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "FuturesTarget": {
+      "final_equity": 193681.25,
+      "NetProfit": 93681.25,
+      "ROR": 1.967306,
+      "MaxDD": 4.33835,
+      "Sharpe": 12.352875,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
+   "name": "script_part_twin_daily",
+   "kind": "builtin",
+   "builtin": "script_part_twin_daily",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "weights": "photontest.examples.script_part:TWIN_BOOK",
+     "name": "Twin"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "Twin": {
+      "final_equity": 107909.149239,
+      "NetProfit": 7909.149239,
+      "ROR": 0.622846,
+      "MaxDD": 0.0,
+      "Sharpe": 38.746081,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
+   "name": "script_part_blend_daily",
+   "kind": "builtin",
+   "builtin": "script_part_blend_daily",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "weights": "photontest.examples.script_part:BLEND_BOOK",
+     "name": "Blend"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "Blend": {
+      "final_equity": 109528.147705,
+      "NetProfit": 9528.147705,
+      "ROR": 0.750342,
+      "MaxDD": 0.0,
+      "Sharpe": 47.248585,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
   }
  ]
 }

@@ -13,8 +13,10 @@ header, then to line 1.
 
 from __future__ import annotations
 
+import contextlib
 import csv
-from dataclasses import asdict, dataclass
+import difflib
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 import json
 import os
@@ -72,6 +74,9 @@ class SourceLocation:
     col: int
     end_line: int
     end_col: int
+
+    def diagnostic(self, severity: str, code: str, message: str) -> RtsDiagnostic:
+        return RtsDiagnostic(self.file, self.line, self.col, self.end_line, self.end_col, severity, code, message)
 
 
 class SourceIndex:
@@ -285,6 +290,9 @@ class SourceIndex:
             if section == "templates" and rest:
                 return ((self.find(("template",), name=rest[0], key=".".join(rest[1:])) if len(rest) > 1 else None)
                         or self.find(("template",), name=rest[0]))
+            if section == "node" and rest:
+                return (self.find(("node",), name=rest[0].casefold(), key=".".join(rest[1:]).casefold())
+                        if len(rest) > 1 else None) or self.find(("node",), name=rest[0].casefold())
             if section == "statsgroup" and rest:
                 return (self.find(("statsgroup", "combined"), name=rest[0], key=".".join(rest[1:]))
                         if len(rest) > 1 else None) or self.find(("statsgroup", "combined"), name=rest[0])
@@ -438,16 +446,6 @@ def unknown_function_names(tree: Any) -> list[str]:
     return sorted({node.name for node in walk(tree) if isinstance(node, FuncCall) and not _known_name(node.name)})
 
 
-def unknown_variable_names(tree: Any, defined: set[str]) -> list[str]:
-    """Variables that are no definition, parameter, data column (``defined``) or known name."""
-    from photontest.expr_ast import FuncCall, Variable, walk
-
-    externs = {id(node.args[0]) for node in walk(tree)
-               if isinstance(node, FuncCall) and node.name.casefold() == "extern" and node.args}
-    return sorted({node.name for node in walk(tree) if isinstance(node, Variable) and id(node) not in externs
-                   and node.name.casefold() not in defined and not _known_name(node.name)})
-
-
 def unknown_strategy_references(strategies: Iterable[Any], scope_names: Iterable[str]) -> list[tuple[str, str, str]]:
     """``Extern(@name, ...)`` references in strategy fields that name no strategy, StatsGroup or Combined.
 
@@ -493,19 +491,17 @@ def note_code(note: Any) -> str:
 
 
 def _note_severity(note: Any) -> str:
-    # Ignored items and PhotonTest-only extensions are worth a look, not refusals.
-    if note.level == "info" and re.search(r"\bignored\b|PhotonTest extension", note.message, re.I):
+    # An ignored item is worth a look. What PhotonTest adds to RealTest is no warning; `-check --realtest` lists it.
+    if note.level == "info" and re.search(r"\bignored\b", note.message, re.I):
         return "warning"
     return note.level
 
 
 def no_source_diagnostic(index: SourceIndex) -> RtsDiagnostic:
-    location = index.default()
-    return RtsDiagnostic(location.file, location.line, location.col, location.end_line, location.end_col,
-                         "error", "data.no_source",
-                         "The script names no data and no default data is set: add an Import section "
-                         "(CSVFile or DataPath) or a Settings DataFile, or set default data (--data, "
-                         "PHOTONTEST_DEFAULT_DATA or the default_data setting)")
+    return index.default().diagnostic(
+        "error", "data.no_source", "The script names no data and no default data is set: add an Import section "
+        "(DataSource: Yahoo with an IncludeList, CSVFile or DataPath) or a Settings DataFile, or set default data "
+        "(--data yahoo:SPY,QQQ or a file, PHOTONTEST_DEFAULT_DATA or the default_data setting)")
 
 
 _UNKNOWN_NAME = re.compile(r"^Unknown (?:function|variable) '([^']+)'")
@@ -551,20 +547,9 @@ def diagnostics_from_notes(index: SourceIndex, notes: Iterable[Any], *,
     for note in notes:
         if note.level not in levels:
             continue
-        location = _note_location(index, note)
-        out.append(RtsDiagnostic(location.file, location.line, location.col, location.end_line,
-                                 location.end_col, _note_severity(note), note_code(note),
-                                 f"{note.path}: {note.message}{index.copy_suffix(str(note.path))}"))
+        out.append(_note_location(index, note).diagnostic(
+            _note_severity(note), note_code(note), f"{note.path}: {note.message}{index.copy_suffix(str(note.path))}"))
     return out
-
-
-def refusal_from_notes(index: SourceIndex, notes: Sequence[Any]) -> RtsRefusal | None:
-    """The run path's refusal: same message text as before, now with locations."""
-    errors = [note for note in notes if note.level == "error"]
-    if not errors:
-        return None
-    return RtsRefusal(diagnostics_from_notes(index, errors, levels=("error",)),
-                      "; ".join(f"{note.path}: {note.message}" for note in errors))
 
 
 _FILE_LINE = re.compile(r"(?P<file>[^\s:'\"]+\.rts):(?P<line>\d+)", re.I)
@@ -584,6 +569,8 @@ def locate_message(index: SourceIndex | None, message: str, *, file: str = "") -
         return SourceLocation(target, line, 1, line, 1)
     if index is None:
         return SourceLocation(file, 1, 1, 1, 1)
+    if (item := re.match(r"In strategy '(.+?)', field '(.+?)'", message)) and (found := index.locate_path(".".join(item.groups()))):
+        return found
     for name in _QUOTED.findall(message):
         found = index._strategy_entry(name)
         if found is None:
@@ -615,16 +602,14 @@ def locate_message(index: SourceIndex | None, message: str, *, file: str = "") -
 def refusal_at(index: SourceIndex, note_path: str, message: str, code: str) -> RtsRefusal:
     """A refusal located at a script item (by its note path), else at the default location."""
     location = index.locate_path(note_path) or index.default()
-    return RtsRefusal([RtsDiagnostic(location.file, location.line, location.col, location.end_line,
-                                     location.end_col, "error", code, message)], message)
+    return RtsRefusal([location.diagnostic("error", code, message)], message)
 
 
 def refusal_from_exception(index: SourceIndex | None, exc: BaseException, *, file: str = "",
                            code: str = "script.error") -> RtsRefusal:
     message = str(exc)
-    location = locate_message(index, message, file=file)
-    return RtsRefusal([RtsDiagnostic(location.file or file, location.line, location.col, location.end_line,
-                                     location.end_col, "error", code, message)], message)
+    row = locate_message(index, message, file=file).diagnostic("error", code, message)
+    return RtsRefusal([replace(row, file=row.file or file)], message)
 
 
 _DEFAULT_DATA_KEYS = {"kind", "path", "symbols", "universe", "market", "timeframe", "bar_label", "funding_column"}
@@ -637,9 +622,11 @@ def resolve_default_data(explicit: str | dict | None = None) -> dict[str, Any] |
     ``PHOTONTEST_DEFAULT_DATA`` > the ``default_data`` user setting. A value is a
     CSV/Parquet path (or a CSV folder), or a mapping ``{kind: csv|parquet|flexdata,
     path, symbols, universe, market, timeframe, bar_label, funding_column}``; a
-    string starting with ``{`` is read as that mapping in JSON.
+    string starting with ``{`` is read as that mapping in JSON. ``yahoo:SPY,QQQ`` (or
+    ``yfinance:SPY,QQQ``) names free daily prices from Yahoo Finance.
     """
     from photontest.app_services.domain.settings import load_default_data_setting
+    from photontest.data import yahoo_symbols
 
     for raw, origin in ((explicit, "--data"), (os.environ.get("PHOTONTEST_DEFAULT_DATA"), "PHOTONTEST_DEFAULT_DATA"),
                         (None, "default_data setting")):
@@ -649,7 +636,9 @@ def resolve_default_data(explicit: str | dict | None = None) -> dict[str, Any] |
             continue
         if isinstance(raw, str) and raw.strip().startswith("{"):
             raw = json.loads(raw)
-        if isinstance(raw, str):
+        if yahoo_symbols(raw):
+            spec = {"kind": "yahoo", "symbols": yahoo_symbols(raw)}
+        elif isinstance(raw, str):
             path = Path(raw).expanduser()
             kind = "parquet" if path.suffix.casefold() in {".parquet", ".pq"} else "csv"
             spec = {"kind": kind, "path": str(path)}
@@ -658,10 +647,12 @@ def resolve_default_data(explicit: str | dict | None = None) -> dict[str, Any] |
         else:
             raise ValueError(f"default data from {origin} must be a path or a mapping")
         unknown = set(spec) - _DEFAULT_DATA_KEYS
-        if unknown or spec.get("kind") not in {"csv", "parquet", "flexdata"}:
-            raise ValueError(f"default data from {origin} needs kind csv, parquet or flexdata and only the keys "
+        if unknown or spec.get("kind") not in {"csv", "parquet", "flexdata", "yahoo"}:
+            raise ValueError(f"default data from {origin} needs kind csv, parquet, flexdata or yahoo and only the keys "
                              f"{sorted(_DEFAULT_DATA_KEYS)}; got {spec}")
-        if spec["kind"] != "flexdata" and not spec.get("path"):
+        if spec["kind"] == "yahoo" and not spec.get("symbols"):
+            raise ValueError(f"default data from {origin} needs symbols, for example yahoo:SPY,QQQ")
+        if spec["kind"] not in {"flexdata", "yahoo"} and not spec.get("path"):
             raise ValueError(f"default data from {origin} needs a path")
         spec["origin"] = origin
         return spec
@@ -681,6 +672,8 @@ def data_schema_diagnostics(index: SourceIndex, config: dict[str, Any], default_
 
     Returns the diagnostics and the column names read (None when not known).
     """
+    from photontest.data import yahoo_symbols
+
     source = str(config["data_source"])
     if source.startswith("flexdata"):
         return [], None  # a provider, not a file; its own loader checks the store
@@ -688,14 +681,16 @@ def data_schema_diagnostics(index: SourceIndex, config: dict[str, Any], default_
     def refusal(code: str, message: str, item: str = "") -> tuple[list[RtsDiagnostic], None]:
         return list(refusal_at(index, item, message, code).diagnostics), None
 
-    path = Path(source)
+    yahoo, path = yahoo_symbols(source), Path(source)
     try:
-        if path.is_dir():
+        if not yahoo and path.is_dir():
             files = sorted(item for item in path.iterdir() if item.suffix.casefold() == ".csv")
             if not files:
                 raise ValueError(f"data folder has no CSV files: {path}")
             path = files[0]
-        if path.suffix.casefold() in {".parquet", ".pq"}:
+        if yahoo:
+            columns = ["date", "symbol", "O", "H", "L", "C", "V"]  # a check never downloads
+        elif path.suffix.casefold() in {".parquet", ".pq"}:
             import pyarrow.parquet as pq
 
             columns = list(pq.read_schema(path).names)
@@ -737,36 +732,95 @@ def _dataset_columns(config: dict[str, Any]) -> tuple[str, ...]:
     return DatasetBinding.from_dict(config.get("datasets")).columns
 
 
-def unknown_variable_diagnostics(index: SourceIndex, config: dict[str, Any],
-                                 columns: Sequence[str]) -> list[RtsDiagnostic]:
-    """Variables that are no data column, script item, parameter or name the engine knows."""
-    from photontest.columns import script_column_aliases
+def _formula_trees(config: dict[str, Any]) -> list[tuple[str, Any]]:
+    """Every formula of the script that parses (the importer reports the others): (owner.field, tree)."""
     from photontest.expr_parser import ExpressionSyntaxError, parse_expression
-    from photontest.learn.spec import learn_aliases
-    from photontest.realtest_execution import _CSV_COLUMN_NAMES
     from photontest.rts_import import rts_expression_sources
 
-    options = config.get("engine_options") or {}
-    defined = {str(name).casefold() for name in (
-        *columns, *(_CSV_COLUMN_NAMES.get(str(column).casefold(), column) for column in columns),
-        *(config.get("library") or {}), *(config.get("data_definitions") or {}), *(config.get("parameters") or {}),
-        *(strategy["name"] for strategy in config.get("strategies", [])), *(options.get("stats_groups") or {}),
-        *(options.get("strat_data") or {}), *(config.get("include_lists") or {}),
-        *_dataset_columns(config), *script_column_aliases(options.get("feature_providers")),
-        *learn_aliases(options))}
-    out = []
+    trees = []
     for owner, field_name, text in rts_expression_sources(config):
-        try:
-            tree = parse_expression(text)
-        except ExpressionSyntaxError:
-            continue  # reported by the importer
-        path = f"{owner}.{field_name}"
-        for name in unknown_variable_names(tree, defined):
-            location = token_location(index, path, name)
-            out.append(RtsDiagnostic(location.file, location.line, location.col, location.end_line,
-                                     location.end_col, "error", "script.unknown_name",
-                                     f"{path}: Unknown variable '{name}'{index.copy_suffix(path)}"))
-    return out
+        with contextlib.suppress(ExpressionSyntaxError):
+            trees.append((f"{owner}.{field_name}", parse_expression(text)))
+    return trees
+
+
+def _unresolved_names(config: dict[str, Any], columns: Sequence[str], mode: str) -> set[str]:
+    """The names in the formulas this run computes that the Rust core's lowering cannot resolve, casefolded."""
+    from photontest.columns import script_column_aliases
+    from photontest.engine.rust.census import lower_config
+    from photontest.learn.spec import learn_aliases
+    from photontest.realtest_execution import _CSV_COLUMN_NAMES
+
+    options, scan = config.get("engine_options") or {}, config.get("scan") or {}
+    fields = (*columns, *(_CSV_COLUMN_NAMES.get(str(column).casefold(), column) for column in columns),
+              *_dataset_columns(config), *script_column_aliases(options.get("feature_providers")), *learn_aliases(options))
+    texts = [text for spec in options.get("learn") or () for text in spec.get("features") or ()]
+    if mode == "scan":
+        texts = [*(text for _, text in scan.get("columns") or ()), scan.get("filter") or "1"]
+    config = {**config, "strategies": [*(() if mode == "scan" else config.get("strategies") or ()), *(
+        {"name": f"formula {n}", "entry_setup": str(text)} for n, text in enumerate(texts))]}  # each as a setup
+    try:
+        program = lower_config(config, tuple(dict.fromkeys(map(str, fields))))
+    except Exception:  # no answer without the bars: the run itself says what is wrong
+        return set()
+    return {key.partition(":")[2].casefold() for key in (*program.refusals, *program.ops)
+            if key.startswith(("name:", "portfolio:@"))}
+
+
+def _near(name: str, names: Iterable[str]) -> str:
+    """". Did you mean barsheld?" for a misspelled name, or nothing."""
+    near = difflib.get_close_matches(name.casefold(), {str(item).casefold() for item in names if item}, n=1, cutoff=0.8)
+    return f". Did you mean {near[0]}?" if near else ""
+
+
+def unknown_variable_diagnostics(index: SourceIndex, config: dict[str, Any], columns: Sequence[str],
+                                 mode: str = "test", refused_nodes: Iterable[str] = ()) -> list[RtsDiagnostic]:
+    """Where the script writes a name that the engine cannot resolve: the Rust core's own lowering does not, the script
+    does not define it, and the Python core, which runs what Rust cannot, never spells it. The columns of a refused Node
+    (``swing_open`` of ``Swing``) are missing because of its own error, which the check already lists."""
+    from photontest.expr_ast import Compare, FuncCall, Variable, walk
+    from photontest.rts_import import _RTS_RESERVED_ITEM_NAMES
+
+    strategies = {str(strategy.get("name")).casefold() for strategy in config.get("strategies") or ()}
+    unresolved = _unresolved_names(config, columns, mode) - {entry.key for entry in index.entries}
+    trees = _formula_trees(config) if unresolved else ()
+    # ``Symbol = SPY``, ``InSet(Symbol, SPY)``: a symbol without its dollar sign, also when the engine's own source spells
+    # that word.
+    beside = [(node.left, node.right) if isinstance(node, Compare) else node.args
+              for _, tree in trees for node in walk(tree) if isinstance(node, (Compare, FuncCall))]
+    symbols = unresolved & {part.name.casefold() for parts in beside if any(getattr(part, "name", "") == "__rts_symbol" for part in parts)
+                            for part in parts if isinstance(part, Variable)}
+    unknown = symbols | {name for name in unresolved if not _known_name(name)
+                         and not name.startswith(tuple(f"{node.casefold()}_" for node in refused_nodes))}
+    names = {*(entry.key or entry.name for entry in index.entries), *map(str.casefold, columns), *_RTS_RESERVED_ITEM_NAMES}
+    found = []
+    for path, tree in trees if unknown else ():
+        nodes = list(walk(tree))
+        # Extern(Leader) names another strategy, not a value.
+        marked = {id(node.args[0]) for node in nodes if isinstance(node, FuncCall) and node.name.casefold() == "extern"
+                  and len(node.args) == 1 and str(getattr(node.args[0], "name", "")).casefold() in strategies}
+        found += [token_location(index, path, name).diagnostic(
+                      "error", "script.unknown_name", f"{path}: Unknown variable '{name}'" + (
+                          f". Did you mean ${name.upper()}?" if name.casefold() in symbols else _near(name, names)) + index.copy_suffix(path))
+                  for name in sorted({node.name for node in nodes if isinstance(node, Variable) and id(node) not in marked
+                                      and node.name.casefold() in unknown})]
+    return found
+
+
+def later_bar_diagnostics(index: SourceIndex, config: dict[str, Any]) -> list[RtsDiagnostic]:
+    """Where a rule reads a bar that has not come yet, such as ``C[-1]``: every run refuses it (``validate_offsets``)."""
+    from photontest.engine.analysis import _literal_offset_int
+    from photontest.expr_ast import Offset, Variable, walk
+
+    found = []
+    for path, tree in _formula_trees(config):
+        for node in walk(tree):
+            if isinstance(node, Offset) and (bars := _literal_offset_int(node.n)) is not None and bars < 0:
+                name = node.expr.name if isinstance(node.expr, Variable) else ""
+                found.append(token_location(index, path, f"{name}[{bars}]").diagnostic(
+                    "error", "script.later_bar", f"{path}: {name}[{bars}] reads a bar that has not come yet. A rule looks back: "
+                    f"{name}[{-bars}] is {-bars} bar{'s' * (bars != -1)} ago{index.copy_suffix(path)}"))
+    return found
 
 
 def indicator_source_diagnostics(index: SourceIndex, config: dict[str, Any]) -> list[RtsDiagnostic]:
@@ -778,15 +832,8 @@ def indicator_source_diagnostics(index: SourceIndex, config: dict[str, Any]) -> 
     """
     from photontest.engine.library import build_scalar_env, indicator_source_problem, substitute_scalars
     from photontest.expr_ast import FuncCall, walk
-    from photontest.expr_parser import ExpressionSyntaxError, parse_expression
-    from photontest.rts_import import rts_expression_sources
 
-    trees = []
-    for owner, field_name, text in rts_expression_sources(config):
-        try:
-            trees.append((f"{owner}.{field_name}", parse_expression(text)))
-        except ExpressionSyntaxError:
-            continue  # reported by the importer
+    trees = _formula_trees(config)
     library = config.get("library") or {}
     parameters = config.get("parameters") if isinstance(config.get("parameters"), dict) else None
     try:
@@ -800,12 +847,9 @@ def indicator_source_diagnostics(index: SourceIndex, config: dict[str, Any]) -> 
     for path, tree in trees:
         for node in walk(substitute_scalars(tree, scalars)):
             problem = indicator_source_problem(node.name, node.args) if isinstance(node, FuncCall) else None
-            if problem is None:
-                continue
-            location = token_location(index, path, node.name)
-            out.append(RtsDiagnostic(location.file, location.line, location.col, location.end_line,
-                                     location.end_col, "error", "expr.indicator_source",
-                                     f"{path}: {problem}{index.copy_suffix(path)}"))
+            if problem is not None:
+                out.append(token_location(index, path, node.name).diagnostic(
+                    "error", "expr.indicator_source", f"{path}: {problem}{index.copy_suffix(path)}"))
     return out
 
 
@@ -835,17 +879,20 @@ def check_rts(path: str | Path, *, source_text: str | None = None, mode: str = "
 
 def check_rts_with_additions(path: str | Path, *, source_text: str | None = None, mode: str = "test",
                              file_bindings: dict[str, str | Path] | None = None, data: str | dict | None = None,
-                             realtest: bool = False) -> tuple[list[RtsDiagnostic], list[Any], tuple]:
+                             realtest: bool = False, read_file: bool = False) -> tuple[list[RtsDiagnostic], list[Any], tuple]:
     """``check_rts`` plus the PhotonTest additions the authored script uses (``rts_additions``) and its expanded
     Ensemble blocks (``RTSScript.ensembles``).
 
-    With ``realtest`` each addition used is also an error diagnostic (``-check --realtest``).
+    With ``realtest`` each addition used is also an error diagnostic (``-check --realtest``). With ``read_file`` the rows
+    of an Import file are read too, and what the import leaves out of it comes first (code ``data.read``).
     """
     parsed: dict[str, Any] = {}
     diagnostics = _check_rts(path, source_text=source_text, mode=mode, file_bindings=file_bindings, data=data,
-                             parsed=parsed)
+                             parsed=parsed, read_file=read_file)
     if "index" not in parsed:
         return diagnostics, [], ()
+    if read_file and not any(item.severity == "error" for item in diagnostics):
+        diagnostics = [*_import_file_diagnostics(parsed["index"], parsed["config"], parsed["notes"]), *diagnostics]
     from photontest.rts_additions import additions_used, realtest_diagnostics
 
     used = additions_used(parsed["authored"], parsed["index"], default_data=parsed.get("default_data"))
@@ -854,56 +901,78 @@ def check_rts_with_additions(path: str | Path, *, source_text: str | None = None
     return diagnostics, used, parsed["authored"].ensembles
 
 
-def _check_rts(path: str | Path, *, source_text: str | None, mode: str,
-               file_bindings: dict[str, str | Path] | None, data: str | dict | None,
-               parsed: dict[str, Any]) -> list[RtsDiagnostic]:
-    from photontest.realtest_execution import (
-        _parse_rts_located, _rts_input_bindings, _rts_operation_checks, _run_rts_optimize, _run_rts_orders,
-    )
-    from photontest.expr_parser import ExpressionSyntaxError
-    from photontest.rts_import import import_rts
+def _import_file_diagnostics(index: SourceIndex, config: dict[str, Any], notes: Iterable[Any]) -> list[RtsDiagnostic]:
+    from photontest.realtest_execution import import_lines, load_import_csv
 
-    source = Path(path).resolve()
+    source, metadata = config.get("data_source"), config.get("realtest_source") or {}
+    if not isinstance(source, str) or not metadata.get("import_sources") or not (
+            Path(source).is_dir() or Path(source).suffix.casefold() == ".csv"):
+        return []
     try:
-        authored, index = _parse_rts_located(source, mode=mode, file_bindings=file_bindings,
-                                             source_text=source_text)
-    except RtsRefusal as refusal:
-        return list(refusal.diagnostics)
-    parsed.update(authored=authored, index=index)
-    input_bindings = _rts_input_bindings(authored, file_bindings)
-    try:
-        default_data = script_default_data(authored, data)
-        parsed["default_data"] = default_data
-    except ValueError as exc:
-        location = index.default()
-        return [RtsDiagnostic(location.file, location.line, location.col, location.end_line, location.end_col,
-                              "error", "data.default", str(exc))]
-    try:
-        # Orders imports its script as a Test, as run_rts does.
-        config, notes = import_rts(source, file_bindings=input_bindings, mode="test" if mode == "orders" else mode,
-                                   _script=authored, read_bars=False, default_data=default_data)
-    except (ValueError, ExpressionSyntaxError) as exc:
-        return list(refusal_from_exception(index, exc, file=str(source)).diagnostics)
+        lines = import_lines(notes, load_import_csv(source, metadata, config.get("engine_options") or {}))
+    except (ValueError, OSError) as exc:
+        return list(refusal_at(index, "_portfolio.import.CSVFile", str(exc), "data.load").diagnostics)
+    location = index.locate_path("_portfolio.import.CSVFile") or index.default()
+    return [location.diagnostic("info", "data.read", line) for line in lines]
+
+
+def script_diagnostics(index: SourceIndex, notes: Iterable[Any], config: dict[str, Any],
+                       default_data: dict[str, Any] | None, *, mode: str) -> list[RtsDiagnostic]:
+    """What is wrong with an imported script, before any bar is read: ``-check`` prints it, every run starts with it."""
+    from photontest.columns import script_column_aliases
+
     if mode == "orders":
         from photontest.realtest_execution import _RTS_ORDERS_STRATEGY_ELEMENTS
 
         notes = [note for note in notes
                  if str(note.path).rsplit(".", 1)[-1].casefold() not in _RTS_ORDERS_STRATEGY_ELEMENTS]
-    diagnostics = diagnostics_from_notes(index, notes)
-    diagnostics.extend(indicator_source_diagnostics(index, config))
-    if any(item.severity == "error" for item in diagnostics):
-        return diagnostics
+    diagnostics = [*diagnostics_from_notes(index, notes), *indicator_source_diagnostics(index, config),
+                   *later_bar_diagnostics(index, config)]
+    refused = any(item.severity == "error" for item in diagnostics)
     if not config.get("data_source"):
-        return [*diagnostics, no_source_diagnostic(index)]
+        return diagnostics if refused else [*diagnostics, no_source_diagnostic(index)]
     schema, columns = data_schema_diagnostics(index, config, default_data)
-    diagnostics.extend(schema)
-    if columns is not None and not schema:
-        diagnostics.extend(unknown_variable_diagnostics(index, config, columns))
+    providers = (config.get("engine_options") or {}).get("feature_providers") or ()
+    providers = [providers] if isinstance(providers, (str, dict)) else providers
+    if len(script_column_aliases(providers)) < len(providers):
+        columns = None  # a run given its own column provider: the names it makes are known only when it runs
+    refused_nodes = {str(note.path).split(".")[2] for note in notes
+                     if note.level == "error" and str(note.path).startswith("_portfolio.node.")}
+    return [*diagnostics, *schema, *([] if columns is None or schema else
+                                     unknown_variable_diagnostics(index, config, columns, mode, refused_nodes))]
+
+
+def _check_rts(path: str | Path, *, source_text: str | None, mode: str,
+               file_bindings: dict[str, str | Path] | None, data: str | dict | None,
+               parsed: dict[str, Any], read_file: bool = False) -> list[RtsDiagnostic]:
+    from photontest.expr_parser import ExpressionSyntaxError
+    from photontest.realtest_execution import (
+        _import_rts_located, _parse_rts_located, _rts_input_bindings, _rts_operation_checks, _run_rts_optimize,
+        _run_rts_orders,
+    )
+
+    source, index, diagnostics = Path(path).resolve(), None, []
     try:
+        authored, index = _parse_rts_located(source, mode=mode, file_bindings=file_bindings, source_text=source_text)
+        if mode == "test" and authored.source_model.workflows.scan_fields and not authored.strategies:
+            mode = "scan"  # all this script can do
+        input_bindings = _rts_input_bindings(authored, file_bindings)
+        parsed.update(authored=authored, index=index)
+        try:
+            parsed["default_data"] = default_data = script_default_data(authored, data)
+        except ValueError as exc:
+            raise refusal_from_exception(index, exc, file=str(source), code="data.default") from exc
+        # Orders imports its script as a Test, as run_rts does.
+        config, notes = _import_rts_located(source, index, file_bindings=input_bindings, read_bars=False, read_times=read_file,
+                                            _script=authored,
+                                            mode="test" if mode == "orders" else mode, default_data=default_data)
+        parsed.update(config=config, notes=notes)
+        diagnostics = script_diagnostics(index, notes, config, default_data, mode=mode)
+        if any(item.severity == "error" for item in diagnostics):
+            return diagnostics
         # The same operation checks each workflow makes before it loads data.
         if mode in {"test", "scan"}:
-            _rts_operation_checks(source, authored, config, mode=mode, file_bindings=file_bindings,
-                                  output_dir=None)
+            _rts_operation_checks(source, authored, config, mode=mode, file_bindings=file_bindings, output_dir=None)
         elif mode == "optimize":
             _run_rts_optimize(source, authored, config, input_bindings, file_bindings or {}, None,
                               default_data=default_data, check_only=True)
@@ -911,7 +980,7 @@ def _check_rts(path: str | Path, *, source_text: str | None, mode: str,
             _run_rts_orders(source, authored, dict(file_bindings or {}), None, index=index,
                             default_data=default_data, check_only=True)
     except RtsRefusal as refusal:
-        diagnostics.extend(refusal.diagnostics)
+        return [*diagnostics, *refusal.diagnostics]
     except (ValueError, ExpressionSyntaxError) as exc:
-        diagnostics.extend(refusal_from_exception(index, exc, file=str(source)).diagnostics)
+        return [*diagnostics, *refusal_from_exception(index, exc, file=str(source)).diagnostics]
     return diagnostics

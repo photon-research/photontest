@@ -30,6 +30,13 @@ describe("RunProgressBar", () => {
     expect(screen.getByText(/Running backtest.*50%/)).toBeTruthy();
   });
 
+  it("shows a long message whole: why a run is slow must not need the logs", () => {
+    const line = "This run uses the slower Python engine: BBMid is not in the fast engine yet. It prepares itself once now, which takes "
+      + "about 5 to 15 minutes; later runs start at once.";
+    render(<RunProgressBar {...BASE_PROPS} phase="rts" percent={5} message={line} warnCount={1} />);
+    expect(screen.getByText((text) => text.startsWith(line)).className).not.toContain("truncate");
+  });
+
   it("falls back to phase when no message", () => {
     render(<RunProgressBar {...BASE_PROPS} phase="backtest" percent={50} />);
     expect(screen.getByText(/backtest 50%/)).toBeTruthy();

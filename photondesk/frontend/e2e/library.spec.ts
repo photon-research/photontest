@@ -1,6 +1,13 @@
+import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 
 const LIBRARY_LOAD_TIMEOUT = 30_000;
+
+/** The first root may be the user's own scripts folder; these tests open a built-in example. */
+async function openBuiltInExamples(desk: { switchSidebar: (mode: "library") => Promise<void> }, page: Page) {
+  await desk.switchSidebar("library");
+  await page.getByRole("combobox").filter({ hasText: "Built-in Examples" }).selectOption("builtin");
+}
 
 test.describe("Library Browser", () => {
   test.beforeEach(async ({ api }) => {
@@ -21,7 +28,7 @@ test.describe("Library Browser", () => {
     expect(builtin).toBeTruthy();
 
     await desk.goto();
-    await desk.switchSidebar("library");
+    await openBuiltInExamples(desk, page);
     await expect(page.locator("[data-library-path]").first()).toBeVisible({ timeout: LIBRARY_LOAD_TIMEOUT });
 
     // At least one .py file node should be visible (dirs are auto-collapsed,
@@ -32,7 +39,7 @@ test.describe("Library Browser", () => {
 
   test("clicking a file shows preview with Open button", async ({ desk, page }) => {
     await desk.goto();
-    await desk.switchSidebar("library");
+    await openBuiltInExamples(desk, page);
     await expect(page.locator("[data-library-path]").first()).toBeVisible({ timeout: LIBRARY_LOAD_TIMEOUT });
 
     // Click first .py file (top-level, visible without expanding dirs)
@@ -43,7 +50,7 @@ test.describe("Library Browser", () => {
 
   test("Open as Session button creates a session", async ({ desk, page, api }) => {
     await desk.goto();
-    await desk.switchSidebar("library");
+    await openBuiltInExamples(desk, page);
     await expect(page.locator("[data-library-path]").first()).toBeVisible({ timeout: LIBRARY_LOAD_TIMEOUT });
 
     const firstFile = page.locator('[data-library-path$=".py"]').first();
@@ -69,7 +76,7 @@ test.describe("Library Browser", () => {
 
   test("Browse Library from new menu switches to library mode", async ({ desk, page }) => {
     await desk.goto();
-    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("button", { name: "+ New", exact: true }).click();
     await page.getByText("Browse Library").click();
     await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
     await expect(page.locator("[data-library-path]").first()).toBeVisible({ timeout: LIBRARY_LOAD_TIMEOUT });

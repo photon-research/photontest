@@ -1,4 +1,5 @@
 import type { OverfitResult } from "@/types/optimize";
+import { fixed } from "@/utils/metricFormat";
 
 interface Props {
   overfit: OverfitResult | null;
@@ -65,11 +66,11 @@ const TEXT_TONE_CLASS: Record<string, string> = {
 };
 
 function fmtNum(v: number | null): string {
-  return v === null || v === undefined ? "—" : v.toFixed(2);
+  return v === null || v === undefined ? "—" : fixed(v, 2);
 }
 
 function fmtP(v: number | null): string {
-  return v === null || v === undefined ? "—" : v.toFixed(3);
+  return v === null || v === undefined ? "—" : fixed(v, 3);
 }
 
 function Badge({ label, value, tone, title }: { label: string; value: string; tone: string; title?: string }) {

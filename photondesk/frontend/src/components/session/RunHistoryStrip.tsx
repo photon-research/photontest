@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import type { RunSummary } from "@/types/run";
 import { baselineRunId, useResultsViewStore } from "@/stores/resultsViewStore";
-import { pctFromFraction, pctRaw } from "@/utils/metricFormat";
+import { fixed, formatMetric } from "@/utils/metricFormat";
 import { relativeTime } from "@/utils/relativeTime";
 
 interface Props {
@@ -85,7 +85,7 @@ export default function RunHistoryStrip({ runs, activeRunId, onSelectRun }: Prop
       aria-label="Run history"
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      className="h-[26px] flex items-center gap-1 px-3 border-y border-slate-800 bg-slate-950 overflow-x-auto flex-shrink-0 outline-none focus-visible:ring-1 focus-visible:ring-indigo-500/60"
+      className="h-[26px] flex items-center gap-1 overflow-x-auto flex-shrink-0 outline-none focus-visible:ring-1 focus-visible:ring-indigo-500/60"
     >
       <span className="text-mini text-slate-500 mr-1 flex-shrink-0">Runs:</span>
       {runs.map((run) => {
@@ -105,10 +105,10 @@ export default function RunHistoryStrip({ runs, activeRunId, onSelectRun }: Prop
               run.label,
               run.status === "completed"
                 ? [
-                    run.cagr != null && `CAGR ${pctFromFraction(run.cagr)}`,
-                    run.max_dd != null && `DD ${pctRaw(run.max_dd)}`,
-                    run.sharpe != null && `Sharpe ${run.sharpe.toFixed(2)}`,
-                    run.trades != null && `${run.trades} trades`,
+                    run.cagr != null && `${formatMetric("CAGR", run.cagr)} per year`,
+                    run.max_dd != null && `worst fall ${formatMetric("MaxDD", run.max_dd)}`,
+                    run.sharpe != null && `Sharpe ${fixed(run.sharpe, 2)}`,
+                    run.trades != null && `${run.trades.toLocaleString()} trades`,
                   ].filter(Boolean).join(" · ")
                 : null,
               relativeTime(run.created_at),
@@ -145,7 +145,7 @@ export default function RunHistoryStrip({ runs, activeRunId, onSelectRun }: Prop
             {run.notes && <span className="ml-0.5 text-slate-500" aria-label="has notes">✎</span>}
             {run.sharpe != null && !isFailed && (
               <span className="ml-1 text-slate-500">
-                S:{run.sharpe.toFixed(2)}
+                S:{fixed(run.sharpe, 2)}
               </span>
             )}
             {run.warning_count > 0 && !isFailed && (

@@ -1,0 +1,47 @@
+// Small book for a first run on a paper account.
+// Both parts are textbook rules. Signals read the close and orders fill at the next open.
+// Trend: the two strongest of four broad ETFs above their 200-day average, checked each week.
+// Dip: SPY after a short fall inside a long uptrend, until it closes above its 5-day average.
+// AccountType: Cash never borrows. Calendar: NYSE knows when a week ends before a holiday.
+
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, EFA, IEF, GLD
+    StartDate: 2005-01-03
+    EndDate: Latest
+
+Settings:
+    AccountSize: 100000
+    AccountType: Cash
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    EndOfTestExits: True
+    BarSize: Daily
+
+Data:
+    Strength: ROC(C, 126)
+    Uptrend: C > MA(C, 200)
+
+Template: Base
+    Side: Long
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    Slippage: 0.0001 * FillPrice
+
+Strategy: Trend
+    Using: Base
+    EntrySetup: EndOfWeek and Uptrend and Strength > 0
+    ExitRule: EndOfWeek and not Uptrend
+    SetupScore: Strength
+    MaxPositions: 2
+    Quantity: 35
+
+Strategy: Dip
+    Using: Base
+    Symbols: SPY
+    EntrySetup: Uptrend and RSI(C, 2) < 10
+    ExitRule: C > MA(C, 5)
+    MaxPositions: 1
+    Quantity: 25

@@ -41,7 +41,8 @@ test.describe("Run from inside the editor", () => {
     await expect(page.locator("[data-run-id]")).toHaveCount(0);
     await page.keyboard.press("Control+Shift+Enter");
 
-    // A new run pill should appear in the run-history strip
+    // A new run pill should appear among the runs in Details
+    await desk.openRunDetails();
     await expect(page.locator("[data-run-id]").first()).toBeVisible({ timeout: 60000 });
     await expect(page.locator("text=#1")).toBeVisible({ timeout: 60000 });
   });

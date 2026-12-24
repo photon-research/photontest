@@ -195,6 +195,7 @@ class ChartEngine:
     def prepare_data(self, results: Dict[str, Any], metrics: Optional[Dict] = None) -> Dict:
         """Prepare data from results for charting"""
         from ..metrics import MetricsCalculator, calculate_metrics
+        from ..metrics.calculator import bar_table
         
         # Calculate metrics if not provided
         if metrics is None and results:
@@ -212,6 +213,8 @@ class ChartEngine:
             'metrics': metrics or {},
             'calculator': calc,
             'equity_curve': results.get('equity_curve', []) if results else [],
+            # Percent below the last high per value of equity_curve, on the money the percentages are of.
+            'drawdown': np.asarray([] if (table := bar_table(results or {})) is None else table['drawdown_pct']),
             # Backward-compatible generic dates alias used by many chart modules.
             'dates': equity_dates,
             # Date axis matching raw equity_curve in results.

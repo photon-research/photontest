@@ -121,9 +121,8 @@ def test_app11_html_missing_metric_is_na():
 
     result = ResultModel("run", {"CAGR": 0.0, "Sharpe": None}, [], {}, [], {}, [])
     html = reporting.generate_html_report(result)
-    import re
-    assert re.search(r">n/a</div>\s*<div class=" + '"metric-label">Sharpe', html)
-    assert re.search(r">0.00%</div>\s*<div class=" + '"metric-label">CAGR', html)
+    for label in ("Annual return", "Sharpe ratio"):
+        assert f'{label}</div><div class="value">n/a<' in html
 
 
 def _result(equity, name="S"):

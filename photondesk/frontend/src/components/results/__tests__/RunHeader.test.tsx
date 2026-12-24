@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 const patchRunLabel = vi.fn();
 vi.mock("@/api/compare", () => ({ patchRunLabel: (...args: unknown[]) => patchRunLabel(...args) }));
 import RunHeader from "../RunHeader";
+import { useRunHistoryStore } from "@/stores/runHistoryStore";
 import type { RunResult } from "@/types/run";
 
 const RUN: RunResult = {
@@ -38,15 +39,15 @@ const RUN: RunResult = {
 
 const BASE: RunResult = { ...RUN, id: "r1", run_number: 1, label: null, created_at: new Date(Date.now() - 12 * 3600_000).toISOString() };
 
-beforeEach(() => patchRunLabel.mockReset());
+// Details open, as a browser that left it open remembers it.
+beforeEach(() => { patchRunLabel.mockReset(); localStorage.setItem("photondesk:run-details", "1"); });
 
-const props = { sessionName: "trend.rts", isBaseline: false, onPin: vi.fn(), onUnpin: vi.fn() };
+const props = { sessionName: "trend.rts", isBaseline: false, onPin: vi.fn() };
 
 describe("RunHeader", () => {
-  it("names the script, money in and out, symbols, bars, seconds, data and funding", () => {
+  it("Details names the script, symbols, bars, seconds, data and funding", () => {
     render(<RunHeader run={RUN} baseline={null} {...props} />);
     expect(screen.getByRole("button", { name: /trend\.rts/ })).toBeTruthy();
-    expect(screen.getByTestId("run-header-capital").textContent).toBe("100,000 → 112,346");
     expect(screen.getByText("2 symbols")).toBeTruthy();
     expect(screen.getByText("3 bars")).toBeTruthy();
     expect(screen.getByText("3.2 s")).toBeTruthy();
@@ -63,6 +64,13 @@ describe("RunHeader", () => {
     expect(screen.getByTestId("run-header-default-data").textContent).toBe(
       "This script has no Import, so it ran on the default dataset funded.csv (from the default_data setting).",
     );
+  });
+
+  it("Details names a file that was read in place of the one the script names", () => {
+    const { rerender } = render(<RunHeader run={RUN} baseline={null} {...props} />);
+    expect(screen.queryByTestId("run-header-replaced")).toBeNull();
+    rerender(<RunHeader run={{ ...RUN, rts: { ...RUN.rts!, bindings: { "Z:\\prices.csv": "/data/funded.csv" } } }} baseline={null} {...props} />);
+    expect(screen.getByTestId("run-header-replaced").textContent).toBe("The script names Z:\\prices.csv, read from /data/funded.csv");
   });
 
   it("names the env or --data origin as is", () => {
@@ -91,14 +99,35 @@ describe("RunHeader", () => {
 
   it("pins this run, or marks and unpins the baseline", () => {
     const onPin = vi.fn();
-    const onUnpin = vi.fn();
-    const { rerender } = render(<RunHeader run={RUN} baseline={null} {...props} onPin={onPin} onUnpin={onUnpin} />);
+    const { rerender } = render(<RunHeader run={RUN} baseline={null} {...props} onPin={onPin} />);
     fireEvent.click(screen.getByRole("button", { name: /Pin as baseline/ }));
-    expect(onPin).toHaveBeenCalled();
-    rerender(<RunHeader run={RUN} baseline={null} {...props} isBaseline onPin={onPin} onUnpin={onUnpin} />);
+    expect(onPin).toHaveBeenLastCalledWith(true);
+    rerender(<RunHeader run={RUN} baseline={null} {...props} isBaseline onPin={onPin} />);
     expect(screen.getByTestId("run-header-baseline").textContent).toBe("Baseline");
     fireEvent.click(screen.getByRole("button", { name: /Unpin/ }));
-    expect(onUnpin).toHaveBeenCalled();
+    expect(onPin).toHaveBeenLastCalledWith(false);
+  });
+
+  it("starts closed, counts the warnings, and remembers that it was opened", () => {
+    localStorage.clear();
+    const files = [{ name: "out/trades.csv", size: 2048 }];
+    const run = { ...RUN, rts: { ...RUN.rts!, files, external_paths: ["/srv/out.csv"] } };
+    const view = render(<RunHeader run={run} {...props} warnings={2} details={<p>the runs</p>} />);
+    expect(screen.getByTestId("run-header").textContent).toBe("Run 2Details· 2 warnings");
+    fireEvent.click(screen.getByTestId("run-details-toggle"));
+    expect(screen.getByText("the runs")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /trades\.csv/ }).getAttribute("href")).toBe("/api/sessions/s1/runs/r2/files/out/trades.csv");
+    expect(screen.getByTestId("rts-external-paths").textContent).toContain("/srv/out.csv");
+    expect(screen.getByTestId("run-identity")).toBeTruthy();
+    view.unmount();
+    render(<RunHeader run={run} {...props} />);
+    expect(screen.getByTestId("run-details")).toBeTruthy();
+  });
+
+  it("shows the script this run used on request", () => {
+    render(<RunHeader run={RUN} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Script of this run" }));
+    expect(useRunHistoryStore.getState().viewRequest).toMatchObject({ sessionId: "s1", runId: "r2" });
   });
 
   it("opens the script's portfolio from its name", () => {

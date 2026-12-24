@@ -217,8 +217,8 @@ def _available_count_function(low: str, args: tuple[Expr, ...] | list[Expr]) -> 
         return False
     if low not in AVAILABLE_COUNT_WINDOWS | AVAILABLE_COUNT_AS_FIXED:
         raise ValueError(
-            f"{low}(..., min(BarNum, n)) is not supported: native RealTest evaluates the count "
-            "per bar; Photon reproduces that only for Highest, Lowest, MA, PercentRank and ROC"
+            f"{low}(..., min(BarNum, n)) is not supported: a count that changes per bar "
+            "works only for Highest, Lowest, MA, PercentRank and ROC"
         )
     return low in AVAILABLE_COUNT_WINDOWS
 

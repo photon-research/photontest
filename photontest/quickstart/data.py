@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from photontest.data import completed_sessions, save_parquet
+
 SYMBOLS = ("SPY", "QQQ", "EFA", "EEM", "TLT", "IEF", "GLD", "DBC", "SHY")
 START = "2006-01-01"
 SOURCE = "Yahoo Finance"
@@ -30,16 +32,6 @@ def require_parquet() -> None:
         raise QuickstartDataError("PhotonTest saves the prices as Parquet, which needs pyarrow. Install it with "
                             "python -m pip install \"photontest[data]\" (source checkout: "
                             "python -m pip install -e \".[data]\")", retry=False) from exc
-
-
-def completed_sessions(start: str = START, now: pd.Timestamp | None = None) -> pd.DatetimeIndex:
-    """NYSE sessions from ``start`` whose close has already passed."""
-    import pandas_market_calendars as mcal
-
-    now = pd.Timestamp.now(tz="UTC") if now is None else now
-    today = now.tz_convert("America/New_York").date()
-    schedule = mcal.get_calendar("NYSE").schedule(start, today)
-    return pd.DatetimeIndex(schedule.index[schedule["market_close"] < now])
 
 
 def clean_download(raw: pd.DataFrame, sessions: pd.DatetimeIndex, *, max_trailing: int = 5, max_lost: int = 3) -> pd.DataFrame:
@@ -123,7 +115,7 @@ def download(path: str | Path, *, retries: int = 1) -> pd.DataFrame:
         ) from exc
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sessions = completed_sessions()
+    sessions = completed_sessions(START)
     end = (sessions[-1] + pd.Timedelta(days=1)).date().isoformat()
     cache = path.parent / ".yfinance-cache"
     cache.mkdir(exist_ok=True)
@@ -147,15 +139,7 @@ def download(path: str | Path, *, retries: int = 1) -> pd.DataFrame:
             error = QuickstartDataError(f"{type(exc).__name__}: {exc}")
     else:
         raise error
-    import tempfile
-
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.stem, suffix=".tmp", delete=False) as handle:
-        temporary = Path(handle.name)
-    try:
-        panel.to_parquet(temporary)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    save_parquet(panel, path)
     return panel
 
 

@@ -2,7 +2,7 @@
 some of the period's bars, loop (bar_core='off') and core
 (bar_core='auto').
 
-RealTest 2.0.99.22 (cases and jobs in
+RealTest (cases and jobs in
 docs/plans/core_step_sessions/realtest_settlement_20261002_s7d/FINDINGS.md):
 - job 4d94b0d5: a symbol's Daily bar is built from the hourly bars it has (first open,
   highest high, lowest low, last close, summed volume), in setups, quantities and history;

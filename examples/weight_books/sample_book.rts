@@ -1,5 +1,7 @@
-// sample_book.rts: the sample weights book as a script, beside a rules sleeve. Guide: docs/guides/WEIGHT_BOOKS.md
-// First: python make_sample_data.py, and trust the book module:
+// sample_book.rts: the sample weights book written as Node sections, beside a sleeve of limit orders,
+// on one account: 60 % of it for the weights, 40 % for the dips.
+// Guide: docs/guides/WEIGHT_BOOKS.md; reference: docs/RTS_LANGUAGE.md (Nodes).
+// First: python make_sample_data.py, and trust the module of the leaves:
 //   export PHOTONTEST_TRUSTED_COLUMN_MODULES=sample_book PYTHONPATH=$PWD/examples/weight_books
 
 Settings:
@@ -8,20 +10,32 @@ Settings:
     EndDate: Latest
     BarSize: Daily
 
-Data:
-    CoreOpen: Column("sample_book:SAMPLE_BOOK", out = "book_open", trend__lookback = 60)
-    CoreClose: Column("sample_book:SAMPLE_BOOK", out = "book_close", trend__lookback = 60)
+Include: sample_book_parts.rts
+
+// The root: the three slot Nodes added up (60 % trend, 30 % day, 30 % overnight), then a beta hedge on the index
+// and a cap on the overnight and day holdings.
+Node: Core
+    Parts: 0.6 * Trend, 0.3 * Day, 0.3 * Night
+    EventOverlays: Hedge(symbol = "IDX", lookback = 60), IntervalCap(overnight = 1.0, day = 1.2)
 
 Strategy: Core
-    DynamicSizing: True
-    QtyType: Weight
-    TargetNextOpen: CoreOpen
-    TargetThisClose: CoreClose
+    Weights: Core
 
 Strategy: Dip
     Side: Long
     EntrySetup: C < MA(C, 20) and C > MA(C, 200)
+    EntryLimit: C * 0.99
     ExitRule: BarsHeld >= 5
     MaxPositions: 2
     QtyType: Percent
-    Quantity: 10
+    Quantity: 50
+
+// Each sleeve is written as if it had the account to itself (Dip: two positions of 50 %); a Budget gives it its part,
+// so a dip is 40 % of 50 = 20 % of the account.
+StatsGroup: WeightsPart
+    Using: Core
+    Budget: 60
+
+StatsGroup: DipPart
+    Using: Dip
+    Budget: 40

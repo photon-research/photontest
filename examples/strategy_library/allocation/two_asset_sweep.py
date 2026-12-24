@@ -86,7 +86,7 @@ SWEEP_HINTS = {
 if __name__ == "__main__":
     from examples.strategy_library._common import ensure_repo_root_on_path, load_yfinance_data, print_named_results
     ensure_repo_root_on_path()
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
     
     print("Loading data...")
     data = load_yfinance_data([DEFAULT_STOCK, DEFAULT_BOND], start="2010-01-01", end="2024-01-01")
@@ -96,7 +96,7 @@ if __name__ == "__main__":
     strategies = create_strategies()
     print(f"Running 60/40 allocation ({len(strategies)} strategies)...")
     
-    results = run_backtest_advanced_fast(
+    results = run_backtest(
         strategies, data,
         initial_capital=100000,
         options={"allocator_mode": "fast", "shared_cash": True, "return_portfolio": True}
@@ -108,7 +108,7 @@ if __name__ == "__main__":
     print("\n--- Mini Parameter Sweep ---")
     for stock_pct in [0.4, 0.6, 0.8]:
         strats = create_strategies(stock_weight=stock_pct)
-        res = run_backtest_advanced_fast(
+        res = run_backtest(
             strats, data, initial_capital=100000,
             options={"allocator_mode": "fast", "shared_cash": True, "return_portfolio": True}
         )

@@ -264,7 +264,7 @@ describe("RunHistoryStrip", () => {
     const chip = badges[0].closest("button");
     expect(chip?.getAttribute("data-run-id")).toBe("r1");
     expect(chip?.getAttribute("title")).toContain("Run #1 (baseline)");
-    expect(chip?.getAttribute("title")).toContain("CAGR 10.00% · DD 8.00% · Sharpe 1.20 · 12 trades");
+    expect(chip?.getAttribute("title")).toContain("10.0% per year · worst fall 8.0% · Sharpe 1.20 · 12 trades");
   });
 
   it("marks a run an agent submitted", () => {

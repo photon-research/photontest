@@ -70,7 +70,7 @@ export default function RunProgressBar({
         {!done && message && (
           <span className="flex-shrink-0 uppercase tracking-wider text-micro text-slate-500" data-testid="run-phase">{phase}</span>
         )}
-        <span className={`flex-1 truncate ${error ? "text-red-400" : "text-slate-400"}`}>
+        <span className={`min-w-0 flex-1 break-words ${error ? "text-red-400" : "text-slate-400"}`}>
           {displayText}
         </span>
         <span className={`tabular-nums ${error ? "text-red-400" : "text-slate-400"}`} title="Run time" data-testid="run-timer">

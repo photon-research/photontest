@@ -4,7 +4,10 @@
 
 import { useEffect, useState } from "react";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
-import { errorText } from "./liveFormat";
+import { validateDeployment } from "@/api/live";
+import type { DeploymentCheck } from "@/types/live";
+import { Problems, ScriptTrades } from "./CheckList";
+import { errorText, isBusy } from "./liveFormat";
 
 export type OperatorAction = "halt" | "enable" | "disable";
 
@@ -36,34 +39,47 @@ interface Props {
   /** e.g. "Crypto daily · binance_demo / acct-1" */
   target: string;
   live?: boolean;
-  onConfirm: (action: OperatorAction, reason: string) => Promise<void>;
+  /** The deployment when it runs a script: its first start shows what it would trade and starts exactly that. */
+  scriptId?: string;
+  onConfirm: (action: OperatorAction, reason: string, fingerprint?: string) => Promise<void>;
   onClose: () => void;
 }
 
-export default function OperatorActionDialog({ action, target, live, onConfirm, onClose }: Props) {
+export default function OperatorActionDialog({ action, target, live, scriptId, onConfirm, onClose }: Props) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<DeploymentCheck | null>(null);
+  const reads = action === "enable" && scriptId ? scriptId : null;
 
   useEffect(() => {
     setReason("");
     setError(null);
     setBusy(false);
-  }, [action]);
+    setCheck(null);
+    if (!reads) return;
+    let closed = false;
+    validateDeployment(reads)
+      .then((answer) => { if (!closed) setCheck(answer); })
+      .catch((e) => { if (!closed) setError(isBusy(e) ? errorText(e) : `The daemon refused: ${errorText(e)}`); });
+    return () => { closed = true; };
+  }, [action, reads]);
 
   if (!action) return null;
   const copy = COPY[action];
+  const starts = check?.script?.trades ? check.script : null; // a saved version starts again as it was approved
   const realMoney = live && action === "enable";
 
   const confirm = async () => {
     setBusy(true);
     setError(null);
     try {
-      await onConfirm(action, reason.trim());
+      await onConfirm(action, reason.trim(), starts?.fingerprint);
       onClose();
     } catch (e) {
-      setError(errorText(e));
+      setError(isBusy(e) ? errorText(e) : `The daemon refused: ${errorText(e)}`);
       setBusy(false);
+      if (reads) setCheck(null); // the list read is spent: close, and Enable shows the new one
     }
   };
 
@@ -72,12 +88,17 @@ export default function OperatorActionDialog({ action, target, live, onConfirm, 
       open
       title={realMoney ? "Enable LIVE deployment" : copy.title}
       message={`${target}. ${realMoney ? "REAL orders on the dedicated account. " : ""}${copy.message}`}
-      confirmLabel={busy ? "Working…" : realMoney ? "Enable LIVE trading" : copy.label}
+      confirmLabel={busy ? "Working…" : realMoney ? "Enable LIVE trading" : starts ? "Start on paper" : copy.label}
       danger={copy.danger || realMoney}
-      confirmDisabled={busy}
+      confirmDisabled={busy || (reads !== null && (!check || check.problems.length > 0))}
+      wide={reads !== null}
       onConfirm={confirm}
       onCancel={onClose}
     >
+      {reads && !check && !error && <div role="status" className="mb-3 text-mini text-slate-300">Reading the script and its prices. This can take a minute.</div>}
+      {check && check.problems.length > 0 && <Problems rows={check.problems} />}
+      {starts && check && check.problems.length === 0 && <ScriptTrades check={check} />}
+      {busy && action === "enable" && <div role="status" className="mb-3 text-mini text-slate-300">Starting, this can take a minute.</div>}
       <label className="block text-mini text-slate-400 mb-1" htmlFor="operator-reason">
         Reason (saved in the operator audit log)
       </label>
@@ -91,8 +112,8 @@ export default function OperatorActionDialog({ action, target, live, onConfirm, 
         className="w-full mb-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-mini text-slate-200 focus:outline-none focus:border-indigo-500"
       />
       {error && (
-        <div role="alert" className="mb-3 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-mini text-red-200">
-          The daemon refused: {error}
+        <div role="alert" className="mb-3 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-mini text-red-200 whitespace-pre-line">
+          {error}
         </div>
       )}
     </ConfirmDialog>

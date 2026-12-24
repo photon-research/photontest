@@ -26,11 +26,17 @@ import type {
   BookPnl,
   SleevePnl,
   HeldOrderList,
+  DeploymentCheck,
+  PaperAnswer,
+  LiveDays,
+  DayReport,
 } from "@/types/live";
 
 // Live mutations can take up to the backend's 120 s daemon timeout (engine
 // warm-up on enable, waiting for a running cycle on halt/disable/kill switch).
 const LIVE_MUTATION = { timeoutMs: 150_000 };
+// A full check reads the bars and runs the portfolio once (the backend waits 300 s); never asked twice.
+const LIVE_CHECK = { timeoutMs: 310_000, retries: 0 };
 
 // The named daemon every deployment call goes to (null: the backend's default).
 let liveDaemon: string | null = null;
@@ -138,11 +144,22 @@ export async function updateDeployment(
 }
 
 // Operator actions: the reason goes into the daemon's operator audit log.
+/** The session's script on the paper account: only checked, or with `create` its deployment, not started. */
+export async function preparePaper(sessionId: string, create: boolean): Promise<PaperAnswer> {
+  return apiPost<PaperAnswer>(d("/live/paper"), { session_id: sessionId, create }, LIVE_CHECK);
+}
+
+export async function validateDeployment(id: string): Promise<DeploymentCheck> {
+  return apiGet<DeploymentCheck>(d(`/live/deployments/${encodeURIComponent(id)}/validate`), LIVE_CHECK);
+}
+
 export async function enableDeployment(
   id: string,
-  reason?: string
+  reason?: string,
+  fingerprint?: string,
 ): Promise<{ enabled: boolean }> {
-  return apiPost<{ enabled: boolean }>(d(`/live/deployments/${id}/enable`), { reason: reason ?? null }, LIVE_MUTATION);
+  return apiPost<{ enabled: boolean }>(
+    d(`/live/deployments/${id}/enable`), { reason: reason ?? null, fingerprint: fingerprint ?? null }, LIVE_MUTATION);
 }
 
 export async function disableDeployment(
@@ -197,6 +214,15 @@ export async function listDailyReports(id: string): Promise<DailyReportListing> 
 
 export async function getDailyReport(id: string, date: string): Promise<DailyReport> {
   return apiGet<DailyReport>(d(`/live/deployments/${id}/reports/${date}`));
+}
+
+/** Every day in money, as the server's daily report wrote it. */
+export async function getDays(id: string): Promise<LiveDays> {
+  return apiGet<LiveDays>(d(`/live/deployments/${encodeURIComponent(id)}/days`));
+}
+
+export async function getDay(id: string, date: string): Promise<DayReport> {
+  return apiGet<DayReport>(d(`/live/deployments/${encodeURIComponent(id)}/days/${encodeURIComponent(date)}`));
 }
 
 export async function getPaperResults(id: string): Promise<PaperResults> {

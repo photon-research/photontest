@@ -15,14 +15,14 @@ This fixture teaching cost does not establish order-specific execution realism.
 
 from __future__ import annotations
 
-from photontest import AdvancedStrategy, load_yfinance, run_backtest_advanced_fast
+from photontest import AdvancedStrategy, load_yfinance, run_backtest
 
 
 ENGINE_OPTIONS = {"engine": "photon"}
 
 
 def _run_strategy(strategy: AdvancedStrategy, df, initial_capital: float, label: str):
-        results = run_backtest_advanced_fast(
+        results = run_backtest(
                 strategy,
                 df,
                 initial_capital=initial_capital,
@@ -121,7 +121,7 @@ def compare_multiple_stocks():
                 indicators=["ma"],
             )
 
-            results = run_backtest_advanced_fast(
+            results = run_backtest(
                 strategy,
                 df,
                 initial_capital=10000.0,

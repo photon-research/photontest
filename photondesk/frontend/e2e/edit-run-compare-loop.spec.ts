@@ -1,8 +1,7 @@
 import { test, expect, ApiHelper } from "./fixtures";
 
-// Phase 3: the edit -> run -> compare loop on the production build. One edit,
-// one key, and the run lands in the portfolio's Runs workbench next to the
-// previous version, with what changed one click away; any past version reopens
+// The edit -> run -> compare loop on the production build. One edit, one key,
+// and Runs has the new run next to the previous version, with what changed one click away; any past version reopens
 // read-only and can be restored; a comparison saves under a name.
 
 const backend = `http://127.0.0.1:${process.env.PHOTONDESK_PLAYWRIGHT_BACKEND_PORT ?? "3210"}`;
@@ -33,7 +32,7 @@ test.describe("Edit, run, compare loop", () => {
     await api.cleanup();
   });
 
-  test("one key runs and lands in the workbench; scripts diff, reopen, restore; comparisons save", async ({ desk, api, page, request }) => {
+  test("one key runs, and Runs holds both versions; scripts diff, reopen, restore; comparisons save", async ({ desk, api, page, request }) => {
     test.skip(!engineAvailable, "photontest engine not available");
     test.setTimeout(240_000);
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -58,11 +57,12 @@ test.describe("Edit, run, compare loop", () => {
     await page.keyboard.insertText(pts(2));
     await page.keyboard.press("Control+Shift+Enter");
 
-    // It lands in the Runs workbench: the new run next to the previous version,
-    // which is the baseline, with the editor folded away and no scrolling.
+    // Its results show beside the script. Runs has it next to the previous
+    // version, which is the baseline, without scrolling.
+    await expect(page.getByText("Run 2", { exact: true }).first()).toBeVisible({ timeout: 120_000 });
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     const stats = page.getByRole("grid", { name: "Run comparison statistics" });
     await expect(stats.locator("tbody tr")).toHaveCount(2, { timeout: 120_000 });
-    await expect(page.getByRole("button", { name: "Show editor" })).toBeVisible();
     const box = await stats.boundingBox();
     expect(box).not.toBeNull();
     expect(box!.y + box!.height).toBeLessThan(1000);

@@ -54,10 +54,22 @@ class SweepStore:
     def list_for_session(self, session_id: str) -> list[SweepSummary]:
         rows = self._conn.execute(
             # kind without parsing the (possibly large) stored analysis
-            "SELECT *, json_extract(sweep_spec, '$.kind') AS kind FROM sweeps WHERE session_id = ? ORDER BY created_at DESC",
+            "SELECT *, json_extract(sweep_spec, '$.kind') AS kind FROM sweeps WHERE session_id = ? "
+            "AND COALESCE(kind, '') NOT IN ('robust', 'signal') ORDER BY created_at DESC",  # a run's reports are no sweeps
             (session_id,),
         ).fetchall()
         return [self._row_to_summary(row) for row in rows]
+
+    def latest_report(self, run_id: str, kind: str) -> SweepOut | None:
+        """The last robustness or signal report (``services.script_reports``) of a run."""
+        row = self._conn.execute(
+            "SELECT * FROM sweeps WHERE json_extract(sweep_spec, '$.kind') = ? AND json_extract(sweep_spec, '$.run_id') = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (kind, run_id)).fetchone()
+        return self._row_to_sweep_out(row) if row else None
+
+    def save_spec(self, sweep_id: str, spec: dict) -> None:
+        self._conn.execute("UPDATE sweeps SET sweep_spec = ?, updated_at = ? WHERE id = ?", (json.dumps(spec), _now_iso(), sweep_id))
+        self._conn.commit()
 
     def recover_interrupted_sweeps(self) -> int:
         """Mark sweeps owned by a previous process as interrupted."""

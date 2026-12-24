@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { gridTable, longTable, tableToCsvRows, wideTable } from "../chartData";
+import { gridTable, tableToCsvRows, wideTable } from "../chartData";
 
 describe("wideTable", () => {
   it("joins series on the union of x values, blank where a series has none", () => {
@@ -22,15 +22,6 @@ describe("wideTable", () => {
       { name: "b", x: [1], y: [3] },
     ]).rows;
     expect(rows.map((r) => r[0])).toEqual([1, 2, 10]);
-  });
-});
-
-describe("longTable", () => {
-  it("lists one row per point", () => {
-    expect(longTable("x", "y", [{ name: "A", x: [1, 2], y: [5, null] }, { name: "B", x: [3], y: [7] }])).toEqual({
-      headers: ["series", "x", "y"],
-      rows: [["A", 1, 5], ["A", 2, null], ["B", 3, 7]],
-    });
   });
 });
 

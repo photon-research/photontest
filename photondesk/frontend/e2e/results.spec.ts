@@ -47,7 +47,7 @@ test.describe("Results Inspection", () => {
     return session;
   }
 
-  test("switch between Overview, Trades, Strategies, and Monthly tabs", async ({ desk, api, page }) => {
+  test("switch between Overview, Trades, Strategies and Periods", async ({ desk, api, page }) => {
     test.skip(!engineAvailable, "photontest engine not available");
 
     await seedAndRun(api, desk, page, "Tab Switch Test");
@@ -68,8 +68,7 @@ test.describe("Results Inspection", () => {
       page.locator("text=Single strategy portfolio").or(page.locator("table").first())
     ).toBeVisible();
 
-    // Switch to the Monthly tab (the former Charts tab)
-    await page.getByRole("tab", { name: "Monthly", exact: true }).click();
+    await page.getByRole("tab", { name: "Periods", exact: true }).click();
     await page.waitForTimeout(300);
     // Should show chart content (Plotly chart or "No chart data")
     await expect(
@@ -114,7 +113,7 @@ test.describe("Results Inspection", () => {
 
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedAndRun(api, desk, page, "Core Heatmap Test");
-    await page.getByRole("tab", { name: "Monthly", exact: true }).click();
+    await page.getByRole("tab", { name: "Periods", exact: true }).click();
 
     const heatmap = page.locator(".js-plotly-plot").first();
     await expect(heatmap).toBeVisible({ timeout: 15_000 });
@@ -197,34 +196,17 @@ test.describe("Results Inspection", () => {
     }
   });
 
-  test("PDF export triggers print dialog", async ({ desk, api, page }) => {
+  test("PDF export opens the report to print", async ({ desk, api, page }) => {
     test.skip(!engineAvailable, "photontest engine not available");
 
     await seedAndRun(api, desk, page, "PDF Export Test");
 
-    // The PDF button is in the results tab bar
-    const pdfBtn = page.locator('button[title="Print / Save as PDF"]');
-    await expect(pdfBtn).toBeVisible();
-
-    // Intercept window.print to verify it gets called
-    const printCalled = page.evaluate(() => {
-      return new Promise<boolean>((resolve) => {
-        window.print = () => resolve(true);
-        // Timeout fallback
-        setTimeout(() => resolve(false), 5000);
-      });
-    });
-
-    await pdfBtn.click();
-
-    // Note: window.print may open a system dialog or our printReport utility
-    // may create a new window. The test verifies the button is clickable and
-    // does not throw. If printReport opens a popup, we verify via evaluation.
-    const printed = await printCalled.catch(() => false);
-    // Soft assertion: print may not trigger in headless mode
-    if (!printed) {
-      // At minimum, verify the button was clickable and no crash occurred
-      await expect(pdfBtn).toBeVisible();
-    }
+    await page.getByTestId("results-export-menu").click();
+    const [report] = await Promise.all([
+      page.waitForEvent("popup"),
+      page.getByRole("menuitem", { name: "PDF (print)" }).click(),
+    ]);
+    // The report window holds the finished report, ready for the print dialog.
+    await expect(report.getByText("PDF Export Test").first()).toBeVisible({ timeout: 20000 });
   });
 });

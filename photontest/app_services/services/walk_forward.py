@@ -22,6 +22,7 @@ from typing import List, Optional, Tuple
 from datetime import datetime
 import numpy as np
 from ..domain.models import ResultModel
+from .analytics import account_curves
 from ...metrics.calculator import calendar_periods_per_year
 from ...metrics.curve_metrics import DEFAULT_PERIODS_PER_YEAR, curve_metrics
 
@@ -91,22 +92,15 @@ def run_walk_forward_analysis(
         n_windows: Number of windows to split into (default 4 = quarterly for 1 year)
         min_trades_per_window: Minimum trades needed for valid window analysis
     """
+    dollars, equity = account_curves(result)
     try:
-        equity = list(result.equity_curves.get("Combined", []))
         dates = list(result.equity_dates or [])
         trades = result.trades or []
     except Exception:
         return _empty_wf_result(n_windows)
-    # Bar index behind each observation. An intraday result is measured on its
-    # economic sessions, each valued at its last bar, as the engine's metrics are.
-    ends = list(range(min(len(equity), len(dates))))
-    if (getattr(result, "temporal_contract", None) or {}).get("is_intraday"):
-        labels = result.session_labels
-        if labels is None or not len(labels) == len(equity) == len(dates):
-            raise ValueError("intraday rolling windows need bar-aligned session_labels")
-        ends = [i for i in range(len(labels)) if i + 1 == len(labels) or labels[i + 1] != labels[i]]
-        equity = [equity[i] for i in ends]
-        dates = [dates[i] for i in ends]
+    ends = session_ends(result)
+    dollars, equity = [dollars[i] for i in ends], [equity[i] for i in ends]
+    dates = [dates[i] for i in ends]
     if len(equity) < 50 or len(dates) < 50:
         return _empty_wf_result(n_windows)
     
@@ -135,7 +129,7 @@ def run_walk_forward_analysis(
         initial = window_equity[0] if window_equity[0] > 0 else equity[0]
         normalized_equity = [initial]
         for j in range(1, len(window_equity)):
-            change = window_equity[j] - window_equity[j-1]
+            change = dollars[start_idx + j] - dollars[start_idx + j - 1]
             normalized_equity.append(normalized_equity[-1] + change)
         
         window_equity_curves.append(normalized_equity)
@@ -144,7 +138,7 @@ def run_walk_forward_analysis(
         # Calculate window metrics from the previous window's last mark, so the move
         # between two windows counts once and window P&L sums to the full P&L.
         metric_equity = equity[start_idx - 1:end_idx] if start_idx else window_equity
-        window_pnl = metric_equity[-1] - metric_equity[0]
+        window_pnl = dollars[end_idx - 1] - dollars[max(start_idx - 1, 0)]
         window_return = (metric_equity[-1] / metric_equity[0] - 1) if metric_equity[0] > 0 else 0
         window_metrics = curve_metrics(metric_equity, periods_per_year=basis)
         window_sharpe = window_metrics.sharpe
@@ -241,6 +235,24 @@ def _entry_bar(trade: dict) -> int | None:
         if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
             return int(value)
     return None
+
+
+def session_ends(result: ResultModel) -> list[int]:
+    """Bar index behind each daily observation. An intraday result is measured on its
+    economic sessions, each valued at its last bar, as the engine's metrics are."""
+    equity, dates = result.equity_curves.get("Combined", []), result.equity_dates or []
+    if not (getattr(result, "temporal_contract", None) or {}).get("is_intraday"):
+        return list(range(min(len(equity), len(dates))))
+    labels = result.session_labels
+    if labels is None or not len(labels) == len(equity) == len(dates):
+        raise ValueError("an intraday run needs bar-aligned session_labels to be measured day by day")
+    return [i for i in range(len(labels)) if i + 1 == len(labels) or labels[i + 1] != labels[i]]
+
+
+def entry_day(trade: dict, dates) -> str:
+    """The trade's entry day, YYYY-MM-DD. Engine trades point into ``dates``, the result's ``equity_dates``."""
+    bar = _entry_bar(trade)
+    return str(trade.get("entry_date") if bar is None else dates[bar])[:10]
 
 
 def _resolve_periods_per_year(result: ResultModel, override: int | None, dates=None) -> int:

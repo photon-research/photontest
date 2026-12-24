@@ -6,21 +6,22 @@
 // differently-ordered, copy so a strategy could flip color between panels).
 //
 // Use `colorForIndex(i)` for stable, modulo-wrapped lookups. Twelve hues, one
-// per run the comparison workbench can show (MAX_COMPARE_RUNS), all distinct.
+// per run the comparison workbench can show (MAX_COMPARE_RUNS). No two of the
+// first ten look alike (CIEDE2000 21 or more, tested), on a dark or a light page.
 
 export const SERIES_PALETTE: readonly string[] = [
   "#6366f1", // indigo
   "#f59e0b", // amber
   "#10b981", // emerald
   "#ef4444", // red
-  "#c084fc", // light purple
-  "#22d3ee", // cyan
-  "#f97316", // orange
-  "#ec4899", // pink
+  "#38bdf8", // sky
+  "#e879f9", // light pink
   "#a3e635", // lime
+  "#a16207", // brown
+  "#9f1239", // wine
+  "#166534", // dark green
   "#fde047", // yellow
-  "#e2e8f0", // light slate
-  "#b45309", // brown
+  "#f97316", // orange
 ];
 
 // L12 — colorblind-safe palette option. Based on the Okabe–Ito qualitative
@@ -37,7 +38,7 @@ export const CB_SAFE_PALETTE: readonly string[] = [
   "#d55e00", // vermillion
   "#f0e442", // yellow
   "#999999", // grey
-  "#ffffff", // white (black is invisible on the dark theme)
+  "#8b5cf6", // violet (white and black each vanish on one theme)
   "#882255", // wine
   "#44aa99", // teal
   "#ddcc77", // sand

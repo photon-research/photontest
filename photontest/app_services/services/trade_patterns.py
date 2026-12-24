@@ -1,16 +1,18 @@
 """Trade pattern analysis service - discover patterns in trade data."""
 from __future__ import annotations
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple
-from datetime import datetime
+from dataclasses import dataclass
+from typing import List, Dict, Sequence, Tuple
+from datetime import date
 from collections import defaultdict
 import numpy as np
+from .analytics import account_trades
+from .walk_forward import entry_day
 
 
 @dataclass
 class TimePattern:
     """Performance pattern by time dimension."""
-    dimension: str  # day_of_week, month, hour, quarter
+    dimension: str  # day_of_week or month
     values: Dict[str, Dict]  # e.g. {"Monday": {"trades": 50, "win_rate": 0.6, "avg_pnl": 100}}
     best_period: str
     worst_period: str
@@ -46,96 +48,30 @@ class TradePatternAnalysis:
     insights: List[str]  # Human-readable insights
 
 
-def analyze_time_patterns(trades: List[Dict]) -> Dict[str, TimePattern]:
-    """Analyze performance by time dimensions."""
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def analyze_time_patterns(trades: List[Dict], dates: Sequence[str]) -> Dict[str, TimePattern]:
+    """Performance by weekday and month of entry. ``dates`` are the run's ``equity_dates``."""
+    entries = [date.fromisoformat(entry_day(t, dates)) for t in trades]
+    pnls = np.array([float(t.get("pnl") or 0) for t in trades])
     patterns = {}
-    
-    # Day of week
-    dow_stats = defaultdict(lambda: {"trades": 0, "wins": 0, "pnl": 0})
-    dow_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-    
-    for t in trades:
-        entry_date = t.get("EntryDate", t.get("entry_date", ""))
-        if not entry_date:
-            continue
-        try:
-            if isinstance(entry_date, str):
-                dt = datetime.strptime(entry_date[:10], "%Y-%m-%d")
-            else:
-                dt = entry_date
-            dow = dow_names[dt.weekday()]
-            pnl = float(t.get("PnL", t.get("pnl", 0)) or 0)
-            
-            dow_stats[dow]["trades"] += 1
-            dow_stats[dow]["pnl"] += pnl
-            if pnl > 0:
-                dow_stats[dow]["wins"] += 1
-        except Exception:
-            continue
-    
-    if dow_stats:
-        dow_values = {}
-        for dow, stats in dow_stats.items():
-            dow_values[dow] = {
-                "trades": stats["trades"],
-                "win_rate": stats["wins"] / max(stats["trades"], 1),
-                "avg_pnl": stats["pnl"] / max(stats["trades"], 1),
-                "total_pnl": stats["pnl"],
+    for dimension, names, keys in (("day_of_week", DAYS, np.array([d.weekday() for d in entries])),
+                                   ("month", MONTHS, np.array([d.month - 1 for d in entries]))):
+        values = {}
+        for key in np.unique(keys):
+            group = pnls[keys == key]
+            values[names[key]] = {
+                "trades": len(group),
+                "win_rate": float((group > 0).mean()),
+                "avg_pnl": float(group.mean()),
+                "total_pnl": float(group.sum()),
             }
-        
-        best_dow = max(dow_values.items(), key=lambda x: x[1]["avg_pnl"])[0] if dow_values else "N/A"
-        worst_dow = min(dow_values.items(), key=lambda x: x[1]["avg_pnl"])[0] if dow_values else "N/A"
-        
-        patterns["day_of_week"] = TimePattern(
-            dimension="day_of_week",
-            values=dow_values,
-            best_period=best_dow,
-            worst_period=worst_dow,
-        )
-    
-    # Month
-    month_stats = defaultdict(lambda: {"trades": 0, "wins": 0, "pnl": 0})
-    month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    
-    for t in trades:
-        entry_date = t.get("EntryDate", t.get("entry_date", ""))
-        if not entry_date:
-            continue
-        try:
-            if isinstance(entry_date, str):
-                dt = datetime.strptime(entry_date[:10], "%Y-%m-%d")
-            else:
-                dt = entry_date
-            month = month_names[dt.month - 1]
-            pnl = float(t.get("PnL", t.get("pnl", 0)) or 0)
-            
-            month_stats[month]["trades"] += 1
-            month_stats[month]["pnl"] += pnl
-            if pnl > 0:
-                month_stats[month]["wins"] += 1
-        except Exception:
-            continue
-    
-    if month_stats:
-        month_values = {}
-        for month, stats in month_stats.items():
-            month_values[month] = {
-                "trades": stats["trades"],
-                "win_rate": stats["wins"] / max(stats["trades"], 1),
-                "avg_pnl": stats["pnl"] / max(stats["trades"], 1),
-                "total_pnl": stats["pnl"],
-            }
-        
-        best_month = max(month_values.items(), key=lambda x: x[1]["avg_pnl"])[0] if month_values else "N/A"
-        worst_month = min(month_values.items(), key=lambda x: x[1]["avg_pnl"])[0] if month_values else "N/A"
-        
-        patterns["month"] = TimePattern(
-            dimension="month",
-            values=month_values,
-            best_period=best_month,
-            worst_period=worst_month,
-        )
-    
+        average = {name: row["avg_pnl"] for name, row in values.items()}
+        patterns[dimension] = TimePattern(dimension=dimension, values=values,
+                                          best_period=max(average, key=average.get),
+                                          worst_period=min(average, key=average.get))
     return patterns
 
 
@@ -295,31 +231,24 @@ def generate_insights(
     return insights
 
 
-def run_pattern_analysis(trades: List[Dict]) -> TradePatternAnalysis:
-    """Run complete trade pattern analysis."""
-    empty_result = TradePatternAnalysis(
-        total_trades=0,
-        time_patterns={},
-        streak_pattern=StreakPattern(0, 0, 0, 0, 0, {}),
-        holding_pattern=HoldingPattern(0, 0, (0, 0), []),
-        insights=["No trades to analyze"],
-    )
-    
+def run_pattern_analysis(trades: List[Dict], dates: Sequence[str]) -> TradePatternAnalysis:
+    """Patterns in the account's trades. ``dates`` are the run's ``equity_dates``: trades point into them."""
+    trades = account_trades(trades)
     if not trades:
-        return empty_result
-    
-    try:
-        time_patterns = analyze_time_patterns(trades)
-        streak = analyze_streaks(trades)
-        holding = analyze_holding(trades)
-        insights = generate_insights(time_patterns, streak, holding, trades)
-    except Exception:
-        return empty_result
-    
+        return TradePatternAnalysis(
+            total_trades=0,
+            time_patterns={},
+            streak_pattern=StreakPattern(0, 0, 0, 0, 0, {}),
+            holding_pattern=HoldingPattern(0, 0, (0, 0), []),
+            insights=["No trades to analyze"],
+        )
+    time_patterns = analyze_time_patterns(trades, dates)
+    streak = analyze_streaks(trades)
+    holding = analyze_holding(trades)
     return TradePatternAnalysis(
         total_trades=len(trades),
         time_patterns=time_patterns,
         streak_pattern=streak,
         holding_pattern=holding,
-        insights=insights,
+        insights=generate_insights(time_patterns, streak, holding, trades),
     )

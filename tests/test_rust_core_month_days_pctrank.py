@@ -17,7 +17,6 @@ from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.evalcheck import check_expressions
 from photontest.engine.source_clock import build_scheduled_bar_context
-from tests.rust_core_reference import daily_last_row_bars_held, python_close_rule_plus_one
 from tests.test_rust_core_evalcheck import panel
 
 core = pytest.importorskip("photon_rust_core")
@@ -31,13 +30,12 @@ def _rows(result):
     return result if isinstance(result, list) else [result]
 
 
-def _strict(build, frame, options, python=None):
-    reference = run_backtest(python() if python else build(), frame, 100_000., {**options, "core": "python"})
+def _strict(build, frame, options):
+    reference = run_backtest(build(), frame, 100_000., {**options, "core": "python"})
     candidate = run_backtest(build(), frame, 100_000., {**options, "core": "rust"})
     assert all(row.get("core_path", "python") == "python" for row in _rows(reference))
     assert all(row["core_path"] == "rust" for row in _rows(candidate)), _rows(candidate)[0].get("core_fallback")
-    case1 = daily_last_row_bars_held(reference, candidate, frame, options)
-    report = compare_results(reference, candidate, kind="case", expected=case1, exact=True)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
     return _rows(reference)
 
@@ -267,7 +265,7 @@ def test_percent_ranks_on_a_named_clock(func, expected):
                                 max_positions=3)
     options = {"timeframe": "30m", "sessions": {"mixed": "08:00 - 11:00"}, "liquidate_on_end": True,
                "allocator_mode": "realtest", "selector_mode": "realtest"}
-    rows = _strict(lambda: [strategy], frame, options, python=lambda: python_close_rule_plus_one([strategy]))
+    rows = _strict(lambda: [strategy], frame, options)
     shares = {t["symbol"]: t["shares"] for t in _trades(rows)}
     assert shares == expected
 

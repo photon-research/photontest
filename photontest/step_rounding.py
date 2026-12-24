@@ -78,6 +78,18 @@ def round_to_step(value, step, mode=0, offset=0.0, factor=1.0):
     return result
 
 
+@register_jitable
+def part_lots(total, fraction, step):
+    """W2-0b M5: the shares a part exit leg (``fraction`` below 1 of ``total``) sells: the product rounded to 1e-9
+    (``rint``, ties to even), then floored to whole lots of ``step``. One rule on both cores (Rust
+    ``part_leg_shares``), their exported order rows and live (``scheduled_exits``); without a step the product
+    stays as it is."""
+    value = total * fraction
+    if step <= 0.0 or not np.isfinite(value):
+        return value
+    return round_to_step(np.rint(value * 1e9) / 1e9, step)
+
+
 # A share amount below this fraction of its order (or of the position it is cut from) is a float
 # artifact, e.g. the cash left over after a fill that spent all of it, not a trade.
 DUST_FRACTION = 1e-9

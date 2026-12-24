@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 const { getPnlAttribution } = vi.hoisted(() => ({ getPnlAttribution: vi.fn() }));
 vi.mock("@/api/compare", () => ({ getPnlAttribution, getRunPeriods: vi.fn(), getRunExposure: vi.fn(), getStrategyExposure: vi.fn() }));
 
+import { RecordContext } from "../RecordBox";
 import BreakdownTab from "../BreakdownTab";
 import { PORTFOLIO_VIEW, breakdownRows, viewFromUrl, viewToUrl } from "@/utils/pnlBreakdown";
 import { resolveWindow } from "@/utils/resultPeriod";
@@ -51,7 +52,7 @@ describe("BreakdownTab", () => {
     expect(screen.getByText(/Arithmetic daily P&L \/ prior equity, cumulated/)).toBeTruthy();
     // The portfolio chart shows its parts.
     const lines = JSON.parse(within(screen.getByTestId("breakdown-chart")).getByTestId("plotly-chart").getAttribute("data-traces")!);
-    expect(lines.map((t: { name: string }) => t.name)).toEqual(["Portfolio", "Long", "Short", "Account residual"]);
+    expect(lines.map((t: { name: string }) => t.name)).toEqual(["Account", "Long", "Short", "Account residual"]);
     fireEvent.click(within(screen.getByTestId("view-picker")).getByRole("button", { name: "Trend" }));
     expect(onViewChange).toHaveBeenCalledWith({ level: "strategy", name: "Trend" });
   });
@@ -64,15 +65,22 @@ describe("BreakdownTab", () => {
     expect(cell("side:long", "pnl")).toBe("+8.00");
     expect(cell("side:long", "contribution")).toBe("+0.80%");
     const lines = JSON.parse(within(screen.getByTestId("breakdown-chart")).getByTestId("plotly-chart").getAttribute("data-traces")!);
-    expect(lines.map((t: { name: string }) => t.name)).toEqual(["Portfolio", "Short"]);
+    expect(lines.map((t: { name: string }) => t.name)).toEqual(["Account", "Short"]);
     expect(lines[1].x).toEqual(["2024-01-03", "2024-01-04"]);
     expect(lines[1].y[1]).toBeCloseTo(-0.1, 9);
   });
 
   it("says how to record the breakdown when the run did not", async () => {
     getPnlAttribution.mockResolvedValue({ run_id: "r3", pnl_attribution: null, refused_entries: null });
-    render(<BreakdownTab run={{ ...RUN, id: "r3" }} view={PORTFOLIO_VIEW} onViewChange={vi.fn()} />);
-    await waitFor(() => expect(screen.getByTestId("breakdown-off").textContent).toMatch(/P&L breakdown.*slower/));
+    const set = vi.fn();
+    const tab = <BreakdownTab run={{ ...RUN, id: "r3" }} view={PORTFOLIO_VIEW} onViewChange={vi.fn()} />;
+    const { rerender } = render(<RecordContext.Provider value={{ on: { include_pnl_attribution: true }, set }}>{tab}</RecordContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("breakdown-off").textContent).toMatch(/Tick the box and press Test.*slower/));
+    fireEvent.click(screen.getByLabelText("P&L breakdown on the next Test"));
+    expect(set).toHaveBeenCalledWith("include_pnl_attribution", false);
+    // A portfolio that is no script has nothing to tick.
+    rerender(<RecordContext.Provider value={null}>{tab}</RecordContext.Provider>);
+    expect(screen.getByTestId("breakdown-off").textContent).toBe("This run did not record the P&L of its parts.");
   });
 
   it("round-trips views through a link and sums rows over a range", () => {

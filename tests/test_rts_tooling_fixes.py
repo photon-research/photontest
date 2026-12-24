@@ -164,7 +164,7 @@ def test_walk_forward_returns_exclude_deposits():
 
     dates = pd.bdate_range("2025-01-06", periods=3)
     row = {"strategy_name": "PORTFOLIO", "initial_capital": 100000.0, "bar_dates": list(dates),
-           "equity_curve": [100000.0, 110000.0, 111100.0], "realtest_compounded": True,
+           "equity_curve": [100000.0, 110000.0, 111100.0], "realtest_compounded": True, "realtest_start_equity": 100000.0,
            "realtest_period_profit": [0.0, 0.0, 1100.0], "realtest_period_allocation": [100000.0, 100000.0, 110000.0]}
     returns = _daily_returns(SimpleNamespace(results=[row]))
     assert returns.tolist() == pytest.approx([0.0, 0.0, 0.01])
@@ -358,6 +358,14 @@ def test_optimize_days_windows_count_days_on_intraday_bars(length, interval, anc
                                           "OptAnchor": anchor})
     assert [(a.strftime("%m-%d"), b.strftime("%m-%d")) for a, b in windows] == expected
     assert all(a.hour == 10 for a, _ in windows) and all(b.hour == 12 for _, b in windows)
+
+
+def test_optimize_window_reads_script_dates_on_the_bars_own_time_zone():
+    from photontest.realtest_execution import _rts_opt_windows
+
+    data = _hourly_panel().tz_localize("America/New_York", level="date")
+    windows = _rts_opt_windows({"start_date": "2025-01-07", "end_date": "2025-01-07"}, data, {})
+    assert windows == [tuple(pd.Timestamp(f"2025-01-07 {hour}:00", tz="America/New_York") for hour in (10, 12))]
 
 
 def test_optimize_days_windows_still_run_on_daily_bars():

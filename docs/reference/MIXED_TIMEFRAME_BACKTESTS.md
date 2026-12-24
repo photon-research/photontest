@@ -44,6 +44,10 @@ one, the engine uses its documented observed-session convention; it cannot infer
 that an arbitrary final partial period is complete. It rejects boundaries that
 would require splitting an observed candle. Supply finer source data instead.
 
+Example: a 4-hour strategy on hourly bars of US stocks. The day's second period, 13:30 to 16:00, is short but decides, because the
+day holds its usual seven bars. On a half day the only period, 09:30 to 13:00, does not decide: at 13:00 nothing in the bars says
+that the day is over. With `calendar: "NYSE"` and the timezone it decides there too.
+
 The corresponding imported RealTest fields are `Settings: BarSize` and each
 `Strategy: BarSize`. Python `bar_size` remains an alias; conflicting clock fields
 are errors. Omitting both (`bar_size` not set, the default) runs the strategy on the
@@ -52,7 +56,10 @@ test clock, the data's timeframe. Since 2026-11-17 `bar_size: daily` is a Daily 
 and meant the data's timeframe.
 
 Ordinary `C`, indicators and `[n]` offsets use the strategy clock. `BarsHeld` also
-counts strategy bars. Imported Data producers and `Extern` retain their own declared
+counts strategy bars: the bar the exit fills in less the bar the entry filled in, whatever
+time of the bar either fills at. A Daily strategy that buys on Tuesday and sells with
+`BarsHeld >= 1` sells on Wednesday, at the open or the close as `exit_time` says; a day
+without a bar of the symbol does not count. Imported Data producers and `Extern` retain their own declared
 clocks and completed-value availability. The pre-existing `Daily(...)` / `TF(...)`
 expression wrappers remain a separate interface with their documented lag rules.
 
@@ -62,7 +69,10 @@ Named sessions can contain split windows and symbol/list rules. A strategy selec
 one with `session`; Data producers can select a session independently. Without a
 calendar, a named-session Daily bar is built from the bars observed inside its
 windows: a missing opening bar makes the next bar the open and
-days without bars are skipped. A day decides at its last bar when that bar reaches
+days without bars are skipped. Without a calendar and a session, hours in which no
+earlier day had a bar (a lunch break) belong to no day; a bar missing where an earlier
+day had one leaves that day without a decision, and so does any such hole in the first
+day, which has no earlier day to tell a break by. A day decides at its last bar when that bar reaches
 the session's declared end; a day missing its tail (or a session wider than the
 data) is known complete only when the next session starts and decides on its first
 bar (deciding at the last observed bar would be look-ahead). Session
@@ -77,7 +87,8 @@ NextClose sizes from its decision bar's close (account equity and cash),
 while shared-capacity admission occurs at execution. It does not reserve a slot in advance.
 
 `{TIF: Day}` keeps a working order through the final window of its logical session,
-including a lunch break. Closed windows cannot fill it. Accepted orders retain their
+including a lunch break. Closed windows cannot fill it. (With bars in the break, such a book runs
+on the Python engine.) Accepted orders retain their
 frozen values; a later false setup does not create a replacement or cancel one.
 
 ## Independent Daily history and Daily-only instruments
@@ -125,12 +136,46 @@ Quarterly/yearly strategy clocks, nonzero scheduled
 fill latency, vendor import services/RTD storage and live OrderClerk integration are
 outside this backtest feature. Existing target-mode price-order and cross-symbol
 `Extern` in `LimitExtra` restrictions also remain. Existing legacy support remains
-unchanged. Live and all-Python protocol runners
+unchanged. All-Python protocol runners
 reject new mixed clocks, named-session/DailySetup behavior and Day order duration;
-equivalent explicit clocks retain the existing single-clock path. Nonempty Data
-definitions and supplied timeframe sources are rejected as backtest-source requests,
-including at the live saved-portfolio loading boundary. All-DSL protocol
+equivalent explicit clocks retain the existing single-clock path. Live and paper trading
+(PhotonLive Pro) refuse, at activation and deploy, a strategy whose decision clock
+(`decision_timeframe`) is an intraday clock coarser than the deployment's intraday bar clock,
+for example `5m` over `1m` bars, for target and rule strategies alike: a live step that
+catches up over a missed or late event would lose that period's decision. Run such a
+strategy as its own deployment on its own bars (two deployments on the account). A Daily
+clock over intraday bars and a Weekly or Monthly clock over daily bars stay allowed. Live
+does not refuse a named session, `DailySetup` or Day order duration by name, but their live
+behaviour is not yet proven: treat them as backtest features until the live README says
+otherwise. Nonempty Data
+definitions are rejected at the live saved-portfolio loading boundary, and so are supplied
+timeframe sources except one daily input read by `Daily()` (below). All-DSL protocol
 wrappers delegate to V3 and can use its backtest support.
+
+## A daily input beside minute bars
+
+A minute book can read the official daily bars (auction opens and closes that minute bars
+miss) through the same `tf_data: {"1d": ...}` input, on both cores and live:
+
+- `Daily(x)` at lag 1 or more reads the supplied rows, with their own history before the first
+  minute bar (a 100-day z-score is ready on the first minute session). `Daily(x, 0)`, the
+  forming day, is still built from the minute bars; a column only the daily bars have is
+  missing there (static metadata stays known).
+- Extra columns of the daily frame are data columns of the daily evaluation:
+  `Daily(AtrZ)` reads a precomputed column.
+- The Rust core runs the plain form: one Daily frame holding exactly the run's symbols, no
+  strategy clock, named Session or Data clock. Other supplied forms fall back to (or, with
+  `rust_only`, are refused for) the Python engine.
+- A session after the supplied source's last row reads missing values, so a stale source
+  shows. Live, where the file ends yesterday, adds an empty row for every session of the
+  minute bars the file has no row for: lag 1 then reads yesterday's row and `Daily(x, 0)` is
+  built from the minutes, as in a backtest over the full file; a file two sessions late, or one
+  missing yesterday inside it, reads missing, never an older day. A row dated on the session
+  itself (a partial live row) is its own period, so lag 1 stays yesterday.
+- Live: name the file in `portfolio_options.tf_data: {"1d": {"data_source":
+  "/absolute/path/daily.parquet"}}`; each event reads it. A symbol without the previous
+  session's row is reported `symbol_data_stale` and enters nothing from `Daily()`. Details:
+  the live README, "Intraday equity books", "Daily inputs".
 
 Trade timestamps describe the execution model's resolution. Portfolio session returns
 use a common reporting boundary and annual session count; bar-level equity remains
@@ -146,6 +191,7 @@ See [examples/intraday_mtf](../../examples/intraday_mtf/README.md):
 4. Managed CSV Daily warmup through the canonical adapter.
 5. Mixed fine/Daily-only symbols with known-open and modeled-range execution labels.
 6. Session-specific Data with RelVol and SameBar history.
+7. A minute book reading official daily bars beside its minutes (`daily_input.py`).
 
 All are offline synthetic mechanics examples, not strategy profitability evidence.
 

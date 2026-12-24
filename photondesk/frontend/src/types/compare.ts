@@ -37,7 +37,8 @@ export interface StatsRow {
   metrics: Record<string, number | null> | null;
   metric_states: Record<string, { status: string; reason?: string }>;
   changed: ConfigChange[];
-  /** scope "strategies" only: the strategy name, null on the portfolio row. */
+  /** scope "strategies" only: the strategy name; null on the portfolio row and on
+   *  the line for the account's money that no strategy owns. */
   strategy?: string | null;
   is_portfolio?: boolean;
   /** "engine": saved run-time values; "window": recomputed for the window. */
@@ -77,7 +78,7 @@ export interface RunExposure {
 export interface StrategyExposure {
   run_id: string;
   dates: string[];
-  /** Gross exposure per bar, percent of the strategy's own equity. */
+  /** Gross exposure per bar, percent of the money the strategy sizes from. */
   series: Record<string, number[]>;
 }
 

@@ -16,7 +16,6 @@ from photontest import AdvancedStrategy
 from photontest.engine.core import corpus
 from photontest.engine.run import run_backtest
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
-from tests.rust_core_reference import python_close_rule_plus_one
 from tests.test_mixed_source_execution import _coarse_strategy, _daily_frame, _fine_frame, _options
 from tests.test_rust_core_real_eod_row import _both, _by_name, _items
 
@@ -79,14 +78,12 @@ def test_stop_through_the_published_open_without_a_tracker():
 @pytest.mark.parametrize("drop", [0, 1])
 def test_supplied_daily_values_reach_the_core_bit_for_bit(drop):
     strategies, frame, options, capital = _first_is_tracker(drop)
-    # KNOWN_BUGS Daily-Intraday-1 case 3 (Rust-only): c1's ThisClose `BarsHeld >= 2` read on a day's last row counts
-    # the closes held before it, so its 1/7 close long (D00, Daily-only) has held 1/8 and 1/9 at 1/10's close and
-    # exits there at D00's 1/10 Daily close ([PY]: 1/9; [PY] runs `BarsHeld >= 3` for the strict compare)
-    _, candidate = _both(strategies, frame, options, capital, python=python_close_rule_plus_one(strategies))
+    # c1's 1/7 close long (D00, Daily-only) leaves with `BarsHeld >= 2` at D00's 1/9 Daily close
+    _, candidate = _both(strategies, frame, options, capital)
     first = next(row for row in _items(candidate) if row["strategy_name"] == "c1")["trades"][0]
     close = options["tf_data"]["1d"].xs("D00", level=1)["C"]
-    assert str(first["exit_timestamp"])[:10] == "2025-01-10"
-    assert first["raw_exit_price"] == pytest.approx(float(close[close.index.strftime("%Y-%m-%d") == "2025-01-10"].iloc[0]),
+    assert str(first["exit_timestamp"])[:10] == "2025-01-09"
+    assert first["raw_exit_price"] == pytest.approx(float(close[close.index.strftime("%Y-%m-%d") == "2025-01-09"].iloc[0]),
                                                     rel=1e-6)
 
 

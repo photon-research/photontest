@@ -26,7 +26,7 @@ import type { SweepSummary } from "@/types/sweep";
 import type { OptimizationOut } from "@/types/optimize";
 import { useUrlViewRestore } from "@/hooks/useUrlViewRestore";
 import { useRunAnnouncements } from "@/hooks/useRunAnnouncements";
-import { useLiveAnswers } from "@/hooks/useLiveAnswers";
+import { useLiveInstalled } from "@/hooks/useLiveInstalled";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useChordShortcuts } from "@/hooks/useChordShortcuts";
 import { useShortcutStore, formatKeysForDisplay } from "@/stores/shortcutStore";
@@ -36,6 +36,7 @@ import { TEMPLATE_CATALOG } from "@/templates/catalog";
 import { buildSessionCreateFromTemplate } from "@/templates/sessionFactory";
 import { createWorkingSessionDraft } from "@/utils/sessionSeeds";
 import { createStarterScriptSession } from "@/utils/starterScript";
+import { errorText, listOwnFiles, openLibraryFile, type LibraryFile } from "@/utils/libraryFiles";
 import { liveTradingEnabled } from "@/constants/featureFlags";
 import { parseLiveLink } from "@/components/live/liveLink";
 import { useLiveStore } from "@/stores/liveStore";
@@ -56,6 +57,11 @@ export default function AppShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [agentVisible, setAgentVisible] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // The user's strategy files, for the palette's "Open file…"; read again each time it opens.
+  const [ownFiles, setOwnFiles] = useState<LibraryFile[]>([]);
+  useEffect(() => {
+    if (paletteOpen) listOwnFiles().then(setOwnFiles).catch(() => setOwnFiles([]));
+  }, [paletteOpen]);
   const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
   const [loadedWorkspaceSessionsIndex, setLoadedWorkspaceSessionsIndex] = useState<number | null>(null);
@@ -622,8 +628,18 @@ export default function AppShell() {
   const handleOpenLive = useCallback(() => {
     flexRef.current?.addLiveDashboardTab();
   }, []);
-  // The Live button and palette item show only when a live daemon answers.
-  const liveAnswers = useLiveAnswers(liveTradingEnabled() && !isPhone);
+  useEffect(() => { // "Paper trade this" made or found a deployment
+    const handler = (e: Event) => {
+      handleOpenLive();
+      const live = useLiveStore.getState();
+      void live.fetchDeployments(); // the list beside it, now and not at its next poll
+      void live.openLink({ deploymentId: (e as CustomEvent<string>).detail, tab: null, date: null });
+    };
+    window.addEventListener("photondesk:open-deployment", handler);
+    return () => window.removeEventListener("photondesk:open-deployment", handler);
+  }, [handleOpenLive]);
+  // The Live button and palette item show in a copy with the live part.
+  const hasLive = useLiveInstalled(liveTradingEnabled() && !isPhone);
 
   const handleOpenReconciliation = useCallback(() => {
     flexRef.current?.addReconciliationTab();
@@ -826,6 +842,22 @@ export default function AppShell() {
       keywords: ["create", "rts", "realtest", "script", "file"],
     });
     commands.push({
+      id: "open-file",
+      label: "Open file…",
+      action: () => {},
+      keywords: ["open", "file", "script", "rts", "library", "folder"],
+      submenu: () =>
+        ownFiles.map((file) => ({
+          id: `file-${file.fullPath}`,
+          label: file.path,
+          shortcut: file.root.label,
+          action: () => {
+            openLibraryFile(file.root, file.path, handleOpenSession)
+              .catch((err) => window.alert(`Could not open ${file.path}: ${errorText(err)}`));
+          },
+        })),
+    });
+    commands.push({
       id: "new-portfolio-test",
       label: "New PTS Script",
       action: () => {
@@ -860,7 +892,7 @@ export default function AppShell() {
     commands.push({ id: "open-recent-runs", label: "Open Compare (all runs)", action: handleOpenRecentRuns, keywords: ["runs", "history", "overview", "cross-session", "recent", "compare"] });
     commands.push({ id: "open-data-explorer", label: "Open Data Explorer", action: handleOpenDataExplorer, keywords: ["data", "files"] });
     commands.push({ id: "open-reconciliation", label: "Open Reconciliation (RealTest files)", action: handleOpenReconciliation, keywords: ["recon", "reconciliation", "realtest", "ratchet", "compare", "artifact"] });
-    if (liveAnswers) {
+    if (hasLive) {
       commands.push({ id: "open-live", label: "Open Live Trading", action: handleOpenLive, keywords: ["live", "trading", "deploy"] });
     }
     if (embeddedAgentAvailable) {
@@ -973,6 +1005,7 @@ export default function AppShell() {
     activeSessionId,
     visibleSessions,
     sessions,
+    ownFiles,
     sessionSweeps,
     sessionOptimizations,
     hint,
@@ -982,7 +1015,7 @@ export default function AppShell() {
     handleOpenCompare,
     handleOpenDataExplorer,
     handleOpenLive,
-    liveAnswers,
+    hasLive,
     handleOpenReconciliation,
     handleOpenRecentRuns,
     handleOpenTemplateGallery,
@@ -1033,7 +1066,7 @@ export default function AppShell() {
         onWorkspaceChange={handleWorkspaceChange}
         workspaceNames={workspaceNames}
         onRenameWorkspace={handleRenameWorkspace}
-        onOpenLive={liveAnswers ? handleOpenLive : undefined}
+        onOpenLive={hasLive ? handleOpenLive : undefined}
         onOpenRecentRuns={handleOpenRecentRuns}
       />
       <SidebarPanel

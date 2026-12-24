@@ -196,7 +196,7 @@ class PortfolioReport:
                         start = int(np.argmax(valid))
                         trimmed = tweq_curve[start:]
                         if trimmed.size > 1 and trimmed[0] > 0:
-                            metrics_input = dict(res)
+                            metrics_input = {key: value for key, value in res.items() if key != "equity_curve_percent"}
                             metrics_input["equity_curve"] = trimmed.tolist()
                             metrics_input["initial_capital"] = float(trimmed[0])
                             metrics_input["final_equity"] = float(trimmed[-1])

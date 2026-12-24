@@ -35,6 +35,7 @@ test.describe("Comparison workbench", () => {
 
     await desk.goto();
     await desk.openSessionFromSidebar(sessionId);
+    await desk.openRunDetails();
     const runHistory = page.getByTestId("run-history-strip");
     await expect(runHistory.locator("[data-run-id]")).toHaveCount(3, { timeout: 60000 });
     await runHistory.getByRole("button", { name: "All", exact: true }).click();

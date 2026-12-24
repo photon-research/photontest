@@ -100,16 +100,24 @@ class RiskMetrics:
         std_dev = np.std(recent_returns, ddof=1)
         return std_dev * np.sqrt(self.calc.periods_per_year) * 100.0
     
+    def _entered_returns(self) -> np.ndarray:
+        """A script row's returns from its first entry (empty without one), the span its Sharpe reads."""
+        import pandas as pd
+        first_date = self.calc.results.get("realtest_first_entry_date")
+        dates = self.calc.results.get("realtest_period_dates", self.calc.results.get("bar_dates"))
+        if first_date is None or dates is None or not len(dates):
+            return np.asarray([], dtype=float)
+        return self.calc.returns[int(pd.DatetimeIndex(dates).searchsorted(pd.Timestamp(first_date))):]
+
+    def sharpe_years(self) -> float:
+        """The years of returns behind the Sharpe ratio."""
+        script = self.calc.results.get("realtest_compounded") is not None
+        return len(self._entered_returns() if script else self.calc.returns) / self.calc.periods_per_year
+
     def _sharpe_ratio(self) -> float:
         """Sharpe ratio calculation"""
         if self.calc.results.get("realtest_compounded") is not None:
-            import pandas as pd
-            first_date = self.calc.results.get("realtest_first_entry_date")
-            dates = self.calc.results.get("realtest_period_dates", self.calc.results.get("bar_dates"))
-            if first_date is None or dates is None or not len(dates):
-                return float("nan")
-            first = int(pd.DatetimeIndex(dates).searchsorted(pd.Timestamp(first_date)))
-            return realtest_sharpe(self.calc.returns[first:], self.calc.periods_per_year)
+            return realtest_sharpe(self._entered_returns(), self.calc.periods_per_year)
         if len(self.calc.net_pct) <= 1:
             return 0.0
         
@@ -233,27 +241,9 @@ class RiskMetrics:
         if ulcer == 0:
             return 0.0
 
-        if self.calc.results.get("realtest_compounded") is not None:
-            from .basic_metrics import BasicMetrics
-            basic = BasicMetrics(self.calc)
-            return basic._calculate_ror(basic._calculate_years()) / (ulcer / 100.0)
-        
-        # Get ROR from basic metrics calculation
-        years = float(self.calc.periods) / float(self.calc.periods_per_year)
-        if years <= 0.0 or self.calc.initial_capital <= 0:
-            return 0.0
-
-        total_return = float(self.calc.final_equity) / float(self.calc.initial_capital) - 1.0
-        base = 1.0 + total_return
-        if years >= 1.0:
-            if base <= 0.0:
-                ror = -1.0
-            else:
-                ror = base ** (1.0 / years) - 1.0
-        else:
-            ror = total_return / years
-        
-        return ror / (ulcer / 100.0)
+        from .basic_metrics import BasicMetrics
+        basic = BasicMetrics(self.calc)
+        return basic._calculate_ror(basic._calculate_years()) / (ulcer / 100.0)
     
     def _ror_to_ulcer_1y(self) -> float:
         """1-year ROR to Ulcer Index ratio"""
@@ -261,25 +251,5 @@ class RiskMetrics:
         if ulcer_1y == 0:
             return 0.0
 
-        if self.calc.results.get("realtest_compounded") is not None:
-            from .basic_metrics import BasicMetrics
-            return BasicMetrics(self.calc)._calculate_ror_1y() / (ulcer_1y / 100.0)
-        
-        # Calculate 1-year ROR
-        if self.calc.periods < self.calc.periods_per_year:
-            years = float(self.calc.periods) / float(self.calc.periods_per_year)
-            total_return = float(self.calc.final_equity) / float(self.calc.initial_capital) - 1.0
-            base = 1.0 + total_return
-            if years <= 0.0:
-                ror_1y = 0.0
-            elif base <= 0.0:
-                ror_1y = -1.0
-            else:
-                ror_1y = total_return / years
-        else:
-            per_1y = min(self.calc.periods_per_year, self.calc.periods - 1)
-            equity_1y_ago = self.calc.equity_curve[-per_1y - 1]
-            current_equity = self.calc.equity_curve[-1]
-            ror_1y = (current_equity / equity_1y_ago) - 1 if equity_1y_ago > 0 else 0.0
-        
-        return ror_1y / (ulcer_1y / 100.0)
+        from .basic_metrics import BasicMetrics
+        return BasicMetrics(self.calc)._calculate_ror_1y() / (ulcer_1y / 100.0)

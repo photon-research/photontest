@@ -9,6 +9,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from photontest import reference
@@ -42,11 +44,14 @@ def test_shipped_pack_has_a_python_api_case_and_an_rts_case() -> None:
     assert set(kinds) == {"builtin", "rts"}
     assert (PACK_DIR / kinds["rts"]["script"]).is_file()
     assert [case["name"] for case in pack["cases"] if case["kind"] == "builtin"] == [
-        "python_api_daily", "target_events_daily", "weight_book_daily"]
+        "python_api_daily", "target_events_daily", "weight_book_daily", "weight_book_risk_weekly",
+        "weight_book_times", "target_futures_daily", "script_part_twin_daily", "script_part_blend_daily"]
     for case in pack["cases"]:
         assert case["options"]["core"] == "rust_only" and case["expected"]["core_path"] == ["rust"]
         # a target owner's fills are episodes, not trades: its case is pinned by its equity and metrics
-        assert case["expected"]["trade_count"] > 0 or case["name"] in {"target_events_daily", "weight_book_daily"}
+        assert case["expected"]["trade_count"] > 0 or case["name"] in {
+            "target_events_daily", "weight_book_daily", "weight_book_risk_weekly", "weight_book_times",
+            "target_futures_daily", "script_part_twin_daily", "script_part_blend_daily"}
 
 
 @needs_rust
@@ -62,7 +67,7 @@ def test_shipped_pack_passes_on_the_rust_core(capsys) -> None:
 def test_text_check_prints_pass_per_case(capsys) -> None:
     assert main(["reference", "check"]) == 0
     out = capsys.readouterr().out
-    assert out.count("PASS ") == 4 and "reference: 4 PASS, 0 FAIL" in out
+    assert out.count("PASS ") == 9 and "reference: 9 PASS, 0 FAIL" in out
 
 
 @needs_rust
@@ -256,3 +261,26 @@ def test_named_folders_are_found_and_exports_skipped(tmp_path) -> None:
     script = tmp_path / "s.rts"
     script.write_text("Import:\n    DataPath: ?scriptpath?\\bars\n    SaveTradesAs: out.csv\n", encoding="utf-8")
     assert reference.script_named_files(script) == [tmp_path / "bars"]
+
+
+@needs_rust
+def test_a_pack_that_differs_only_in_its_percentages_says_why(tmp_path, capsys) -> None:
+    script, pack_path = tmp_path / "half.rts", tmp_path / "half.json"
+    rows = [f"{day.date()},AAA,{p},{p + 1},{p - 1},{p},1000" for day, p in zip(
+        pd.bdate_range("2020-01-01", periods=300), (100 + 10 * np.sin(np.arange(300) / 7)).round(2))]
+    (tmp_path / "bars.csv").write_text("\n".join(["Date,Symbol,Open,High,Low,Close,Volume", *rows]))
+    script.write_text("Settings:\n    DataFile: bars.csv\n    AccountSize: 100000\nStrategy: A\n    Side: Long\n    EntrySetup: C > MA(C, 5)\n"
+                      "    ExitRule: C < MA(C, 5)\n    Quantity: 60\n    QtyType: Percent\n    Allocation: 50000\n")
+    assert main(["reference", "make", str(script), "--out", str(pack_path)]) == 0
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    for row in pack["cases"][0]["expected"]["metrics"].values():  # as measured on the account
+        row["ROR"], row["MaxDD"] = row["ROR"] / 2, row["MaxDD"] / 2
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["reference", "check", str(pack_path)]) == 1
+    assert "The trades and the money are the same." in capsys.readouterr().out
+    pack["cases"][0]["expected"]["metrics"] = {name: {**row, "final_equity": row["final_equity"] + 500}
+                                               for name, row in pack["cases"][0]["expected"]["metrics"].items()}
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    assert main(["reference", "check", str(pack_path)]) == 1
+    assert "are the same" not in capsys.readouterr().out

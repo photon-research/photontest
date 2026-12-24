@@ -42,7 +42,7 @@ import pandas as pd
 
 from photontest.advanced_strategy import AdvancedStrategy
 from photontest.data import load_flexdata
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 from photontest.metrics.reporting import calculate_metrics
 
 
@@ -173,9 +173,9 @@ def run_portfolio(
 ) -> list[dict]:
     strategies = build_strategies()
     options = engine_options or default_engine_options(strategies)
-    results = run_backtest_advanced_fast(strategies, df, initial_capital=initial_capital, options=options)
+    results = run_backtest(strategies, df, initial_capital=initial_capital, options=options)
     if not isinstance(results, list) or len(results) != len(strategies) + 1:
-        raise RuntimeError(f"Unexpected result shape from run_backtest_advanced_fast: {type(results)!r}")
+        raise RuntimeError(f"Unexpected result shape from run_backtest: {type(results)!r}")
     return results
 
 
@@ -191,7 +191,7 @@ def run_standalone_checks(
         "shared_indicators": True,
     }
     return [
-        run_backtest_advanced_fast(strategy, df, initial_capital=initial_capital, options=options)
+        run_backtest(strategy, df, initial_capital=initial_capital, options=options)
         for strategy in build_strategies()
     ]
 

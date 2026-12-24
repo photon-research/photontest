@@ -20,7 +20,6 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
-from tests.rust_core_reference import daily_last_row_bars_held
 
 pytest.importorskip("photon_rust_core")
 
@@ -71,15 +70,13 @@ def _build(**fields):
     return build
 
 
-def _strict(build, frame, options, capital=100_000., case1=False):
+def _strict(build, frame, options, capital=100_000.):
     reference = run_backtest(build(), frame.copy(), capital, {**options, "core": "python", "bar_core": "off"})
     candidate = run_backtest(build(), frame.copy(), capital, {**options, "core": "rust"})
     fallback = next((row["core_fallback"] for row in _rows(candidate) if row.get("core_fallback")), None)
     assert fallback is None, fallback
     assert all(row.get("core_path") == "rust" for row in _rows(candidate))
-    # case1: a Daily clock over hourly bars, KNOWN_BUGS Daily-Intraday-1 case 1 (the last-hour liquidation's Bars)
-    expected = daily_last_row_bars_held(reference, candidate, frame, options) if case1 else []
-    report = compare_results(reference, candidate, kind="case", exact=True, expected=expected)
+    report = compare_results(reference, candidate, kind="case", exact=True)
     assert report.passed, report.text()
     assert _warnings(reference) == _warnings(candidate)
     assert [row.get("refused_entries") for row in _rows(candidate)] == [
@@ -111,7 +108,7 @@ def test_first_candidate_without_a_bar():
 
 
 def test_daily_clock_over_hourly_bars():
-    reference = _strict(_build(decision_timeframe="1d"), _frame(days=12, hourly=True), HOURLY, case1=True)
+    reference = _strict(_build(decision_timeframe="1d"), _frame(days=12, hourly=True), HOURLY)
     assert _most_entries_per_bar(reference) == 3
 
 

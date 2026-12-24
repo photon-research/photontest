@@ -180,12 +180,17 @@ def test_read_only_probe_never_syncs(monkeypatch) -> None:
 
 def test_one_registry_path(monkeypatch, tmp_path) -> None:
     # X-ARCH-04: agent, MCP, CLI and PhotonDesk count trials in one file.
-    from photontest.research.cli import _default_registry_path
+    from types import SimpleNamespace
+
+    from photontest.research.cli import _registry_path
+    from photontest_agent.session import _open_trial_registry
 
     monkeypatch.delenv("PHOTONTEST_TRIAL_REGISTRY_PATH", raising=False)
     monkeypatch.delenv("PHOTONDESK_TRIAL_REGISTRY_PATH", raising=False)
     monkeypatch.setenv("PHOTONDESK_DATA_DIR", str(tmp_path / "desk"))
     expected = (tmp_path / "desk" / "trial_registry.db").resolve()
-    assert _default_registry_path() == expected
-    assert AgentSession()._trial_registry_path == expected
-    assert PhotonTestMCPServer().session._trial_registry_path == expected
+    assert _registry_path(SimpleNamespace(registry=None), {}, tmp_path) == expected
+    for session in (AgentSession(), PhotonTestMCPServer().session):
+        registry = _open_trial_registry(session.config.trial_registry_path)
+        registry.close()
+        assert registry.path == expected

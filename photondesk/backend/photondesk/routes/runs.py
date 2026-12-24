@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -41,6 +42,27 @@ def _get_run_store():
     if _run_store is None:
         raise RuntimeError("Run store not initialized")
     return _run_store
+
+
+@lru_cache(maxsize=64)  # a finished run keeps its files, and the check asks after every pause in typing
+def _given_files(run_id: str) -> dict[str, str]:
+    return _get_run_store().rts_bindings(run_id)
+
+
+def script_bindings(session, text: str) -> dict[str, str]:
+    """Local files for the paths a script names, as its last Test was given them: Test and the check read the same.
+    A path that ``text`` no longer names, or a file that is gone, is left out."""
+    from photontest.rts_import import _bind_rts_files, parse_rts_text
+
+    last = _get_run_store().latest_completed_run(session.id, kind="rts_test") if session else None
+    kept = {}
+    for name, file in (_given_files(last.id) if last else {}).items():
+        try:
+            _bind_rts_files(parse_rts_text(text, source_path=session.origin_path, _file_bindings={name: file}), {name: file})
+            kept[name] = file
+        except (ValueError, OSError):
+            pass
+    return kept
 
 
 def _get_run_manager():
@@ -181,7 +203,9 @@ async def start_run(session_id: str, body: RunStart | None = None):
             raise HTTPException(status_code=400, detail="Session has no portfolio config")
     elif session.source_format != "rts" or not session.origin_path:
         raise HTTPException(status_code=400, detail="RTS runs need a session opened from an .rts file")
-    if not body.rerun:
+    if (body.open_holdout or body.reopen) and kind != "rts_test":
+        raise HTTPException(status_code=400, detail="Only the Test of a script can open the days set aside")
+    if not body.rerun and not body.open_holdout:
         # Nothing changed: show the earlier run at once (the user can still run it again).
         earlier = await _reusable_run(session, kind, body, portfolio_config)
         if earlier is not None:
@@ -210,9 +234,12 @@ async def start_run(session_id: str, body: RunStart | None = None):
                 **({"resolved_source_sha256": resolved} if resolved else {}),
                 **{
                     name: value for name, value in (
+                        ("bindings", script_bindings(session, text) or None),
                         ("include_pnl_attribution", body.include_pnl_attribution),
                         ("include_refused_entries", body.include_refused_entries),
                         ("engine_options", body.engine_options),
+                        ("open_holdout", body.open_holdout),
+                        ("reopen", body.reopen or None),
                     ) if value is not None
                 },
             },
@@ -308,27 +335,50 @@ def export_run_code(session_id: str, run_id: str):
     )
 
 
+def _script_source(session_id: str, run_id: str) -> dict:
+    """The text a run kept and the script file its session was opened from (None for other runs)."""
+    session = _get_session_store().get(session_id)
+    return {"source_text": (_get_run_store().get_source(run_id) or {}).get("source_text"),
+            "origin_path": session.origin_path if session is not None else None}
+
+
 @router.post("/{session_id}/runs/{run_id}/explain")
 def explain_run_trade(session_id: str, run_id: str, body: ExplainRequest) -> dict:
-    """Why one entry did or did not happen: reruns the run's frozen config with a one-date trace."""
+    """Why one entry did or did not happen, from what the run recorded or one rerun of the same inputs."""
     from photondesk.services.explain_service import explain_run_entry
 
     run = _get_run_store().get(run_id)
     if run is None or run.session_id != session_id:
         raise HTTPException(status_code=404, detail="Run not found")
-    if not run.portfolio_config:
-        raise HTTPException(status_code=400, detail="Run has no portfolio config")
+    refused = _get_run_store().get_strategy_data(run_id).get("refused_entries")
     try:
-        return explain_run_entry(
-            run.portfolio_config, strategy=body.strategy, symbol=body.symbol, date=body.date
-        )
-    except ValueError as exc:
+        return explain_run_entry(run, strategy=body.strategy, symbol=body.symbol, date=body.date,
+                                 trade_index=body.trade_index, refused=refused, **_script_source(session_id, run_id))
+    except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _without_lists(value):
+    return {key: _without_lists(item) for key, item in value.items() if not isinstance(item, list)} if isinstance(value, dict) else value
+
+
+def _runs_with_days_set_aside(session_id: str) -> set[str]:
+    """The session's script runs that reach into the days its script has set aside, before or after the run was made."""
+    from photondesk.routes.script_reports import session_holdout
+
+    try:
+        start = session_holdout(session_id)["start"]
+    except (HTTPException, OSError, ValueError):
+        return set()  # no script, or one that does not read: no days to name
+    return _get_run_store().script_runs_reaching(session_id, start) if start else set()
 
 
 @router.get("/{session_id}/runs", response_model=list[RunSummary])
 def list_runs(session_id: str):
-    return _get_run_store().list_runs(session_id)
+    runs, seen = _get_run_store().list_runs(session_id), _runs_with_days_set_aside(session_id)
+    for run in runs:
+        run.shows_days_set_aside = run.id in seen
+    return runs
 
 
 @router.get("/{session_id}/runs/{run_id}", response_model=RunOut)
@@ -336,7 +386,26 @@ def get_run(session_id: str, run_id: str):
     run = _get_run_store().get(run_id)
     if run is None or run.session_id != session_id:
         raise HTTPException(status_code=404, detail="Run not found")
+    tables = (run.rts or {}).get("tables") or {}
+    if run.kind == "rts_test" and "stats" in tables:
+        # One row per day and strategy, tens of thousands: the page asks for them when it shows them.
+        stats = tables["stats"]
+        run.rts = {**run.rts, "tables": {**tables, "stats": {**stats, "rows": [], "row_count": len(stats["rows"])}}}
+    for key in ("realtest_accounting", "strategy_percent"):  # the page reads what they say, not their values per bar
+        if kept := (run.equity_series or {}).get(key):
+            run.equity_series[key] = _without_lists(kept)
+    run.shows_days_set_aside = run_id in _runs_with_days_set_aside(session_id)
     return run
+
+
+@router.get("/{session_id}/runs/{run_id}/tables/{name}")
+def get_run_table(session_id: str, run_id: str, name: str) -> dict:
+    """One whole table of a script run, such as a Test's stats history, which the run itself leaves out."""
+    run = _get_run_store().get(run_id)
+    table = ((run.rts or {}).get("tables") or {}).get(name) if run and run.session_id == session_id else None
+    if table is None:
+        raise HTTPException(status_code=404, detail="Table not found")
+    return table
 
 
 @router.get("/{session_id}/runs/{run_id}/files/{name:path}")
@@ -431,7 +500,7 @@ def get_extended_metrics(session_id: str, run_id: str):
     run = _get_run_store().get(run_id)
     if run is None or run.session_id != session_id:
         raise HTTPException(status_code=404, detail="Run not found")
-    return compute_extended_metrics(run.metrics, run.equity_series, run.trades)
+    return compute_extended_metrics(run.metrics, run.trades)
 
 
 @router.get("/{session_id}/runs/{run_id}/bars", response_model=RunBarsOut)
@@ -444,25 +513,19 @@ def get_run_bars(
 ):
     """Load per-symbol OHLC bars for a completed run (for trade drill-down charts).
 
-    Reconstructs the engine spec from the run's frozen portfolio_config and
-    returns candlestick bars. Returns bars=[] for an unknown symbol/empty range.
+    The bars come from the data the run read; when those bars cannot be read again, the
+    answer says why. Returns bars=[] for an unknown symbol/empty range.
     """
     from photondesk.services.bars_service import load_run_bars
 
     run = _get_run_store().get(run_id)
     if run is None or run.session_id != session_id:
         raise HTTPException(status_code=404, detail="Run not found")
-    if not run.portfolio_config:
-        raise HTTPException(status_code=400, detail="Run has no portfolio config")
-
-    bars = load_run_bars(
-        run_portfolio_config=run.portfolio_config,
-        data_source=run.data_source,
-        symbol=symbol,
-        start=start,
-        end=end,
-    )
-    return RunBarsOut(symbol=symbol, bars=bars)
+    try:
+        bars, note = load_run_bars(run, symbol, start, end, **_script_source(session_id, run_id))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RunBarsOut(symbol=symbol, bars=bars, note=note)
 
 
 @queue_router.get("/queue", response_model=list[RunSummary])

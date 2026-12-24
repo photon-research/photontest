@@ -1,6 +1,6 @@
 """Defect D: a script without AccountType is cash-capped; native defaults to a Margin account.
 
-Native RealTest 2.0.99.22 (AccountType doc: Margin is the default; MinFreeCash then has no
+Native RealTest (AccountType doc: Margin is the default; MinFreeCash then has no
 floor). AAA 5000 shares at the Jan 5 open (100),
 500,000 on a 100,000 account.
 - d_default_market, d_default_uncompounded, d_margin_explicit: 5000 shares fill.

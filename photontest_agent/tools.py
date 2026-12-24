@@ -233,17 +233,18 @@ def run_walk_forward(run_id: str, n_windows: int = 4) -> Dict[str, Any]:
     """Slice a completed run's result into N windows (no re-run, no re-optimization)."""
     return get_session().run_walk_forward(run_id, n_windows)
 
-def run_monte_carlo(run_id: str, n_simulations: int = 1000, seed: Optional[int] = None) -> Dict[str, Any]:
-    """Run Monte Carlo simulation on a completed run."""
-    return get_session().run_monte_carlo(run_id, n_simulations, seed)
+def run_monte_carlo(run_id: str, n_simulations: int = 1000, seed: Optional[int] = None,
+                    method: str = "bootstrap") -> Dict[str, Any]:
+    """Run Monte Carlo simulation (bootstrap or shuffle) on a completed run."""
+    return get_session().run_monte_carlo(run_id, n_simulations, seed, method)
 
 def run_sensitivity_analysis(run_id: str) -> Dict[str, Any]:
     """Run sensitivity analysis on a completed run."""
     return get_session().run_sensitivity_analysis(run_id)
 
-def run_regime_analysis(run_id: str) -> Dict[str, Any]:
-    """Run regime analysis on a completed run."""
-    return get_session().run_regime_analysis(run_id)
+def run_regime_analysis(run_id: str, benchmark: Optional[str] = None) -> Dict[str, Any]:
+    """How a completed run did while the benchmark (a Yahoo symbol) rose, fell or went sideways."""
+    return get_session().run_regime_analysis(run_id, benchmark)
 
 def run_parameter_sweep(
     portfolio_name: str,

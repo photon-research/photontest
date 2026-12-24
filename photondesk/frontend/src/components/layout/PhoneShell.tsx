@@ -19,8 +19,11 @@ import { ALL_PERIOD, periodFromUrl, periodToUrl, resolveWindow, type ResultPerio
 import { readUrlView, writeUrlView } from "@/utils/urlView";
 import BenchmarkPicker from "@/components/results/BenchmarkPicker";
 import OverviewTab from "@/components/results/OverviewTab";
-import MonthlyTab from "@/components/results/MonthlyTab";
+import HonestyLine from "@/components/results/HonestyLine";
+import ExposureChart from "@/components/results/ExposureChart";
+import ReturnSpread from "@/components/results/ReturnSpread";
 import PeriodBar from "@/components/results/PeriodBar";
+import { KeyStrip } from "@/components/results/StatCards";
 import PhoneScriptEditor from "./PhoneScriptEditor";
 import { FollowSwitch } from "@/components/agent/AgentConnectDialog";
 import type { SessionSummary, Session } from "@/types/session";
@@ -145,8 +148,8 @@ function Results({ sessionId, runId, onRun, period, onPeriod }: {
   // Null while the picked run loads: the old one is not drawn, measured or linked.
   const run = loaded && loaded.id === pickedId ? loaded : null;
   // A period outside this run shows the whole run, measured from its starting money.
-  const win = useMemo(() => resolveWindow(period, run?.equity_series, run?.metrics?.["Initial Capital"]), [period, run]);
-  const { shown, benchmarkMetrics, picker } = useShownRun(run, win, true);
+  const win = useMemo(() => resolveWindow(period, run?.equity_series), [period, run]);
+  const { shown, benchmarkMetrics, picker } = useShownRun(run, win);
 
   const shownId = run?.id ?? null;
   useEffect(() => {
@@ -178,18 +181,22 @@ function Results({ sessionId, runId, onRun, period, onPeriod }: {
       {run && shown ? (
         <>
           {win && run.equity_series && (
-            <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} onChange={onPeriod}>
-              {picker && <BenchmarkPicker {...picker} />}
-            </PeriodBar>
+            <div className="border-b border-slate-800 px-3 py-1">
+              <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} onChange={onPeriod}>
+                {picker && <BenchmarkPicker {...picker} />}
+              </PeriodBar>
+            </div>
           )}
+          <KeyStrip run={run} window={win} benchmarkMetrics={benchmarkMetrics} />
+          {run.kind === "rts_test" && <HonestyLine run={run} />}
           <OverviewTab
             run={shown}
             benchmarkMetrics={benchmarkMetrics}
             window={win}
             onRangeChange={(range) => onPeriod(range ? { kind: "custom", start: range[0], end: range[1] } : ALL_PERIOD)}
           />
-          {/* The monthly table is on the page above; the rest of the Monthly tab follows it. */}
-          {win && <MonthlyTab heatmap={false} equitySeries={shown.equity_series} trades={run.trades} window={win} />}
+          {win && <ExposureChart run={run} window={win} />}
+          {win && <ReturnSpread equitySeries={shown.equity_series} trades={run.trades} window={win} />}
         </>
       ) : (
         <Empty>Loading the run…</Empty>
@@ -230,7 +237,7 @@ function Runs({ onPick }: { onPick: (item: RunListItem) => void }) {
                   </span>
                   <span className="block truncate font-mono text-mini text-slate-500">
                     {r.status === "completed"
-                      ? `CAGR ${r.cagr == null ? "—" : metricMeta(registry, "CAGR").format(r.cagr)} · DD ${r.max_dd == null ? "—" : metricMeta(registry, "MaxDD").format(r.max_dd)} · ${r.trades ?? 0} tr`
+                      ? `${r.cagr == null ? "—" : metricMeta(registry, "CAGR").format(r.cagr)} per year · worst fall ${r.max_dd == null ? "—" : metricMeta(registry, "MaxDD").format(r.max_dd)} · ${(r.trades ?? 0).toLocaleString()} trades`
                       : r.status}
                     {" · "}{age(r.created_at)}
                   </span>

@@ -4,7 +4,7 @@ interface Props {
 
 const METRIC_LABELS: Record<string, string> = {
   sharpe: "Sharpe",
-  cagr: "CAGR",
+  cagr: "Per year",
   max_dd: "Max DD",
 };
 

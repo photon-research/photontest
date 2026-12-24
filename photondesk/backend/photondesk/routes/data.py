@@ -462,35 +462,24 @@ def list_datasets(
     return page
 
 
+def _data_file(path: str) -> Path:
+    """The data file at ``path``, only inside the catalog's data folders. Outside them the answer (403) does not say whether
+    the file exists."""
+    p, resolved = Path(path), Path(path).resolve()
+    if not any(resolved.is_relative_to(Path(d).resolve()) for d in _get_catalog().list_directories()):
+        raise HTTPException(status_code=403, detail="Access denied: path is outside the catalog's allowed data directories")
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    return p
+
+
 @router.get("/preview", response_model=DataPreviewOut)
 def preview_dataset(
     path: str = Query(..., description="Path to the dataset file"),
     rows: int = Query(10, ge=1, le=1000, description="Number of rows to preview"),
 ):
-    p = Path(path)
+    _data_file(path)
     catalog = _get_catalog()
-
-    # Security: constrain preview to the catalog's allowed data directories to
-    # prevent arbitrary-file-read / path-traversal via crafted ?path= values.
-    # The allowlist (403) check runs BEFORE the existence (404) check so an
-    # out-of-tree path can't be used as a file-existence oracle.
-    resolved = p.resolve()
-    allowed_dirs = (
-        catalog.list_directories()
-        if hasattr(catalog, "list_directories")
-        else [str(d) for d in getattr(catalog, "_data_dirs", [])]
-    )
-    if not any(
-        resolved.is_relative_to(Path(d).resolve()) for d in allowed_dirs
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Access denied: path is outside the catalog's allowed data directories",
-        )
-
-    if not p.exists():
-        raise HTTPException(status_code=404, detail="File not found")
-
     try:
         df = catalog.preview_data(path, n_rows=rows)
     except Exception as e:
@@ -511,3 +500,57 @@ def preview_dataset(
         rows=safe_records,
         row_count=row_count,
     )
+
+
+class YahooRequest(BaseModel):
+    symbols: list[str]
+
+
+class YahooPrices(BaseModel):
+    symbols: list[str]
+    # First and last day of the saved bars, over all symbols.
+    start: str
+    end: str
+    folder: str
+    # The last day of each symbol that lacks the last finished one.
+    behind: dict[str, str]
+
+
+@router.post("/yahoo", response_model=YahooPrices)
+def get_yahoo_prices(body: YahooRequest):
+    """Download free daily prices, or bring the saved ones up to date (``photontest.data.load_saved_yahoo``)."""
+    from photontest.data import load_saved_yahoo, stale_yahoo, yahoo_folder
+
+    symbols = list(dict.fromkeys(s.strip().upper() for s in body.symbols if s.strip()))
+    if not symbols:
+        raise HTTPException(status_code=422, detail="Type one or more symbols, for example SPY, QQQ")
+    try:
+        prices = load_saved_yahoo(symbols)
+    except (ValueError, ImportError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    dates = prices.index.get_level_values("date")
+    return YahooPrices(symbols=symbols, start=str(dates.min().date()), end=str(dates.max().date()),
+                       folder=str(yahoo_folder()), behind=stale_yahoo(prices))
+
+
+# The check reads the whole file, as a run would; the terminal is the place for a file that may not fit in memory.
+MAX_CHECK_BYTES = 500_000_000
+
+
+class QualityRequest(BaseModel):
+    path: str
+    calendar: str | None = None
+
+
+@router.post("/quality")
+def check_data_quality(body: QualityRequest):
+    """What looks wrong in a data file's prices (``photontest.data_check``)."""
+    p = _data_file(body.path)
+    if p.stat().st_size > MAX_CHECK_BYTES:
+        raise HTTPException(status_code=413, detail="This file is too large to check here. In a terminal: photontest data check FILE")
+    from photontest import data_check
+
+    try:
+        return data_check(str(p), calendar=body.calendar)
+    except Exception as exc:  # a file that holds no prices, or an unknown calendar
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

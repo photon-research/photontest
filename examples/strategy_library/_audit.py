@@ -9,7 +9,7 @@ import pandas as pd
 from examples.strategy_library import STRATEGY_LIBRARY_PRESETS
 from examples.strategy_library._common import load_data_source
 from photontest.metrics import calculate_metrics
-from photontest.engine_advanced_fast import run_backtest_advanced_fast
+from photontest import run_backtest
 from photontest.app_services.adapters.photontest_adapter import build_advanced_strategies_from_config
 from photontest.app_services.domain.portfolio_config import PortfolioConfig
 
@@ -104,7 +104,7 @@ def _run_portfolio(portfolio: PortfolioConfig, data: pd.DataFrame) -> tuple[dict
     options = {**portfolio.engine_options, "library": dict(portfolio.library)}
     if len(strategies) > 1:
         options["return_portfolio"] = True
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         strategies if len(strategies) != 1 else strategies[0],
         data,
         initial_capital=portfolio.initial_capital,

@@ -22,13 +22,12 @@ def test_native_parse_failures_refused_in_strategy_fields(tmp_path, identifier, 
     source = f"Strategy: Main\n{setup}    {field}: {identifier} > 1\n"
     path = _script(tmp_path, source)
     _, notes = import_rts(path)
-    refusals = [note for note in notes if "native parse error" in note.message]
+    refusals = [note for note in notes if "parse error:" in note.message]
     assert len(refusals) == 1
     assert refusals[0].level == "error"
     assert refusals[0].path == f"Main.{field}"
     assert identifier.casefold() in refusals[0].message.casefold()
-    assert "2.0.99.22" in refusals[0].message
-    with pytest.raises(ConfigError, match="native parse error"):
+    with pytest.raises(ConfigError, match="parse error:"):
         load(path)
 
 
@@ -46,7 +45,7 @@ def test_native_parse_failures_refused_in_strategy_fields(tmp_path, identifier, 
 ])
 def test_native_parse_failures_refused_across_source_formulas(tmp_path, identifier, source, expected_path):
     _, notes = import_rts(_script(tmp_path, source.format(id=identifier)))
-    refusals = [note for note in notes if "native parse error" in note.message]
+    refusals = [note for note in notes if "parse error:" in note.message]
     assert len(refusals) == 1
     assert refusals[0].level == "error"
     assert refusals[0].path == expected_path
@@ -75,7 +74,7 @@ def test_parameters_value_that_is_not_numeric_is_refused(tmp_path, identifier):
 def test_native_refusals_ignore_literals_comments_and_longer_names(tmp_path, expression):
     path = _script(tmp_path, f"Strategy: Main\n    EntrySetup: {expression}\n")
     _, notes = import_rts(path)
-    assert not [note for note in notes if "native parse error" in note.message]
+    assert not [note for note in notes if "parse error:" in note.message]
     report = audit_rts_file(path)
     assert not [finding for finding in report.findings if finding.construct == "DaysHeld"]
 
@@ -84,7 +83,7 @@ def test_native_refusals_ignore_literals_comments_and_longer_names(tmp_path, exp
 def test_audit_reports_native_parse_refusal(tmp_path, identifier):
     report = audit_rts_file(_script(tmp_path, f"Strategy: Main\n    EntrySetup: 1\n    ExitRule: {identifier} > 1\n"))
     assert report.has_unsupported
-    assert any(finding.compatibility_class == "unsupported" and "native parse error" in finding.message
+    assert any(finding.compatibility_class == "unsupported" and "parse error:" in finding.message
                and identifier in finding.evidence for finding in report.findings)
     assert not any(finding.compatibility_class == "recipe-required" and "DaysHeld" in finding.construct
                    for finding in report.findings)
@@ -99,13 +98,13 @@ def test_native_refusals_ignore_source_names_and_notes(tmp_path):
     path = _script(tmp_path, "Template: DaysHeld\n    ExitRule: BarsHeld > 1\n"
                    "Strategy: S.NumPos\n    Using: DaysHeld\n    Notes: DaysHeld and S.NumPos\n    EntrySetup: 1\n")
     _, notes = import_rts(path)
-    assert not [note for note in notes if "native parse error" in note.message]
+    assert not [note for note in notes if "parse error:" in note.message]
 
 
 def test_native_refusals_find_wrapped_and_offset_statistics(tmp_path):
     path = _script(tmp_path, "Strategy: Main\n    EntrySetup: 1\n"
                    "    ExitRule: DaysHeld > Combined(S.NumPos[1]) or Extern(@Other, S.NumPos)\n")
     _, notes = import_rts(path)
-    refusals = [note for note in notes if "native parse error" in note.message]
+    refusals = [note for note in notes if "parse error:" in note.message]
     assert len(refusals) == 2
     assert all(note.level == "error" and note.path == "Main.ExitRule" for note in refusals)

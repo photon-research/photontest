@@ -339,23 +339,26 @@ class MonteCarloService:
         original_metrics: dict,
         block_size: int | None = None,
         seed: int | None = None,
+        strategies: list[dict] | None = None,
     ) -> None:
         """Run block (stationary) bootstrap via the research core. Synchronous; updates DB.
 
         Resamples blocks of consecutive per-bar returns (preserving serial structure) from the
         portfolio equity curve and reports the core's percentile fan, max-DD/final-return summary,
         and ``risk_of_ruin``. ``block_size=1`` reduces to iid; ``None`` lets the core default to
-        ``round(sqrt(n))``."""
+        ``round(sqrt(n))``. Deposits and withdrawals (``strategies`` names them) are neither gains nor losses."""
         t0 = time.monotonic()
         self._update_progress(job_id, 0)
         try:
             curves = equity_series.get("curves", {})
             portfolio_curve = curves.get("Portfolio", curves.get("Combined", []))
-            portfolio_arr = np.array(portfolio_curve, dtype=float)
-            if len(portfolio_arr) < 2:
-                raise ValueError("Equity series too short for block bootstrap")
+            if len(portfolio_curve) < 2:
+                raise ValueError("Equity series too short for bootstrap")
+            if self.is_cancelled(job_id):
+                return
+            from photontest.app_services.services.analytics import stored_returns
 
-            daily_returns = np.diff(portfolio_arr) / portfolio_arr[:-1]
+            daily_returns = stored_returns(equity_series, strategies)
             effective_block_size = (
                 int(block_size)
                 if block_size is not None
@@ -392,54 +395,6 @@ class MonteCarloService:
             duration_ms = int((time.monotonic() - t0) * 1000)
             self._fail_job(job_id, str(e), duration_ms)
 
-    def start_returns_bootstrap(
-        self,
-        job_id: str,
-        equity_series: dict,
-        initial_capital: float,
-        n_simulations: int,
-        original_metrics: dict,
-        seed: int | None = None,
-    ) -> None:
-        """IID-bootstrap persisted per-bar returns through the canonical research kernel."""
-        t0 = time.monotonic()
-        self._update_progress(job_id, 0)
-
-        try:
-            # Extract portfolio equity curve
-            curves = equity_series.get("curves", {})
-            portfolio_curve = curves.get("Portfolio", curves.get("Combined", []))
-            portfolio_arr = np.array(portfolio_curve, dtype=float)
-
-            if len(portfolio_arr) < 2:
-                raise ValueError("Equity series too short for bootstrap")
-
-            daily_returns = np.diff(portfolio_arr) / portfolio_arr[:-1]
-            if self.is_cancelled(job_id):
-                return
-            core = import_mc_core()
-            result_obj = core.monte_carlo_returns(
-                daily_returns,
-                block_size=1,
-                n_sims=int(n_simulations),
-                seed=int(seed or 0),
-                sample_kind="return",
-                sample_descriptor=self._sample_descriptor(
-                    job_id,
-                    start=str(equity_series.get("dates", [None])[0]) if equity_series.get("dates") else None,
-                    end=str(equity_series.get("dates", [None])[-1]) if equity_series.get("dates") else None,
-                    transformation="iid_return_bootstrap",
-                ),
-            )
-            original_curve = (
-                [float(initial_capital)]
-                + (float(initial_capital) * np.cumprod(1.0 + daily_returns)).tolist()
-            )
-            result = _core_result_to_schema(result_obj, initial_capital, original_curve)
-
-            duration_ms = int((time.monotonic() - t0) * 1000)
-            self._complete_job(job_id, result, duration_ms)
-
-        except Exception as e:
-            duration_ms = int((time.monotonic() - t0) * 1000)
-            self._fail_job(job_id, str(e), duration_ms)
+    def start_returns_bootstrap(self, *args, **options) -> None:
+        """IID-bootstrap persisted per-bar returns: a block bootstrap with blocks of one bar."""
+        self.start_block_bootstrap(*args, **options, block_size=1)

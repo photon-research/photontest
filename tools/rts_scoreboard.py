@@ -38,23 +38,26 @@ _ACCEPTED_END = "<!-- tracked-accepted:end -->"
 # realtest_strategy_elements' explicit unsupported GreedyScoring entry.
 DESIGN_REFUSALS = {
     "script.error": (
-        "ExcludeIf is refused: native terminal-bar evaluation selects earlier history using future prices (look-ahead)",
-        "Intraday Benchmark execution is not imported: native RealTest sizes from the entry-bar close",
-        "S.Equity and Combined(S.Equity) in a formula on intraday bars are not imported: RealTest reads them from later bars",
+        "ExcludeIf is refused: evaluated on the last bar, it would select earlier history using future prices (look-ahead)",
+        "Intraday Benchmark execution is not imported: it would size from the entry-bar close",
+        "S.Equity and Combined(S.Equity) in a formula on intraday bars are not imported: they would read later bars",
         "GreedyScoring' is NOT applied by this importer because it has no exact end-to-end Photon execution mapping",
         # Native parse rule: "reserved syntax elements cannot be used as item names"
         # (receipt tests/fixtures/realtest_ws_lang/runtime45/investment_owner_false/native/parse).
         "RealTest user item name must use letters, digits, dots and underscores",
+        "is the name of a built-in variable or function; choose another name",
         # Native parse rule for MarkToMarket, QtyRound and the like in Settings
         # (receipt tests/fixtures/realtest_ws_lang/runtime45/investment_raw_false/native/parse).
-        "rejects this strategy element in Settings: unrecognized setting name",
+        "this is a strategy element, not a Settings item: unrecognized setting name",
         # Unsound to guess: RealTest reads `not C > 3` as `(not C) > 3`, Photon formulas as
         # `not (C > 3)` (receipt tests/fixtures/realtest_controls/wave_v/not_precedence).
         "RealTest `not` applies to the next item only",
+        # PhotonTest rule: an Optimize with nothing to vary stops (native runs the defaults once; OptimizeMode: Defaults).
+        "Nothing to optimize: every parameter has one value",
     ),
     # The importer reports the ExcludeIf refusal under data.error (it is an Import setting).
     "data.error": (
-        "ExcludeIf is refused: native terminal-bar evaluation selects earlier history using future prices (look-ahead)",
+        "ExcludeIf is refused: evaluated on the last bar, it would select earlier history using future prices (look-ahead)",
     ),
 }
 # A refusal of a script that native RealTest itself rejects matches RealTest (beside-script native-outcome.json).

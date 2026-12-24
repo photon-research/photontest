@@ -11,3 +11,10 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   if (days < 30) return `${days}d ago`;
   return new Date(iso).toLocaleDateString();
 }
+
+/** A length of time to expect: "about 40 seconds", "about 3 minutes". */
+export function aboutTime(ms: number): string {
+  const seconds = Math.max(Math.round(ms / 1000), 1);
+  const [n, unit] = seconds < 90 ? [seconds, "second"] : [Math.round(seconds / 60), "minute"];
+  return `about ${n} ${unit}${n === 1 ? "" : "s"}`;
+}

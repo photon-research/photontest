@@ -22,6 +22,7 @@ import json
 from dataclasses import fields, replace
 import hashlib
 import math
+import os
 import importlib.metadata
 import re
 from pathlib import Path
@@ -38,7 +39,9 @@ from photontest.reconciliation_manifest import (
 )
 from photontest.memory_advice import ordinary_page_advice
 from photontest.result_contract import normalize_metric_values
-from photontest.metrics.calculator import REALTEST_ACCOUNTING_KEYS
+from photontest.metrics.calculator import PERCENT_KEYS, REALTEST_ACCOUNTING_KEYS, bar_table, stored_row
+from photontest.metrics.trade_metrics import closed_trades, trade_facts
+from photontest.result_helpers import LEFTOVER_CASH, dated_trades, result_row_kind
 from ..domain.models import RunSpec, ResultModel
 from ..domain.portfolio_config import PortfolioConfig, StrategyConfig
 from ..domain.settings import normalize_metric_aliases
@@ -114,7 +117,6 @@ def _compile_probe_portfolio(
         _cache_symbols,
         coerce_to_cache,
         _inline_strategy_parameter_scalars,
-        _analysis_window_kwargs,
         _runtime_library_keys,
         _inline_runtime_library_aliases_in_strategies,
     )
@@ -243,80 +245,26 @@ def _compile_probe_portfolio(
     # Keep those fields available to probes as well (BarNum, PeriodSelected,
     # session boundaries, and calendar end markers are common Library inputs),
     # placed by the run's calendar and bar_label so session-aware fields match the run.
-    from photontest.bar_context import refuse_unplaceable_calendar_reads
-    from photontest.engine.run import _field_asts
+    from photontest.bar_context import calendar_matrices, refuse_unplaceable_calendar_reads, run_calendar
+    from photontest.engine.run import CALENDAR_WORDS, _field_asts
     from photontest.expr_ast import Variable, walk
 
     bar_context = None
+    read = {node.name for tree in _field_asts(prepared.strategies, parsed_asts, CALENDAR_WORDS)
+            for node in walk(tree) if isinstance(node, Variable)}
     try:
-        from photontest.bar_context import build_bar_context_vectors
-
         dates = _cache_dates(cache)
         if dates is not None and isinstance(matrices.get("C"), np.ndarray):
-            rows, symbols = matrices["C"].shape
-            bar_context = build_bar_context_vectors(
-                dates,
-                session_boundary_time=options.get("session_boundary_time"),
-                timeframe=options.get("timeframe"),
-                market=str(options.get("market", "equity") or "equity"),
-                bars_per_session=options.get("bars_per_session"),
-                calendar=options.get("calendar") or None,
-                bar_label=options.get("bar_label") or (getattr(data, "attrs", None) or {}).get("bar_label"),
-                **_analysis_window_kwargs(options),
-                include_week=any(
-                    isinstance(node, Variable) and node.name.lower() == "rtweek"
-                    for tree in _field_asts(prepared.strategies, parsed_asts, ("rtweek",))
-                    for node in walk(tree)
-                ),
-            )
-            for name in (
-                "BarNum",
-                "BarDate",
-                "DayOfWeek",
-                "DateMonth",
-                "DateYear",
-                "RTWeek",
-                "Day",
-                "BarTime",
-                "TradingDayOfMonth",
-                "TradingDaysLeftInMonth",
-                "PeriodSelected",
-                "DateBars",
-                "BarsLeft",
-                "SessionBarNum",
-                "EndOfDay",
-                "EndOfMonth",
-                "EndOfQuarter",
-                "EndOfWeek",
-                "EndOfYear",
-            ):
-                if name not in bar_context:
-                    continue
-                source = np.asarray(bar_context[name])
-                dtype = (
-                    bool
-                    if source.dtype == np.bool_
-                    else np.int32
-                    if np.issubdtype(source.dtype, np.integer)
-                    else np.float32
-                )
-                matrices.setdefault(
-                    name,
-                    np.broadcast_to(
-                        source.astype(dtype, copy=False)[:, None],
-                        (rows, symbols),
-                    ).copy(),
-                )
+            bar_context = run_calendar(dates, options, read, data)
+            for name, values in calendar_matrices(bar_context, matrices["C"].shape).items():
+                matrices.setdefault(name, values.copy())
     except Exception:
         # Calendar fields are optional formula inputs. Unknown or malformed
         # source metadata should retain the compiler's normal error surface.
         pass
     if bar_context is not None:
         # As a run: a read session field the calendar cannot place is an error, not zero signals.
-        refuse_unplaceable_calendar_reads(bar_context, {
-            node.name for tree in _field_asts(prepared.strategies, parsed_asts, ("endof", "barsleft", "datebars"))
-            for node in walk(tree) if isinstance(node, Variable)
-        })
+        refuse_unplaceable_calendar_reads(bar_context, read)
 
     runtime_keys = _runtime_library_keys(rewritten_library, parsed_asts)
     runtime_asts = {
@@ -795,7 +743,7 @@ def peek_data_columns(data_source: Any) -> Optional[set[str]]:
     if not isinstance(data_source, str) or not data_source.strip():
         return None
     path = Path(data_source).expanduser()
-    if not path.is_file():
+    if not os.path.isfile(path):
         return None
     try:
         suffix = path.suffix.lower()
@@ -1354,11 +1302,14 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
     ``StoreValue``, ``Prices:`` and ``Funding:`` reads bind and are checked on the kept bars only.
     """
     emit_progress(ProgressEvent(phase="load_data", percent=5, message="Loading data..."))
-    from photontest import load_crypto_csv, load_yfinance_multiple, load_flexdata
+    from photontest import load_crypto_csv, load_flexdata
     from photontest.data import (
         load_csv as load_single_csv,
+        load_saved_yahoo,
         normalize_ohlcv_columns,
         prepare_multiindex_data,
+        stale_yahoo_note,
+        yahoo_symbols,
     )
     opts = spec.engine_options or {}
     source = spec.data_source
@@ -1395,22 +1346,13 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
     if rate_symbol and source.lower().startswith("flexdata"):
         raise ValueError("RiskFreeRateSym provider loading lacks pre-start rate history; supply complete CSV inputs or risk_free_rate_series")
     recipes = source_metadata.get("import_sources") or []
-    imported = source_metadata.get("import_settings") or {}
-    resolved = _resolve_file_path(source)
-    rts_csv = bool(recipes) and (Path(source).is_dir() or
+    yahoo = yahoo_symbols(source)
+    resolved = None if yahoo else _resolve_file_path(source)
+    rts_csv = bool(recipes) and (bool(yahoo) or Path(source).is_dir() or
                                 Path(source).suffix.casefold() == ".csv")
     if rts_csv:
-        from photontest.realtest_execution import load_ohlcv_csv, select_import_csv_recipe
-        recipe = select_import_csv_recipe({"realtest_source": source_metadata}, data_path=source)
-        settings = source_metadata.get("execution_settings") or {}
-        date_input = next((value for key, value in (settings.get("raw_fields") or {}).items()
-                           if key.casefold() == "dateinput"), "MDY")
-        recipe = {key.casefold(): value for key, value in recipe.items()}
-        recipe.setdefault("dateinput", date_input)
-        df = load_ohlcv_csv(source, recipe=recipe,
-                            bar_times=imported.get("bar_times") or opts.get("bar_label"),
-                            source_bar_size=recipe.get("barsize") or imported.get("bar_size") or opts.get("flexdata_timeframe") or opts.get("timeframe"),
-                            holdout_start=holdout_start)
+        from photontest.realtest_execution import load_import_csv
+        df = load_import_csv(source, source_metadata, opts, holdout_start=holdout_start)
         df = normalize_ohlcv_columns(df, copy=False)
     elif resolved and resolved.lower().endswith(".csv"):
         emit_progress(LogEvent(message=f"Loading CSV: {resolved}"))
@@ -1430,6 +1372,7 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
         except Exception:
             head_cols = []
         columns = set(str(c) for c in head_cols)
+        from photontest.user_frame import SYMBOL_NAMES, column_named
         if {"Date", "Symbol"}.issubset(columns) or (
             any(str(c).lower() == "time" for c in head_cols)
             and any(str(c).lower() == "symbol" for c in head_cols)
@@ -1445,8 +1388,8 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
                 csv_date_format=date_format,
                 holdout_start=holdout_start,
             )
-        elif "symbol" in columns:
-            df = load_crypto_csv(resolved)
+        elif column_named(columns, SYMBOL_NAMES) is not None:
+            df = load_crypto_csv(resolved, validation_mode=opts.get("data_validation_mode") or "strict")
         else:
             single = (load_single_csv(resolved, csv_date_format=date_format)
                       if date_format is not None else load_single_csv(resolved))
@@ -1508,6 +1451,8 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
                 df = fast
             elif isinstance(raw_df.index, pd.MultiIndex) and set(raw_df.index.names) >= {"date", "symbol"}:
                 df = raw_df
+                if not isinstance(days := df.index.levels[at := df.index.names.index("date")], pd.DatetimeIndex):
+                    df.index = df.index.set_levels(pd.to_datetime(days), level=at)  # a day file comes back as date objects
             elif "date" in raw_df.columns and "symbol" in raw_df.columns:
                 raw_df["date"] = pd.to_datetime(raw_df["date"])
                 df = raw_df.set_index(["date", "symbol"]).sort_index()
@@ -1536,19 +1481,9 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
 
         emit_progress(LogEvent(message="Loading offline synthetic 5-minute RTH fixture"))
         df = intraday_demo(spec.start_date, spec.end_date)
-    elif source.startswith("yfinance:"):
-        symbols = source.replace("yfinance:", "").split(",")
-        emit_progress(LogEvent(message=f"Loading from yfinance: {symbols}"))
-        # Yahoo's end is exclusive: a date-only end asks for the next day, so the end day
-        # is loaded; the date filter below still trims to the requested end. The ask is
-        # capped at today so a run ending today never loads today's unfinished candle.
-        yahoo_end = spec.end_date
-        if _is_date_only_string(spec.end_date):
-            yahoo_end = min(
-                pd.Timestamp(spec.end_date) + pd.Timedelta(days=1),
-                pd.Timestamp.today().normalize(),
-            ).strftime("%Y-%m-%d")
-        df = load_yfinance_multiple(symbols, start=spec.start_date, end=yahoo_end)
+    elif yahoo:
+        emit_progress(LogEvent(message=f"Loading from Yahoo Finance: {yahoo}"))
+        df = load_saved_yahoo(yahoo)
     elif source.startswith("binancevision:"):
         # Binance Vision daily data
         from photontest.data_sources.binance_vision import BinanceVisionProvider
@@ -1659,6 +1594,9 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
         if resolved:
             raise ValueError(f"Unsupported data file format: {resolved}")
         raise ValueError(f"Unknown data source: {source}")
+    if not yahoo:
+        for name in ("yahoo_stale", "yahoo_quoted", "yahoo_missing"):
+            df.attrs.pop(name, None)  # a Yahoo frame saved to a file is a fixed dataset
     from photontest.data import bind_realtest_stock_data
     df = bind_realtest_stock_data(df, {"realtest_source": source_metadata,
                                      "engine_options": {**imported_options, **opts}})
@@ -1711,6 +1649,8 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
         df = filtered
         emit_progress(LogEvent(message=f"Symbol filter applied: {len(_level_unique(df.index, 'symbol'))} symbols"))
     emit_progress(ProgressEvent(phase="load_data", percent=15, message=f"Loaded {len(df)} rows"))
+    if stale := stale_yahoo_note(df):
+        emit_progress(LogEvent(message=stale))
     # P4 (Part B): opt-in PIT feature enrichment. Declared inputs are part of the
     # run identity, so resolution failures must abort rather than silently run a
     # different strategy input set.
@@ -2174,7 +2114,7 @@ def normalize_engine_results(
             is_tracker = bool(
                 r.get("is_tracker", getattr(strategies[idx], "is_tracker", False))
             )
-            for raw_trade in r.get("trades", []):
+            for raw_trade in closed_trades(r):
                 t = dict(raw_trade)
                 t["strategy"] = strat_name
                 t["is_tracker"] = is_tracker
@@ -2264,7 +2204,7 @@ def normalize_engine_results(
         account_trades = None
         if isinstance(raw_portfolio, dict) and "trades" in raw_portfolio:
             account_trades = []
-            for raw_trade in raw_portfolio.get("trades") or []:
+            for raw_trade in closed_trades(raw_portfolio):
                 trade = _normalize_trade_dates(dict(raw_trade))
                 trade.setdefault(
                     "strategy",
@@ -2329,7 +2269,7 @@ def normalize_engine_results(
         if hasattr(eq, 'tolist'):
             eq = eq.tolist()
         # Normalize trades
-        trades = [_normalize_trade_dates(t) for t in raw_results.get("trades", [])]
+        trades = [_normalize_trade_dates(t) for t in map(dict, closed_trades(raw_results))]
         strat_name = strategies[0].name if strategies else "default"
         for t in trades:
             t.setdefault("strategy", strat_name)
@@ -2381,7 +2321,7 @@ def normalize_engine_results(
             "pnl_attribution": raw_results.get("pnl_attribution"),
             "refused_entries": raw_results.get("refused_entries"),
             "target": raw_results.get("target"),
-            **{key: raw_results[key] for key in REALTEST_ACCOUNTING_KEYS if key in raw_results},
+            **{key: raw_results[key] for key in (*REALTEST_ACCOUNTING_KEYS, *PERCENT_KEYS) if key in raw_results},
         }
 
     authoritative_dates = results.get("bar_dates")
@@ -2395,6 +2335,9 @@ def normalize_engine_results(
             )
             for value in authoritative_dates
         ]
+        for key in ("trades", "account_trades"):
+            if results.get(key):
+                results[key] = dated_trades(results[key], results["dates"])
     
     if probe:
         results["signal_probe"] = probe
@@ -2640,7 +2583,7 @@ def calculate_metrics_safe(results: dict, emit_progress: Callable = _noop_emit, 
     emit_progress(ProgressEvent(phase="metrics", percent=88, message="Calculating metrics..."))
     try:
         from photontest.metrics.calculator import (
-            REALTEST_ACCOUNTING_KEYS, MetricsCalculator,
+            PERCENT_KEYS, REALTEST_ACCOUNTING_KEYS, MetricsCalculator,
         )
         # Ensure required fields
         results_for_calc = {
@@ -2666,7 +2609,7 @@ def calculate_metrics_safe(results: dict, emit_progress: Callable = _noop_emit, 
             'net_exposure_frac': results.get('net_exposure_frac'),
             'long_exposure_frac': results.get('long_exposure_frac'),
             'short_exposure_frac': results.get('short_exposure_frac'),
-            **{key: results[key] for key in REALTEST_ACCOUNTING_KEYS if results.get(key) is not None},
+            **{key: results[key] for key in (*REALTEST_ACCOUNTING_KEYS, *PERCENT_KEYS) if results.get(key) is not None},
         }
         timeframe = str(results.get("timeframe") or "").strip().lower()
         explicit_ppy = results.get("annualization_periods_per_year")
@@ -2688,7 +2631,7 @@ def calculate_metrics_safe(results: dict, emit_progress: Callable = _noop_emit, 
         formatted = {
             # Basic Performance
             "NetProfit": net_profit,
-            "TotalReturnPct": (net_profit / initial_capital * 100) if initial_capital > 0 else 0,
+            "TotalReturnPct": (calc.growth[-1] - 1) * 100 if initial_capital > 0 else 0,
             "CAGR": all_metrics.get("ROR", 0),
             "ROR": all_metrics.get("ROR", 0),
             "ROR_1y": all_metrics.get("ROR_1y", 0),
@@ -2834,12 +2777,14 @@ def convert_to_result_model(
         if isinstance(curve, np.ndarray):
             curve = curve.tolist()
         equity_curves[series_name] = _align_curve(curve, target_len)
+    # Money no strategy owns: its value per bar, kept apart from the curves.
+    leftover_cash = equity_curves.pop(f"Strategy: {LEFTOVER_CASH} [alloc]", None)
 
     allocated = [
         curve
         for name, curve in equity_curves.items()
         if name.startswith("Strategy: ") and name.endswith(" [alloc]") and curve
-    ]
+    ] + ([leftover_cash] if leftover_cash else [])
     equity_reconciliation = None
     combined = equity_curves["Combined"]
     if combined and allocated and all(len(curve) == len(combined) for curve in allocated):
@@ -2855,16 +2800,19 @@ def convert_to_result_model(
             "max_abs_residual": float(np.max(np.abs(residual))),
         }
     
-    # Calculate drawdowns for each curve
+    # What each strategy's percentages are measured on, for the later readers of a stored run
+    rows = {f"Strategy: {r['strategy_name']} [alloc]": r for r in raw_strategy_results
+            if result_row_kind(r) != "leftover_cash"}
+    rows = rows or dict.fromkeys(strategy_curves, results)  # one strategy: the run's own row
+    strategy_percent = {name: {key: r[key] for key in (*PERCENT_KEYS, *REALTEST_ACCOUNTING_KEYS) if r.get(key) is not None}
+                        for name, r in rows.items()}
+
+    # The fall of each curve on the money its percentages are of
+    series = {"dates": dates, "curves": equity_curves, "strategy_percent": strategy_percent,
+              "realtest_accounting": {key: results[key] for key in REALTEST_ACCOUNTING_KEYS if results.get(key) is not None}}
     for curve_name, curve in equity_curves.items():
-        if curve:
-            eq_arr = np.asarray(curve, dtype=float)
-            running_max = np.maximum.accumulate(eq_arr)
-            with np.errstate(divide='ignore', invalid='ignore'):
-                dd = (eq_arr - running_max) / running_max
-            drawdowns_dict[curve_name] = np.nan_to_num(dd, nan=0.0, posinf=0.0, neginf=0.0).tolist()
-        else:
-            drawdowns_dict[curve_name] = []
+        table = bar_table(stored_row(series, curve_name)) if curve else None
+        drawdowns_dict[curve_name] = [] if table is None else (table["drawdown_pct"] / 100.0).tolist()
     
     # Convert trades (Step 6: ensure strategy tag and ISO dates)
     trades = results.get('trades', [])
@@ -2882,6 +2830,7 @@ def convert_to_result_model(
                 trade_dict[k] = v
         # Ensure strategy tag exists
         trade_dict.setdefault("strategy", trade_dict.get("strategy_name", spec.portfolio_name))
+        trade_dict.update(trade_facts(trade_dict))
         trades_list.append(trade_dict)
 
     # Optional: order history (advanced engines)
@@ -3032,6 +2981,9 @@ def convert_to_result_model(
         if hasattr(strat_eq, 'tolist'):
             strat_eq = strat_eq.tolist()
         strat_init = float(r.get('initial_capital', spec.initial_capital))
+        if result_row_kind(r) == "leftover_cash":  # money, not a strategy: no ratios
+            per_strategy_metrics.append({"name": strat_name, "NetProfit": float(strat_eq[-1]) - strat_init})
+            continue
         strat_trades = [
             t for t in trades_list
             if t.get('strategy_name', t.get('strategy')) == strat_name
@@ -3043,6 +2995,7 @@ def convert_to_result_model(
                 'final_equity': float(strat_eq[-1]) if strat_eq else strat_init,
                 'trades': strat_trades,
                 'position_history': r.get('position_history', []),
+                **strategy_percent[f"Strategy: {strat_name} [alloc]"],
                 **{key: r.get(key) for key in (
                     'gross_exposure_frac', 'net_exposure_frac',
                     'long_exposure_frac', 'short_exposure_frac')},
@@ -3063,15 +3016,18 @@ def convert_to_result_model(
         except Exception:
             per_strategy_metrics.append({"name": strat_name, "Trades": len(strat_trades)})
     if not per_strategy_metrics:
-        per_strategy_metrics = [{"name": spec.portfolio_name, **normalize_metric_aliases(clean_metrics)}]
+        only = next(iter(strategy_curves), "").removeprefix("Strategy: ").removesuffix(" [alloc]")
+        per_strategy_metrics = [{"name": only or spec.portfolio_name, **normalize_metric_aliases(clean_metrics)}]
 
     return ResultModel(
         run_id=run_id,
         portfolio_metrics=clean_metrics,
         strategy_metrics=per_strategy_metrics,
         equity_curves=_finite_or_none(equity_curves),
+        strategy_percent=_finite_or_none(strategy_percent),
+        leftover_cash=_finite_or_none(leftover_cash),
         equity_dates=dates,
-        drawdowns=drawdowns_dict,
+        drawdowns=_finite_or_none(drawdowns_dict),
         trades=_finite_or_none(trades_list),
         positions_count=positions_dict if positions_dict else None,
         exposure=_finite_or_none(exposure_dict) if exposure_dict else None,
@@ -3094,9 +3050,7 @@ def convert_to_result_model(
         result_schema_version=results.get("result_schema_version"),
         pnl_attribution=results.get("pnl_attribution"),
         refused_entries=results.get("refused_entries"),
-        realtest_accounting=_finite_or_none(
-            {key: results[key] for key in REALTEST_ACCOUNTING_KEYS if results.get(key) is not None}
-        ) or None,
+        realtest_accounting=_finite_or_none(series["realtest_accounting"]) or None,
         account_summary=(
             dict(results.get("account_summary"))
             if isinstance(results.get("account_summary"), dict)
@@ -3458,6 +3412,9 @@ def run_full_backtest(
         runtime_options["tf_data"] = timeframe_sources
     runtime_spec = replace(spec, engine_options=runtime_options)
     results = run_backtest(runtime_spec, data, emit_progress, portfolio_config)
+    from photontest.engine.results import dropped_entries_lines
+    for line in dropped_entries_lines([results]):
+        emit_progress(LogEvent(level="warning", message=line))
     del data
     # Calculate metrics
     metrics = calculate_metrics_safe(results, emit_progress, spec.initial_capital)

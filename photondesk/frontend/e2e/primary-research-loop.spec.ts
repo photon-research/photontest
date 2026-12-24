@@ -36,14 +36,15 @@ test.describe("Primary research loop smoke", () => {
     await expect(page.locator('[data-kpi="Sharpe"]')).toBeVisible();
     await expect(page.locator(".js-plotly-plot").first()).toBeVisible();
 
+    // Nothing changed: the page shows run 1 again and offers a new run. That one lands in Runs.
     await runButton.click();
-    // The second run lands in the Runs workbench (Phase 3); the strip lists both runs.
+    await page.getByTestId("run-reused").getByRole("button", { name: "Run again" }).click();
+    await desk.openRunDetails();
     const runStrip = page.getByTestId("run-history-strip");
     await expect(runStrip.locator("[data-run-id]")).toHaveCount(2, { timeout: 60000 });
 
     await page.getByRole("button", { name: "Optimize", exact: true }).click();
     await expect(page.getByTestId("optimize-creator")).toBeVisible();
-    await page.getByRole("button", { name: /Research \/ Optimize/i }).click();
     await expect(page.getByRole("textbox", { name: "Parameter path" })).toBeVisible();
 
     await runStrip.getByRole("button", { name: "All", exact: true }).click();

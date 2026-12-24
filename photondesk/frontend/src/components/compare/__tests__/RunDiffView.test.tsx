@@ -11,7 +11,7 @@ const mockDiff = {
     Sharpe: { run_a: 1.5, run_b: 1.8, delta: 0.3 },
     CAGR: { run_a: 0.12, run_b: 0.15, delta: 0.03 },
     // MaxDD is stored as a POSITIVE percent (canonical convention — see
-    // KpiCards/KeyMetricDeltas). 15% → 10% means the drawdown shrank.
+    // the key numbers). 15% → 10% means the drawdown shrank.
     MaxDD: { run_a: 15, run_b: 10, delta: -5 },
   },
   config_diff: [
@@ -71,25 +71,25 @@ describe("RunDiffView", () => {
   it("formats metric values in their display units (CAGR as a percent)", () => {
     render(<RunDiffView diff={mockDiff} />);
     expandMetrics();
-    const row = metricRow("CAGR");
-    // 0.12 fraction → 12.00%, not the bare 0.12.
-    expect(row.textContent).toContain("12.00%");
-    expect(row.textContent).toContain("15.00%");
+    const row = metricRow("Per year");
+    // 0.12 fraction → 12.0%, not the bare 0.12.
+    expect(row.textContent).toContain("12.0%");
+    expect(row.textContent).toContain("15.0%");
   });
 
   it("uses the human metric label, not the raw key", () => {
     render(<RunDiffView diff={mockDiff} />);
     expandMetrics();
-    // MaxDD's label is "MaxDD".
-    expect(screen.getByText("MaxDD")).toBeTruthy();
+    // MaxDD's label is "Worst fall".
+    expect(screen.getByText("Worst fall")).toBeTruthy();
   });
 
   it("formats the delta in the metric's display units", () => {
     render(<RunDiffView diff={mockDiff} />);
     expandMetrics();
-    const row = metricRow("CAGR");
-    // 0.03 fraction delta → +3.00%.
-    expect(row.textContent).toContain("+3.00%");
+    const row = metricRow("Per year");
+    // 0.03 fraction delta → +3.0%.
+    expect(row.textContent).toContain("+3.0%");
   });
 
   // --- X15: polarity-aware coloring -----------------------------------------
@@ -107,7 +107,7 @@ describe("RunDiffView", () => {
     expandMetrics();
     // MaxDD 15% → 10%: the drawdown SHRANK — an improvement for a lower-is-better
     // metric, painted green even though it is NOT a higher-is-better metric.
-    const cell = metricRow("MaxDD").querySelector("[data-delta]");
+    const cell = metricRow("Worst fall").querySelector("[data-delta]");
     expect(cell?.getAttribute("data-improved")).toBe("true");
     expect(cell?.className).toContain("text-positive");
     expect(cell?.className).not.toContain("text-negative");
@@ -120,7 +120,7 @@ describe("RunDiffView", () => {
     };
     render(<RunDiffView diff={worse} />);
     expandMetrics();
-    const cell = metricRow("MaxDD").querySelector("[data-delta]");
+    const cell = metricRow("Worst fall").querySelector("[data-delta]");
     expect(cell?.getAttribute("data-improved")).toBe("false");
     expect(cell?.className).toContain("text-negative");
   });
@@ -141,7 +141,7 @@ describe("RunDiffView", () => {
   it("does not use hardcoded tailwind green/red for metric deltas (themed tokens only)", () => {
     render(<RunDiffView diff={mockDiff} />);
     expandMetrics();
-    for (const label of ["Sharpe", "CAGR", "MaxDD"]) {
+    for (const label of ["Sharpe", "Per year", "Worst fall"]) {
       const cell = metricRow(label).querySelector("[data-delta]");
       expect(cell?.className).not.toMatch(/text-(green|red)-/);
     }
@@ -174,7 +174,7 @@ describe("RunDiffView", () => {
     const { container } = render(<RunDiffView diff={diff} />);
     fireEvent.click(screen.getByText(/All Metrics/));
     const labels = [...container.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent);
-    expect(labels).toEqual(["Net Profit", "MaxDD", "Trades", "ZZZ_custom"]);
+    expect(labels).toEqual(["Net Profit", "Worst fall", "Trades", "ZZZ_custom"]);
   });
 
   it("renders empty state when no diffs", () => {

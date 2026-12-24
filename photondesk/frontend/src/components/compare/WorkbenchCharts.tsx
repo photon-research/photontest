@@ -10,12 +10,8 @@ import { Plot, Plotly } from "@/plotly";
 import { buildChartLayout, tokensFor } from "@/constants/tokens";
 import { useThemeStore } from "@/stores/themeStore";
 import { downsampleXY } from "@/utils/downsample";
-import {
-  computeDrawdownFromEquity,
-  extractRelayoutRange,
-  normalizeToBase,
-  rebaseAtDate,
-} from "@/utils/normalize";
+import { extractRelayoutRange } from "@/utils/normalize";
+import { falls, growth, type Earned } from "@/utils/returns";
 import type { EquityMode } from "@/stores/compareStore";
 import { EQUITY_MODES } from "@/stores/compareStore";
 import type { RunExposure } from "@/types/compare";
@@ -26,14 +22,14 @@ export interface ChartRun {
   label: string;
   color: string;
   dates: string[];
-  equity: number[];
+  earned: Earned;
   focused: boolean;
 }
 
 export interface BenchmarkCurve {
   label: string;
   dates: string[];
-  values: number[];
+  earned: Earned;
 }
 
 type GraphDiv = Parameters<typeof Plotly.downloadImage>[0];
@@ -75,7 +71,7 @@ export function Segmented<T extends string>({
           aria-checked={value === option}
           onClick={() => onChange(option)}
           className={`px-2 py-0.5 text-mini font-medium cursor-pointer border-r border-slate-700 last:border-r-0 ${
-            value === option ? "bg-indigo-600/80 text-white" : "bg-slate-900 text-slate-400 hover:text-slate-200"
+            value === option ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-400 hover:text-slate-200"
           }`}
         >
           {label(option)}
@@ -162,21 +158,24 @@ export function EquityChart({
   const { series, traces } = useMemo(() => {
     const out: Partial<PlotData>[] = [];
     const full: XYSeries[] = [];
-    const rebase = (dates: string[], values: number[]) =>
-      viewRange ? rebaseAtDate(dates, values, viewRange[0], 100) : values;
+    // Growth of 100, or the falls of the shown part, from the first shown bar on.
+    const drawn = (dates: string[], line: Earned) => {
+      const from = viewRange ? dates.findIndex((d) => d >= viewRange[0]) : -1;
+      if (mode === "drawdown") return from < 0 ? falls(growth(line), line.added) : [...Array<number>(from + 1).fill(0), ...falls(growth(line, from + 1), line.added)];
+      const grown = growth(line);
+      const level = grown[from];
+      return level ? grown.map((v) => (v === null ? null : line.added ? v - level + 100 : (v * 100) / level)) : grown;
+    };
     for (const run of runs) {
       let x = run.dates;
-      let y: number[];
-      if (mode === "drawdown") {
-        const start = viewRange ? Math.max(0, run.dates.findIndex((d) => d >= viewRange[0])) : 0;
-        y = computeDrawdownFromEquity(run.equity, start);
-      } else if (mode === "exposure") {
+      let y: (number | null)[];
+      if (mode === "exposure") {
         const exposure = exposures.get(run.runId);
         if (!exposure) continue;
         x = exposure.dates;
         y = exposure.exposure;
       } else {
-        y = rebase(run.dates, normalizeToBase(run.equity, 100));
+        y = drawn(run.dates, run.earned);
       }
       full.push({ name: run.label, x, y });
       const sampled = downsampleXY(x, y);
@@ -193,9 +192,7 @@ export function EquityChart({
     }
     if (mode !== "exposure") {
       for (const bench of benchmarks) {
-        const y = mode === "drawdown"
-          ? computeDrawdownFromEquity(bench.values)
-          : rebase(bench.dates, normalizeToBase(bench.values, 100));
+        const y = drawn(bench.dates, bench.earned);
         full.push({ name: bench.label, x: bench.dates, y });
         const sampled = downsampleXY(bench.dates, y);
         out.push({

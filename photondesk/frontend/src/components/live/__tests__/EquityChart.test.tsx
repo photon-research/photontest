@@ -34,7 +34,7 @@ describe("EquityChart", () => {
     const chart = await screen.findByTestId("plotly-chart");
     const trace = JSON.parse(chart.getAttribute("data-traces")!)[0];
     expect(trace.mode).toContain("markers");
-    expect(trace.name).toBe("Current equity observation");
+    expect(trace.name).toBe("Account value, as reported by the broker");
     expect(trace.y).toEqual([10000]);
   });
   beforeEach(() => {

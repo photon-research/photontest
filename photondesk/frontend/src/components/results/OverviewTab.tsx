@@ -1,9 +1,9 @@
 // frontend/src/components/results/OverviewTab.tsx
 import { useEffect, useMemo, useState } from "react";
 import { CandlestickChart, TrendingDown } from "lucide-react";
-import StatCards from "./StatCards";
+import { ScriptResults, StatsHistory } from "./RtsTablesView";
 import EquityCurve from "./EquityCurve";
-import ExposureChart from "./ExposureChart";
+import { ExposureLine } from "./ExposureChart";
 import MonthlyHeatmap from "./MonthlyHeatmap";
 import SymbolBars from "./SymbolBars";
 import TradeReturns from "./TradeReturns";
@@ -14,26 +14,29 @@ import ExecutionAssumptionPanel from "./ExecutionAssumptionPanel";
 import RobustnessCard from "./RobustnessCard";
 import { getExtendedMetrics } from "@/api/runs";
 import { extendedMetricsToDisplay } from "@/utils/metricFormat";
-import { baselineCaption, baselineTitle, runMetricStates, type BaselineRef } from "@/utils/runBaseline";
-import { computeDrawdownStats, primaryCurve } from "@/utils/normalize";
+import { runMetricStates, type BaselineRef } from "@/utils/runBaseline";
+import { useFalls } from "@/hooks/useFalls";
 import { useWindowMetrics } from "@/stores/periodStats";
-import { day, type ResultWindow } from "@/utils/resultPeriod";
-import type { BenchmarkMetrics, EquitySeries, ExtendedMetrics, MetricStates, RunResult } from "@/types/run";
+import { primaryCurveKey, type ResultWindow } from "@/utils/resultPeriod";
+import { earned } from "@/utils/returns";
+import type { BenchmarkMetrics, ExtendedMetrics, MetricStates, RunResult } from "@/types/run";
 
 interface Props {
   run: RunResult;
-  /** G2: the run the stat cards compare with (pinned baseline, else the previous run). */
+  /** The pinned baseline is drawn on the equity chart. */
   baseline?: BaselineRef | null;
   /** X14: click-to-open — a trade-marker click on the equity curve bubbles the
    *  trade's index here so the parent can open it (e.g. in the Trades tab). */
   onOpenTrade?: (tradeIndex: number) => void;
   /** A symbol bar opens that symbol's trades. */
   onSelectSymbol?: (symbol: string) => void;
+  /** Exposure over time (a view of Periods). */
+  onOpenExposure?: () => void;
   onOpenAnalysis?: () => void;
   onOpenOptimize?: () => void;
   /** An RTS script's sweeps (the Robustness tab), linked from the robustness card. */
   onOpenSweeps?: () => void;
-  /** G3: the results period; the cards, charts and tables show only its bars. */
+  /** G3: the results period; the charts and tables show only its bars. */
   window?: ResultWindow | null;
   /** G3: a drag on the equity chart picks a range (null: the whole run). */
   onRangeChange?: (range: [string, string] | null) => void;
@@ -56,15 +59,7 @@ const toggleClass = (on: boolean) =>
       : "bg-slate-800 text-slate-500 hover:text-slate-300 border border-slate-700"
   }`;
 
-/** The bars of a window, with the bar before it (its opening value) when there is one. */
-function windowSeries(series: EquitySeries | null, win: ResultWindow | null | undefined): EquitySeries | null {
-  if (!series || !win || win.full) return series;
-  const from = Math.max(win.i0 - 1, 0);
-  const curves = Object.fromEntries(Object.entries(series.curves).map(([k, v]) => [k, v.slice(from, win.i1 + 1)]));
-  return { ...series, dates: series.dates.slice(from, win.i1 + 1), curves, drawdowns: undefined };
-}
-
-export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol, onOpenAnalysis, onOpenOptimize, onOpenSweeps, window: win, onRangeChange, benchmarkMetrics }: Props) {
+export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol, onOpenExposure, onOpenAnalysis, onOpenOptimize, onOpenSweeps, window: win, onRangeChange, benchmarkMetrics }: Props) {
   const [showFalls, setShowFalls] = useState(true);
   const [showTrades, setShowTrades] = useState(false);
   const hasTrades = run.trades && run.trades.length > 0;
@@ -94,8 +89,8 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
     };
   }, [run.status, run.session_id, run.id]);
 
-  // Merge the mapped orphaned metrics into the run's metrics so both the KPI
-  // strip and the full stats table render them through the central registry.
+  // Merge the mapped orphaned metrics into the run's metrics so the full stats
+  // table renders them through the central registry.
   // extendedMetricsToDisplay only adds the genuinely orphaned keys, so engine
   // values (Sharpe, CAGR, Sortino, …) are never clobbered.
   const displayMetrics = useMemo(() => {
@@ -110,82 +105,27 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
   const request = win?.request ?? null;
   const stored = useMemo(() => ({ metrics: displayMetrics, metricStates: storedStates }), [displayMetrics, storedStates]);
   const period = useWindowMetrics(run.id, request, stored);
-  const baselineStored = useMemo(
-    () => ({ metrics: baseline?.run.metrics ?? null, metricStates: baseline ? runMetricStates(baseline.run) : {} }),
-    [baseline],
-  );
-  const basePeriod = useWindowMetrics(baseline?.run.id, request, baselineStored);
-  const metricStates = period.metricStates;
-
-  const cardsBaseline = useMemo(
-    () => baseline && !basePeriod.loading
-      ? {
-          metrics: basePeriod.metrics,
-          metricStates: basePeriod.metricStates,
-          funding: request ? null : baseline.run.rts?.funding ?? null,
-          caption: baselineCaption(baseline),
-          title: baselineTitle(baseline),
-        }
-      : null,
-    [baseline, basePeriod, request],
-  );
-  const shownSeries = useMemo(() => windowSeries(run.equity_series, win), [run.equity_series, win]);
-  const drawdownStats = useMemo(
-    () => (shownSeries ? computeDrawdownStats(shownSeries.dates, primaryCurve(shownSeries), undefined, win?.opening) : null),
-    [shownSeries, win],
-  );
-  // The same falls as dates inside the shown period: a fall from the bar before
-  // the period starts at the period's first bar.
-  const falls = useMemo(() => {
-    if (!shownSeries || !drawdownStats) return [];
-    const { dates } = shownSeries;
-    const first = win && !win.full && win.i0 > 0 ? 1 : 0;
-    const last = dates.length - 1;
-    return drawdownStats.episodes.map((ep, i) => {
-      const from = Math.max(ep.peakIdx, first);
-      const to = ep.recoveryIdx ?? last;
-      return { number: i + 1, start: dates[from], end: dates[to], whole: from === first && to === last };
-    });
-  }, [shownSeries, drawdownStats, win]);
+  const { stats: drawdownStats, falls, pick: pickFall } = useFalls(run.equity_series, win, onRangeChange);
   const chartFalls = useMemo(() => falls.slice(0, CHART_FALLS).filter((f) => !f.whole), [falls]);
-  const pickFall = useMemo(
-    () => onRangeChange && falls.some((f) => !f.whole) ? (number: number) => {
-      const fall = falls[number - 1];
-      if (fall && !fall.whole) onRangeChange([day(fall.start), day(fall.end)]);
-    } : undefined,
-    [falls, onRangeChange],
-  );
 
   // Only a pinned baseline is drawn: the previous run alone would clutter every chart.
   const baselineCurve = useMemo(() => {
     if (!baseline?.pinned) return null;
     const series = baseline.run.equity_series;
-    const values = series ? primaryCurve(series) : [];
-    if (!series || values.length === 0) return null;
+    const key = series && primaryCurveKey(series.curves);
+    if (!series || !key) return null;
     return {
       name: `Baseline #${baseline.run.run_number}`,
       dates: series.dates,
-      values,
+      values: series.curves[key],
+      earned: earned(series, key),
     };
   }, [baseline]);
 
   return (
     <div className="h-full overflow-y-auto">
-      {period.error ? (
-        <div className="px-3 py-2 text-tiny text-red-400" role="alert">Could not compute the period statistics: {period.error}</div>
-      ) : period.loading ? (
-        <div className="px-3 py-3 text-tiny text-slate-500" data-testid="period-stats-loading">Computing statistics for {win?.label}…</div>
-      ) : (
-        <StatCards
-          metrics={period.metrics}
-          metricStates={metricStates}
-          // Funding is totalled for the whole run only.
-          funding={request ? undefined : run.rts?.funding}
-          baseline={cardsBaseline}
-          benchmarkMetrics={benchmarkMetrics}
-        />
-      )}
-      {/* The key numbers come first; robustness checks only when some were computed. */}
+      <ScriptResults run={run} />
+      {/* Robustness checks only when some were computed. */}
       <RobustnessCard run={run} onOpenAnalysis={onOpenAnalysis} onOpenOptimize={onOpenOptimize} onOpenSweeps={onOpenSweeps} />
       {!run.equity_series ? (
         <div className="px-3 py-4 text-tiny text-slate-500" data-testid="no-equity">This run was saved without its equity curve, so there are no charts.</div>
@@ -219,6 +159,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
           )}
         </div>
         <EquityCurve
+          script={run.session_id}
           equitySeries={run.equity_series}
           trades={run.trades ?? undefined}
           showTrades={showTrades}
@@ -230,6 +171,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
           onPickFall={pickFall}
         />
       </div>
+      <ExposureLine run={run} window={win} onOpen={onOpenExposure} />
       {/* Two columns when a column fits the whole monthly table; the editor can sit beside them.
           Each column stacks on its own: many years of months leave no hole beside them. */}
       <div className="@container px-3 py-2">
@@ -239,7 +181,6 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
             <div className={CARD}><TradeReturns trades={run.trades} window={win} /></div>
           </div>
           <div className={COLUMN}>
-            <div className={CARD}><ExposureChart key={run.id} run={run} window={win} /></div>
             <div className={CARD}><SymbolBars trades={run.trades} window={win} onSelectSymbol={onSelectSymbol} /></div>
           </div>
         </div>
@@ -250,7 +191,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
         {!period.loading && !period.error && (
           <FullStatsTable
             metrics={period.metrics}
-            metricStates={metricStates}
+            metricStates={period.metricStates}
             // The saved benchmark's metrics are kept for the whole run only.
             benchmarkMetrics={benchmarkMetrics !== undefined ? benchmarkMetrics : request ? null : run.benchmark_metrics}
           />
@@ -262,6 +203,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
         </div>
       )}
       <ExecutionAssumptionPanel run={run} />
+      <StatsHistory run={run} />
       {run.receipt && <RunReceipt receipt={run.receipt} />}
     </div>
   );

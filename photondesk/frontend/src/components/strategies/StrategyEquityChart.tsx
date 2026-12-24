@@ -1,8 +1,8 @@
 // Per-strategy curves for the strategy drill-down, one fixed colour per strategy:
 // - Stacked: each strategy's P&L stacked (RealTest "combined as area"), with the
 //   book's P&L as a dashed line, so the gap shows unattributed P&L;
-// - Normalized: growth of 100 of each strategy's own allocated equity;
-// - Drawdown and Exposure (percent of the strategy's own equity);
+// - Normalized: growth of 100 at each strategy's returns;
+// - Drawdown and Exposure (percent of the money the strategy sizes from);
 // - Small multiples: one normalized panel per strategy.
 
 import { useMemo, useRef } from "react";
@@ -11,7 +11,7 @@ import { Plot, Plotly } from "@/plotly";
 import { buildChartLayout, tokensFor } from "@/constants/tokens";
 import { useThemeStore } from "@/stores/themeStore";
 import { downsampleXY } from "@/utils/downsample";
-import { computeDrawdownFromEquity, normalizeToBase } from "@/utils/normalize";
+import { falls, growth, type Earned } from "@/utils/returns";
 import { Panel, Segmented, type ChartHandle } from "@/components/compare/WorkbenchCharts";
 import { wideTable, type XYSeries } from "@/utils/chartData";
 import type { StrategyEquityMode } from "@/stores/compareStore";
@@ -26,12 +26,15 @@ export interface StrategySeries {
   focused: boolean;
   dates: string[];
   equity: number[];
+  /** What it earned on the money it sizes from. */
+  earned: Earned;
   /** Gross exposure per bar (percent), when loaded. */
   exposure?: { dates: string[]; values: number[] };
 }
 
 export interface BookSeries {
   label: string;
+  fileLabel?: string;
   dates: string[];
   equity: number[];
 }
@@ -98,7 +101,7 @@ export default function StrategyEquityChart({
       const axisStyle = { gridcolor: tokens.grid, linecolor: tokens.axis, zerolinecolor: tokens.axis, tickfont: { color: tokens.textMuted, size: 9 } };
       series.forEach((s, i) => {
         const suffix = i === 0 ? "" : String(i + 1);
-        const normalized = normalizeToBase(s.equity, 100);
+        const normalized = growth(s.earned);
         full.push({ name: s.label, x: s.dates, y: normalized });
         const sampled = downsampleXY(s.dates, normalized, 800);
         out.push({
@@ -141,7 +144,7 @@ export default function StrategyEquityChart({
 
     // Stacked areas need the same x points in every series: thin by one stride.
     const stride = (n: number) => Math.max(1, Math.ceil(n / 3000));
-    const thin = <X,>(x: X[], y: number[]) => {
+    const thin = <X,>(x: X[], y: (number | null)[]) => {
       const step = stride(x.length);
       if (step === 1) return { x, y };
       const keep = x.map((_, i) => i).filter((i) => i % step === 0 || i === x.length - 1);
@@ -149,14 +152,14 @@ export default function StrategyEquityChart({
     };
     for (const s of series) {
       let x = s.dates;
-      let y: number[];
+      let y: (number | null)[];
       if (effective === "stacked") y = pnl(s.equity);
-      else if (effective === "drawdown") y = computeDrawdownFromEquity(s.equity);
+      else if (effective === "drawdown") y = falls(growth(s.earned), s.earned.added);
       else if (effective === "exposure") {
         if (!s.exposure) continue;
         x = s.exposure.dates;
         y = s.exposure.values;
-      } else y = normalizeToBase(s.equity, 100);
+      } else y = growth(s.earned);
       full.push({ name: s.label, x, y });
       const sampled = effective === "stacked" ? thin(x, y) : downsampleXY(x, y);
       out.push({
@@ -176,7 +179,7 @@ export default function StrategyEquityChart({
     if (effective === "stacked") {
       for (const b of book) {
         const bookPnl = pnl(b.equity);
-        full.push({ name: b.label, x: b.dates, y: bookPnl });
+        full.push({ name: b.label, fileName: b.fileLabel, x: b.dates, y: bookPnl });
         const sampled = thin(b.dates, bookPnl);
         out.push({
           x: sampled.x,

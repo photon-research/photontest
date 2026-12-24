@@ -77,8 +77,7 @@ def test_dynamic_partial_rounding_refuses_unsettled_capture_step(tmp_path, field
     source = tmp_path / "dynamic.rts"
     source.write_text(f"Strategy: Probe\n    EntrySetup: True\n    QtyRound: C / 10\n    {field}: 3\n")
     _, notes = import_rts(source)
-    assert any(note.level == "error" and "12/12/6" in note.message
-               and "rounding rule remains unsettled" in note.message for note in notes)
+    assert any(note.level == "error" and "dynamic QtyRound" in note.message for note in notes)
 
 
 @pytest.mark.parametrize("formula", ["Extern(@Other,Shares)", "Combined(Shares)"])

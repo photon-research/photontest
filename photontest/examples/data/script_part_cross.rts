@@ -1,0 +1,19 @@
+// A textbook moving-average cross on the shipped demo data, used whole as a script part of a weights book
+// (photontest/examples/script_part.py) for the reference pack. Share sized, entries at the next open, exits at the
+// close. A teaching example on made-up data, not a recommended strategy.
+
+Parameters:
+    Fast: 2
+    Slow: 5
+
+Settings:
+    AccountSize: 100000
+
+Strategy: Cross
+    Side: Long
+    EntrySetup: MA(C, Fast) > MA(C, Slow)
+    ExitRule: MA(C, Fast) < MA(C, Slow)
+    ExitTime: ThisClose
+    MaxPositions: 1
+    QtyType: Shares
+    Quantity: 500

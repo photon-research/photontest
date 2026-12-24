@@ -159,7 +159,7 @@ def _compare_cli(pack_path, *args):
 @needs_rust
 def test_demo_pack_passes_and_json_includes_every_book_check(pack_path, capsys):
     assert _compare_cli(pack_path) == 0
-    assert capsys.readouterr().out.count("no material change") == 4
+    assert capsys.readouterr().out.count("no material change") == 9
     assert _compare_cli(pack_path, "--json") == 0
     report = json.loads(capsys.readouterr().out)
     assert report["exit_code"] == 0
@@ -232,18 +232,14 @@ def test_accept_replaces_expected_and_keeps_previous_and_log(pack_path, capsys):
 
 @needs_rust
 def test_stale_source_digest_blocks_the_run(pack_path, capsys, monkeypatch):
-    import photon_rust_core
-
     def unexpected_run(*args, **kwargs):
         pytest.fail("a stale core must not run")
 
-    monkeypatch.setattr(photon_rust_core, "SOURCE_DIGEST", "stale")
-    monkeypatch.setattr(doctor, "source_root", lambda: pack_path.parent)
-    monkeypatch.setattr(doctor, "rust_source_digest", lambda path: "current")
+    monkeypatch.setattr(doctor, "wrong_core", lambda: ("another core is installed", "pip install the right one"))
     monkeypatch.setattr(reference, "builtin_run", unexpected_run)
     monkeypatch.setattr(reference, "_run_rts", unexpected_run)
     assert _compare_cli(pack_path) == 2
-    assert "pip install ./rust_core" in capsys.readouterr().out
+    assert "another core is installed. Run: pip install the right one" in capsys.readouterr().out
 
 
 @needs_rust

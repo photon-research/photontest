@@ -92,7 +92,7 @@ export default function RobustnessTab({ run, sessionId, runIsVariant = false, en
   const formOpen = showForm || jobs.length === 0;
 
   return (
-    <div className="h-full overflow-auto p-3 space-y-3" data-testid="robustness-tab">
+    <div className="p-3 space-y-3" data-testid="robustness-tab">
       <div className="flex flex-wrap items-center gap-2">
         <div className="text-tiny text-slate-300 font-medium">How much does the result depend on the numbers in the script?</div>
         <div className="flex-1" />

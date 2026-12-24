@@ -1,5 +1,5 @@
 // Closed-trade P&L by symbol: one bar a symbol, best on top. The sum of the
-// bars is the Symbols tab's total, not the Net card: funding, interest and open
+// bars is the total of Strategies, By symbol, not the Net card: funding, interest and open
 // positions are outside closed trades.
 
 import { useMemo } from "react";
@@ -24,7 +24,7 @@ export default function SymbolBars({ trades, window: win, onSelectSymbol }: Prop
   return <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} />;
 }
 
-/** The bars of symbol rows that are already worked out (the Symbols tab shares its own). */
+/** The bars of symbol rows that are already worked out (By symbol shares its own). */
 export function SymbolRowBars({ rows, onSelectSymbol }: { rows: StrategyStatsRow[]; onSelectSymbol?: (symbol: string) => void }) {
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
@@ -51,7 +51,7 @@ export function SymbolRowBars({ rows, onSelectSymbol }: { rows: StrategyStatsRow
               y: shown.map((r) => r.name),
               x: shown.map((r) => r.totalPnl),
               customdata: shown.map((r) => r.name),
-              text: shown.map((r) => `$${money(r.totalPnl)} · ${r.trades} ${r.trades === 1 ? "trade" : "trades"} · win ${r.winRate.toFixed(0)}%`),
+              text: shown.map((r) => `$${money(r.totalPnl)} · ${r.trades.toLocaleString()} ${r.trades === 1 ? "trade" : "trades"} · win ${r.winRate.toFixed(0)}%`),
               hovertemplate: "%{text}<extra></extra>",
               textposition: "none" as const,
               marker: { color: shown.map((r) => (r.totalPnl >= 0 ? tokens.positive : tokens.negative)) },

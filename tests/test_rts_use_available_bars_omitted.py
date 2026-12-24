@@ -1,7 +1,7 @@
 """Omitted UseAvailableBars means False (RealTest default) on every window path.
 
 Pinned from the crypto book first-residual probe (2026-11-15, daily+1h native parity
-first_residual_probe): native RealTest 2.0.99.30b with the setting omitted keeps a
+first_residual_probe): native RealTest with the setting omitted keeps a
 daily Highest(H,50) unavailable at BarNum 29 (omitted test 72e628c7301b422d84abb500c2ee34b3),
 exactly like explicit False. PhotonTest used to make base windows permissive when the
 setting was omitted and produced 21 premature StopHighest50 trades.

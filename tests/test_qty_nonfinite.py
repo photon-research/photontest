@@ -155,7 +155,7 @@ def test_rts_cli_prints_one_line_per_strategy(monkeypatch, capsys):
             {"strategy_name": "PORTFOLIO"}]
 
     def run_rts(path, *, mode, file_bindings, output_dir, data, engine_options):
-        return SimpleNamespace(mode=mode, results=rows, tables={}, artifact_paths={}, data_used=None)
+        return SimpleNamespace(mode=mode, results=rows, tables={}, artifact_paths={}, data_used=None, spy=None)
 
     execution = ModuleType("photontest.realtest_execution")
     execution.run_rts = run_rts

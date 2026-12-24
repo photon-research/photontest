@@ -109,7 +109,7 @@ if __name__ == "__main__":
 
     ensure_repo_root_on_path()
 
-    from photontest.engine_advanced_fast import run_backtest_advanced_fast
+    from photontest import run_backtest
 
     print("Loading bounded 5-minute ETF fixture...")
     data = load_data_source(
@@ -118,7 +118,7 @@ if __name__ == "__main__":
         end=PORTFOLIO_CONFIG["end_date"],
         symbols=SYMBOLS,
     )
-    result = run_backtest_advanced_fast(
+    result = run_backtest(
         create_strategy(SYMBOLS),
         data,
         initial_capital=float(PORTFOLIO_CONFIG["initial_capital"]),

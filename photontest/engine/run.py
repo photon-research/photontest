@@ -14,6 +14,7 @@ Important gotchas:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -179,7 +180,8 @@ class _BuildWarningCollector:
     details: list[dict[str, Any]] = field(default_factory=list)
     _seen: set[tuple[Any, ...]] = field(default_factory=set)
 
-    def emit(self, payload: dict[str, Any]) -> None:
+    def emit(self, payload: dict[str, Any], *, fatal: bool = True) -> None:
+        """Record one warning; under ``strict_exceptions`` raise it unless ``fatal`` is False (a recoverable record)."""
         detail = {
             "stage": str(payload.get("stage", "build")),
             "handler": str(payload.get("handler", "unknown")),
@@ -218,7 +220,7 @@ class _BuildWarningCollector:
             return
         self._seen.add(key)
         self.details.append(detail)
-        if (self.strict_exceptions and detail["exception_type"] != "DataCoverageWarning"
+        if (fatal and self.strict_exceptions and detail["exception_type"] != "DataCoverageWarning"
                 and detail["stage"] not in ADVISORY_STAGES):
             raise RuntimeError(_format_build_warning(detail))
 
@@ -226,18 +228,27 @@ class _BuildWarningCollector:
         return [_format_build_warning(detail) for detail in self.details]
 
 
-def _causal_check_off_notes(specs: Any) -> list[dict[str, Any]]:
-    """One info line naming the script columns set to ``causal_check = off`` (no look-ahead checks), or none.
+def _causal_check_off_notes(specs: Any, *, live: bool = False) -> list[dict[str, Any]]:
+    """The info lines on script columns that ran without the look-ahead check: one naming those set to
+    ``causal_check = off``, one naming the weights books that left the opt-in check of a backtest off (not in a live
+    step, which checks by default).
 
-    Both cores emit it: run.py after the feature providers run, the Rust glue next to its clock warnings."""
-    aliases = [str(spec.config.get("alias") or "") for spec in specs
-               if spec.builder_path == SCRIPT_COLUMN_BUILDER and spec.config.get("causal_check") == "off"]
-    if not aliases:
-        return []
-    return [{"stage": "info", "handler": "causal_check_off", "exception_type": "Info",
-             "fallback_action": "not_checked",
-             "message": ("look-ahead checks are off for script columns "
-                         + ", ".join(f"'{alias}'" for alias in aliases) + ' (causal_check = "off")')}]
+    Both cores emit them: run.py after the feature providers run, the Rust glue next to its clock warnings."""
+    from photontest.columns import is_weights_column
+
+    specs = [spec for spec in specs if spec.builder_path == SCRIPT_COLUMN_BUILDER]
+    off = [f"'{spec.config.get('alias')}'" for spec in specs if spec.config.get("causal_check") == "off"]
+    books = [f"'{spec.config.get('alias')}'" for spec in specs
+             if not live and spec.config.get("causal_check") is None and is_weights_column(spec.config)]
+    messages = []
+    if off:
+        messages.append("look-ahead checks are off for script columns " + ", ".join(off) + ' (causal_check = "off")')
+    if books:
+        more = f" and {len(books) - 2} more" if len(books) > 2 else ""
+        messages.append(f"look-ahead was not checked in the weights book columns {', '.join(books[:2])}{more}: the "
+                        "check is opt-in in backtests; run once with the option check_columns=True")
+    return [{"stage": "info", "handler": "causal_check_off", "exception_type": "Info", "fallback_action": "not_checked",
+             "message": message} for message in messages]
 
 
 def _emit_build_warning(
@@ -451,8 +462,10 @@ def _non_monotonic_dates_error(df: pd.DataFrame) -> ValueError | None:
     sample = ", ".join(offenders[:5])
     extra = max(0, len(offender_codes) - 5)
     suffix = f" and {extra} more" if extra else ""
+    if undated := int((dates == pd.NaT.value).sum()):
+        return ValueError(f"{undated} row(s) of the data have no date that can be read. Leave them out, or write their dates as 2024-01-02")
     return ValueError(
-        f"data has non-monotonic (non-increasing) dates for symbol(s): {sample}{suffix}"
+        f"data has non-monotonic (non-increasing) dates for symbol(s): {sample}{suffix}. Sort it first: df = df.sort_index()"
     )
 
 
@@ -1685,20 +1698,56 @@ def _ast_has_runtime_library_func(ast: Expr) -> bool:
     return found
 
 
+# Fields whose text has none of these read no calendar name that needs a check or its own vector.
+CALENDAR_WORDS = ("rtweek", "endof", "barsleft", "datebars")
+
+
 def _field_asts(
     strategies: Sequence[Any], library_asts: Mapping[str, Expr], words: tuple[str, ...]
 ) -> list[Expr]:
     """The library ASTs and the strategy expression fields whose text names one of ``words``."""
     from photontest.expr_parser import parse_expression
 
-    asts = list(library_asts.values())
-    for strategy in strategies:
-        values = [getattr(strategy, field_name, None)
-                  for field_name in dict.fromkeys((*STRATEGY_EXPRESSION_FIELDS, *get_preparable_expression_fields()))]
-        for value in [*values, *(text for _, text in target_event_formulas(strategy))]:
-            if isinstance(value, str) and any(word in value.lower() for word in words):
-                asts.append(parse_expression(value))
-    return asts
+    return [*library_asts.values(), *(parse_expression(text) for strategy in strategies for text in _formula_texts(strategy)
+                                      if any(word in text.lower() for word in words))]
+
+
+def _formula_texts(strategy: Any) -> list[str]:
+    values = [getattr(strategy, field_name, None)
+              for field_name in dict.fromkeys((*STRATEGY_EXPRESSION_FIELDS, *get_preparable_expression_fields()))]
+    return [value for value in (*values, *(text for _, text in target_event_formulas(strategy))) if isinstance(value, str)]
+
+
+def _symbol_name_asts(strategies: Sequence[Any], library_asts: Mapping[str, Expr], symbols: Sequence[Any]) -> dict[Any, Expr]:
+    """The formulas that say which symbol names are values: those that read ``Symbol``, and every other text with a name found there. A
+    text that is no formula (``qty_round="1."``, a date) names none; the run itself reads or refuses it."""
+    from photontest.expr_ast import walk
+    from photontest.expr_parser import ExpressionSyntaxError, parse_expression
+
+    found = _field_asts(strategies, {}, ("symbol", "__rts_symref"))
+    known = {str(symbol).lower() for symbol in symbols}
+    beside = {node.name.lower().lstrip("$") for tree in (*library_asts.values(), *found) for node in walk(tree)
+              if isinstance(node, Variable)} & known
+    for text in {text for name in beside for strategy in strategies for text in _formula_texts(strategy) if name in text.lower()}:
+        with contextlib.suppress(ExpressionSyntaxError):
+            found.append(parse_expression(text))
+    return {**library_asts, **dict(enumerate(found))}
+
+
+def _reads_excursions(strategies: Any, options: Mapping[str, Any]) -> bool:
+    """A formula or Library item reads MAE or MFE, of the open trade or of closed ones (``T.MAE``)."""
+    from photontest.expr_ast import walk
+    from photontest.expr_parser import ExpressionSyntaxError, parse_expression
+
+    words = ("mae", "mfe")
+    try:
+        library = {name: parse_expression(text) for name, text in (options.get("library") or {}).items()
+                   if isinstance(text, str) and any(word in text.lower() for word in words)}
+        trees = _field_asts(coerce_strategies(strategies)[0], library, words)
+    except (ExpressionSyntaxError, ValueError):
+        return False  # the run itself names a formula that does not read
+    names = {f"{prefix}{word}" for prefix in ("", "t.", "trade_") for word in words}
+    return any(isinstance(node, Variable) and node.name.lower() in names for tree in trees for node in walk(tree))
 
 
 def _available_bar_names(strategies: Sequence[Any], library_asts: Mapping[str, Expr]) -> set[str]:
@@ -2048,6 +2097,7 @@ _BAR_ALIGNED_RESULT_KEYS = (
     "equity_curve",
     "equity_curve_alloc",
     "equity_curve_alloc_net",
+    "equity_curve_percent",
     "portfolio_equity_curve",
     "position_history",
     "gross_exposure_frac",
@@ -2315,7 +2365,16 @@ def run_backtest(
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any] | list[dict[str, Any]]:
     from photontest.engine.rust import dispatch as rust_dispatch
+    from photontest.tree._sleeve import sleeve_columns
+    from photontest.user_frame import read_bar_size, read_frame, read_times_as_stamped
 
+    if isinstance(df_or_cache, pd.DataFrame) and not len(df_or_cache):
+        raise ValueError("the table has no rows, so there is nothing to test")
+    df_or_cache = read_frame(df_or_cache, options or {})
+    strategies, options = sleeve_columns(strategies, options)
+    given = df_or_cache, options
+    df_or_cache, options = read_bar_size(*given, own_clocks=lambda: _names_a_clock(strategies, options or {}))
+    options = read_times_as_stamped(given, (df_or_cache, options), strategies)
     if isinstance(options, Mapping) and options.get("calendar"):
         df_or_cache = _drop_off_calendar_rows(df_or_cache, options["calendar"], options)
     accrue = options.get("accrue_funding") if isinstance(options, Mapping) else None
@@ -2345,14 +2404,92 @@ def run_backtest(
         from photontest.data_sources.datasets import check_min_order
         check_min_order(strategies, df_or_cache, options)
     _warn_intraday_this_close_exits(strategies, df_or_cache, options)
+    _check_bar_times(strategies, df_or_cache, options)
     _refuse_close_print_reads(strategies, df_or_cache, options)
     df_or_cache, options = orders_mode.prepare_run(strategies, df_or_cache, options)
+    if not (options or {}).get("track_excursions") and _reads_excursions(strategies, options or {}):
+        options = {**(options or {}), "track_excursions": True}  # without it they read 0
     options = rust_dispatch.with_engine_default(options)
     if rust_dispatch.requested(options):
-        return rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _run_backtest_scheduled)
+        return _say_data_notices(rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _run_backtest_scheduled), options)
+    if (options or {}).get("_event_holdings"):
+        raise ValueError("event holdings run on the Rust core only (core='rust' or 'rust_only')")
     if (options or {}).get("shrink_to_fit") is not None:
         raise ValueError("Settings ShrinkToFit runs on the Rust core only (core='rust')")
-    return _run_backtest_scheduled(strategies, df_or_cache, initial_capital, options)
+    return _say_data_notices(_run_backtest_scheduled(strategies, df_or_cache, initial_capital, options), options)
+
+
+def _check_bar_times(strategies: Any, df_or_cache: Any, options: Mapping[str, Any] | None) -> None:
+    """The notices about the bars' times (``time_index_guard``), for both engines; a live step has given its own."""
+    opts = resolve_timeframe_options(options, df_or_cache)
+    mode = str(opts.get("time_index_guard") or "warn").strip().lower()
+    if mode == "off" or opts.get("_live_step"):
+        return
+    timeframe = str(opts.get("timeframe") or "1d")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the run says itself which bar size it does not know
+            config = make_timeframe_config(timeframe=timeframe, market=str(opts.get("market") or "equity"),
+                                           bars_per_session=opts.get("bars_per_session"))
+        coerced, _ = coerce_strategies(strategies)
+    except (TypeError, ValueError):  # the run refuses the value itself
+        return
+    if _decides_on_other_bars(coerced, df_or_cache, opts):
+        return
+    validate_time_index_shape(df_or_cache, config, mode=mode, session_boundary_time=opts.get("session_boundary_time"),
+                              calendar=opts.get("calendar") or None,
+                              bar_label=opts.get("bar_label") or (getattr(df_or_cache, "attrs", None) or {}).get("bar_label"))
+
+
+def _names_a_clock(strategies: Any, options: Mapping[str, Any]) -> bool:
+    """Whether anything of the run decides or reads on a bar size of its own. Such a run also needs the bars' label, their zone or
+    a calendar once their size is known, so only the person can say it; unsaid, the run stays what it was."""
+    from photontest.engine.source_clock import BAR_TIME_READS, has_expression_clock_bindings
+    from photontest.expr_parser import ExpressionSyntaxError
+
+    if options.get("tf_data") or options.get("feature_providers"):
+        return True
+    try:
+        coerced, _ = coerce_strategies(strategies)
+        return (any(getattr(strategy, "decision_timeframe", None) or getattr(strategy, "bar_size", None) for strategy in coerced)
+                or has_expression_clock_bindings(coerced, options, besides=BAR_TIME_READS))  # a bar's own time needs none of these
+    except (TypeError, ValueError, ExpressionSyntaxError):  # the run itself refuses such a strategy or formula, in its own words
+        return True
+
+
+def _decides_on_other_bars(strategies: Sequence[Any], df_or_cache: Any, opts: Mapping[str, Any]) -> bool:
+    """Data declared finer than the test, under a clock of its own: its rows are not counted by the test's bar size."""
+    from photontest.engine.source_clock import _source_timeframe, has_expression_clock_bindings
+    from photontest.engine.strategy_clock import _normalize_timeframe_code
+
+    try:
+        source = _source_timeframe(df_or_cache, opts, required=False)[0]
+        test = _normalize_timeframe_code(opts.get("timeframe") or "1d", field_name="timeframe")
+    except ValueError:  # the run refuses the declaration itself
+        return False
+    return source not in (None, test) and (
+        any(getattr(strategy, "decision_timeframe", None) for strategy in strategies)
+        or has_expression_clock_bindings(strategies, opts))
+
+
+def _say_data_notices(results: Any, options: Mapping[str, Any] | None) -> Any:
+    """What a run found in the data, the same on both engines: one warning for each of the first three symbols whose data ended
+    before the test, and one for all entries lost because their symbol had no next bar."""
+    from photontest.engine.results import DataNotice, dropped_entries_lines
+
+    if (options or {}).get("_live_step"):
+        return results
+    row = results[0] if isinstance(results, list) and results else results
+    events = row.get("warning_events") if isinstance(row, Mapping) else None
+    endings = [event for event in events or () if event.get("handler") == "symbol_data_end"]
+    for event in endings[:3]:
+        warnings.warn(event["message"], UserWarning, stacklevel=4)
+    if len(endings) > 3:
+        warnings.warn(f"the data of {len(endings) - 3} more symbols ended early too (the result's warning_events names them)",
+                      UserWarning, stacklevel=4)
+    for line in dropped_entries_lines([row] if isinstance(row, Mapping) else []):
+        warnings.warn(line, DataNotice, stacklevel=4)
+    return results
 
 
 def _warn_intraday_this_close_exits(strategies: Any, df_or_cache: Any, options: Mapping[str, Any] | None) -> None:
@@ -2465,7 +2602,8 @@ def _run_backtest(
     """One Python-engine run. ``learn_only=True`` stops at the Learn step and returns its forecasts,
     ``{"outputs", "dates", "symbols", "report", "notes"}`` (the Rust glue's entry), with no timing file.
     Live Learn (``photontest_live.learn_live``): ``learn_only="features"`` stops before any fit and returns
-    ``{"features": {feature key: (D, N)}, "dates", "symbols"}``; ``learn_only="publish"`` also returns ``"fits"``,
+    ``{"features": {feature key: (D, N)}, "dates", "symbols"}`` (``"signal"``: the same for ``research.signal_report``,
+    whose formula may read ``Extern``); ``learn_only="publish"`` also returns ``"fits"``,
     the last two refits of each Learn (``prepass.run_learn(fits_out=...)``)."""
     df_or_cache_given = df_or_cache   # a trade target's first pass runs on the data as given (prepass.primary_trades)
     raw_timing_path = (
@@ -2587,23 +2725,6 @@ def _run_backtest(
                 unscheduled_strategies = tuple(
                     not getattr(strategy, "is_tracker", False) for strategy in strat_list
                 )
-        # The legacy shape guard counts input rows using the test timeframe.
-        # That remains correct for the single-grid path.  A finer declared
-        # source has already passed source-clock interval validation, and its
-        # rows must not be compared with the coarser test-clock count.
-        if (
-            clock_context is None
-            or clock_context.metadata.source_timeframe
-            == clock_context.metadata.test_timeframe
-        ):
-            validate_time_index_shape(
-                df_or_cache,
-                timeframe_config,
-                mode=str(opts.get("time_index_guard", "warn")),
-                session_boundary_time=opts.get("session_boundary_time"),
-                calendar=opts.get("calendar") or None,
-                bar_label=opts.get("bar_label") or (getattr(df_or_cache, "attrs", None) or {}).get("bar_label"),
-            )
         source_attrs = getattr(df_or_cache, "attrs", None)
         raw_source_symbols = (
             source_attrs.get("source_symbols")
@@ -2702,7 +2823,7 @@ def _run_backtest(
             learn_items = learn_specs(opts)
             learn_features = feature_library(learn_items)
             check_run(learn_items, opts, data_columns=list(base_mats),
-                      coarse_bindings=coarse_execution_bindings is not None)
+                      coarse_bindings=coarse_execution_bindings is not None, extern=learn_only == "signal")
         date_tokens = ("__rts_startdate", "__rts_enddate")
         date_sources = [
             *(str(getattr(strategy, field, "") or "") for strategy in strat_list
@@ -3086,68 +3207,19 @@ def _run_backtest(
     _bar_ctx = None
     if d0 > 0 and n0 > 0 and bar_dates is not None:
         from photontest.bar_context import (
-            build_bar_context_vectors,
             build_session_ohl_matrices,
             build_session_vwap_matrix,
+            calendar_matrices,
+            refuse_unplaceable_calendar_reads,
+            run_calendar,
         )
 
-        _bar_ctx = build_bar_context_vectors(
-            bar_dates,
-            session_boundary_time=opts.get("session_boundary_time"),
-            timeframe=opts.get("timeframe"),
-            market=str(opts.get("market", "equity") or "equity"),
-            bars_per_session=opts.get("bars_per_session"),
-            calendar=opts.get("calendar") or None,
-            bar_label=opts.get("bar_label") or (getattr(df_or_cache, "attrs", None) or {}).get("bar_label"),
-            **_analysis_window_kwargs(opts),
-            include_week=any(
-                isinstance(node, Variable) and node.name.lower() == "rtweek"
-                for tree in _field_asts(rewritten_strats, lib_parsed_asts, ("rtweek",))
-                for node in walk(tree)
-            ),
-        )
-        from photontest.bar_context import refuse_unplaceable_calendar_reads
-
-        _session_words = ("endof", "barsleft", "datebars")
-        refuse_unplaceable_calendar_reads(_bar_ctx, {
-            node.name for tree in _field_asts(rewritten_strats, lib_parsed_asts, _session_words)
-            for node in walk(tree) if isinstance(node, Variable)
-        })
-        for _cal_name in (
-            "BarNum",
-            "BarDate",
-            "DayOfWeek",
-            "DateMonth",
-            "DateYear",
-            "RTWeek",
-            "Day",
-            "BarTime",
-            "TradingDayOfMonth",
-            "TradingDaysLeftInMonth",
-            "PeriodSelected",
-            "DateBars",
-            "BarsLeft",
-            "SessionBarNum",
-            "EndOfDay",
-            "EndOfMonth",
-            "EndOfQuarter",
-            "EndOfWeek",
-            "EndOfYear",
-        ):
-            if _cal_name in _bar_ctx:
-                _src = _bar_ctx[_cal_name]
-                _src_dtype = np.asarray(_src).dtype
-                _dtype = (
-                    bool
-                    if _src_dtype == np.bool_
-                    else np.int32
-                    if np.issubdtype(_src_dtype, np.integer)
-                    else np.float32
-                )
-                _v = np.asarray(_src, dtype=_dtype)
-                mats0.setdefault(
-                    _cal_name, np.broadcast_to(_v[:, np.newaxis], (d0, n0))
-                )
+        _read = {node.name for tree in _field_asts(rewritten_strats, lib_parsed_asts, CALENDAR_WORDS)
+                 for node in walk(tree) if isinstance(node, Variable)}
+        _bar_ctx = run_calendar(bar_dates, opts, _read, df_or_cache)
+        refuse_unplaceable_calendar_reads(_bar_ctx, _read)
+        for _cal_name, _v in calendar_matrices(_bar_ctx, (d0, n0)).items():
+            mats0.setdefault(_cal_name, _v)
         _session_ohl_names = ("sessionopen", "sessionhigh", "sessionlow")
         # a rolling helper's operands (Correl(C, SessionVWAP, 20)) left the rewritten fields: its request names them
         _helper_texts = [str(request).lower() for kind in ("percentrankn_requests", "rankn_requests", "beta_requests",
@@ -3230,7 +3302,7 @@ def _run_backtest(
         _bind_symbol_aliases(
             mats0,
             list(symbols or []),
-            dict(enumerate(_field_asts(rewritten_strats, lib_parsed_asts, ("symbol", "__rts_symref")))),
+            _symbol_name_asts(rewritten_strats, lib_parsed_asts, symbols or []),
             dtype=np.dtype(np.float64),
         )
 
@@ -3246,7 +3318,8 @@ def _run_backtest(
             mats0.update(provider_mats)
             cache = _merge_extra_matrices_into_cache(cache, provider_mats)
             orders_mode.record_feature_values(bar_dates, symbols, provider_mats)
-        for note in _causal_check_off_notes(item.spec for item in loaded_feature_providers):
+        for note in _causal_check_off_notes([item.spec for item in loaded_feature_providers],
+                                            live=bool(opts.get("_live_step"))):
             warning_collector.emit(note)
         for note in full_history_notes([item.spec for item in loaded_feature_providers]):
             warning_collector.emit(note)
@@ -3409,9 +3482,10 @@ def _run_backtest(
             closure = feature_closure(list(learn_features), static_lib_parsed_asts)
             resolved = resolve_library({key: value for key, value in lib_exprs.items() if key in closure}, mats0,
                                        **library_kwargs)
-            if learn_only == "features":
+            if learn_only in ("features", "signal"):
                 return {"features": {key: resolved[key] for key in learn_features}, "dates": bar_dates,
-                        "symbols": list(symbols or ())}
+                        "symbols": list(symbols or ()), "O": mats0["O"], "C": mats0["C"],
+                        "member": mats0["is_in_universe"], "metadata": opts.get("instrument_metadata_by_symbol")}
             from photontest.learn.prepass import primary_trades, trade_primaries
             from photontest.learn.targets import test_end_stop
 
@@ -3728,19 +3802,21 @@ def _run_backtest(
             target_result_options["result_recording"] = runtime_opts["_rts_output_capture"]["result_recording"]
         if getattr(state, "target_state", None) is not None:
             target_result_options["point_value"] = resolve_backtest_point_value(
-                runtime_opts,
-                runtime_opts.get("instrument_metadata_by_symbol")
-                if runtime_opts.get("account_model") or (runtime_opts.get("realtest_data_bindings") or {}).get("economics")
-                else None,
-                portfolio.symbols,
+                runtime_opts, runtime_opts.get("instrument_metadata_by_symbol"), portfolio.symbols,
             )
         results = build_results(
             state,
             portfolio,
             include_orders=bool(opts.get("include_orders", False)),
             include_allocator_debug=bool(opts.get("include_allocator_debug", False)),
+            include_portfolio_records=is_multi or bool(opts.get("return_portfolio")),
             **target_result_options,
         )
+    from photontest.engine.results import python_dropped_entries_event
+
+    # A live step runs over the same past at every event, so it neither looks for them nor says them.
+    if not opts.get("_live_step") and (dropped := python_dropped_entries_event(portfolio, state, results)):
+        warning_collector.emit(dropped)
     if prepared_program.strategy_clock_plan is not None:
         clock_metadata = {
             str(getattr(strategy, "name", f"strategy_{index}")): plan.metadata()

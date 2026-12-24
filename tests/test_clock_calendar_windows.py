@@ -101,3 +101,32 @@ def test_calendar_lunch_windows_feed_one_complete_daily_bar():
     )
     assert plan.period_complete.tolist() == [True]
     assert plan.decision_mask.tolist() == [False, False, False, False, False, True]
+
+
+def test_the_same_question_is_answered_once_and_each_answer_is_its_own_copy(monkeypatch):
+    """A live minute event asks for the same windows about ten times, at 130 ms each."""
+    import pandas_market_calendars as mcal
+
+    asked, real = [], mcal.get_calendar
+    monkeypatch.setattr(mcal, "get_calendar", lambda name: asked.append(name) or real(name))
+    span = ("2031-11-26", "2031-11-28")  # a holiday and a half day, asked by no other test
+    first = resolve_calendar_trading_windows("XNYS", *span)
+    expected = first.copy()
+    first.loc[:, "session_id"] = 0  # a caller's change stays its own
+    pd.testing.assert_frame_equal(resolve_calendar_trading_windows("XNYS", *span), expected)
+    assert asked == ["XNYS"]
+    assert expected["session_id"].tolist() == [20311126, 20311128]
+    assert (expected["end"] - expected["start"]).tolist() == [pd.Timedelta(hours=6.5), pd.Timedelta(hours=3.5)]
+    # another span and another calendar are other questions
+    assert resolve_calendar_trading_windows("XNYS", "2031-11-28", "2031-12-01")["session_id"].tolist() == [
+        20311128, 20311201]
+    assert set(resolve_calendar_trading_windows("XHKG", *span)["session_id"]) == {20311126, 20311127, 20311128}
+    assert asked == ["XNYS", "XNYS", "XHKG"]
+
+
+def test_one_instant_with_two_civil_dates_is_two_questions():
+    utc = pd.Timestamp("2031-12-02 02:00", tz="UTC")  # still 1 December in New York
+    same = utc.tz_convert("America/New_York")
+    assert utc == same
+    windows = [resolve_calendar_trading_windows("XNYS", day, day)["session_id"].tolist() for day in (utc, same)]
+    assert windows == [[20311202], [20311201]]

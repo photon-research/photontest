@@ -1,6 +1,6 @@
 """Strategy entry caps: pinned native f_maxentries_1/2/99 fill outcomes.
 
-RealTest 2.0.99.22 split ObsPrice controls fill BBB, then CCC, then DDD
+RealTest split ObsPrice controls fill BBB, then CCC, then DDD
 on September 3 and 4. AAA has the highest score but never touches its limit.
 The small panel below reproduces those inputs without an external fixture path.
 Daily BarDate import is independently refused today; the same decision dates

@@ -34,9 +34,7 @@ class DrawdownChart(ChartEngine):
         
         # Calculate drawdown series
         peak = np.maximum.accumulate(equity_curve)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            drawdown = (equity_curve - peak) / peak * 100.0
-        drawdown = np.nan_to_num(drawdown, nan=0.0, posinf=0.0, neginf=0.0)
+        drawdown = data['drawdown']
         
         # Create figure with subplots using default chart styling
         fig = self.create_subplots(
@@ -128,10 +126,7 @@ class DrawdownChart(ChartEngine):
         dates = self.create_date_axis(len(equity_curve), kwargs.get('start_date'), dates=data.get('dates'))
         
         # Calculate drawdown
-        peak = np.maximum.accumulate(equity_curve)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            drawdown = (equity_curve - peak) / peak * 100.0
-        drawdown = np.nan_to_num(drawdown, nan=0.0, posinf=0.0, neginf=0.0)
+        drawdown = data['drawdown']
         
         fig = self.create_figure(
             title=f'Underwater Chart - {data["strategy_name"]}',
@@ -185,10 +180,7 @@ class DrawdownChart(ChartEngine):
         equity_curve = np.array(data['equity_curve'])
         
         # Calculate drawdown
-        peak = np.maximum.accumulate(equity_curve)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            drawdown = (equity_curve - peak) / peak * 100.0
-        drawdown = np.nan_to_num(drawdown, nan=0.0, posinf=0.0, neginf=0.0)
+        drawdown = data['drawdown']
         
         # Remove zero drawdowns for distribution
         non_zero_dd = drawdown[drawdown < -0.01]  # Less than -0.01%

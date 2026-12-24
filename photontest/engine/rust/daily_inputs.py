@@ -19,6 +19,19 @@ _NAMED_WINDOWS = frozenset({"highest", "lowest", "hhv", "llv", "percentrank", "p
 _COLUMN_BUDGET = 4 * 2**30  # bytes of float64 timeframe columns on one run
 
 
+def _plain_daily_source(source, supplied):
+    """W1b: the supplied source form the core takes: one Daily frame (no Session label) holding exactly the
+    run's symbols. Daily-only symbols and every other supplied form keep the refusal."""
+    daily = supplied.get("1d") if isinstance(supplied, dict) and set(supplied) == {"1d"} else None
+    if not isinstance(daily, pd.DataFrame) or daily.attrs.get("session") or daily.index.nlevels != 2:
+        return False
+    frame_symbols = (source.index.get_level_values(1) if isinstance(source, pd.DataFrame)
+                     else getattr(source, "symbols", None))
+    if frame_symbols is None:
+        return False
+    return set(map(str, daily.index.get_level_values(1).unique())) == set(map(str, pd.unique(np.asarray(frame_symbols))))
+
+
 def prepare(source, strategies, library, options, *, intraday, has_other_clock, bar_label=None, timezone=None):
     from photontest.engine.expression_preparation import clock_indicator_options
     from photontest.engine.mtf import _TF_CALL_RE, resolve_mtf
@@ -36,7 +49,8 @@ def prepare(source, strategies, library, options, *, intraday, has_other_clock, 
                # [PY] prepares the strategy, Session and Data clocks first (expression_preparation
                # _prepare_strategy_clock_expressions) and resolves the timeframe reads on the clock context's rows
                else "beside a strategy, Session or Data clock" if has_other_clock
-               else "with supplied timeframe bars (tf_data)" if options.get("tf_data")
+               else "with supplied timeframe bars (tf_data) other than one plain Daily frame"
+               if options.get("tf_data") and not _plain_daily_source(source, options["tf_data"])
                else "with a Library item named C" if any(str(name).lower() == "c" for name in library) else None)
     if refusal:
         if not any(_DAILY_CALL.search(text) for text in texts):
@@ -118,6 +132,8 @@ def prepare(source, strategies, library, options, *, intraday, has_other_clock, 
             strategies, library, cache, base_tf=opts["timeframe"], market=str(opts.get("market", "equity")),
             bars_per_session=opts.get("bars_per_session"), session_boundary_time=opts.get("session_boundary_time"),
             calendar=opts.get("calendar") or None,
+            # W1b: one plain supplied Daily frame (checked above) gives the completed days, as on [PY]
+            tf_data=options.get("tf_data") or None,
             bar_label=bar_label,
             timezone=timezone or opts.get("timezone"),
             use_available_bars=bool(opts.get("rt_library_use_available_bars", opts.get("use_available_bars", False))),

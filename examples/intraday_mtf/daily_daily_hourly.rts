@@ -8,8 +8,7 @@ Settings:
 Strategy: DailyLimit
     BarSize: Daily
     Side: Long
-    DailySetup: V > 0
-    EntrySetup: C > 100
+    EntrySetup: V > 0 and C > 100
     EntryTime: Intraday
     EntryLimit: C - 5
     ExitRule: BarDate == 20250107
@@ -23,8 +22,7 @@ Strategy: DailyLimit
 Strategy: DailyNextOpen
     BarSize: Daily
     Side: Long
-    DailySetup: V > 0
-    EntrySetup: BarDate == 20250107 and C > 100
+    EntrySetup: V > 0 and BarDate == 20250107 and C > 100
     EntryTime: NextOpen
     ExitRule: BarDate == 20250108
     ExitTime: ThisClose

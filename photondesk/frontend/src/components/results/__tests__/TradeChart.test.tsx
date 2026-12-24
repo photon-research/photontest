@@ -186,19 +186,19 @@ describe("TradeChart", () => {
     expect(remove).toHaveBeenCalled();
   });
 
-  // L3: per-trade depth (Qty / MAE / MFE / R) shown as a DOM overlay on the chart
+  // L3: per-trade depth (Qty / worst / best / profit over worst) shown as a DOM overlay on the chart
   // (not painted into the canvas) so it reads alongside the price action.
-  it("shows a depth overlay with quantity, MAE, MFE and R when present", () => {
+  it("shows a depth overlay with quantity, worst and best point when present", () => {
     const trade: TradeRecord = {
-      ...TRADE, quantity: 50, mae_pnl: -250, mfe_pnl: 1200, r_multiple: 4,
+      ...TRADE, quantity: 50, worst_point: -250, best_point: 1200, r_multiple: 4,
     };
     const { getByTestId } = render(<TradeChart bars={BARS} trade={trade} />);
     const info = getByTestId("trade-depth-info");
     const text = info.textContent ?? "";
     expect(text).toContain("50"); // qty
-    expect(text).toContain("-250"); // MAE $
-    expect(text).toContain("1200"); // MFE $
-    expect(text).toContain("4.00R"); // R-multiple
+    expect(text).toContain("-250"); 
+    expect(text).toContain("1,200"); 
+    expect(text).toContain("4.00x"); 
   });
 
   it("omits the depth overlay entirely when the trade has no depth fields", () => {
@@ -208,7 +208,7 @@ describe("TradeChart", () => {
 
   it("renders a dash for a null r_multiple in the depth overlay (no NaN)", () => {
     const trade: TradeRecord = {
-      ...TRADE, quantity: 50, mae_pnl: 0, mfe_pnl: 1200, r_multiple: null,
+      ...TRADE, quantity: 50, worst_point: 0, best_point: 1200, r_multiple: null,
     };
     const { getByTestId } = render(<TradeChart bars={BARS} trade={trade} />);
     const text = getByTestId("trade-depth-info").textContent ?? "";

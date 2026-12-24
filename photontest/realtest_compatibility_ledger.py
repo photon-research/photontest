@@ -21,7 +21,7 @@ CURATED_DECISIONS: tuple[dict[str, Any], ...] = (
         "runtime_status": "strict xfail; excluded from compatibility claims",
         "live_status": "unsupported",
         "evidence_tests": ["tests/test_engine_rt_daily_order_contract_photon.py"],
-        "docs": ["docs/reference/REALTEST_COMPATIBILITY.md"],
+        "docs": ["docs/PHOTONTEST_AND_REALTEST.md"],
         "notes": "Kept as an explicit strict xfail because the attempted fix changed capacity handling in other setup-stop scenarios.",
         "review_by": "2026-09-01",
     },
@@ -32,7 +32,7 @@ CURATED_DECISIONS: tuple[dict[str, Any], ...] = (
         "runtime_status": "audit as unknown; execution blocked",
         "live_status": "unsupported",
         "evidence_tests": ["tests/test_realtest_audit.py"],
-        "docs": ["docs/reference/REALTEST_COMPATIBILITY.md"],
+        "docs": ["docs/PHOTONTEST_AND_REALTEST.md"],
         "notes": "Explicit file Include expansion is supported for bounded whole-section source composition; general macros and preprocessing remain unsupported.",
     },
 )

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { fixed } from "@/utils/metricFormat";
 import { ChevronUp, ChevronDown } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTableKeyboardNav } from "@/hooks/useTableKeyboardNav";
@@ -54,7 +55,7 @@ function collectMetricCols(trials: OptimizeTrialSummary[], registry: ResolvedReg
         label: meta?.label ?? prettify(key),
         description: meta?.description ?? "",
         polarity: meta?.polarity ?? "neutral",
-        format: meta?.format ?? ((v) => v.toFixed(2)),
+        format: meta?.format ?? ((v) => fixed(v, 2)),
       });
     }
   }
@@ -80,7 +81,7 @@ function fmtValue(v: number | null, format: (v: number) => string): string {
 // IS/OOS cells: it's the optimizer's ranking quantity (often a composite like
 // car_mdd) and the finer resolution keeps near-ties distinguishable.
 function fmtObjective(v: number | null | undefined): string {
-  return v === null || v === undefined ? "—" : v.toFixed(3);
+  return v === null || v === undefined ? "—" : fixed(v, 3);
 }
 
 // Sort key: "objective", or "<metricKey>.oos" / "<metricKey>.is" for a paired

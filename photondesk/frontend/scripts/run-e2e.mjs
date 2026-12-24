@@ -119,6 +119,9 @@ async function main() {
       env: {
         ...sharedEnv,
         PHOTONDESK_DB_PATH: path.join(tmpRoot, "photondesk.db"),
+        // Script history, tries, snapshots and scripts stay out of the owner's real folders.
+        PHOTONDESK_DATA_DIR: path.join(tmpRoot, "data"),
+        PHOTONDESK_SCRIPTS_DIR: path.join(tmpRoot, "scripts"),
         PHOTONDESK_DATA_DIRS: e2eDataDir,
         PHOTONDESK_EXAMPLES_DIR: path.resolve(
           repoRoot,

@@ -10,6 +10,8 @@ export interface ChartTable {
 
 export interface XYSeries {
   name: string;
+  /** The column name in a saved file, where the screen says it differently. */
+  fileName?: string;
   x: readonly (string | number)[];
   y: readonly (number | null)[];
 }
@@ -40,16 +42,9 @@ export function wideTable(xHeader: string, series: readonly XYSeries[]): ChartTa
   });
   if (series.length > 1) xs.sort(compareX);
   return {
-    headers: [xHeader, ...series.map((s) => s.name)],
+    headers: [xHeader, ...series.map((s) => s.fileName ?? s.name)],
     rows: xs.map((x) => [x, ...maps.map((m) => m.get(x) ?? null)]),
   };
-}
-
-/** Long table (series, x, y), one row per point: for series that do not share an x axis. */
-export function longTable(xHeader: string, yHeader: string, series: readonly XYSeries[]): ChartTable {
-  const rows: ChartCell[][] = [];
-  for (const s of series) s.x.forEach((x, i) => rows.push([s.name, x, s.y[i] ?? null]));
-  return { headers: ["series", xHeader, yHeader], rows };
 }
 
 /** Heatmap as rows x columns: the first column holds the row labels. */

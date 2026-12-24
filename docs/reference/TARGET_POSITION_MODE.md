@@ -1,8 +1,11 @@
 # Target-position mode
 
-Date: 2026-08-15
-Status: shipped backtest/research contract; live execution enabled since L4T (2026-10), proven offline on the
-stub broker; a paper period is the next gate. Exact FIFO lots stay approximate in two live cases (see Live boundary)
+Backtests, research and, with PhotonLive Pro, live and paper trading. FIFO lots stay approximate in one live case (see
+Live boundary).
+
+To hold a ready-made table of weights use `pt.backtest_weights`; to blend several ideas, or hold only overnight or only
+by day, use a weights book ([which one do I need](../guides/WEIGHT_BOOKS.md#which-one-do-i-need)). This page is for one
+formula per strategy, and for the rules every form shares.
 
 Target mode lets a strategy state its desired signed position on every decision row. The engine
 translates the difference between projected and desired position into ordinary fills. Existing
@@ -117,14 +120,13 @@ that bar's close is known follows the data's `bar_label` convention (a start-lab
 labelled 10:00 closes at 11:00). A backtest's close event decides on the bar's final close; the run
 says so in one info note (live decisions see the forming bar).
 
-Limits in this release: the Rust core only (the Python engine refuses `target_events` by name, and a
-run the Rust core cannot take stops with its reason instead of falling back; Orders runs step it on Rust,
-previews refuse it), live only through the close route below (a deployment with `core: rust`), no StatsGroup
-`MaxNewPositions` over an event owner (each event is its own batch), and no RTS syntax yet. An event owner may be a
+A script writes it as `TargetNextOpen:` and `TargetThisClose:` on a `DynamicSizing: True` strategy. It runs on the Rust
+core only; the limits are in [LIMITATIONS.md](../LIMITATIONS.md), "Event-timed targets". An event owner may be a
 tracker. A one-key mapping is refused: one event is the ordinary form, `quantity_expr` with that `entry_time`.
 
 Intraday decision times need no event owner: a single-event owner on intraday bars whose formula is
-NaN outside the chosen bar times decides only at those times.
+NaN outside the chosen bar times decides only at those times. A weights book writes them as a slot
+([decision times](WEIGHT_BOOKS_REFERENCE.md#decision-times-books-on-minute-bars)).
 
 ## Policy and constraints
 
@@ -173,6 +175,37 @@ Use target mode for full allocation changes, additions, flattening, shorts, and 
 Photon-only `dynamic_sizing` field has been removed; authored configs using it now receive an
 explicit migration error.
 
+## Futures: roll costs and FuturesMargin
+
+A target book on continuous futures symbols backtests on the Rust core with roll costs and FuturesMargin.
+
+- **Roll costs.** At a roll event each held target slot pays (long) or receives (short) the roll on its own side,
+  in both forms: a supplied roll-cost matrix (`roll_cost_policy="apply"`, gap or absolute basis) and an authored
+  `RollCost` formula (`Shares` reads the slot's contracts). The cash flow is a `roll_cost` ledger event, as for a
+  rules sleeve, and cash, equity and the ledger carry it. Neither form is added to the target's trade episodes
+  (their P&L is the price P&L, commissions and dividends), as on the Python engine; for an authored `RollCost` this
+  differs from a rules sleeve, whose trades include it.
+- **FuturesMargin.** Target fills keep principal accounting: the cash moves by the full notional of each fill, so
+  equity, P&L and capital sizing are unchanged. Each opened lot keeps the FuturesMargin per contract evaluated at its
+  decision row (frozen, like a rules entry's) and read with the side the lot opens; a working remainder carried to a
+  later bar without a new decision keeps that decision's value. A reduction releases the oldest lots first. The target cash check at
+  the fill, a `Cash` read in a target formula (shared cash), and a StatsGroup `MinFreeCash` read the native futures free cash (the
+  collateral view rules sleeves use), so the margin, not the notional, bounds the size. With `leverage` above 1 the
+  long-value limit still applies to the notional. A FuturesMargin that is n/a at the decision row drops that
+  adjustment's opening part (`futures_margin_unavailable`; its reduction still goes, the next decision plans afresh);
+  an infinite one is an error. Without collateral (no FuturesMargin, or imported economics with margin 0) the plain
+  cash is read, as before. The interest model and the `FuturesMargin` statistic read the
+  frozen collateral too.
+- **Maintenance.** The `futures_margin` maintenance model counts target slots; `schedule_conservative` liquidates
+  a target slot at the next open with the target liquidation (lots FIFO). The same open's target batch then buys the
+  position back when the target still asks for it, so a breach repeats each bar until the target or the account
+  changes. This matches the Python engine.
+
+Limits: the Python engine refuses FuturesMargin and an authored `RollCost` on a target strategy (its target cash
+check also reads the plain cash beside a rules sleeve with collateral), the Numba bar core refuses target mode with futures margin, Orders runs
+refuse FuturesMargin and the `futures_margin` maintenance model with target owners (a seed carries no frozen lot
+collateral), and live trading refuses FuturesMargin and RollCost.
+
 ## RealTest and Python
 
 RealTest `DynamicSizing: True` lowers to target mode with the authored `Quantity` formula. Supported
@@ -199,13 +232,16 @@ Ordinary `trades` retain their existing schema and meaning. A target run additio
 A decision whose target formula raises, or that the planner refuses (for example a target that is
 not finite), records `status: "error"`: the owners due at that boundary place no orders there and
 their working orders are dropped; the run continues. All account owners due at one boundary are
-planned together, so the error covers each of them. Each such owner also gets the runtime warning
-`runtime/target_plan` (strategy, bar, error type and message; it raises under
-`strict_exceptions`). Live reports it as `target_plan_failed:<owner>` (Warning) and trades the rest.
+planned together, so in a backtest the error covers each of them. Each such owner also gets the runtime
+warning `runtime/target_plan` (strategy, bar, error type and message; it raises under
+`strict_exceptions`). In a live step (Rust core) an owner whose own targets fail (a target that is not
+finite, a bad allocation) gets its own error decision and warning (never raised, even under
+`strict_exceptions`) and the other owners plan without it; a formula error or a batch-wide refusal still
+covers every owner. Live reports it as `target_plan_failed:<owner>` (Warning) and trades the rest.
 
 Orders and fills are the accounting authority. Trade episodes are secondary analytics because a
 rebalance can trim, add, or reverse without matching the old one-entry/one-exit idea of a trade.
-PhotonDesk shows this additive payload on its Rebalance tab. Ordinary results omit the target
+PhotonDesk shows this additive payload under Strategies, Weights. Ordinary results omit the target
 payload entirely.
 
 ## Live boundary
@@ -214,13 +250,12 @@ The live engine executes target owners through the scheduled account batch. Thei
 orders are sent like ordinary engine orders, and their FIFO lots, prior targets and working
 quantities continue across restarts and deploys.
 
-Evidence is offline only, on the in-memory stub broker. No paper or live account has run a target
-deployment; a paper period stays a separate gate.
+What the tests cover, on an in-memory broker:
 
 - `tests/test_live_target_cycle.py`, `test_live_target_runtime.py`, `test_live_target_runoff.py` and
   `test_live_deploy_target_fifo.py`: fake-broker cycles, partial, missed and gap fills, restart from the
   cycle log, run-off of removed owners and deploy continuation.
-- `tests/test_live_target_book_e2e.py` (B24 L1, 2026-11-19): a 40-symbol book with two weight sleeves
+- `tests/test_live_target_book_e2e.py`: a 40-symbol book with two weight sleeves
   and an ordinary sleeve, 30 daily events through the real runtime. With immediate fills every owner
   quantity equals `run_backtest` on the Python core; the submitted orders add up to exactly the
   planned change, with no duplicate; the owner allocations add up to the broker position after every
@@ -228,14 +263,13 @@ deployment; a paper period stays a separate gate.
   fills are planned again from the real position; a stale symbol gets no order and an alert while
   the rest trades.
 
-Known lot gaps (B24 L1), degraded to a named warning since L6 (2026-11-19). The batch rebuilds each
+Known lot gap, reported as a named warning. The batch rebuilds each
 target owner's FIFO lots (the entry price and time of each part of its position) before the event's
-market orders (`scheduled_batch.py` `_pre_market_rows`). It cannot yet do so exactly for:
-
-- D2: a target owner that reverses through zero (for example 10 to -4);
-- D1: a target owner that grows through an internal crossing with another owner of the same symbol
-  (two sleeves trading one symbol in opposite directions in one event, or one sleeve opening
-  against another sleeve's position).
+market orders (`scheduled_batch.py` `_pre_market_rows`). It cannot yet do so exactly for D1: a target owner that
+grows through an internal crossing with another owner of the same symbol (two sleeves trading one symbol in opposite
+directions in one event, or one sleeve opening against another sleeve's position). A reversal through zero (D2, for
+example 10 to -4) is no gap: until its new side fills, the owner holds 0 and keeps the closed side's lots in case the
+close fills short, and nothing is reported.
 
 Lots never size an order, so the event no longer stops there. It keeps that owner's stored lots,
 saves its protection state, sends every order as planned, and reports
@@ -244,18 +278,27 @@ every event, and that owner's lot facts (entry prices and times) stay approximat
 the position. A deploy rebuilds such an owner as one lot at its recorded entry price and time and
 logs a warning; the deploy continues. Owner quantities, broker truth and the owner-anchor check
 (`protection_owner_mismatch`) are unchanged. Exact lots need the full fix
-(not built; the design note is in the private research workspace, outside this repository); the strict xfail tests in
-`tests/test_live_target_book_e2e.py` pin it.
+(not built); a strict xfail test in
+`tests/test_live_target_book_e2e.py` pins it.
 
 Refused: a bounded StatsGroup cap on a target member (`engine/compiler.py`, stats group caps), in
 backtest and live alike.
+
+### Target owners on futures
+
+A book of daily `next_open` target owners can trade futures live through PhotonOMS on IBKR
+(`photontest_live/README.md`, "Futures books"): the owners size continuous research symbols (`MES.n.0`) in whole
+contracts of price x the point value declared in `instrument_metadata_by_symbol` (the same block in backtest and
+live), and live trades the broker's dated contract behind each symbol. Rolls are by hand until roll orders exist.
+Close-timed owners, weights sleeves and rules sleeves on futures are refused at activation by name.
 
 ### Target owners at the close
 
 A target owner that decides at the close (a single-event `this_close` owner, or an event owner with
 `target_events`) trades live through the close route of `photontest_live/README.md` ("Close-timed entries"):
-a deployment with `portfolio_options.core: rust` and the close-entry rules (auction orders, the 15:47 decision,
-the forming contract; its close target formula is a decision-bar read like a close entry's setup). On the Rust
+a deployment with `portfolio_options.core: rust` and the close-entry rules (auction orders, the 15:47 decision or
+an earlier one up to 15:30, the forming contract; its close target formula is a decision-bar read like a close
+entry's setup). On the Rust
 core only: the Python engine refuses it by name. Per close event:
 
 - Decision. One provisional step decides the close on the forming row t. Its close batch is not capped by row
@@ -285,12 +328,20 @@ and volume caps size orders when they are proposed, never a fill already made. T
 order take their parts in whole venue lots. A removed owner kept to run off its holdings (a deploy that drops it) only
 reduces toward flat, on both cores.
 
-Not yet: open flips of target owners (the new side at the open) are a later stage.
+Open flips. A target owner that reverses a symbol at the open (10 to -4, say) sends its close part and
+its new side together with the open event, MOO on a route with opening-auction orders, market orders elsewhere. The
+next step books the two orders' proven fills as one signed change, exit-first: FIFO lots close first and the new side
+opens only from what is left (an internal crossing with another owner completes the exit first too), so a partly
+filled flip (PhotonOMS shares one auction fill across both orders) never leaves a position the account does not hold.
+A new side that did not fill is reported `entry_missed` and the next event plans the target again from the real
+position. The same holds where other owners trade the symbol at that open (several sleeves on one symbol): their
+entries on the close's side share the exit-first booking, and what the close did not close stays with the target
+owners it cut, split by their exits.
 
 Speed: a session that continues target state (every live session after its opening) cannot use the
-Numba kernel (`engine/core/program.py`, "target continuation"), so every live step runs the Python
-loop. Measured live steps (B24 L3, 2026-11-19, synthetic books, 750 days, 5 steps each, laptop under
-load of about 11 on 16 cores; script and results in the private research workspace):
+Numba kernel (`engine/core/program.py`, "target continuation"), so every live step on the Python core
+(`portfolio_options.core: python`; Rust is the default) runs the Python loop. Measured live steps (2026-11-19, synthetic books, 750 days, 5 steps each, laptop under
+load of about 11 on 16 cores):
 
 | Book | Step wall time, p95 |
 |---|---|
@@ -303,7 +354,7 @@ budget is 30 s. A live crypto book with a target sleeve is not measured.
 
 One-way accounts net several target contributions in one physical position. A reversal of the
 physical position is a close, a read of the flat position and then the opening order, all in the same
-event; for a target owner the opening is sent too, and only its lots stay approximate (D2 above).
+event; for a target owner the opening is sent too, and only its lots stay approximate.
 After a partial or missed fill the next event cancels the remainder and plans from the real position.
 
 ## Benchmark beta constraints

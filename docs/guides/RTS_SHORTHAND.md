@@ -1,7 +1,7 @@
 # Shorthand: one book in fewer lines
 
-This guide writes one small textbook book twice: once in plain RealTest (`demo_long.rts`, 84 lines) and once with
-PhotonTest shorthand (`demo_short.rts`, 51 lines). The book is a teaching example on generic ETFs, not a
+This guide writes one small textbook book twice: once in plain RealTest (`demo_long.rts`, 89 lines) and once with
+PhotonTest shorthand (`demo_short.rts`, 56 lines). The book is a teaching example on generic ETFs, not a
 recommended strategy: an RSI(2) dip on SPY and QQQ, a moving-average trend on SPY, a 120-day momentum rotation and an
 overnight hold after a down day.
 
@@ -12,12 +12,12 @@ live see only ordinary strategies. [RTS_LANGUAGE.md](../RTS_LANGUAGE.md) defines
 
 ## Run it
 
-Both scripts read `etf_demo.parquet`: a `(date, symbol)` panel with `O`, `H`, `L`, `C`, `V` for SPY, QQQ, IWM, GLD
-and TLT. Point the scripts at your own file with `--bind`:
+Both scripts read free daily Yahoo prices of SPY, QQQ, IWM, GLD and TLT. The first run downloads and saves them. In
+PhotonDesk both are in the Library, under RTS Examples:
 
 ```bash
 photontest -check demo_short.rts
-photontest -test demo_short.rts --bind etf_demo.parquet=/path/to/panel.parquet
+photontest -test demo_short.rts
 photontest expand demo_short.rts > demo_expanded.rts
 ```
 
@@ -107,8 +107,13 @@ Strategy: rotation              // 3. the 3 of 5 ETFs with the best 120-day retu
 ```rts
 // Textbook demo book, short form. Guide: docs/guides/RTS_SHORTHAND.md
 
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, IWM, GLD, TLT
+    StartDate: 2004-11-18
+    EndDate: Latest
+
 Settings:
-    DataFile: etf_demo.parquet
     AccountSize: 1000000
     StartDate: Earliest
     EndDate: Latest

@@ -18,6 +18,7 @@ from photontest.data import load_binance_vision_offset_daily_many
 from photontest.engine.run import coerce_strategies, run_backtest
 from photontest.metrics import calculate_metrics
 from photontest.offset_bars import shifted_session_date
+from photontest.tree._sleeve import sleeve_columns
 from photontest.result_contract import (
     RESULT_SCHEMA_VERSION, build_account_summary, build_temporal_contract,
     validate_sleeve_options,
@@ -73,7 +74,8 @@ def _run_sleeves(config, offsets, weights, *, symbols, start, end,
     options.pop("bar_offset_minutes", None)
     if options.get("fixed_sizing_capital") is not None:
         raise ValueError("sleeves do not support fixed_sizing_capital")
-    strategies, _ = coerce_strategies(config.get("strategies", []))
+    strategies, options = sleeve_columns(config.get("strategies", []), options)
+    strategies, _ = coerce_strategies(strategies)
     if not strategies:
         raise ValueError("sleeves require at least one strategy")
     for strategy in strategies:
@@ -119,7 +121,7 @@ def _account_result(result, capital):
         result = next(row for row in result if row.get("strategy_name") == "PORTFOLIO")
     curve = result.get("portfolio_equity_curve", result["equity_curve"])
     account = {**result, "equity_curve": curve, "initial_capital": capital,
-               "final_equity": curve[-1], "equity_curve_role": "account"}
+               "final_equity": curve[-1], "equity_curve_role": "account", "equity_curve_percent": None}
     for key in _EXPOSURE_KEYS:
         account[key] = result.get("portfolio_" + key, result[key])
     if tracker_only:
