@@ -53,6 +53,14 @@ jobs:
           python -m pip install -c constraints/release-build.txt build twine
           PIP_CONSTRAINT=constraints/release-build.txt python -m build --outdir dist .
           python -m twine check --strict dist/*
+      # The tests run on 3.12, which reads more than the oldest Python in requires-python: 0.11.0 stopped there in every backtest.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - name: Compile every module of the wheel on the oldest Python
+        run: |
+          python -m zipfile -e dist/*.whl unpacked
+          python -m compileall -q unpacked
       - uses: actions/upload-artifact@v7
         with:
           name: dist-photontest
@@ -188,9 +196,14 @@ jobs:
 
   publish-photontest:
     name: Publish photontest to PyPI
-    # It requires exactly this Rust core, so the core goes first; "skipped" means PyPI has it already.
-    needs: [photontest, rust-wheels, rust-sdist, rust-version, publish-rust-core]
-    if: ${{ !failure() && !cancelled() }}
+    # It requires exactly this Rust core, so the core is on PyPI first: published by this run, or there already ("skipped", and the
+    # check says so). Each result is asked by name: a needed job that GitHub cancels, for want of a machine, is no failure(), and
+    # cancelled() asks about the whole run. !cancelled() stands here because without it a skipped job before this one skips it too.
+    needs: [photontest, rust-version, publish-rust-core]
+    if: >-
+      ${{ !cancelled() && needs.photontest.result == 'success' && needs.rust-version.result == 'success'
+      && (needs.publish-rust-core.result == 'success'
+      || (needs.publish-rust-core.result == 'skipped' && needs.rust-version.outputs.publish == 'false')) }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -203,11 +216,13 @@ jobs:
           name: dist-photontest
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true  # a rerun goes on to the registry and the GitHub release
 
   mcp-registry:
     name: Publish server.json to the MCP Registry
     needs: publish-photontest
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ !cancelled() && needs.publish-photontest.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -250,7 +265,7 @@ jobs:
     # releases (and the Zenodo GitHub integration, when on, archives each one). Rerunning edits the notes.
     name: GitHub release with the changelog notes
     needs: publish-photontest
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ !cancelled() && needs.publish-photontest.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

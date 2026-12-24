@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0.post1
+
+Released 2026-12-24.
+
+- **Python 3.10 and 3.11: backtests run again.** In 0.11.0 every backtest stopped there with "f-string expression part cannot
+  include a backslash". Upgrade as usual. On Python 3.12 and newer nothing changes, and no result changes anywhere.
+- **Coming from 0.10.6 or older?** Everything new, the serious faults that are fixed and the known issues stand under 0.11.0 below.
+
 ## 0.11.0
 
 Released 2026-12-24.

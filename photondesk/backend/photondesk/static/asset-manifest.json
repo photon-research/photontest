@@ -42,6 +42,6 @@
     "sw.js": "9b1d5f80b9632bb22b8f3614b96db48f0f314106df160c37271e31a1d3631bbd",
     "workbox-39fa566e.js": "4fc0e53b2aa52344aef1a9cd1935bb67122816a6cf52606ccfd1738d3eec9b1c"
   },
-  "product_version": "0.11.0",
+  "product_version": "0.11.0.post1",
   "schema_version": 1
 }

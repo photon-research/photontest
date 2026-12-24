@@ -21,7 +21,7 @@ _OWNER_AUTHOR_NAME = "Photon Research"
 _OWNER_AUTHOR_EMAIL = "photonresearchhq@gmail.com"
 _OWNER_REPO_URL = "https://github.com/photon-research/photontest"
 _OWNER_HOMEPAGE_URL = "https://photonresearch.dev/photontest"
-_OWNER_VERSION = "0.11.0"
+_OWNER_VERSION = "0.11.0.post1"
 # ---------------------------------------------------------------------
 
 
@@ -73,7 +73,7 @@ def test_urls_are_exact_owner_repo():
 def test_version_is_exact_owner_value_and_pep440():
     v = _project()["version"]
     assert v == _OWNER_VERSION, "version must match the owner-approved release version"
-    assert re.match(r"^\d+\.\d+\.\d+([abrc].*)?$", v), f"non-PEP440 version: {v}"
+    assert re.match(r"^\d+\.\d+\.\d+(\.post\d+|[abrc].*)?$", v), f"non-PEP440 version: {v}"
 
 
 def test_mcp_registry_entry_matches_the_package_and_its_readme():

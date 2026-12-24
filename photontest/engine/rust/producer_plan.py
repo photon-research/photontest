@@ -67,6 +67,11 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def _clock_name(bar_size: str, *parts: str) -> str:
+    digest = _digest("\0".join((bar_size, *parts)))  # not inside the f-string: Python 3.10 and 3.11 allow no backslash there
+    return f"__strategy_clock_{bar_size}_{digest}"
+
+
 class _Binder:
     """[PY]'s ``bind_contexts``, ``register``, ``ensure_clock`` and ``recursive_data_name`` (expression_preparation.py
     ``_prepare_strategy_clock_expressions``), without the clock plans they build: only the names and ASTs."""
@@ -115,13 +120,13 @@ class _Binder:
         key = (bar_size, canonical)
         if key not in self.requests:
             if preferred_name is None:
-                preferred_name = f"__strategy_clock_{bar_size}_{_digest(f'{bar_size}\0{canonical}')}"
+                preferred_name = _clock_name(bar_size, canonical)
             self.requests[key] = Request(preferred_name, bar_size, node, source[0], source[1], value_file)
         return self.requests[key].name
 
     @staticmethod
     def recursive_data_name(bar_size: str, data_key: str) -> str:
-        return f"__strategy_clock_{bar_size}_{_digest(f'{bar_size}\0data\0{data_key}')}"
+        return _clock_name(bar_size, "data", data_key)
 
     def _timeframe_extern(self, node: A.Expr) -> tuple[str, str, A.Expr] | None:
         if not (isinstance(node, A.FuncCall) and node.name.lower() == "extern" and len(node.args) == 2):
