@@ -1,9 +1,9 @@
-"""photontest robust: later years, later holdings, other days and the market held as much, on cases planted so that the answer is known."""
+"""photontest robust: later holdings, other days and the market held as much, on cases planted so that the answer is known."""
 import numpy as np
 import pandas as pd
 import pytest
 
-from photontest.research.robust import _falls, _halves, _market, _timing
+from photontest.research.robust import _falls, _market, _timing
 from photontest.research.script_robustness import bootstrap_ranges, longest_wait
 from tests.test_robust import RUST, answers, ask, bars
 
@@ -33,7 +33,7 @@ def test_holdings_that_know_the_next_day_lose_it_a_day_later():
     answer = _timing(*planted(np.sign(np.r_[moves[1:], [[0.0]]]), moves))
     found = later(answer)
     assert found[0] > 100 and abs(found[1]) < 25 and found[0] > answer["numbers"]["far_annual"][2]
-    assert answer["look_closer"] == "one day later earns less than half"
+    assert answer["look_closer"] is None  # a table, no verdict
 
 
 def test_chance_holdings_do_as_well_on_other_days():
@@ -151,7 +151,10 @@ def test_an_account_that_touches_zero(tmp_path):
     with pytest.raises(ValueError, match="fell to zero or below"):
         ask(script, data)
     script.write_text(text + "    Compounded: False\n")  # counted on the starting money, all but the exposure goes on
-    assert "held_as_much_annual" not in answers(ask(script, data))["market"]["numbers"]
+    result = ask(script, data)
+    assert "held_as_much_annual" not in answers(result)["market"]["numbers"]
+    said, = (row for row in result["conclusion"] if row["id"] == "market")
+    assert said["answer"] == "no answer" and said["line"].startswith("How much of the market it held could not be measured")
 
 
 def test_a_short_script_holds_less_than_none_of_the_market():
@@ -191,27 +194,6 @@ def test_the_deepest_falls_run_from_a_high_to_a_low():
     assert longest_wait(curve) == 3 and longest_wait(np.arange(1, 5)) == 0 and longest_wait(np.array([2, 1, 1])) == 2
 
 
-def setting(early, late, seed):
-    noise = np.random.default_rng(seed).normal(0, 1e-5, 1000)
-    returns = pd.Series(np.r_[np.full(500, early), np.full(500, late)] + noise, index=DAYS[:1000])
-    return {"days": returns, "returns": returns, "compounded": True, "base": DAYS[0] - pd.offsets.BDay()}
-
-
-def test_settings_that_led_early_and_lost_later_are_named():
-    entries = [day.date().isoformat() for day in DAYS[:1000:40]]
-    fitted = [setting(0.002, -0.0005, i) for i in range(6)] + [setting(0.0001, 0.0004, i) for i in range(6, 30)]
-    halves = _halves([setting(0.002, -0.0005, 99), *fitted], entries)
-    assert halves["leaders"] == 6 and halves["leaders_late"] < -10 and halves["middle_late"] > 5
-    same = _halves([setting(0.001, 0.001, 99), *(setting(0.0001 * i, 0.0001 * i, i) for i in range(23))], entries)
-    assert same["leaders_late"] > same["middle_late"] + 10
-    first = setting(0.001, 0.001, 99)
-    flat, middle = _halves([first, *fitted], entries), DAYS[499]  # each half grows from the close before it
-    for side, returns, start in (("early", first["days"][:500], first["base"]), ("late", first["days"][500:], middle)):
-        assert flat[side][0] == pytest.approx(100 * ((1 + returns).prod() ** (365.25 / (returns.index[-1] - start).days) - 1))
-    assert _halves([setting(0.002, 0, 99), *fitted], entries[:5]) is None  # too few trades
-    assert _halves([setting(0.002, 0, 1)] * 31, entries) is None  # every copy made the same trades
-
-
 def test_a_month_end_effect_shows_on_the_other_days(tmp_path):
     days = pd.bdate_range("2020-01-01", periods=700)
     last = np.r_[days.month[1:] != days.month[:-1], False]
@@ -224,8 +206,8 @@ def test_a_month_end_effect_shows_on_the_other_days(tmp_path):
     days = answers(result)["day"]["numbers"]["days"]
     assert [row["day"].split()[0] for row in days] == ["as", "5", "10", "15"]
     assert days[0]["annual_return_pct"] > 20 and all(row["annual_return_pct"] < 0 and row["trades"] > 28 for row in days[1:])
-    assert "tries of this script: 4" in result["tries"]  # the script and its three other days (it has no number to move)
-    assert "tries of this script: 4" in ask(script, data, copies=2)["tries"]
+    assert "tries of this script, with these questions: 4" in result["tries"]  # the script and its three other days (it has no number to move)
+    assert "tries of this script, with these questions: 4" in ask(script, data, copies=2)["tries"]
 
 
 def test_the_word_moves_in_rules_only_and_an_own_item_of_that_name_stops_it(tmp_path):

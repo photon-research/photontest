@@ -13,8 +13,9 @@ export async function browseRoot(rootId: string): Promise<LibraryEntry> {
   return apiGet<LibraryEntry>(`/library/browse/${rootId}`);
 }
 
-export async function loadFile(rootId: string, path: string): Promise<LibraryLoadResult> {
-  const params = new URLSearchParams({ root_id: rootId, path });
+/** A file of a library folder, or without one (null) the file of that whole path. */
+export async function loadFile(rootId: string | null, path: string): Promise<LibraryLoadResult> {
+  const params = new URLSearchParams(rootId === null ? { path } : { root_id: rootId, path });
   return apiGet<LibraryLoadResult>(`/library/load?${params}`);
 }
 

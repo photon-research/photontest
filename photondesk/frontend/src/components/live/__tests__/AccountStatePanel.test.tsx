@@ -58,40 +58,45 @@ describe("AccountStatePanel", () => {
 
   it("shows the latest snapshot's values as sent, with PnL totals not proven", async () => {
     renderPanel();
-    expect(await screen.findByText(/Latest recorded observations/)).toBeTruthy();
+    expect(await screen.findByText(/^As last stored, /)).toBeTruthy();
     expect(getAccountState).toHaveBeenCalledWith("dep-demo", null);
     const capital = card("Capital");
     expect(within(capital).getByText("10,500 USDT")).toBeTruthy();
     expect(within(capital).getByText("8,000 USDT")).toBeTruthy();
     // Binance has no buying power figure: unavailable, not zero.
     expect(within(capital).getByText("Buying power").nextElementSibling?.textContent).toBe("unavailable");
-    expect(within(capital).getByText("observed native wallet balances")).toBeTruthy();
+    expect(within(capital).getByTitle("observed native wallet balances")).toBeTruthy();
     expect(within(capital).getByText("0.05 BNB")).toBeTruthy();
 
     const exposure = card("Exposure");
-    expect(within(exposure).getByText("Gross notional").nextElementSibling?.textContent).toBe("6,698 USDT");
+    expect(within(exposure).getByText("All positions together").nextElementSibling?.textContent).toBe("6,698 USDT");
     expect(within(exposure).getByText("63.79%")).toBeTruthy();
 
-    const pnl = card("PnL");
-    expect(within(pnl).getAllByText("Not proven")).toHaveLength(2);
+    const pnl = card("Profit");
+    expect(within(pnl).getAllByText("Not known")).toHaveLength(2);
     expect(within(pnl).getAllByText("non-trade cash flows unavailable")).toHaveLength(2);
     expect(within(pnl).getByText("191 USDT")).toBeTruthy();
     expect(within(pnl).getByText("500 USDT")).toBeTruthy();
-    expect(within(pnl).getByText(/observation-to-observation equity change; not net PnL/)).toBeTruthy();
-    expect(within(pnl).getByText("Broker realized").nextElementSibling?.textContent).toMatch(/^unavailable/);
+    expect(within(pnl).getByTitle(/observation-to-observation equity change; not net PnL/)).toBeTruthy();
+    expect(within(pnl).getByText("Closed profit (broker)").nextElementSibling?.textContent).toMatch(/^unavailable/);
 
     const physical = screen.getByRole("grid", { name: "Physical positions" });
     expect(within(physical).getAllByRole("row")).toHaveLength(latest.physical_positions.length + 1);
     expect(within(physical).getByRole("row", { name: /XRPUSDT.*short.*-1200/ })).toBeTruthy();
-    expect(screen.getByText(/Model\/owner estimates from committed cycle ownership, not broker holdings/)).toBeTruthy();
+    expect(screen.getByText(/By the book's own count/)).toBeTruthy();
     expect(within(screen.getByRole("grid", { name: "Strategy positions" })).getAllByRole("row")).toHaveLength(latest.strategy_positions.length + 1);
+    // One time per row, and no machine words: they are in the tooltips for support.
+    const counted = within(screen.getByRole("grid", { name: "Strategy positions" })).getAllByRole("row")[1];
+    expect(counted.textContent).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    expect(within(counted).getByTitle(/cycle_model_estimate · run/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/cycle_model_estimate|residual|notional|committed owner/i);
     expect(within(screen.getByRole("grid", { name: "Model vs physical positions" })).getByRole("row", { name: /DOGEUSDT.*18000/ })).toBeTruthy();
     expect(within(screen.getByRole("grid", { name: "Standing orders" })).getAllByRole("row")).toHaveLength(latest.standing_orders.length + 1);
-    expect(within(screen.getByRole("grid", { name: "Account protection" })).getByRole("row", { name: /SOLUSDT.*Re-derive after fill/ })).toBeTruthy();
-    expect(screen.getByText("stored protection pass; not a fresh broker verification", { exact: false })).toBeTruthy();
+    expect(within(screen.getByRole("grid", { name: "Account protection" })).getByRole("row", { name: /SOLUSDT.*Set again after the fill/ })).toBeTruthy();
+    expect(screen.getByTitle(/stored protection pass; not a fresh broker verification/)).toBeTruthy();
 
     // No fills recorded today, and the collection does not prove a zero-activity day.
-    expect(screen.getByText(/No fills recorded; coverage NOT_PROVEN, so this is not a proven zero-activity day/)).toBeTruthy();
+    expect(screen.getByText(/No fills stored\. Whether there were any is not known\./)).toBeTruthy();
 
     const freshness = screen.getByRole("table", { name: "Freshness" });
     expect(within(freshness).getByRole("row", { name: /Funding collection.*failed.*funding income request timed out/ })).toBeTruthy();
@@ -105,15 +110,15 @@ describe("AccountStatePanel", () => {
   it("shows a dated digest snapshot as sent, with its day and observation time, and does not poll it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     renderPanel("2026-10-06", vi.fn(), 1000);
-    expect(await screen.findByText(/Daily digest as sent · 2026-10-06/)).toBeTruthy();
+    expect(await screen.findByText(/The report of 2026-10-06, as it was sent/)).toBeTruthy();
     expect(getAccountState).toHaveBeenCalledWith("dep-demo", "2026-10-06");
     expect(within(card("Time")).getByText("Reporting day (UTC)")).toBeTruthy();
     expect(within(card("Time")).getByText("Account observed").nextElementSibling?.textContent).toBe("2026-10-06 01:10 UTC · 2026-10-06T01:10:00Z");
     expect(within(card("Capital")).getByText("10,300 USDT")).toBeTruthy();
     expect(within(screen.getByRole("grid", { name: "Fills" })).getAllByRole("row")).toHaveLength(daily.activity.fills.length + 1);
     expect(screen.getByRole("grid", { name: "Requests after the observation" })).toBeTruthy();
-    expect(screen.getByText(/not standing broker orders/)).toBeTruthy();
-    expect(screen.getByText(/Fills were recorded after the account observation/)).toBeTruthy();
+    expect(screen.getByText(/the broker has not listed them yet/)).toBeTruthy();
+    expect(screen.getByText(/Something was filled after the broker was read/)).toBeTruthy();
     const calls = getAccountState.mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(5000); });
     expect(getAccountState.mock.calls.length).toBe(calls);
@@ -122,7 +127,7 @@ describe("AccountStatePanel", () => {
   it("polls the latest snapshot", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     renderPanel(null, vi.fn(), 1000);
-    await screen.findByText(/Latest recorded observations/);
+    await screen.findByText(/^As last stored, /);
     const calls = getAccountState.mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(3000); });
     expect(getAccountState.mock.calls.length).toBeGreaterThanOrEqual(calls + 3);
@@ -131,20 +136,20 @@ describe("AccountStatePanel", () => {
   it("never shows missing account data as zero, empty or healthy", async () => {
     getAccountState.mockResolvedValue(unavailableSnapshot());
     renderPanel();
-    await screen.findByText(/Latest recorded observations/);
-    expect(screen.queryByText("No open positions in the account observation.")).toBeNull();
-    expect(screen.queryByText("No open orders in the account observation.")).toBeNull();
-    expect(screen.queryByText("No protected positions recorded.")).toBeNull();
-    expect(screen.queryByText("No model positions recorded.")).toBeNull();
-    expect(screen.getByText(/Physical positions unavailable/)).toBeTruthy();
-    expect(screen.getByText(/Standing orders unavailable/)).toBeTruthy();
-    expect(screen.getByText(/Protection unavailable/)).toBeTruthy();
-    expect(screen.getByText(/Model positions unavailable/)).toBeTruthy();
+    await screen.findByText(/^As last stored, /);
+    expect(screen.queryByText("No open positions.")).toBeNull();
+    expect(screen.queryByText("No open orders.")).toBeNull();
+    expect(screen.queryByText("No position needs a stop.")).toBeNull();
+    expect(screen.queryByText("No strategy holds anything.")).toBeNull();
+    expect(screen.getByText("Positions at the broker:", { exact: false, selector: "div" }).textContent).toMatch(/^Positions at the broker: not known/);
+    expect(screen.getByText("Open orders:", { exact: false, selector: "div" }).textContent).toMatch(/^Open orders: not known/);
+    expect(screen.getByText("Stops:", { exact: false, selector: "div" }).textContent).toMatch(/^Stops: not known/);
+    expect(screen.getByText("Positions of each strategy:", { exact: false, selector: "div" }).textContent).toMatch(/^Positions of each strategy: not known/);
     const capital = card("Capital");
     expect(within(capital).getByText("Equity").nextElementSibling?.textContent).toBe("unavailable");
     expect(within(capital).queryByText(/^0(\.0+)? USDT$/)).toBeNull();
-    expect(within(card("Exposure")).getByText("Gross / equity").nextElementSibling?.textContent).toBe("unavailable");
-    expect(within(card("PnL")).getByText("Equity change").nextElementSibling?.textContent).toMatch(/^unavailable/);
+    expect(within(card("Exposure")).getByText("Together / equity").nextElementSibling?.textContent).toBe("unavailable");
+    expect(within(card("Profit")).getByText("Equity change").nextElementSibling?.textContent).toMatch(/^unavailable/);
   });
 
   it("shows a missing digest day as an error, not the latest account", async () => {
@@ -168,9 +173,9 @@ describe("AccountStatePanel", () => {
   it("offers latest and the saved digest days, including a linked day not in the listing", async () => {
     const onDateChange = renderPanel("2026-09-30");
     const select = await screen.findByRole("combobox", { name: "Account state snapshot" });
-    await screen.findByRole("option", { name: "Daily digest 2026-10-05" });
+    await screen.findByRole("option", { name: "Report of 2026-10-05" });
     expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Latest recorded", "Daily digest 2026-09-30", "Daily digest 2026-10-06", "Daily digest 2026-10-05",
+      "Latest", "Report of 2026-09-30", "Report of 2026-10-06", "Report of 2026-10-05",
     ]);
     fireEvent.change(select, { target: { value: "2026-10-05" } });
     expect(onDateChange).toHaveBeenCalledWith("2026-10-05");
@@ -197,18 +202,18 @@ describe("AccountStatePanel", () => {
     expect(rows.textContent).toContain("(+1.98%)");
     expect(rows.textContent).toContain("+30.00 USD");
     expect(rows.textContent).toContain("(+3.00%)");
-    expect(within(card("PnL")).queryByText("Not proven")).toBeNull();
+    expect(within(card("Profit")).queryByText("Not known")).toBeNull();
   });
 
   it("keeps PnL not proven with the broker's reason", async () => {
     renderPanel();
     expect(await screen.findByText(/Broker P&L unavailable: broker alpaca is not PhotonOMS/)).toBeTruthy();
-    expect(within(card("PnL")).getAllByText("Not proven").length).toBe(2);
+    expect(within(card("Profit")).getAllByText("Not known").length).toBe(2);
   });
 
   it("never asks the broker for a dated digest snapshot", async () => {
     renderPanel("2026-10-06");
-    await screen.findByText(/Daily digest as sent/);
+    await screen.findByText(/as it was sent/);
     expect(getBookPnl).not.toHaveBeenCalled();
   });
 });

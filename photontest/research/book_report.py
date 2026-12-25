@@ -41,8 +41,9 @@ import numpy as np
 import pandas as pd
 
 from photontest.metrics.calculator import calendar_periods_per_year
+from photontest.research.book_stream import load_script_panel
 from photontest.research.capacity import of_usual_day, order_fills
-from photontest.rts_variants import _snapshot, _strategy_groups, book_family, execute_plan, script_holdout, variant_source
+from photontest.rts_variants import _snapshot, _strategy_groups, book_family, execute_plan, variant_source
 
 PERIODS = {"full": None, "2018+": "2018-01-01", "2025+": "2025-01-01"}
 DEFAULT_EPISODES = {
@@ -220,20 +221,6 @@ def capacity_table(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame, bar_
     return pd.DataFrame(rows, columns=["unit", "fills", "p50", "p95", "max"])
 
 
-def _load_frame(path, parsed, index, data, engine_options):
-    from photontest.app_services.adapters.photontest_adapter import load_data
-    from photontest.realtest_execution import _raise_rts_refusal, _rts_data_spec, _rts_input_bindings
-    from photontest.rts_check import script_default_data
-    from photontest.rts_import import import_rts
-
-    default = script_default_data(parsed, data)
-    aside = script_holdout(path, index, parsed, default)
-    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, None), default_data=default,
-                               holdout_start=aside)
-    _raise_rts_refusal(index, notes, config)
-    return load_data(_rts_data_spec(config, engine_options), holdout_start=aside)
-
-
 def _run_book(path, parsed, source_text, data, engine_options, frame):
     from photontest.realtest_execution import run_rts
 
@@ -362,7 +349,7 @@ def build_book_report(script, *, benchmark: str | pd.Series | None = "SPY", acco
         raise ValueError("workers must be an integer between 1 and 4")
     data, engine_options = run_kwargs.get("data"), run_kwargs.get("engine_options")
     source_text = run_kwargs.get("source_text")
-    path, parsed, index, _ = _snapshot(script, source_text)
+    path, parsed, _, _ = _snapshot(script, source_text)
     names, groups = _strategy_groups(parsed)
     warnings = []
     candidates = groups if units == "groups" else {name: [name] for name in names}
@@ -376,7 +363,7 @@ def build_book_report(script, *, benchmark: str | pd.Series | None = "SPY", acco
         raise ValueError("Nothing to leave out: the book needs two or more strategies"
                          + (" and a StatsGroup that holds some but not all of them" if units == "groups" else ""))
 
-    frame = _load_frame(path, parsed, index, data, engine_options)
+    frame = load_script_panel(path, data=data, engine_options=engine_options, source_text=source_text)
     result = _run_book(path, parsed, source_text, data, engine_options, frame)
     portfolio = next((r for r in result.results if r.get("strategy_name") == "PORTFOLIO"), result.results[0])
     attribution = result.pnl_attribution

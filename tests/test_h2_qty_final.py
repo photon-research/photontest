@@ -180,7 +180,7 @@ def test_qty_final_reads_the_entry_side():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("tracker, allow_negative", [(True, False), (False, True)])
 def test_qty_final_is_not_cash_clamped_where_sizing_is_not(bar_core, tracker, allow_negative):
     """QTY-5: trackers are unclipped analytics and allow_negative_free_cash lifts the cash

@@ -10,6 +10,8 @@ interface Props {
   onPick?: (a: string, b: string) => void;
   /** The pair to mark. */
   selected?: [string, string] | null;
+  /** What the table is, for a screen reader. */
+  label?: string;
 }
 
 // L12 — non-color-only encoding. A sign glyph mirrors the diverging hue so the
@@ -30,7 +32,7 @@ function correlationDirection(value: number): string {
   return "near zero";
 }
 
-export default function StrategyCorrelationMatrix({ returnsByName, onPick, selected }: Props) {
+export default function StrategyCorrelationMatrix({ returnsByName, onPick, selected, label = "Strategy correlation matrix" }: Props) {
   const { names, matrix } = useMemo(
     () => correlationMatrix(returnsByName),
     [returnsByName],
@@ -46,7 +48,7 @@ export default function StrategyCorrelationMatrix({ returnsByName, onPick, selec
 
   return (
     <div className="overflow-auto" data-testid="correlation-matrix">
-      <table className="text-tiny border-collapse" aria-label="Strategy correlation matrix">
+      <table className="text-tiny border-collapse" aria-label={label}>
         <thead>
           <tr className="bg-slate-900/80 border-b-2 border-slate-600">
             <th scope="col" className="px-3 py-2 text-left font-semibold text-slate-300 text-tiny tracking-wide uppercase border-r border-slate-700/60">

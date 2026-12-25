@@ -115,7 +115,7 @@ ENGINE_OPTIONS_SCHEMA: dict[str, OptionSpec] = {
     "bar_core": OptionSpec(
         key="bar_core", type=str, default=None,
         enum=("off", "auto"),
-        description="Run eligible simulations in the compiled bar core (default auto); results are identical",
+        description="Without effect: it chose the Numba bar core before 0.12.0",
     ),
     "core": OptionSpec(
         key="core", type=str, default=None,
@@ -372,6 +372,11 @@ ENGINE_OPTIONS_SCHEMA: dict[str, OptionSpec] = {
         default=False,
         description="Raise on structured build, compile, and runtime fallback failures instead of only recording warnings",
         ui_field=None,
+    ),
+    "check_columns": OptionSpec(
+        key="check_columns", type=bool, default=None,
+        description="Look-ahead check: run every script column and weights book again on cut and changed data; one that "
+                    "reads the future stops the run and is named",
     ),
     # Optional data enrichments
     "include_funding_rates": OptionSpec(

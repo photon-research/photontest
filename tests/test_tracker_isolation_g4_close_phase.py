@@ -108,10 +108,10 @@ def _assert_real_rows_equal(alone, together, alone_rows, together_rows) -> None:
 def _assert_core_path(bar_core: str, *states) -> None:
     for state in states:
         if bar_core == "auto":
-            assert state.core_path == "core"
+            assert state.core_path is None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_this_close_tracker_leaves_real_reentry_watermarks_alone(bar_core: str) -> None:
     matrices = _matrices(
         real_entry=_cells((0, 0), (1, 0)),
@@ -133,7 +133,7 @@ def test_this_close_tracker_leaves_real_reentry_watermarks_alone(bar_core: str) 
     assert together.high_since_entry[0, 0] == 104.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("real_close_bar", [1, 2])
 def test_real_this_close_batch_keeps_its_close_phase_update(
     bar_core: str, real_close_bar: int

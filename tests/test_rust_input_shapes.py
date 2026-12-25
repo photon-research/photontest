@@ -1,11 +1,13 @@
 """Row 51 (plan 543): input data shapes the Python engine accepts run on Rust with the same values.
 
 [PY] SharedDataCache.from_df stores a bool or text input column as 0/1 or as the codes 1..n of its sorted labels
-(shared_cache.encode_categorical_column, which the Rust glue now calls too); `in_universe` and `universe` are plain
+(shared_cache.encode_categorical_column, which the Rust glue now calls too), numbers in an object column as numbers; `in_universe` and `universe` are plain
 data columns; run.py's frame boundary (_normalize_df_for_cache) renames (Date, Ticker)-style levels and long OHLCV
 names; a BarNum / bar_num column is run.py's ValueError on both cores. A partial `is_in_universe` mask stays refused
 (the core's universe is a finite close; [PY] gates entries, latency fills and spills on the mask)."""
 from __future__ import annotations
+
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -98,6 +100,28 @@ def test_text_codes_decide_the_entries():
     # The codes are the sorted labels' positions: only Energy (BBB) and Tech (AAA, CCC) pass Sector >= 2.
     python = _matches(_sector(_frame()), "C > C[1] and Sector >= 2")
     assert {trade["symbol"] for trade in python["trades"]} == {"AAA", "BBB", "CCC"}
+
+
+NUMBERS = np.round(np.random.default_rng(3).normal(0, 12, 240), 1)
+WAYS = {
+    "floats": lambda: list(NUMBERS),
+    "numbers or None": lambda: np.where(np.arange(240) % 9 == 0, None, NUMBERS),
+    "decimals": lambda: [Decimal(str(value)) for value in NUMBERS],
+    "mixed types": lambda: [int(value) if row % 5 == 0 else np.float32(value) if row % 5 == 1 else float(value) for row, value in enumerate(NUMBERS)],
+    "bools and numbers": lambda: [bool(value > 0) if row % 4 == 0 else np.bool_(value > 0) if row % 4 == 1 else value for row, value in enumerate(NUMBERS)],
+}
+
+
+@pytest.mark.parametrize("entry", ["Signal > 9.5", "#Rank(Signal) <= 1", "Signal = 0.1 or Signal < -0.2"])
+@pytest.mark.parametrize("way", WAYS)
+def test_numbers_in_an_object_column_stay_numbers(way, entry):
+    """Until 0.11.1 both engines took them for text: each became its place among the sorted labels, 10 below 9."""
+    frame = _frame()
+    column = pd.Series(list(WAYS[way]()), index=frame.index, dtype=object)
+    plain = pd.Series([np.nan if value is None else float(value) for value in column], index=frame.index)
+    numbers, objects = _matches(frame.assign(Signal=plain), entry), _matches(frame.assign(Signal=column), entry)
+    assert objects["trades"] == numbers["trades"]
+    np.testing.assert_array_equal(objects["equity_curve"], numbers["equity_curve"])
 
 
 def test_frame_with_other_level_names_and_long_price_names_matches():

@@ -372,7 +372,7 @@ def test_qty_final_uses_adjusted_size_with_commission_model():
     assert float(state.cash[0]) == pytest.approx(996.0, rel=1e-6)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(("qty_type", "qty", "qty_final", "expected"), [
     ("shares", 10.0, "7.8", 7.0),      # shares: the value itself, floored to the step
     ("percent", 0.1, "0.078", 78.0),   # 7.8% of 100,000 at 100
@@ -394,7 +394,7 @@ def test_qty_final_is_in_the_qty_type_units(bar_core, qty_type, qty, qty_final, 
                                                "qty_round_step": 1.0, "bar_core": bar_core})
     shares = [t["shares"] for t in state.trades[0]]
     assert shares == ([expected] if expected else [])
-    assert state.core_path == ("core" if bar_core == "auto" else None) or bar_core == "off"
+    assert state.core_path == None or bar_core == "off"
 
 
 def test_split_adjusts_pending_orders_in_creation_time_mode():

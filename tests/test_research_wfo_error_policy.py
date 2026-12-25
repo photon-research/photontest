@@ -143,23 +143,3 @@ def test_short_oos_curve_is_excluded_as_alignment_failure(monkeypatch):
     assert res.windows[0].status == "oos_alignment"
     assert res.windows[0].oos_equity == []
     assert res.oos_equity == []
-
-
-def test_missing_oos_cache_dates_is_an_alignment_failure(monkeypatch):
-    _patch_engine_ok(monkeypatch)
-    from photontest.shared_cache import SharedDataCache
-
-    original_from_df = SharedDataCache.from_df
-
-    def cache_without_dates(df, *args, **kwargs):
-        cache = original_from_df(df, *args, **kwargs)
-        del cache.all_dates
-        return cache
-
-    monkeypatch.setattr(SharedDataCache, "from_df", staticmethod(cache_without_dates))
-    with pytest.raises(WFOWindowError, match="oos_alignment"):
-        walk_forward_optimize(
-            _build, _df(), {"q": [0.1, 0.5, 0.9]},
-            objective="Sharpe", n_windows=2, anchored=True,
-            capture_candidate_oos=True,
-        )

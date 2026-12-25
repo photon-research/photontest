@@ -143,7 +143,7 @@ These are consumed by the GUI/MCP adapter (`photontest/app_services/adapters/pho
 - PhotonTest retains entry-rebind and position-roll code as research and
   historical implementation evidence.
 - Live futures books (PhotonOMS on IBKR, daily `next_open` target owners) step on these continuous
-  research symbols and trade the broker's dated contract behind each one (`photontest_live/README.md`,
+  research symbols and trade the broker's dated contract behind each one (`docs/live/REFERENCE.md`,
   "Futures books"). A futures book's snapshots keep completed bars only, and an open event decides on
   the previous completed close. Direct IBKR adapters remain unsupported; IBKR goes through PhotonOMS.
 

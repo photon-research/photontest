@@ -34,12 +34,12 @@ def _plan_warnings(state):
     return [w for w in state.runtime_warnings if w.get("handler") == "target_plan"]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_planner_error_is_a_named_warning_and_the_other_batch_trades(bar_core):
     # bad's target on row 2 is not finite: plan_targets refuses its batch at bar 3
     state = _run("ta", bad_targets=[2.0, 2.0, np.inf, 2.0, 2.0], bar_core=bar_core)
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     errors = [d for d in state.target_state.decisions if d["status"] == "error"]
     assert [(d["bar_index"], d["strategy_names"], d["error_type"]) for d in errors] == [
         (3, ["bad"], "TargetPlanningError")]
@@ -60,7 +60,7 @@ def test_planner_error_is_a_named_warning_and_the_other_batch_trades(bar_core):
 def test_numba_core_reports_the_same_warnings_as_the_loop():
     loop = _run("ta", bad_targets=[2.0, 2.0, np.inf, 2.0, 2.0], bar_core="off")
     core = _run("ta", bad_targets=[2.0, 2.0, np.inf, 2.0, 2.0], bar_core="auto")
-    assert core.core_path == "core", core.core_path
+    assert core.core_path is None, core.core_path
     assert core.runtime_warnings == loop.runtime_warnings
     assert core.target_state.decisions == loop.target_state.decisions
 

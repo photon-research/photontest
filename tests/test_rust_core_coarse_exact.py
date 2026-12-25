@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 

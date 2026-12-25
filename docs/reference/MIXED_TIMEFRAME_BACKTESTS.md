@@ -146,7 +146,7 @@ catches up over a missed or late event would lose that period's decision. Run su
 strategy as its own deployment on its own bars (two deployments on the account). A Daily
 clock over intraday bars and a Weekly or Monthly clock over daily bars stay allowed. Live
 does not refuse a named session, `DailySetup` or Day order duration by name, but their live
-behaviour is not yet proven: treat them as backtest features until the live README says
+behaviour is not yet proven: treat them as backtest features until the live reference says
 otherwise. Nonempty Data
 definitions are rejected at the live saved-portfolio loading boundary, and so are supplied
 timeframe sources except one daily input read by `Daily()` (below). All-DSL protocol
@@ -175,7 +175,7 @@ miss) through the same `tf_data: {"1d": ...}` input, on both cores and live:
 - Live: name the file in `portfolio_options.tf_data: {"1d": {"data_source":
   "/absolute/path/daily.parquet"}}`; each event reads it. A symbol without the previous
   session's row is reported `symbol_data_stale` and enters nothing from `Daily()`. Details:
-  the live README, "Intraday equity books", "Daily inputs".
+  `docs/live/REFERENCE.md`, "Intraday equity books", "Daily inputs".
 
 Trade timestamps describe the execution model's resolution. Portfolio session returns
 use a common reporting boundary and annual session count; bar-level equity remains

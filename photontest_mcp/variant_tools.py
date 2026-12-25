@@ -73,12 +73,12 @@ _REPORT_PROPERTIES = {
     'run_id': {'type': 'string', 'description': 'Desk only: a script Test instead of path; the report uses what that run kept. '
                'Also the way to ask for a report that was still running'}}
 DEFINITIONS += [
-    {'name': 'robustness_report', 'description': 'Questions about one result: nearby settings (and whether the early best stayed good), higher costs, '
-     'another day of the month or week, without the best trades, the same holdings some days later, resampled days, market exposure, how much money fits. Each answer has numbers, how it was made and look_closer (a reason or null); there is '
+    {'name': 'robustness_report', 'description': 'Questions about one result: nearby settings, its numbers chosen anew each year by the past, higher costs, '
+     'another day of the month or week, without the best trades, the same holdings some days later, resampled days, market exposure, how much money fits. conclusion has one line per question: fine, look closer or no answer, and why. Each answer has numbers, how it was made and look_closer (the reasons or null); there is '
      'no grade. Up to about 60 short runs; nearby settings and other days count as tries. With Desk running, wait=false returns at once with run_id: '
      'call again with that run_id for the answers so far.',
      'parameters': {'type': 'object', 'properties': {**_REPORT_PROPERTIES, 'workers': {**PROPERTIES['workers'], 'default': 2},
-         'benchmark': {'type': 'string', 'description': "A symbol of the script's data (default: SPY, else the script's own Benchmark)"},
+         'benchmark': {'type': 'string', 'description': "A symbol of the script's data (default: the script's own Benchmark, else SPY)"},
          'vary': {'type': 'array', 'items': {'type': 'string'},
                   'description': 'Numbers to move (list_numbers or Parameter names) instead of the lengths and limits found'},
          'copies': {'type': 'integer', 'minimum': 1, 'maximum': 1000, 'default': 50, 'description': 'Nearby settings to run at most'}}}},

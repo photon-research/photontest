@@ -910,7 +910,7 @@ def test_rt_reentry_created_pending_order_expires_same_day_when_entry_order_days
     assert len(state.trades[1]) == 0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("exit_qty, partial", [("0.5", True), ("1", False), (None, False)])
 def test_rt_next_open_exit_decided_at_the_close_does_not_release_capacity(bar_core, exit_qty, partial):
     # A next-open exit is known at bar 1's close, so it frees nothing for bar 1's entry

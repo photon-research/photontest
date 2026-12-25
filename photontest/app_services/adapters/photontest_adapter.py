@@ -2018,6 +2018,12 @@ def explain_backtest_entry(
     )
 
 
+def _target_record(row: dict) -> dict | None:
+    """A weight strategy's record with the data bar its row begins at: its fills count bars from the first of the data."""
+    target = row.get("target")
+    return {**target, "source_bar_offset": int(row.get("source_bar_offset") or 0)} if isinstance(target, dict) else target
+
+
 def normalize_engine_results(
     raw_results,
     spec: RunSpec,
@@ -2258,7 +2264,7 @@ def normalize_engine_results(
             "engine_warning_details": result_authority.get("engine_warning_details"),
             "build_warnings": result_authority.get("build_warnings"),
             "build_warning_details": result_authority.get("build_warning_details"),
-            "target": result_authority.get("target"),
+            "target": _target_record(result_authority),
             "pnl_attribution": result_authority.get("pnl_attribution"),
             "refused_entries": result_authority.get("refused_entries"),
             **{key: result_authority[key] for key in REALTEST_ACCOUNTING_KEYS if key in result_authority},
@@ -2320,7 +2326,7 @@ def normalize_engine_results(
             "build_warning_details": raw_results.get("build_warning_details"),
             "pnl_attribution": raw_results.get("pnl_attribution"),
             "refused_entries": raw_results.get("refused_entries"),
-            "target": raw_results.get("target"),
+            "target": _target_record(raw_results),
             **{key: raw_results[key] for key in (*REALTEST_ACCOUNTING_KEYS, *PERCENT_KEYS) if key in raw_results},
         }
 
@@ -2988,6 +2994,7 @@ def convert_to_result_model(
             t for t in trades_list
             if t.get('strategy_name', t.get('strategy')) == strat_name
         ]
+        tracker = {"is_tracker": True} if result_row_kind(r) == "tracker" else {}
         try:
             strat_res = {
                 'equity_curve': list(strat_eq),
@@ -3010,11 +3017,11 @@ def convert_to_result_model(
                 'trading_days_per_year': results.get('trading_days_per_year'),
             }
             clean_sm, clean_sm_states = calculate_strategy_metrics(strat_res, strat_init)
-            per_strategy_metrics.append({"name": strat_name, **clean_sm})
+            per_strategy_metrics.append({"name": strat_name, **tracker, **clean_sm})
             if clean_sm_states:
                 strategy_metric_states.append({"name": strat_name, "states": clean_sm_states})
         except Exception:
-            per_strategy_metrics.append({"name": strat_name, "Trades": len(strat_trades)})
+            per_strategy_metrics.append({"name": strat_name, **tracker, "Trades": len(strat_trades)})
     if not per_strategy_metrics:
         only = next(iter(strategy_curves), "").removeprefix("Strategy: ").removesuffix(" [alloc]")
         per_strategy_metrics = [{"name": only or spec.portfolio_name, **normalize_metric_aliases(clean_metrics)}]

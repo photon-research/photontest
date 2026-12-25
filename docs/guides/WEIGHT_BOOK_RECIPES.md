@@ -1,7 +1,8 @@
 # Weight book recipes
 
 Four sizing rules that are not blocks of their own, because each is a few lines and the right form depends on you, and
-[a script that trades at clock times without a book](#clock-times-without-a-book). Each sizing rule
+[a script that trades at clock times without a book](#clock-times-without-a-book), and
+[a leaf that holds only members of an index](#only-members-of-an-index). Each sizing rule
 is a *node overlay*, `fn(weights, returns, bars, **params) -> DataFrame`: `weights` are the node's weights (row t is
 decided at the close of t), `returns` its model return on each date. `t.overlay(fn, warmup=...)` turns the function
 into a block, and `warmup` is the number of returns it needs first. Start with the [guide](WEIGHT_BOOKS.md).
@@ -84,6 +85,26 @@ book = t.book(t.node("trend", t.leaf(trend, lookback=60, warmup=60), slot="close
 Run it once with `options={"check_columns": True}`: the look-ahead check covers your own overlays too. In a script, the
 blocks above are `Block("my_blocks:VAR", limit = 0.03)` in a Node's `Overlays:`, from a module you trust.
 
+## Only members of an index
+
+When your data has the column `is_in_universe` (1 on the days a stock is in the index), the account buys no other stock,
+but the book does not know: it goes on asking for one that left. What it holds of that stock is not increased, and it is
+sold only as far as the book's own weight falls. Let the leaf read the column, so the weight becomes 0 and the money goes
+to the others:
+
+```python
+def members(bars):
+    """Equal weights in the members of the day."""
+    inside = bars["is_in_universe"] > 0
+    return inside.astype(float).div(inside.sum(axis=1).clip(lower=1), axis=0)
+
+
+INDEX = t.book(t.node("index", t.leaf(members, warmup=1, inputs=("is_in_universe",)), slot="close_to_close"))
+```
+
+A rule that ranks does the same first: `bars.C.where(inside).pct_change(120, fill_method=None).rank(axis=1)`. In a run
+without this, `pt.summary` names the first symbol the book asked for while it was outside.
+
 ## Clock times without a book
 
 One formula that trades during the day needs no `Node:` and no Python. A `DynamicSizing` strategy decides on every bar,
@@ -111,7 +132,6 @@ Strategy: Opening
     Quantity: If(BarTime >= 1120, 0, If(Deciding, Weight, nan))
     EntryTime: NextOpen
     ExitTime: NextOpen
-    MaxPerTurn: 0
 ```
 
 - It holds 30 % of the account in each symbol above its 12-bar average, decides every 5 minutes from 09:35 to 11:15 and
@@ -119,7 +139,6 @@ Strategy: Opening
 - `BarTime` is the time the bar is finished, so the numbers are the decision times. That holds for data that labels bars by
   their start (`BarTimes: Start`) too: the same script, the same numbers.
 - `Daily(C)` is yesterday's close, and `Daily(x)` never reads today.
-- `MaxPerTurn: 0` lets every symbol trade at one time.
 - Not done for you, and done by a [book](WEIGHT_BOOKS.md#a-part-that-trades-during-the-day): a flat time after an early
   close, a symbol without a bar at a decision time (it waits for the next window bar here), several parts with their own
   times, and the look-ahead check.

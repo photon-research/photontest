@@ -26,7 +26,7 @@ def _frame() -> pd.DataFrame:
     return pd.DataFrame(rows).set_index(["date", "symbol"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("scheduled", [False, True])
 def test_entry_limit_takes_the_global_step_then_price_round(scheduled, bar_core, monkeypatch) -> None:
     import photontest.engine.run as run_module
@@ -53,6 +53,6 @@ def test_entry_limit_takes_the_global_step_then_price_round(scheduled, bar_core,
         options={"price_round_step_ge1": 0.2, "liquidate_on_end": True},
         initial_capital=100_000.0,
     )
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     trades = [tr for item in result if item["strategy_name"] == "L" for tr in item["trades"]]
     assert [tr["entry_price"] for tr in trades] == [10.25]

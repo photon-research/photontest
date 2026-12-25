@@ -1,1 +1,0 @@
-import{B as r,da as a}from"./index-B2DahtoQ.js";const l=(i,n)=>i===null?"—":i===1/0?"∞":i===-1/0?"-∞":n(i);function s(i,n,e,m={}){const t=r(i,n);return{key:n,label:t.label,fileLabel:t.fileLabel,title:t.description||void 0,numFmt:a(t.unit),value:e,polarity:t.polarity,text:o=>l(e(o),t.format),fileText:o=>l(e(o),t.fileFormat),...m}}export{s as m};

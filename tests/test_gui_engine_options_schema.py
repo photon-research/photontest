@@ -1,5 +1,6 @@
 """Unit tests for engine_options_schema module."""
 import pytest
+from photontest.engine.options import _PHOTON_ALLOWED_KEYS
 from photontest.app_services.services.engine_options_schema import (
     sanitize_engine_options,
     merge_engine_options,
@@ -13,6 +14,56 @@ from photontest.app_services.services.engine_options_schema import (
     DEFAULT_ENGINE,
     DEFAULT_ALLOCATOR_MODE,
 )
+
+# Engine options that PhotonDesk and the agent tools do not offer. A new engine option goes into ENGINE_OPTIONS_SCHEMA or,
+# as a decision, here.
+# Set by the script import, by PhotonLive or by a run's own bookkeeping.
+GIVEN_BY_CODE = """
+    account_value close_decision_bar close_settlements custom_matrices feature_providers feature_tables
+    fill_corrections input_provider input_provider_version instrument_metadata_identity learn learn_export_path
+    learn_first_pass learn_primaries learn_values library live_entry_row_is_decision_bar missed_entry_rows
+    missed_entry_window_rows missed_open_rows parameters realtest_bundle run_id runtime_path_counters seed series_asof
+    series_seen split_matrix stale_symbols start_idx symbol_mapping target_reduce_only weights_log
+""".split()
+# For a caller of pt.run_backtest; no form or agent tool offers them so far. A user of weight books would miss these first:
+# series (needs the agent's data-root check, it names files), max_long_net_exposure, max_short_net_exposure,
+# min_net_exposure, max_invested and fold_workers. Not daily_loss_limit: target mode refuses it.
+PYTHON_ONLY = """
+    AccountType CashIntPct FuturesMargin MarginIntPct PointValue RollCostBps ShortLoanIntPct ShortPrcdsIntPct TickSize
+    account_ledger_audit account_model accounting_audit accrue_financing_interest alloc_base_mode alloc_minus_orders
+    alloc_uses_prev_close_equity allocator_trace_end_date allocator_trace_expressions allocator_trace_fields
+    allocator_trace_path allocator_trace_start_date allow_exit_on_entry_bar allow_legacy_combined_identity
+    allow_multi_strategy_same_symbol allow_unresolved_group_members attribute_funding_per_trade
+    attribute_roll_per_trade bar_offset_minutes beta_policy capital_factor continuous_futures_policy daily_loss_limit
+    data_validation_mode date_slice_policy end_date entry_order_calendar_days entry_order_days
+    entry_order_price_min_lookback entry_order_price_requires_full_lookback entry_quantity_expr_timing event_realism
+    event_realism_ambiguity_mode event_realism_participation_bps event_realism_spread_slippage_factor
+    exit_before_alloc exit_limit_time exit_stop_time exit_volume_participation exposure_groups fee_bps
+    fill_latency_bars fill_timing financing_periods_per_year fixed_sizing_capital flatten_bars_before_close
+    flatten_exit fold_workers full_rt_compatibility futures_margin impact_model impact_model_coef
+    include_allocator_debug include_orders include_pnl_attribution include_refused_entries learn_audit
+    liquidate_on_symbol_end long_financing_rate_annual lookback_warmup_policy maintenance_action_mode
+    maintenance_margin_frac maintenance_max_attempts max_invested max_long_invested max_long_net_exposure
+    max_new_entries max_new_entries_per_strategy max_same_cat max_short_invested max_short_net_exposure
+    max_skipped_symbols max_volume_participation min_net_exposure missing_data_policy order_timing
+    phase_timing_bar_interval phase_timing_flush_policy phase_timing_path price_round_step price_round_step_ge1
+    price_round_step_lt1 pyramid_trailing_stop_pct qty_min qty_round_mode rank_tie_policy rebalance_frequency
+    rebalance_mode rebalance_target_weights rebalance_threshold_pct reduce risk_multipliers roll_cost_bps
+    roll_cost_policy rt_adx_seed_mode rt_adx_use_available_bars rt_fillprice_pre_fee rt_library_nan_if_condition
+    rt_max_per_turn rt_price_round_field rt_rank_inputs_require_full_window rt_rank_mode
+    rt_skip_zero_volume_fills rt_stage_cap_to_free_slots rt_use_available_bars same_bar_entry_exit series session
+    session_boundary_time setupskip_uses_prev_close_equity short_borrow_rate_annual simulation_subphase_timing
+    slippage_model slippage_model_bps slippage_model_coef snapshot_policy start_date statsgroup_count_exited_this_bar
+    statsgroup_exited_this_bar_mode symbol_categories symbol_skip_mode symbol_skip_threshold tick_size
+    trace_strategies volume_overflow volume_overflow_remainder_policy working_order_priority
+""".split()
+
+
+def test_every_engine_option_is_in_the_schema_or_left_out_by_name():
+    public = {key for key in _PHOTON_ALLOWED_KEYS if not key.startswith("_")}
+    left_out = {*GIVEN_BY_CODE, *PYTHON_ONLY}
+    assert public - set(ENGINE_OPTIONS_SCHEMA) == left_out
+
 
 class TestSanitizeEngineOptions:
     def test_empty_input_fills_defaults(self):

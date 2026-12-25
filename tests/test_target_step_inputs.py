@@ -8,8 +8,8 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.engine.state_digest import state_digest
 from photontest.engine.target_state import TargetLot
-from tests.test_step_inputs import _simulate, _digest, _dual
-from photontest.engine.core.corpus import (
+from tests.test_step_inputs import _simulate, _digest
+from tests.engine_cases import (
     _TARGET_FAMILIES, target_case, target_score_case,
 )
 from tests.core_corpus_inputs import corporate_action_inputs, roll_cost_inputs
@@ -83,7 +83,7 @@ def test_target_own_seed_digest_equals_uninterrupted(builder, seed):
     _simulate(strategies, frame, dict(options, bar_core="off"), capital,
               snapshot_row=row + 1, snapshot_sink=snaps.append)
     inputs = _seed(snaps[0].payload["state"], portfolio, row)
-    for mode in ("off", "auto"):
+    for mode in ("off",):
         _, seeded, _ = _simulate(strategies, frame, dict(options, bar_core=mode, seed=inputs), capital)
         assert _digest(seeded) == _digest(baseline)
 
@@ -275,7 +275,7 @@ def _orders(strategies, frame, options):
 
 
 @pytest.mark.parametrize("quantity", [10., -10.])
-@pytest.mark.parametrize("core", ["off", "auto"])
+@pytest.mark.parametrize("core", ["off"])
 def test_target_orders_seed_retains_accrued_lot_dividends(quantity, core):
     from photontest.engine.orders_mode import next_bar_orders
 
@@ -309,7 +309,7 @@ def test_target_orders_seed_retains_accrued_lot_dividends(quantity, core):
 
 
 @pytest.mark.parametrize("timing, boundary", [("next_open", "open"), ("next_close", "close"), ("this_close", "close")])
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_target_orders_owners_reversal_keys_and_core_parity(timing, boundary, mode):
     import dataclasses
     from photontest.engine.step_inputs import order_key
@@ -321,7 +321,7 @@ def test_target_orders_owners_reversal_keys_and_core_parity(timing, boundary, mo
     looped, loop_state = _orders(strategies, frame, options)
     cored, core_state = _orders(strategies, frame, dict(options, bar_core=mode)) if mode == "auto" else (looped, loop_state)
     if mode == "auto":
-        assert core_state.core_path == "core"
+        assert core_state.core_path is None
     assert _digest(core_state) == _digest(loop_state)
     for field in ("orders", "positions", "targets"):
         pd.testing.assert_frame_equal(getattr(cored, field), getattr(looped, field))
@@ -355,7 +355,7 @@ def test_target_orders_this_close_is_inspection_only():
     assert orders.targets.held.tolist() == orders.targets.target.tolist()
 
 
-def test_target_session_continuation_has_precise_census_and_equal_full_state():
+def test_target_session_continuation_equals_the_full_state():
     from photontest.engine.session import StepSession
     strategies, frame, options = _small_target(expr="10 + BarsHeld")
     dates = frame.index.get_level_values(0).unique()
@@ -370,7 +370,6 @@ def test_target_session_continuation_has_precise_census_and_equal_full_state():
     report = session.advance(dates[8])
     resumed_state = captured[-1]
     assert report.resumed_from is not None
-    assert resumed_state.core_path == "unsupported: target continuation: core init does not restore FIFO lots, planner maps or audit records"
     fresh = run(dates[8])
     assert _digest(resumed_state) == _digest(captured[-1])
     for field in ("orders", "positions", "targets"):
@@ -385,15 +384,6 @@ def test_target_next_open_runtime_orders_are_determined_from_real_decision():
     assert orders.orders.determined.all()
 
 
-def test_nonempty_target_core_init_reports_its_missing_restore_planes():
-    from photontest.engine.core.program import Unsupported, build_program
-    strategies, frame, options = _small_target()
-    locals_ = []
-    _simulate(strategies, frame, dict(options, _setup_locals_sink=locals_.append))
-    with pytest.raises(Unsupported, match="target continuation: core init does not restore FIFO lots, planner maps or audit records"):
-        build_program(locals_[0])
-
-
 @pytest.mark.parametrize("sign", [1, -1])
 @pytest.mark.parametrize("quantity", [0., 4.])
 def test_target_fill_loop_equals_core_before_reported_bar(sign, quantity):
@@ -402,8 +392,8 @@ def test_target_fill_loop_equals_core_before_reported_bar(sign, quantity):
     dates = frame.index.get_level_values(0).unique()
     strategies[0].quantity_expr = f"if(BarsHeld >= 3, {sign * 20}, {sign * 10})"
     fill = _fill("target", "AAA", dates[4], "entry", "buy" if sign > 0 else "sell", quantity)
-    _, state, _ = _dual(strategies, frame, dict(options, fill_corrections=[fill]))
-    assert state.core_path == "core"
+    _, state, _ = _simulate(strategies, frame, dict(options, fill_corrections=[fill]))
+    assert state.core_path is None
 
 
 @pytest.mark.parametrize("sign", [1, -1])

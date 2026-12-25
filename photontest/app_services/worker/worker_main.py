@@ -229,17 +229,18 @@ def run_rts_workload(spec_path: str, artifact_path: str):
 
     with warnings.catch_warnings():
         warnings.showwarning = say
-        result = run_rts(request["origin_path"], mode=mode,
-                         output_dir=request.get("output_dir") or artifact / "output",
-                         source_text=request["source_text"], data=request.get("data"),
-                         file_bindings=request.get("bindings") or None,
-                         announce=lambda plan: emit(LogEvent(message=plan)),
-                         **{
-                             name: request[name]
-                             for name in ("include_pnl_attribution", "include_refused_entries", "engine_options",
-                                          "open_holdout", "reopen")
-                             if name in request
-                         })
+        how = {"output_dir": request.get("output_dir") or artifact / "output",
+               **{name: request[name] for name in ("include_pnl_attribution", "include_refused_entries") if name in request}}
+        if request.get("follow"):
+            from photontest.research import follow
+            frozen = follow.read(Path(request["follow"]))
+            result = follow.add(frozen, **how)
+            follow.write(Path(request["follow"]), frozen)
+        else:
+            result = run_rts(request["origin_path"], mode=mode, source_text=request["source_text"], data=request.get("data"),
+                             file_bindings=request.get("bindings") or None,
+                             announce=lambda plan: emit(LogEvent(message=plan)), **how,
+                             **{name: request[name] for name in ("engine_options", "open_holdout", "reopen") if name in request})
     for note in result.notes:
         if note not in messages:
             emit(LogEvent(message=note))
@@ -266,6 +267,8 @@ def run_rts_workload(spec_path: str, artifact_path: str):
             envelope["tables"]["learn"] = _rts_table(learn_table(learn))
     if result.optimize:
         envelope["optimize"] = result.optimize  # the ranked tests, as the command line and the agent tools show them
+    if request.get("follow"):
+        envelope["follow"] = {"unseen": frozen["unseen"], "lines": follow.say(frozen)}
     if result.notes:
         envelope["notes"] = list(result.notes)
     envelope.update(search_facts(result.trial_log))

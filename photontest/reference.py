@@ -63,6 +63,8 @@ _BUILTIN_STRATEGIES = {
     # a book that trades at clock times on 5-minute bars, flat at 10:15
     "weight_book_times": {"weights": "photontest.examples.weight_book:TIMES_BOOK", "name": "TimesBook",
                           "options": {"timeframe": "5m", "calendar": "XNYS", "bar_label": "start"}},
+    # a book that decides at the close and trades at the next open
+    "weight_book_next_open": {"weights": "photontest.examples.weight_book:NEXT_OPEN_BOOK", "name": "NextOpenBook"},
     # a futures target book with roll costs and FuturesMargin on its own data (photontest/examples/futures_target.py)
     "target_futures_daily": {"futures": True},
     # whole scripts as parts of a weights book (photontest/examples/script_part.py): the twin trades like the script

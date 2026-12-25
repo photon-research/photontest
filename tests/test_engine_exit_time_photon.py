@@ -590,7 +590,7 @@ def test_queued_zero_fraction_next_open_exit_clears():
     # A queued next-open exit whose ExitQty fraction was 0 retried (and failed) on
     # every open and blocked the position's next-open rule for good. It clears instead, so
     # the rule fires again once its fraction is 1.
-    for core in ("off", "auto"):
+    for core in ("off",):
         st = _run(_queued_zero_exit_mats(), _make_strategy(quantity=10.0, exit_qty="bars_held >= 4"),
                   exit_time="next_open", bar_core=core)
         assert [int(t["exit_date"]) for t in st.trades[0]] == [5], core
@@ -612,7 +612,7 @@ def test_queued_next_open_exit_that_closes_lowers_poscount():
     exit_ = np.zeros((d, 2), dtype=bool)
     exit_[1, 0] = True
     mats = _build_mats(o, h, l, c, entry, exit_)
-    for core in ("off", "auto"):
+    for core in ("off",):
         st = _run(mats, _make_strategy(quantity=10.0, exit_rule="exit or PosCount <= 1"),
                   exit_time="next_open", bar_core=core)
         exits = {int(t["symbol_idx"]): int(t["exit_date"]) for t in st.trades[0]}
@@ -634,7 +634,7 @@ def test_next_close_rule_exit_at_a_missing_close_is_carried():
     exit_ = np.zeros((d, 1), dtype=bool)
     exit_[1, 0] = True
     mats = _build_mats(o, h, l, c, entry, exit_)
-    for core in ("off", "auto"):
+    for core in ("off",):
         p = compile_portfolio([_make_strategy(quantity=10.0)], mats,
                               options={"use_prev_bar_for_entries": False}, initial_capital=10000.0)
         st = run_simulation(p, selector_mode="sequential", options={
@@ -645,4 +645,4 @@ def test_next_close_rule_exit_at_a_missing_close_is_carried():
         assert not bool(st.active[0, 0]), core
         assert not bool(st.pend_next_open_exits[0, 0]), core
         if core == "auto":
-            assert st.core_path == "core", st.core_path
+            assert st.core_path is None, st.core_path

@@ -193,18 +193,20 @@ def _notice(name: str, config: Mapping[str, Any]) -> str | None:
 
 def _import(path: Path, text: str, params: Mapping[str, Any]) -> tuple[Any, Any, dict[str, Any], list[Any]]:
     """(the parsed script, its source index, its imported config, its notes) of the model text ``text``."""
-    from photontest.rts_check import SourceIndex
-    from photontest.rts_import import import_rts, parse_rts_text
+    from photontest.realtest_execution import prepare
+    from photontest.rts_check import SourceIndex, script_notes
+    from photontest.rts_import import parse_rts_text
 
     authored = parse_rts_text(text, source_path=path)
+    index = SourceIndex(authored, root_text=text)
     names = {key.casefold(): key for key in authored.parameters}
     unknown = [key for key in params if key.casefold() not in names]
     if unknown:
         raise ScriptPartError(f"{path.name} has no Parameters item {unknown[0]!r}"
                               + (f" (its Parameters are {', '.join(authored.parameters)})" if names else ""))
     overrides = {names[key.casefold()]: value for key, value in params.items()}
-    config, notes = import_rts(path, _script=authored, read_bars=False, parameter_overrides=overrides or None)
-    return authored, SourceIndex(authored, root_text=text), config, notes
+    config, notes, _ = prepare(path, authored, index, parameters=overrides or None, read_bars=False, refuse=False)
+    return authored, index, config, [*notes, *script_notes(config)]
 
 
 def embed(path: str | Path, params: Mapping[str, Any], *, base: str | Path | None = None, name: str = "",

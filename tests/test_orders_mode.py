@@ -276,9 +276,10 @@ def test_orders_match_the_real_next_bar(name: str) -> None:
     assert sum(len(orders) for orders in compared) > 0
 
 
+# S04 is flat at cut 85: its stop entry on row 83 is stopped out on that row, which closes below the stop.
 # B4's own-bar signals change the trade history: S04 exits on row 205 before cut 207,
 # while carry_stop holds S04 through the stale rows at cut 232.
-@pytest.mark.parametrize("cut, symbol", [(72, "S05"), (85, "S04"), (97, "S04"), (122, "S04"),
+@pytest.mark.parametrize("cut, symbol", [(72, "S05"), (99, "S04"), (97, "S04"), (122, "S04"),
                                          (103, "S04"), (232, "S04"), (245, "S05")])
 def test_a_stale_held_symbol_is_held(cut: int, symbol: str) -> None:
     """A held symbol missing the run's last bar(s) for a data failure, reported as

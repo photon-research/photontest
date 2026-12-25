@@ -27,7 +27,7 @@ def _strategy(**overrides):
 
 
 @pytest.mark.parametrize("explicit_tick_metadata", [False, True])
-def test_working_entry_boundary_requires_independent_tick_provenance(
+def test_working_entry_limit_fills_at_its_tick_and_not_between_ticks(
     explicit_tick_metadata: bool,
 ) -> None:
     raw_limit = 0.0031326276002801023
@@ -67,7 +67,8 @@ def test_working_entry_boundary_requires_independent_tick_provenance(
         assert state.trades[0] == []
 
 
-def test_intraday_exit_boundary_is_strict_and_forced_close_remains_independent() -> None:
+@pytest.mark.parametrize("level,exit_date,exit_kind", [("3.34", 1, "limit"), ("3.3401", 2, "eod")])
+def test_an_intraday_exit_fills_at_an_exact_touch_only(level, exit_date, exit_kind) -> None:
     d, n = 3, 1
     close = np.full((d, n), 3.3, dtype=np.float32)
     mats = {
@@ -79,7 +80,7 @@ def test_intraday_exit_boundary_is_strict_and_forced_close_remains_independent()
         "entry": np.asarray([[True], [False], [False]]),
     }
     portfolio = compile_portfolio(
-        [_strategy(exit_limit="3.34")],
+        [_strategy(exit_limit=level)],
         mats,
         options={"use_prev_bar_for_entries": False},
         initial_capital=100.0,
@@ -89,8 +90,8 @@ def test_intraday_exit_boundary_is_strict_and_forced_close_remains_independent()
         selector_mode="sequential",
         options={"liquidate_on_end": True, "exit_limit_time": "intraday"},
     )
-    assert state.trades[0][0]["exit_date"] == 2
-    assert state.trades[0][0]["exit_kind"] == "eod"
+    assert state.trades[0][0]["exit_date"] == exit_date
+    assert state.trades[0][0]["exit_kind"] == exit_kind
 
 
 @pytest.mark.parametrize("exit_limit_time", ["this_close", "next_open"])

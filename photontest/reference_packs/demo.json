@@ -758,6 +758,58 @@
    }
   },
   {
+   "name": "weight_book_next_open",
+   "kind": "builtin",
+   "builtin": "weight_book_next_open",
+   "data": [
+    {
+     "source": "photontest.examples.research_journey.demo_data()",
+     "path": null,
+     "sha256": "34fe57700ed6082ce793ce9ff0f8d10e480a65cec2ccbb7806b2706b3ad49e74",
+     "size": 1652
+    }
+   ],
+   "options": {
+    "engine": "photon",
+    "timeframe": "1d",
+    "core": "rust_only",
+    "strategy": {
+     "weights": "photontest.examples.weight_book:NEXT_OPEN_BOOK",
+     "name": "NextOpenBook"
+    },
+    "initial_capital": 100000.0
+   },
+   "expected": {
+    "core_path": [
+     "rust"
+    ],
+    "trade_count": 0,
+    "trades_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "metrics": {
+     "NextOpenBook": {
+      "final_equity": 105327.300751,
+      "NetProfit": 5327.300751,
+      "ROR": 0.419525,
+      "MaxDD": 0.0,
+      "Sharpe": 20.578243,
+      "Trades": 0.0
+     }
+    },
+    "trade_columns": [
+     "strategy",
+     "symbol",
+     "side",
+     "entry_date",
+     "exit_date",
+     "qty",
+     "entry_price",
+     "exit_price",
+     "pnl"
+    ],
+    "trades": []
+   }
+  },
+  {
    "name": "target_futures_daily",
    "kind": "builtin",
    "builtin": "target_futures_daily",

@@ -451,7 +451,6 @@ class RunManager:
         max_retained_runs: int = MAX_RETAINED_RUNS,
         database_path=DB_PATH,
         task_supervisor=None,
-        warmup=None,
     ) -> None:
         self._store = run_store
         self._slots = threading.BoundedSemaphore(max(1, int(max_concurrent_runs)))
@@ -461,7 +460,6 @@ class RunManager:
         self._max_retained_runs = max(1, int(max_retained_runs))
         self._database_path = database_path
         self._task_supervisor = task_supervisor
-        self._warmup = warmup
         self._process_lock = threading.Lock()
         self._active_processes: dict[str, subprocess.Popen[str]] = {}
         # One long-lived worker keeps loaded data between runs; a run that finds
@@ -596,12 +594,6 @@ class RunManager:
             if is_run_cancelled(run_id) or not self._store.mark_running(run_id):
                 return
             _publish_run_event(run_id, {"type": "started", "run_id": run_id})
-            # A run that may first compile the Python engine says why it can take minutes.
-            run_options = (rts or {}).get("engine_options") if rts is not None else (portfolio_config or {}).get("engine_options")
-            warmup_note = self._warmup.run_note(run_options) if self._warmup is not None else None
-            if warmup_note:
-                emit_payload({"type": "progress", "phase": "engine", "percent": 0,
-                              "message": warmup_note.capitalize()})
 
             if rts is None:
                 adapter = _import_adapter()
@@ -695,8 +687,6 @@ class RunManager:
                         continue
                     if event_type == "result":
                         continue
-                    if warmup_note and event_type == "progress" and payload.get("message"):
-                        payload = {**payload, "message": f"{payload['message']} · {warmup_note}"}
                     emit_payload(payload)
                 return_code = proc.wait()
 

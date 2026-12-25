@@ -13,8 +13,7 @@ from photontest.advanced_strategy import AdvancedStrategy
 from photontest.app_services.domain.portfolio_config import PortfolioConfig, StrategyConfig
 from photontest.engine import run as run_module
 from photontest.engine.compiler import compile_portfolio
-from photontest.engine.core.corpus import target_case
-from photontest.engine.core.harness import run_parity
+from tests.engine_cases import target_case
 from photontest.engine.driver import run_simulation
 from photontest.engine.options import validate_photon_options
 from photontest.pts_parser import parse_pts
@@ -141,9 +140,8 @@ def _engine(targets, prices=None, *, qty_type="shares", expr="target", policy=No
         options["target_policy"] = policy
     portfolio = compile_portfolio([strategy], matrices, options=dict(options), initial_capital=100_000.0)
     state = run_simulation(portfolio, selector_mode="realtest", options=dict(options))
-    assert state.core_path == ("core" if bar_core == "auto" else None), state.core_path
+    assert state.core_path == None, state.core_path
     return state
-
 
 
 def _fills(state) -> list[dict]:
@@ -155,7 +153,7 @@ def _held(state) -> float:
     return float(sum(fill["signed_quantity"] for fill in _fills(state)))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_drift_band_suppresses_inside(bar_core: str) -> None:
     # weight 0.10; the price move leaves about 0.109 held (target quantity 91.8 vs 100 held)
     prices = [100.0, 100.0, 110.0, 110.0, 110.0]
@@ -168,7 +166,7 @@ def test_drift_band_suppresses_inside(bar_core: str) -> None:
     assert "below_target_minimum" in {a.reason for a in banded.target_state.adjustments}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_drift_band_trades_full_outside(bar_core: str) -> None:
     # price 130: target quantity about 79 vs 100 held, outside a 0.2 band
     prices = [100.0, 100.0, 130.0, 130.0, 130.0]
@@ -180,7 +178,7 @@ def test_drift_band_trades_full_outside(bar_core: str) -> None:
     np.testing.assert_array_equal(banded.equity_curves, plain.equity_curves)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_drift_band_holds_then_trades_back(bar_core: str) -> None:
     targets = [100.0, 100.0, 92.0, 92.0, 70.0, 70.0]
     banded = _engine(targets, bar_core=bar_core, policy={"drift_band": 0.2})
@@ -190,7 +188,7 @@ def test_drift_band_holds_then_trades_back(bar_core: str) -> None:
     assert _held(banded) == _held(plain) == 70.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(
     "targets, prices, extra, expected",
     [
@@ -208,7 +206,7 @@ def test_drift_band_bypass(bar_core, targets, prices, extra, expected) -> None:
     assert banded.target_state.fills == plain.target_state.fills
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_drift_band_with_trade_value_deadband(bar_core: str) -> None:
     # 30 shares at 100 = 3,000: outside the band, below the 5,000 deadband, so held
     targets = [100.0, 100.0, 70.0, 70.0]
@@ -216,7 +214,7 @@ def test_drift_band_with_trade_value_deadband(bar_core: str) -> None:
     assert _held(state) == 100.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_drift_band_zero_identical(bar_core: str) -> None:
     targets = [100.0, 100.0, 92.0, 92.0, 70.0, 70.0]
     prices = [100.0, 101.0, 99.0, 104.0, 97.0, 100.0]
@@ -254,17 +252,6 @@ def _with_band(seed: int, band: float):
         options["target_policy"] = {**dict(options.get("target_policy") or {}), "drift_band": band}
         return strategies, frame, options, capital
     return build
-
-
-@pytest.mark.parametrize("band", [0.1, 0.3])
-@pytest.mark.parametrize("seed", range(10))
-def test_drift_band_loop_equals_kernel(seed: int, band: float) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        # no rewind splits: seed 5 fails a rewind split on origin/main without a band
-        # (an ordinary strategy's scheduled-exit owner key), unrelated to the planner
-        report = run_parity(_with_band(seed, band))
-    assert report.ok, report.mismatch  # a refusal would also show here as "unsupported: ..."
 
 
 def test_drift_band_corpus_cases_hold_positions(monkeypatch) -> None:

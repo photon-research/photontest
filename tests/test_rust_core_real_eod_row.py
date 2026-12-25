@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from tests.test_tracker_isolation_r5_coarse_eod import _by_name, _fine_frame, _real, _tracker

@@ -1,6 +1,14 @@
 // The script a new RTS file starts from. No Import: it runs on the default
 // data (Settings, Default data; or PHOTONTEST_DEFAULT_DATA).
 
+import trend from "../../../../photontest/quickstart/trend_200_days.rts?raw";
+import dip from "../../../../photontest/quickstart/buy_the_dip.rts?raw";
+import rotation from "../../../../photontest/quickstart/etf_rotation.rts?raw";
+
+/** Short scripts that work as they are, the files `photontest quickstart` leaves too. The first line says what each does. */
+export const READY_SCRIPTS = Object.entries({ "trend_200_days.rts": trend, "buy_the_dip.rts": dip, "etf_rotation.rts": rotation })
+  .map(([name, text]) => ({ name, text, says: text.split("\n", 1)[0].replace(/^\/\/ /, "") }));
+
 export const NEW_RTS_EVENT = "photondesk:new-rts-script";
 
 /** Optional detail of NEW_RTS_EVENT: start the script on this data file, or on Yahoo prices of these symbols. */
@@ -15,6 +23,7 @@ export const RTS_TEMPLATE = `// New strategy. Ctrl+S saves the file, Ctrl+Enter 
 
 Settings:
     AccountSize: 100000
+    AccountType: Cash
     StartDate: Earliest
     EndDate: Latest
     BarSize: Daily
@@ -42,7 +51,8 @@ export function yahooImport(symbols: string[]): string {
 
 /** The template on Yahoo prices instead of the default data. */
 export function rtsTemplateForYahoo(symbols: string[]): string {
-  return RTS_TEMPLATE
+  const listed = symbols.every((symbol) => /^[A-Z]{1,5}$/.test(symbol)); // not BTC-USD or 7203.T
+  return (listed ? RTS_TEMPLATE.replace("AccountType: Cash\n", "AccountType: Cash\n    Calendar: NYSE\n") : RTS_TEMPLATE)
     .replace(
       "// No Import section: the script runs on your default data (Settings, Default data).",
       "// It reads free daily prices from Yahoo Finance: split and dividend adjusted, saved after the first download.",

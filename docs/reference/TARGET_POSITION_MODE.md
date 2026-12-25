@@ -32,6 +32,7 @@ options = {
         "min_trade_value": 250,
         "drift_band": 0.2,       # optional; 0 or omitted = off
     },
+    "exposure_mode": "weight",   # the four caps below are parts of the account; without it they are money
     "max_symbol_exposure": 0.25,
     "max_long_net_exposure": 1.0,
     "max_short_net_exposure": 1.0,
@@ -39,6 +40,9 @@ options = {
     "max_net_exposure": 1.0,
 }
 ```
+
+The account caps are amounts of money unless `exposure_mode` is `"weight"`: `"max_gross_exposure": 1.0` alone allows one
+dollar, so nothing is bought (the run says so). `max_symbol_exposure` is always a part of the account.
 
 `qty_type` accepts `shares`, `money`/`value`, and `percent`/`weight`/`fraction`. Percent,
 weight, and fraction are decimal ratios: `0.25` means 25%. RealTest `Percent` input is divided by
@@ -118,14 +122,15 @@ decision is `close`) and its `decision_bar`, the row label of the bar whose data
 (t-1 for the open and for NextClose, t for ThisClose). It is the label, not a computed time: when
 that bar's close is known follows the data's `bar_label` convention (a start-labelled hourly bar
 labelled 10:00 closes at 11:00). A backtest's close event decides on the bar's final close; the run
-says so in one info note (live decisions see the forming bar).
+and `pt.summary` say so in one info note (live decisions see the forming bar).
 
 A script writes it as `TargetNextOpen:` and `TargetThisClose:` on a `DynamicSizing: True` strategy. It runs on the Rust
 core only; the limits are in [LIMITATIONS.md](../LIMITATIONS.md), "Event-timed targets". An event owner may be a
 tracker. A one-key mapping is refused: one event is the ordinary form, `quantity_expr` with that `entry_time`.
 
 Intraday decision times need no event owner: a single-event owner on intraday bars whose formula is
-NaN outside the chosen bar times decides only at those times. A weights book writes them as a slot
+NaN outside the chosen bar times decides only at those times. A weights book that decides at the close and trades at the
+next open says `slot="next_open"`, and one with clock times writes them as a slot
 ([decision times](WEIGHT_BOOKS_REFERENCE.md#decision-times-books-on-minute-bars)).
 
 ## Policy and constraints
@@ -157,10 +162,19 @@ count and value book across the target batches and the ordinary allocator is not
 separate groups, or use the account caps, which both kinds share.
 
 At an execution boundary, decreasing and closing legs fund the increasing legs. Target quantities
-remain as planned at the causal decision row. All increasing legs share the largest common scale
-factor that fits account buying power and account/strategy exposure, invested and per-symbol caps
-at the quoted fill prices, including commissions and slippage. Increases round down to the lot
-step or whole contracts. A fill-price symbol-cap breach clips the quantity instead of rejecting
+remain as planned at the causal decision row. When the money is short, all increasing legs are scaled down by one
+common factor, at the quoted fill prices, including commissions and slippage. Increases round down to the lot
+step or whole contracts.
+
+**An account exposure cap is filled symbol by symbol, not shared.** `max_gross_exposure`, `max_net_exposure` and the
+long and short caps are given to one increase after another, the higher `StrategyScore` and `SetupScore` first and equal
+ones by symbol name, until the cap is used up. Weights of +0.6 and -0.6 under a gross cap of 1 become 0.6 in one symbol and 0.4 in the
+other, and +1.5 and -1.5 become 1.0 in one and nothing in the other: a hedged book turns one-sided. To scale a weights
+book as a whole, cap it inside the tree, where one factor multiplies every weight:
+[`t.interval_cap`](WEIGHT_BOOKS_REFERENCE.md#event-overlays) for the book, `t.gross_cap` for one node. Keep the account
+cap as a safety limit above it.
+
+A fill-price symbol-cap breach clips the quantity instead of rejecting
 the entire leg. Reductions release capacity first; an inherited cap breach may remain only to the
 extent that the permitted reductions cannot remove it. Group caps retain ordinary pending-order
 reservations and use the allocation bases of the strategies opening positions.
@@ -202,14 +216,17 @@ A target book on continuous futures symbols backtests on the Rust core with roll
   changes. This matches the Python engine.
 
 Limits: the Python engine refuses FuturesMargin and an authored `RollCost` on a target strategy (its target cash
-check also reads the plain cash beside a rules sleeve with collateral), the Numba bar core refuses target mode with futures margin, Orders runs
+check also reads the plain cash beside a rules sleeve with collateral), Orders runs
 refuse FuturesMargin and the `futures_margin` maintenance model with target owners (a seed carries no frozen lot
 collateral), and live trading refuses FuturesMargin and RollCost.
 
 ## RealTest and Python
 
 RealTest `DynamicSizing: True` lowers to target mode with the authored `Quantity` formula. Supported
-quantity units are normalized as above; omitted `Quantity` and incompatible fields are rejected.
+quantity units are normalized as above; omitted `Quantity` and incompatible fields are rejected,
+also `Side: Short`, `MaxPositions`, `MaxSetups`, `AllowNoVolume: False`, `Compounded: False`, an `Allocation` other than
+the account and a `QtyRound` other than 0 or 1, which this mode does not apply. `MaxPerTurn` limits no day, as in RealTest
+(native runs in `tests/fixtures/realtest_dynamic_sizing_turns.json`), so the importer does not pass it on.
 This is a compatibility translation, not preservation of the former Photon `dynamic_sizing` field.
 
 A registered `PythonStrategy` may declare `position_mode = "target"` and implement
@@ -287,7 +304,7 @@ backtest and live alike.
 ### Target owners on futures
 
 A book of daily `next_open` target owners can trade futures live through PhotonOMS on IBKR
-(`photontest_live/README.md`, "Futures books"): the owners size continuous research symbols (`MES.n.0`) in whole
+(`docs/live/REFERENCE.md`, "Futures books"): the owners size continuous research symbols (`MES.n.0`) in whole
 contracts of price x the point value declared in `instrument_metadata_by_symbol` (the same block in backtest and
 live), and live trades the broker's dated contract behind each symbol. Rolls are by hand until roll orders exist.
 Close-timed owners, weights sleeves and rules sleeves on futures are refused at activation by name.
@@ -295,7 +312,7 @@ Close-timed owners, weights sleeves and rules sleeves on futures are refused at 
 ### Target owners at the close
 
 A target owner that decides at the close (a single-event `this_close` owner, or an event owner with
-`target_events`) trades live through the close route of `photontest_live/README.md` ("Close-timed entries"):
+`target_events`) trades live through the close route of `docs/live/REFERENCE.md` ("Close-timed entries"):
 a deployment with `portfolio_options.core: rust` and the close-entry rules (auction orders, the 15:47 decision or
 an earlier one up to 15:30, the forming contract; its close target formula is a decision-bar read like a close
 entry's setup). On the Rust

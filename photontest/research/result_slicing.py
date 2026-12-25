@@ -1,33 +1,16 @@
-"""Economic sample slicing for research result dictionaries.
+"""A date window of a result: its bars, the money before its first bar, and its trades.
 
-An equity-only slice is not a valid research sample: trade statistics and
-exposure can otherwise retain warm-up observations.  This module keeps the
-small public result dictionary shape while applying one explicit attribution
-rule to every WFO/CV caller.
+The one place that cuts a window. Walk-forward, cross-validation and PhotonDesk's fixed-parameter walk-forward cut
+result rows with ``slice_economic_result`` and chain windows with ``join_windows``; PhotonDesk's Compare reads a script
+row's numbers through ``window_accounting``.
 """
 from __future__ import annotations
 
 from numbers import Integral
-from typing import Any
+from typing import Any, Iterable
 
+import pandas as pd
 
-BAR_ALIGNED_RESULT_KEYS = frozenset(
-    {
-        "equity_curve",
-        "equity_curve_alloc",
-        "equity_curve_alloc_net",
-        "equity_curve_percent",
-        "portfolio_equity_curve",
-        "position_history",
-        "gross_exposure_frac",
-        "net_exposure_frac",
-        "long_exposure_frac",
-        "short_exposure_frac",
-        "bar_dates",
-        "dates",
-        "session_labels",
-    }
-)
 
 _TRADE_ENTRY_KEYS = ("entry_bar_idx", "entry_date_idx", "entry_date")
 _TRADE_EXIT_KEYS = ("exit_bar_idx", "exit_date_idx", "exit_date")
@@ -56,6 +39,48 @@ def _shift_integer_fields(record: dict[str, Any], keys: tuple[str, ...], offset:
         value = record.get(key)
         if isinstance(value, Integral) and not isinstance(value, bool):
             record[key] = int(value) - int(offset)
+
+
+def window_accounting(row: dict[str, Any], dates: list, start: int, stop: int) -> dict[str, Any]:
+    """A script row's own accounting for bars ``[start, stop)`` of ``dates``, as the metrics read it."""
+    profit = list(row["realtest_period_profit"])
+    first = row.get("realtest_first_entry_date")
+    if first is not None and len(str(dates[0])) <= 10:
+        first = str(first)[:10]  # stored daily bars are dates; the entry may keep its time and zone
+    if first is not None and start > 0 and pd.Timestamp(first) < pd.Timestamp(dates[start]):
+        # Held when the window opens: it compounds from the opening-capital bar before it.
+        first = dates[start - 1]
+    # A run that does not compound measures every window on the same start; its drawdown falls from what it had by then.
+    prior, grows = float(sum(profit[:start])), row["realtest_compounded"]
+    return {
+        "realtest_start_equity": float(row["realtest_start_equity"]) + (prior if grows else 0.0),
+        "realtest_prior_profit": 0.0 if grows else prior,
+        "realtest_first_entry_date": first,
+        **{key: list(row[key])[start:stop] for key in
+           ("realtest_period_profit", "realtest_period_allocation", "realtest_session_high") if key in row},
+    }
+
+
+def window_percent_start(row: dict[str, Any], start: int) -> float:
+    """What the percentages of a window from bar ``start`` are measured on: the percent curve just before it. A script
+    that does not compound measures every window on the same start."""
+    if start == 0 or row.get("realtest_compounded") is False:
+        return row["percent_start"]
+    opening = row["equity_curve_percent"][start - 1]
+    return float("nan") if opening is None else float(opening)
+
+
+def join_windows(windows: Iterable[tuple[list, list, float]], opening: float) -> tuple[list, list]:
+    """Chain ``(dates, equity, opening equity)`` windows into one curve from ``opening``: each window grows from the
+    level the last one ended on, its first day included. A window that opened with no money is left out."""
+    all_dates: list = []
+    curve: list = []
+    for dates, equity, start in windows:
+        if start:
+            level = curve[-1] if curve else opening
+            curve.extend(level * (value / start) for value in equity)
+            all_dates.extend(dates)
+    return all_dates, curve
 
 
 def slice_economic_result(
@@ -87,8 +112,10 @@ def slice_economic_result(
     if lo == hi:
         raise ValueError("economic result slice cannot be empty")
 
+    from photontest.engine.run import _BAR_ALIGNED_RESULT_KEYS
+
     sliced = dict(result)
-    for key in BAR_ALIGNED_RESULT_KEYS:
+    for key in (*_BAR_ALIGNED_RESULT_KEYS, "account_interest_curve", "bar_dates", "dates", "session_labels"):
         values = result.get(key)
         if values is None:
             continue
@@ -140,8 +167,10 @@ def slice_economic_result(
             )
     sliced["initial_capital"] = opening_capital
     sliced["final_equity"] = sample_equity[-1]
-    if lo > 0 and result.get("equity_curve_percent") is not None:
-        sliced["percent_start"] = result["equity_curve_percent"][lo - 1]
+    if result.get("equity_curve_percent") is not None:
+        sliced["percent_start"] = window_percent_start(result, lo)
+    if result.get("realtest_period_profit") is not None:
+        sliced.update(window_accounting(result, result["bar_dates"], lo, hi))
     sliced["sample_returns_from_initial_capital"] = True
     sliced["source_bar_offset"] = int(result.get("source_bar_offset") or 0) + lo
     sliced["sample_bar_range"] = [lo, hi]
@@ -155,4 +184,4 @@ def slice_economic_result(
     return sliced
 
 
-__all__ = ["BAR_ALIGNED_RESULT_KEYS", "slice_economic_result"]
+__all__ = ["join_windows", "slice_economic_result", "window_accounting", "window_percent_start"]

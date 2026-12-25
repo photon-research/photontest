@@ -27,7 +27,7 @@ def test_native_guarded_breadth_predicate_respects_isnan_boundary(filter_express
     np.testing.assert_array_equal(actual, np.full((1,4), np.isnan(expected) or expected>=105))
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_imported_foreign_ma_uses_source_physical_history(tmp_path, core, monkeypatch):
     from photontest.loader import load
     from photontest.app_services.services.run_spec_builder import build_run_spec_from_portfolio
@@ -93,9 +93,8 @@ Strategy: Probe
         assert result.core_path == 'python'
         assert result.core_fallback['requested'] == 'rust'
         assert result.core_fallback['reason']
-        assert [execution[2] for execution in executions] == ['core' if core == 'auto' else None]
+        assert [execution[2] for execution in executions] == [None]
     assert {trade['symbol'] for trade in result.trades} == {'BBB'}
-
 
 
 def test_static_foreign_ma_comparison_is_missing_until_full_window():
@@ -103,12 +102,3 @@ def test_static_foreign_ma_comparison_is_missing_until_full_window():
     arrays={'C':np.array([[10.],[11.],[np.nan],[12.],[13.]])}
     actual=_eval_full_matrix(parse_expression('C > rt_ma(C,3)'),arrays,symbols=['BTCUSDT'],rank_mode='default',dtype=np.float64)
     np.testing.assert_array_equal(actual[:,0],[np.nan,np.nan,np.nan,True,True])
-
-
-@pytest.mark.parametrize('seed', range(4))
-def test_foreign_ma_corpus_has_exact_per_bar_core_parity(seed):
-    from photontest.engine.core.corpus import data_input_close_case
-    from photontest.engine.core.harness import run_parity
-    report = run_parity(lambda: data_input_close_case(seed, 'foreign_ma'),
-                        check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report

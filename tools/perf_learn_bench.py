@@ -3,8 +3,7 @@
     python tools/perf_learn_bench.py [--symbols=500] [--days=2520] [--model=trees] [--budget=fast]
                                      [--cores=python,rust_only] [--repeat=1] [--json=FILE]
 
-Runs ``photontest warmup`` once (so no run pays for compiling), then one fresh process per measurement, so each peak
-memory is its own. For each core it runs the same long strategy without Learn (the baseline: the strategy reads a
+Runs one fresh process per measurement, so each peak memory is its own. For each core it runs the same long strategy without Learn (the baseline: the strategy reads a
 plain formula under the same name), then with one Learn item (target FwdRet(5), four features, the default monthly
 refits and window; ``--budget normal`` or ``thorough`` searches, ``--model ladder`` with a budget searches the
 ladder) three times through the fit store: cold (empty store), warm (every fit stored), and after
@@ -193,8 +192,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(child(a.child[0], a.child[1] == "learn", a.symbols, a.days, a.model, a.budget)))
         return 0
 
-    warmup = Path(sys.executable).with_name("photontest")
-    subprocess.run([str(warmup), "warmup"], check=True, stdout=subprocess.DEVNULL)
     folder = tempfile.mkdtemp(prefix="perf-learn-store-")
     os.environ["PHOTONTEST_LEARN_STORE"] = folder   # the children inherit it
     from photontest.learn import store

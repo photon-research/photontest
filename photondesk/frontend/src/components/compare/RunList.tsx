@@ -3,7 +3,7 @@
 
 import { useState, type ReactNode } from "react";
 import { fixed } from "@/utils/metricFormat";
-import { ChevronDown, ChevronRight, Star, X, Eye } from "lucide-react";
+import { ChevronDown, ChevronRight, History, Star, X, Eye } from "lucide-react";
 import { distinctRunColors, getScope, MAX_COMPARE_RUNS, useCompareStore } from "@/stores/compareStore";
 import { paletteFor } from "@/constants/seriesPalette";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -28,6 +28,8 @@ export interface RunListEntry {
   fromAgent?: boolean;
   /** The run shows days its script has set aside. */
   daysAside?: boolean;
+  /** What later versions corrected that this run uses. */
+  corrected?: string;
   favorite?: boolean;
   /** Shown before the run number when the list spans portfolios. */
   sessionName?: string;
@@ -202,6 +204,7 @@ export default function RunList({ scope, entries, onToggleFavorite, onOpen, onDe
             Agent
           </span>
         )}
+        {entry.corrected && <History size={11} className="flex-shrink-0 text-amber-300" role="img" aria-label="Corrected since: open the run"><title>{`Corrected since. ${entry.corrected}`}</title></History>}
         {entry.daysAside && <Eye size={11} className="flex-shrink-0 text-slate-400" role="img" aria-label="Already viewed: this run shows days set aside"><title>Already viewed: this run shows days set aside</title></Eye>}
         {entry.isBaseline && (
           <span

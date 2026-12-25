@@ -9,8 +9,9 @@ export interface Command {
   keywords?: string[];
   category?: string;
   /** When present, selecting this command descends into a sub-list of
-   *  commands instead of invoking `action` (e.g. "Go to session…"). */
-  submenu?: () => Command[];
+   *  commands instead of invoking `action` (e.g. "Go to session…"); it gets
+   *  what is typed there. */
+  submenu?: (typed: string) => Command[];
 }
 
 export function useCommandRegistry(commands: Command[]) {

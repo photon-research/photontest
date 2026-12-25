@@ -1,6 +1,7 @@
 """photontest signal: honest errors first (pure noise), then planted effects, look-ahead, delistings, few symbols."""
 import json
 import os
+import re
 
 import numpy as np
 import pandas as pd
@@ -13,7 +14,7 @@ from photontest.cli import main
 from photontest.learn.fit import _rank_ic
 from photontest.realtest_execution import run_rts
 from photontest.research.signal_report import (
-    _date_mean, _groups, _measured, _outcomes, _own_other_days, _settlements, long_run_error)
+    _date_mean, _event, _groups, _measured, _near, _outcomes, _own_other_days, _settlements, long_run_error)
 
 RUST = {"core": "rust_only"}
 DRAWS = int(os.environ.get("PHOTONTEST_SIGNAL_DRAWS", 100))  # run once with 1,000
@@ -72,6 +73,19 @@ def weeks(days, symbols, count, each):
     return draw
 
 
+def seasons(rng, days, symbols, length=12, every=61):
+    """One dated event for every symbol in the first ``length`` days of every season, as earnings come."""
+    event = np.zeros((days, symbols), dtype=bool)
+    for start in range(20, days - length, every):
+        event[start + rng.integers(0, length, symbols), np.arange(symbols)] = True
+    return event
+
+
+def reported(rng, bars=AHEAD, carried=0.2):
+    y, event = ahead(noise(rng, 2500, 60, carried), bars), seasons(rng, 2500, 60, 25)
+    return _measured(_date_mean(y, event) - _date_mean(y, ~event & ~_near(event, 0, bars)), bars)
+
+
 CASES = {
     "20 symbols, new ranks each day": ranked(1500, 20, 0.0),
     "20 symbols, lasting ranks": ranked(1500, 20, 0.99),
@@ -84,6 +98,7 @@ CASES = {
     "events in 20 weeks": weeks(2000, 20, 20, 5),
     "one symbol, events in 15 weeks": weeks(2000, 1, 15, 3),
     "one symbol, events in 30 weeks": weeks(2000, 1, 30, 3),
+    "events in seasons, against symbols without one": reported,
 }
 
 
@@ -411,6 +426,111 @@ def test_the_costs_count_both_groups_the_side_and_the_rounding(case):
     script.write_text(SCRIPT.replace("Slippage: 0.0005 * FillPrice", "Commission: If(Symbol = $S0, 200, 0.01)"))
     result = ask(script, data, bars=(5,))
     assert result["cost_per_fill_at_2x"] is None and "no line after costs" in " ".join(answers(result)["data"]["notes"])
+
+
+NEWS = """Import:
+    DataSource: CSV
+    CSVFile: bars.csv
+    CSVFields: Date, Symbol, Open, High, Low, Close, Volume
+    EventListFile: news.csv
+Data:
+    News: Event(7) > 0
+    Known: Event(7)
+Strategy: After
+    Side: Long
+    Quantity: 2
+    QtyType: Percent
+    EntrySetup: News
+    ExitRule: BarsHeld >= 5
+"""
+
+
+def season_book(folder, symbols=30, days=700):
+    """Events in seasons: +3% at the open of the day, +0.1% on each of the next five days, half of them told after the close before.
+    Everybody else moves with the market."""
+    import pandas_market_calendars as mcal
+
+    rng = np.random.default_rng(8)
+    dates = mcal.get_calendar("NYSE").valid_days("2021-01-04", "2024-12-31")[:days].tz_localize(None)
+    event = seasons(rng, days, symbols)
+    within = rng.normal(0, 0.003, (days, symbols)) + rng.normal(0, 0.008, (days, 1))
+    for later in range(1, 6):
+        within[later:] += 0.001 * event[:-later]
+    close = 50 * np.cumprod((1 + within) * (1 + 0.03 * event), axis=0)
+    opens = np.vstack([np.full(symbols, 50.0), close[:-1]]) * (1 + 0.03 * event)
+    lines = [f"{date.date()},S{j},{o:.6f},{max(o, c):.6f},{min(o, c):.6f},{c:.6f},1000000"
+             for t, date in enumerate(dates) for j, (o, c) in enumerate(zip(opens[t], close[t]))]
+    (folder / "bars.csv").write_text("\n".join(["Date,Symbol,Open,High,Low,Close,Volume", *lines]) + "\n")
+    told = [(f"{dates[t - 1].date()}", j, "after_close") if (t + j) % 2 else (f"{dates[t].date()}", j, "before_open") for t, j in np.argwhere(event)]
+    (folder / "news.csv").write_text("\n".join(["Date,Symbol,Type,Value,Time", *(f"{day},S{j},7,1,{time}" for day, j, time in told)]) + "\n")
+    return event
+
+
+@pytest.mark.parametrize("timing, true", [("NextOpen", 0.005), ("NextClose", 0.004), ("ThisClose", 0.005)])
+def test_a_dated_event_is_compared_with_symbols_that_have_none_nearby(tmp_path, timing, true):
+    """All report in the same twelve days, so the other symbols are full of events of their own: against them the rise is a fall."""
+    event = season_book(tmp_path)
+    script = tmp_path / "news.rts"
+    script.write_text(NEWS + f"    EntryTime: {timing}\n")
+    found = answers(ask(script, None, "After.EntrySetup", bars=(1, 5)))
+    numbers, path = found["events"]["numbers"], found["path"]["numbers"]
+    five = numbers["bars"]["5"]["difference"]
+    assert five["value"] == pytest.approx(true, abs=0.0012) and five["errors_from_zero"] > 2
+    assert path["0"] == pytest.approx(0.03, abs=0.001) and path["-5"] == pytest.approx(0, abs=0.002)
+    assert path["5"] == pytest.approx(0.005, abs=0.0012)
+    assert numbers["events"] == event.sum() and numbers["event_dates"] == event.any(axis=1).sum()
+    # A longer column has fewer days with such a symbol, and says how many.
+    assert numbers["bars"]["1"]["difference"]["dates"] > five["dates"] > 20 and numbers["path_dates"]["0"] > numbers["path_dates"]["10"]
+    assert found["path"]["table"][0][4] == "day 0" and found["events"]["table"][1][4][0].strip() == "days compared"
+    # The same events in a condition that is never true without one, and in one that is: there everybody stays in the comparison.
+    script.write_text(script.read_text().replace("EntrySetup: News", "EntrySetup: News or C < 0"))
+    assert answers(ask(script, None, "After.EntrySetup", bars=(5,)))["events"]["numbers"]["bars"]["5"] == numbers["bars"]["5"]
+    script.write_text(script.read_text().replace("News or C < 0", "News or C < 0.9 * C[10]"))
+    mixed = answers(ask(script, None, "After.EntrySetup", bars=(5,)))["events"]
+    assert "also true on bars without an Event" in " ".join(mixed["notes"]) and mixed["numbers"]["bars"]["5"]["difference"]["value"] < -0.003
+
+
+def test_the_guides_earnings_example_runs_and_prints_what_the_guide_shows(tmp_path, monkeypatch, capsys):
+    guide = (Path(__file__).parents[1] / "docs/guides/IMPORT_REALTEST_SCRIPT.md").read_text(encoding="utf-8")
+    part = guide[guide.index("### The days around earnings"):]
+    python, script, command, shown = re.findall(r"^```\w+\n(.*?)^```", part, re.S | re.M)[:4]
+    monkeypatch.chdir(tmp_path)
+    exec(python, {})
+    Path("earnings.rts").write_text(script)
+    assert main(command.split()[1:]) == 0 and Path("earnings_report/signal.html").exists()
+    printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
+    assert all(line.rstrip() in printed for line in shown.splitlines())
+
+
+def test_one_symbol_with_dated_events_is_compared_with_its_days_far_from_them(tmp_path):
+    season_book(tmp_path, symbols=1)
+    (tmp_path / "news.rts").write_text(NEWS)
+    found = answers(ask(tmp_path / "news.rts", None, "News", bars=(5,)))
+    assert found["events"]["numbers"]["against"] == "its own other days without an event nearby"
+    assert found["path"]["numbers"]["0"] == pytest.approx(0.03, abs=0.007)
+
+
+def test_a_price_rule_keeps_every_other_symbol(tmp_path):
+    """Who meets a price rule soon is known by what the price does meanwhile. On pure chance, leaving those out makes a fall of half a
+    percent out of nothing; an event list beside a price rule does not."""
+    def difference(event, close, dated):
+        usable = np.ones(close.shape, dtype=bool)
+        found = _event(event, usable, {5: (_outcomes(close, usable, 1, 5)[0], 5)}, dates, close, ((), ()), None, None, 1, dated)
+        return 100 * found[0]["numbers"]["bars"]["5"]["difference"]["value"], found[0]["numbers"]["against"]
+
+    dates, drawn = pd.bdate_range("2019-01-01", periods=1260), {"alone": [], "with an event": [], "peeking": []}
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        close = 100 * np.cumprod(1 + rng.normal(0, 0.015, (1260, 40)) + rng.normal(0, 0.008, (1260, 1)), axis=0)
+        fell, dated = np.zeros(close.shape, dtype=bool), seasons(rng, 1260, 40)
+        fell[10:] = close[10:] / close[:-10] - 1 < -0.06
+        for name, event, days in (("alone", fell, None), ("with an event", fell & dated, dated), ("peeking", fell, fell)):
+            drawn[name].append(difference(event, close, days)[0])
+        assert difference(fell, close, dated) == difference(fell, close, None)  # reads an event too, but is true without one
+        assert difference(fell & dated, close, dated)[1] == "other symbols on the day without an event nearby"
+    error = {name: np.std(values, ddof=1) / 12 ** 0.5 for name, values in drawn.items()}
+    assert abs(np.mean(drawn["alone"])) < 2.5 * error["alone"] and abs(np.mean(drawn["with an event"])) < 2.5 * error["with an event"]
+    assert np.mean(drawn["peeking"]) < -0.4
 
 
 def test_symbols_that_never_meet_are_no_comparison_and_the_page_counts_the_dates(tmp_path):

@@ -41,11 +41,11 @@ def _run(frame, bar_core, monkeypatch, *, options=None, **fields):
         {"bar_core": bar_core, "liquidate_on_end": False, **(options or {})},
     )
     assert len(states) == 1
-    assert states[0].core_path == ("core" if bar_core == "auto" else None)
+    assert states[0].core_path == None
     return result, states[0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 @pytest.mark.parametrize("entry_time", ["next_open", "intraday"])
 def test_gap_fill_is_not_a_completed_close(bar_core, side, entry_time, monkeypatch):
@@ -66,7 +66,7 @@ def test_gap_fill_is_not_a_completed_close(bar_core, side, entry_time, monkeypat
     assert state.low_since_entry[0, 0] == frame.iloc[1:]["L"].min()
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_intraday_limit_fill_is_not_a_close(bar_core, side, monkeypatch):
     fill, open_px, close = (120, 125, 110) if side == "long" else (80, 75, 90)
@@ -81,7 +81,7 @@ def test_intraday_limit_fill_is_not_a_close(bar_core, side, monkeypatch):
     assert state.close_low_since_entry[0, 0] == close
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 @pytest.mark.parametrize("entry_time", ["this_close", "next_close"])
 @pytest.mark.parametrize("pre_fee", [False, True])
@@ -97,7 +97,7 @@ def test_close_entry_starts_at_close_without_fill_costs(bar_core, side, entry_ti
     assert state.close_low_since_entry[0, 0] == 110
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 @pytest.mark.parametrize("entry_time", ["next_open", "intraday"])
 def test_entry_bar_close_rule_sees_completed_close(bar_core, side, entry_time, monkeypatch):
@@ -112,7 +112,7 @@ def test_entry_bar_close_rule_sees_completed_close(bar_core, side, entry_time, m
     assert trades[0]["exit_price"] == 110
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_attached_stop_has_no_close_before_entry_bar_completes(bar_core, side, monkeypatch):
     if side == "long":
@@ -129,7 +129,7 @@ def test_attached_stop_has_no_close_before_entry_bar_completes(bar_core, side, m
     assert state.active[0, 0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_carried_intraday_stop_uses_only_prior_completed_closes(bar_core, side, monkeypatch):
     close = 130 if side == "long" else 70
@@ -144,7 +144,7 @@ def test_carried_intraday_stop_uses_only_prior_completed_closes(bar_core, side, 
     assert state.close_low_since_entry[0, 0] == min(100, close)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 @pytest.mark.parametrize("entry_time", ["next_open", "this_close"])
 def test_broker_seed_rebuilds_closes_separately_from_fill(bar_core, side, entry_time, monkeypatch):
@@ -169,7 +169,7 @@ def test_broker_seed_rebuilds_closes_separately_from_fill(bar_core, side, entry_
     assert state.close_low_since_entry[0, 0] == 110
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_latency_spill_first_slice_at_close_seeds_that_close(bar_core):
     from photontest.engine.compiler import compile_portfolio
     from photontest.engine.driver import run_simulation
@@ -193,7 +193,7 @@ def test_latency_spill_first_slice_at_close_seeds_that_close(bar_core):
         "max_volume_participation": 1.0, "volume_overflow": "spill",
         "allow_multi_strategy_same_symbol": True,
     })
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     assert state.active[1, 0] and state.entry_bar_idx[1, 0] == 2
     assert state.fill_price[1, 0] == 110 and state.shares[1, 0] == 1
     assert state.close_high_since_entry[1, 0] == 110

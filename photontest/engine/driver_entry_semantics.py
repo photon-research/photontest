@@ -5,7 +5,6 @@ from typing import Sequence
 import numpy as np
 
 from photontest.engine.driver_fill_math import (
-    TriggerEquivalenceContext,
     price_qualifies_limit,
     price_qualifies_stop,
     round_order_price,
@@ -102,7 +101,6 @@ def resolve_stop_limit_entry(  # noqa: PLR0913
     entry_time_mode: str | None,
     price_round_step_ge1: float,
     price_round_step_lt1: float,
-    equivalence_context: TriggerEquivalenceContext | None = None,
 ) -> tuple[float | None, str | None, str | None]:
     entry_px: float | None = None
     entry_kind: str | None = None
@@ -125,53 +123,32 @@ def resolve_stop_limit_entry(  # noqa: PLR0913
             price_round_step_lt1=price_round_step_lt1,
         )
 
-    def _qualifies(order_type: str, field: str, market: float, trigger: float) -> bool:
-        if order_type == "stop":
-            strict_qualifies = price_qualifies_stop(side, market, trigger)
-        else:
-            strict_qualifies = price_qualifies_limit(side, market, trigger)
-        if strict_qualifies:
-            return True
-        if equivalence_context is None:
-            return False
-        token, identity = equivalence_context.token_for(
-            order_type=order_type,
-            field=field,
-            trigger_price=trigger,
-        )
-        kwargs = {"equivalence_token": token, "observation_identity": identity}
-        if order_type == "stop":
-            return price_qualifies_stop(side, market, trigger, **kwargs)
-        return price_qualifies_limit(side, market, trigger, **kwargs)
-
     if np.isfinite(stop_price) and np.isfinite(limit_price):
         return _resolve_stop_limit_order(
             side, stop_price, limit_price, limit_extra_eff, open_price, high_price, low_price,
-            close_price, entry_time_mode, _qualifies,
+            close_price, entry_time_mode,
         )
     if entry_time_mode in {"this_close", "next_close"}:
         close_px = float(close_price)
-        if np.isfinite(stop_price) and _qualifies("stop", "close", close_px, stop_price):
+        if np.isfinite(stop_price) and price_qualifies_stop(side, close_px, stop_price):
             return close_px, "stop", "close"
-        if np.isfinite(limit_price) and _qualifies("limit", "close", close_px, limit_price):
+        if np.isfinite(limit_price) and price_qualifies_limit(side, close_px, limit_price):
             return close_px, "limit", "close"
         return None, None, None
     if entry_time_mode == "next_open":
         open_px = float(open_price)
-        if np.isfinite(stop_price) and _qualifies("stop", "open", open_px, stop_price):
+        if np.isfinite(stop_price) and price_qualifies_stop(side, open_px, stop_price):
             return open_px, "stop", "open"
-        if np.isfinite(limit_price) and _qualifies("limit", "open", open_px, limit_price):
+        if np.isfinite(limit_price) and price_qualifies_limit(side, open_px, limit_price):
             return open_px, "limit", "open"
         return None, None, None
     if np.isfinite(stop_price):
         if (
             side > 0
             and np.isfinite(high_price)
-            and _qualifies("stop", "high", float(high_price), float(stop_price))
+            and price_qualifies_stop(side, float(high_price), float(stop_price))
         ):
-            if np.isfinite(open_price) and _qualifies(
-                "stop", "open", float(open_price), float(stop_price)
-            ):
+            if np.isfinite(open_price) and price_qualifies_stop(side, float(open_price), float(stop_price)):
                 entry_px = float(open_price)
                 fill_class = "open"
             else:
@@ -181,11 +158,9 @@ def resolve_stop_limit_entry(  # noqa: PLR0913
         elif (
             side < 0
             and np.isfinite(low_price)
-            and _qualifies("stop", "low", float(low_price), float(stop_price))
+            and price_qualifies_stop(side, float(low_price), float(stop_price))
         ):
-            if np.isfinite(open_price) and _qualifies(
-                "stop", "open", float(open_price), float(stop_price)
-            ):
+            if np.isfinite(open_price) and price_qualifies_stop(side, float(open_price), float(stop_price)):
                 entry_px = float(open_price)
                 fill_class = "open"
             else:
@@ -195,29 +170,21 @@ def resolve_stop_limit_entry(  # noqa: PLR0913
     if entry_px is None and np.isfinite(limit_price):
         if side > 0:
             limit_touch_price = float(limit_price - limit_extra_eff)
-            if np.isfinite(open_price) and _qualifies(
-                "limit", "open", float(open_price), float(limit_price)
-            ):
+            if np.isfinite(open_price) and price_qualifies_limit(side, float(open_price), float(limit_price)):
                 entry_px = float(open_price)
                 entry_kind = "limit"
                 fill_class = "open"
-            elif np.isfinite(low_price) and _qualifies(
-                "limit", "low", float(low_price), limit_touch_price
-            ):
+            elif np.isfinite(low_price) and price_qualifies_limit(side, float(low_price), limit_touch_price):
                 entry_px = float(limit_price)
                 entry_kind = "limit"
                 fill_class = "intraday"
         elif side < 0:
             limit_touch_price = float(limit_price + limit_extra_eff)
-            if np.isfinite(open_price) and _qualifies(
-                "limit", "open", float(open_price), float(limit_price)
-            ):
+            if np.isfinite(open_price) and price_qualifies_limit(side, float(open_price), float(limit_price)):
                 entry_px = float(open_price)
                 entry_kind = "limit"
                 fill_class = "open"
-            elif np.isfinite(high_price) and _qualifies(
-                "limit", "high", float(high_price), limit_touch_price
-            ):
+            elif np.isfinite(high_price) and price_qualifies_limit(side, float(high_price), limit_touch_price):
                 entry_px = float(limit_price)
                 entry_kind = "limit"
                 fill_class = "intraday"
@@ -234,7 +201,6 @@ def _resolve_stop_limit_order(  # noqa: PLR0913
     low_price: float,
     close_price: float,
     entry_time_mode: str | None,
-    qualifies,
 ) -> tuple[float | None, str | None, str | None]:
     """A stop-limit entry (native RealTest, engine batch cases sl_*): the stop
     triggers it, then it fills only within the limit. Triggered at the open: the open if
@@ -246,23 +212,23 @@ def _resolve_stop_limit_order(  # noqa: PLR0913
     A single-price entry (open or close only) fills at that price when both legs accept it."""
     if entry_time_mode in {"this_close", "next_close", "next_open"}:
         at_close = entry_time_mode != "next_open"
-        px, field = (float(close_price), "close") if at_close else (float(open_price), "open")
-        if qualifies("stop", field, px, stop_price) and qualifies("limit", field, px, limit_price):
+        px = float(close_price) if at_close else float(open_price)
+        if price_qualifies_stop(side, px, stop_price) and price_qualifies_limit(side, px, limit_price):
             return px, "stop", "close" if at_close else "open"
         return None, None, None
     if not np.isfinite(open_price):
         return None, None, None
-    if qualifies("stop", "open", float(open_price), stop_price):
-        if qualifies("limit", "open", float(open_price), limit_price):
+    if price_qualifies_stop(side, float(open_price), stop_price):
+        if price_qualifies_limit(side, float(open_price), limit_price):
             return float(open_price), "stop", "open"
-        touch_field, touch_px = ("low", float(low_price)) if side > 0 else ("high", float(high_price))
+        touch_px = float(low_price) if side > 0 else float(high_price)
         touch_limit = limit_price - limit_extra if side > 0 else limit_price + limit_extra
-        if np.isfinite(touch_px) and qualifies("limit", touch_field, touch_px, touch_limit):
+        if np.isfinite(touch_px) and price_qualifies_limit(side, touch_px, touch_limit):
             return float(limit_price), "limit", "intraday"
         return None, None, None
-    trigger_field, trigger_px = ("high", float(high_price)) if side > 0 else ("low", float(low_price))
+    trigger_px = float(high_price) if side > 0 else float(low_price)
     within_limit = stop_price <= limit_price if side > 0 else stop_price >= limit_price
-    if np.isfinite(trigger_px) and qualifies("stop", trigger_field, trigger_px, stop_price) and within_limit:
+    if np.isfinite(trigger_px) and price_qualifies_stop(side, trigger_px, stop_price) and within_limit:
         return float(stop_price), "stop", "intraday"
     return None, None, None
 

@@ -54,7 +54,7 @@ def _entered(score: str, max_positions: int, options: dict) -> list[str]:
     return sorted(t["symbol"] for t in res["trades"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("score", ["C", "-C"])
 def test_default_allocator_exposure_cap_follows_score(score: str, bar_core: str) -> None:
     by_count = _entered(score, 2, {"bar_core": bar_core})

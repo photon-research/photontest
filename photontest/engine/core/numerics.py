@@ -22,38 +22,6 @@ from numba import njit, objmode
 from photontest.engine.driver_fill_math import round_price_nearest_step
 
 
-@njit(cache=True)
-def advance_realtest_statistics(out, profit, allocation, compounded, native_start=np.nan, drawdown_compounded=False):
-    """Advance completed native statistics once, using net PnL and that period's allocation."""
-    values = out
-    pct = profit / allocation if allocation != 0.0 else 0.0
-    values[1] = pct
-    native = np.isfinite(native_start)
-    values[0] = values[0] * (1.0 + pct) if compounded or not native else values[0] + profit
-    values[2] += profit
-    values[3] = max(values[3], values[2])
-    values[4] = max(values[4], values[0])
-    values[6] = values[3] - values[2]
-    if native:
-        values[5] = ((values[4] - values[0]) / values[4] if values[4] != 0.0 else 0.0) if drawdown_compounded else (values[6] / native_start if native_start != 0.0 else 0.0)
-    else:
-        values[5] = ((values[4] - values[0]) / values[4] if values[4] != 0.0 else 0.0) if compounded else (values[6] / allocation if allocation != 0.0 else 0.0)
-    values[7] = values[7] + 1.0 if values[6] > 0.0 else 0.0
-    values[8] = max(values[8], values[5])
-    values[9] = max(values[9], values[6])
-    values[10] = max(values[10], values[7])
-
-
-@njit(cache=True)
-def flow_free_profit(profit, current, previous):
-    """A statistic period's profit once a cash flow (owner CashList, account CashInOut) came out of it. The flow sits
-    inside the curve's own sums, so taking it back out can leave a rounding residual of a few ulps of the curve (1000.01
-    deposited on 100000: -5.2e-12) that S.DDBars would count as a drawdown bar. That residual is no profit: zero.
-    Rust stats.rs flow_free_profit is the same."""
-    scale = max(abs(current), abs(previous))
-    return 0.0 if abs(profit) <= 8.0 * 2.220446049250313e-16 * scale else profit
-
-
 CHUNK = 8192
 _POW10 = np.array([10.0**k for k in range(23)], dtype=np.float64)
 

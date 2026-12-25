@@ -1,4 +1,4 @@
-// Faults tab: every row of the daemon's fault table with its level, scope, what
+// The end of the Problems tab: every row of the daemon's fault table with its level, scope, what
 // happens automatically and what clears it. Codes active in the deployment's
 // latest event are marked and sorted first.
 
@@ -28,15 +28,15 @@ const COLUMNS: DataColumn<Row>[] = [
   { align: "left", key: "clear_rule", label: "What clears it", text: (r) => r.clear_rule, className: "whitespace-normal! min-w-[220px]" },
 ];
 
-export default function FaultTablePanel({ activeFaults }: { activeFaults: string[] }) {
+export default function FaultTablePanel({ deploymentId, activeFaults }: { deploymentId: string; activeFaults: string[] }) {
   const [rows, setRows] = useState<FaultRuleRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.getFaultTable()
+    api.getFaultTable(deploymentId)
       .then((data) => { setRows(data); setError(null); })
       .catch((e: unknown) => setError(errorText(e)));
-  }, []);
+  }, [deploymentId]);
 
   const tableRows = useMemo<Row[]>(() => {
     const active = new Map<string, string[]>();
@@ -52,6 +52,8 @@ export default function FaultTablePanel({ activeFaults }: { activeFaults: string
 
   return (
     <div className="space-y-2">
+      <details>
+      <summary className="cursor-pointer text-mini font-semibold text-slate-400">Every problem PhotonLive can report</summary>
       <p className="text-mini text-slate-400">
         {rows.length} fault codes from the daemon. Info and Warning keep trading; Degraded makes one event
         reduce-only; Halt stops the deployment until its clear rule is met.
@@ -64,6 +66,7 @@ export default function FaultTablePanel({ activeFaults }: { activeFaults: string
         initialSort={[{ key: "active", desc: true }, { key: "level", desc: false }]}
         rowClassName={(r) => (r.active.length ? "bg-red-500/10" : "")}
       />
+      </details>
     </div>
   );
 }

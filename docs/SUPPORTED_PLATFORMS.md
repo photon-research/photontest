@@ -25,16 +25,14 @@ PhotonDesk from its icon.
 | Version | What you get |
 |---|---|
 | 3.12 | Everything. The one-line installer brings this version for you |
-| 3.13 | The Rust core installs. We test on 3.12, so use 3.12 if you can choose |
-| 3.10 and 3.11 | The slower Python engine only. `photontest quickstart` and `rust_only` runs need the Rust core, so they do not work |
+| 3.10, 3.11 and 3.13 | Everything too, the Rust core included. We test most on 3.12, so use 3.12 if you can choose |
 
-The Python engine compiles itself on its first run. That takes several minutes and several GB of memory. Run
-`photontest warmup` once after an install or upgrade to get it out of the way. Runs on the Rust core do not need it.
+Nothing compiles itself after an install: the first run is as fast as the next.
 
 ## Ways to install
 
 - **The one-line installer** for Windows, macOS and Linux. This is the simplest way.
-- **pip**, in your own Python 3.12 environment: `python -m pip install "photontest[data]" photon-rust-core`.
+- **pip**, in your own Python environment (3.10 to 3.13): `python -m pip install "photontest[data]" photon-rust-core`.
 - **From source**, to change PhotonTest itself: [SETUP.md](../SETUP.md).
 
 PhotonData, our free data store, is a separate package: `pip install photondata`. The package named `flexdata` on PyPI

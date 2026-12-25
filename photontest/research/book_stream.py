@@ -466,7 +466,7 @@ def load_script_panel(script: str | Path, **options: Any) -> pd.DataFrame:
     """The (date, symbol) panel an RTS script reads, for marking a stream's positions (options: ``script_prices``).
 
     A run result does not carry its data panel, so a caller that has only the script and its
-    result loads the panel here (the same way ``book_report`` does) and passes it to
+    result loads the panel here (``book_report`` does too) and passes it to
     ``write_book_stream``. This reads the bars again; it is the price of exporting a stream.
     """
     return script_prices(script, **options)[1]
@@ -482,19 +482,15 @@ def script_prices(script: str | Path, *, data: str | Mapping[str, Any] | None = 
     ``start`` and ``end`` read only those dates instead of the script's whole period.
     """
     from photontest.app_services.adapters.photontest_adapter import load_data
-    from photontest.realtest_execution import (
-        _raise_rts_refusal, _rts_data_spec, _rts_input_bindings,
-    )
+    from photontest.realtest_execution import _rts_data_spec, prepare
     from photontest.rts_check import script_default_data
-    from photontest.rts_import import import_rts
     from photontest.rts_variants import _snapshot, script_holdout
 
     path, parsed, index, _ = _snapshot(script, source_text)
     default = script_default_data(parsed, data)
     aside = script_holdout(path, index, parsed, default)
-    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, file_bindings),
-                               default_data=default, holdout_start=aside)
-    _raise_rts_refusal(index, notes, config)
+    config, _, _ = prepare(path, parsed, index, data=default, bindings=file_bindings, engine_options=engine_options,
+                           holdout_start=aside)
     spec = _rts_data_spec(config, engine_options)
     spec = replace(spec, start_date=start or spec.start_date, end_date=end or spec.end_date)
     return spec, load_data(spec, holdout_start=aside)

@@ -25,11 +25,11 @@ GB = 1024 ** 3
 WORKER_MEMORY = 4 * GB  # a floor per run; a big intraday panel takes far more (measure one run first)
 LOW_DISK = 5 * GB
 #: The Rust core this release was built with: its version and the digest of its sources (``rust_source_digest``).
-CORE_VERSION, CORE_DIGEST = "0.1.4", "696965231fc9417e"
+CORE_VERSION, CORE_DIGEST = "0.1.6", "7a7fd712c2dc4efb"
 REBUILD_FIX = ("reinstall the Rust core: pip install --force-reinstall photon-rust-core; "
-               "from a source checkout, pip install ./rust_core (needs rustup). Python 3.12+")
+               "from a source checkout, pip install ./rust_core (needs rustup). Python 3.10+")
 INSTALL_FIX = ("install the Rust core: pip install photon-rust-core; from a source "
-               "checkout, install Rust with rustup and run pip install ./rust_core. Python 3.12+")
+               "checkout, install Rust with rustup and run pip install ./rust_core. Python 3.10+")
 
 
 def _check(name: str, status: str, detail: str, fix: str | None = None) -> dict:
@@ -102,10 +102,7 @@ def wrong_core() -> tuple[str, str] | None:
 def _python_check() -> dict:
     detail = f"{platform.python_version()} ({sys.executable})"
     if sys.version_info < (3, 10):
-        return _check("python", "FAIL", detail, "use Python 3.12 or newer in a virtual environment")
-    if sys.version_info < (3, 12):
-        return _check("python", "WARN", detail + "; the Rust core needs Python 3.12+",
-                      "use Python 3.12 or newer in a virtual environment; uv brings one without root: "
+        return _check("python", "FAIL", detail, "use Python 3.10 or newer in a virtual environment; uv brings one without root: "
                       "uv venv --python 3.12")
     return _check("python", "OK", detail)
 
@@ -319,11 +316,20 @@ def _data_root_checks() -> list[dict]:
     return checks
 
 
+def _live_checks() -> list[dict]:
+    if not importlib.util.find_spec("photontest_live"):
+        return []
+    from photontest.local_security import live_settings, live_settings_path
+
+    return [_check("photonlive", "OK", f"set up for a paper account ({live_settings_path()})") if live_settings() else
+            _check("photonlive", "INFO", "not set up for a paper account", "photontest-live setup")]
+
+
 def run_checks() -> dict:
     checks = [_python_check(), _photontest_check(), _pandas_check(), *_rust_checks(), _numba_check(),
               _learner_check()]
     machine, workers = _machine_checks()
-    checks += machine + _data_root_checks()
+    checks += machine + _data_root_checks() + _live_checks()
     counts = {status: sum(check["status"] == status for check in checks) for status in ("OK", "WARN", "FAIL")}
     return {
         "status": "fail" if counts["FAIL"] else "ok",

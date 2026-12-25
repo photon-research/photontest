@@ -23,6 +23,7 @@ from photontest.expr_ast import BinOp, Compare, CrossAgg, FuncCall, Number, Offs
 from photontest.expr_parser import ExpressionSyntaxError
 from photontest.normalize import normalize_expression
 from photontest.realtest_support_registry import get_realtest_support_entry
+from photontest.rts_check import script_notes
 from photontest.rts_import import (
     RTSStrategy,
     _extract_order_tif_attribute,
@@ -362,7 +363,8 @@ def audit_rts_file(
         script = parse_rts_file(p, mode=mode)
         text = script.effective_source
         findings.extend(_find_unknown_sections(text))
-        _cfg, notes = import_rts(p, mode=mode, _script=script)
+        config, notes = import_rts(p, mode=mode, _script=script)
+        notes = [*notes, *script_notes(config)]
     except Exception as exc:  # noqa: BLE001 - audit must report conversion errors
         findings.append(
             AuditFinding(

@@ -13,21 +13,25 @@ _MADE_UP = {"eod", "end_of_data", "data_ended"}  # the engine's own close where 
 
 def order_fills(trades: Sequence[Mapping[str, Any]], bar_dates: Sequence[Any],
                 fills: Sequence[Mapping[str, Any]] = (), first_bar: int = 0) -> pd.DataFrame:
-    """One row per fill: ``day``, ``symbol``, ``strategy``, ``side`` (1 buy, -1 sell) and ``value``, its price times its shares or
-    contracts. ``fills`` are a target strategy's, whose bars count from ``first_bar``."""
+    """One row per fill: ``day``, ``symbol``, ``strategy``, ``side`` (1 buy, -1 sell), ``shares`` (or contracts), ``price`` and ``value``,
+    the two multiplied. A trade's fills have ``opened``, the day it began; its entry has the ``basis`` its size was worked out
+    from, its exit the ``profit``. ``fills`` are a target strategy's, whose bars count from ``first_bar``."""
     days = pd.DatetimeIndex(pd.to_datetime(list(bar_dates))).tz_localize(None).normalize()
-    rows = [(int(fill["bar_index"]) - first_bar, fill["symbol"], fill["strategy_name"], 1 if fill["signed_quantity"] > 0 else -1,
-             abs(fill["signed_quantity"] * fill["execution_price"])) for fill in fills]
+    none = np.nan
+    rows = [(int(fill["bar_index"]) - first_bar, int(fill["bar_index"]) - first_bar, fill["symbol"], fill["strategy_name"],
+             1 if fill["signed_quantity"] > 0 else -1, abs(fill["signed_quantity"]), fill["execution_price"], none, none) for fill in fills]
     for trade in trades:
         if trade.get("tracker"):
             continue
-        side = 1 if trade.get("side", "long") == "long" else -1
-        legs = [("entry", side), *([] if trade.get("exit_kind") in _MADE_UP else [("exit", -side)])]
-        rows += [(int(trade[f"{leg}_date"]), trade["symbol"], trade.get("strategy", trade.get("strategy_name")), buys,
-                  abs(float(trade["shares"]) * float(trade.get(f"{leg}_price", np.nan)))) for leg, buys in legs]
-    table = pd.DataFrame(rows, columns=["bar", "symbol", "strategy", "side", "value"])
-    table = table[table["bar"].between(0, len(days) - 1)]
-    return table.assign(day=days[table["bar"].to_numpy(dtype=int)]).drop(columns="bar").reset_index(drop=True)
+        side, entry = 1 if trade.get("side", "long") == "long" else -1, int(trade["entry_date"])
+        own = trade["symbol"], trade.get("strategy", trade.get("strategy_name"))
+        rows.append((entry, entry, *own, side, trade["shares"], trade.get("entry_price", none), trade.get("allocation_basis", none), none))
+        if trade.get("exit_kind") not in _MADE_UP:
+            rows.append((int(trade["exit_date"]), entry, *own, -side, trade["shares"], trade.get("exit_price", none), none, trade.get("pnl", none)))
+    table = pd.DataFrame(rows, columns=["bar", "opened", "symbol", "strategy", "side", "shares", "price", "basis", "profit"])
+    table = table[table["bar"].between(0, len(days) - 1)].astype({name: float for name in ("shares", "price", "basis", "profit")})
+    dated = {"day": days[table["bar"].to_numpy(dtype=int)], "opened": days[table["opened"].clip(lower=0).to_numpy(dtype=int)]}
+    return table.assign(**dated, value=(table["shares"] * table["price"]).abs()).drop(columns="bar").reset_index(drop=True)
 
 
 def of_usual_day(fills: pd.DataFrame, data: pd.DataFrame) -> pd.Series | None:

@@ -445,7 +445,7 @@ def test_check_expand_and_mcp_validation_never_fit(tmp_path, monkeypatch, capsys
     assert not check_errors(path)
     assert main(["-check", str(path)]) == 0
     out = capsys.readouterr().out.strip().splitlines()
-    status = "check: ok" if importlib.util.find_spec("lightgbm") else "check: 0 errors, 1 warning"
+    status = "check: ok. Prices and history are checked by the test." if importlib.util.find_spec("lightgbm") else "check: 0 errors, 1 warning"
     assert out[-2:] == ["PhotonTest additions (not RealTest): Learn()", status]
     expanded = expand_rts(path).splitlines()
     item = expanded.index(f"    Pred: {default}")
@@ -506,7 +506,7 @@ def test_check_plain_script_output_is_unchanged(tmp_path, capsys):
 
     path = write(tmp_path, HEAD + "\nData:\n    IBS: (C - L) / (H - L)\n" + PLAIN)
     assert main(["-check", str(path)]) == 0
-    assert capsys.readouterr().out == "check: ok\n"
+    assert capsys.readouterr().out == "check: ok. Prices and history are checked by the test.\n"
 
 
 # -- run notes ------------------------------------------------------------------------------------------------

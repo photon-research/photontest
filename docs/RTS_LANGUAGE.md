@@ -46,16 +46,19 @@ Two rules of thumb:
 | `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. See "The order sheet" below. |
 | `photontest rt-audit SCRIPT` | `audit_realtest_script` (`--profile full`) | Reads the script without running it and lists every finding: `first-class`, `translated`, `recipe-required`, `live-rejected`, `unsupported`. It exits with code 2 when anything is `unsupported`. Add `--json` for machine-readable output. |
 | `photontest -check SCRIPT` | `check_script` | Checks the script without data and prints each problem as `FILE:LINE:COL: error: message`. What the Rust core cannot run yet depends on the data, so `-check` does not see it: `-test --core rust_only` stops at the first such reason before it simulates any trading, and a plain `-test` prints the reason on stderr the moment it falls back to the slower Python engine. |
+| `photontest -check SCRIPT --live` (PhotonTest) | not offered | Says whether live can read the script: every item that live refuses, with its line and what to write instead, or what it may buy. The start still tests it on today's prices and looks at the account. It needs no account and no keys. A script without an `AccountType` is also tested on Yahoo's prices, to see whether it borrows. |
 | `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RTS, for Test mode. See "Expanding a script" below. |
 
 **Every evening.** `photontest evening` makes the same sheet from what you really hold, and asks what happened to the last
-one: [The evening run](guides/EVENING_RUN.md).
+one: [The evening run](guides/EVENING_RUN.md). `photontest follow SCRIPT` freezes a script, and the evening run then shows how it does
+on every new day.
 
 **The order sheet.** `-orders` lists every order that is known before the next open. What a strategy decides at the
 next close itself (`EntryTime` or `ExitTime: ThisClose`, `TargetThisClose`) cannot be known yet. Such a sheet starts with
 `INCOMPLETE: 2 decisions need the close of 12/18/26.` and ends with a list of those strategies, their symbols and the
-shares they hold. With `--json` the known orders
-are in `orders` and the open decisions in `undecided_at_close`. The percentage beside an entry is of `AccountSize` for a
+shares they hold. A weights book that trades at the close shows what it decided at the last close, each symbol's part of the
+account and its shares, under `PROVISIONAL, no orders`: the next close decides anew. With `--json` the known orders
+are in `orders`, the open decisions in `undecided_at_close` and those weights in `weights_at_last_close`. The percentage beside an entry is of `AccountSize` for a
 fixed quantity, and of the account's value at the last close for a quantity that follows the account.
 A stop and a target for the same shares say `Only one of these may fill`: enter them as one order that cancels the other (OCO).
 The broker file links them by itself. `(Target)` beside a sale means that a `DynamicSizing` strategy's target went down.
@@ -144,7 +147,16 @@ Strategy: TrendLong
 - **Sections** start with a keyword and a colon: `Settings:`. Strategies, templates and groups put
   their name after the colon: `Strategy: TrendLong`. Spaces in such a name are removed, so
   `Strategy: Trend Long` is `TrendLong`. Refer to it by the joined name.
-- **Items** are `Name: value` lines inside a section. Indent them for the reader.
+- **Items** are `Name: value` lines inside a section. Indent them for the reader. A line without a name and a colon goes
+  on with the item above it.
+- **A line that would be lost stops the script** and is named: a first line without its colon (`Side Short`), a section
+  without its colon (`Strategy Dip`), text beside a section that takes no name (`Combined: MaxPositions: 1`), a second
+  `Combined:` or StatsGroup of one name, and an empty `Quantity:`, `QtyType:`, `Side:`, `MaxPositions:`, `MaxSetups:` or
+  `AllowNoVolume:`, which would hide the value of a template. A line without a colon under an item of free text
+  (`OrderNote`, `KeepTrades`) becomes part of that text and is not named.
+- **Write an item once in a block**; of two only one could count, so the script stops. The exceptions are RealTest's: several
+  `Using` lines are one list; a setting and a parameter keep their last line; Import may repeat its lists and, for more
+  sources, the rest; names of your own (Data, Library, Results and so on) may be defined again with `AllowSameName: True`.
 - **Comments** are `// to the end of the line`, `/* a block */` and `{ a block }`. Braces that
   carry an order attribute, such as `{TIF: Day}`, are kept (see [Order types](#9-order-types)).
 - **Names are not case-sensitive.** `MA`, `ma` and `Ma` are the same function; `C` and `c` are the
@@ -240,7 +252,7 @@ Strategy: AnyBar
   `Comma`) describe the file. `IncludeList`, `ExcludeList`, `NoWeekends` and `RemoveLatest` filter it.
 - Import `StartDate` and `EndDate` crop the history read from the file. Rows before the test start
   still warm up the indicators.
-- `SaveAs` and `AlwaysImport` do nothing: PhotonTest reads the CSV itself at every run.
+- `SaveAs`, `AlwaysImport` and `LogFile` do nothing: PhotonTest reads the CSV itself at every run and writes no log of it.
   `ImportMode` must be `Full`.
 
 **An `Import` section with `DataSource: Yahoo`.** Free daily prices, with no file to prepare.
@@ -662,10 +674,10 @@ Strategy: Book
 | Field | Value |
 |---|---|
 | `Parts:` | A list of parts, each `weight * part` or just `part` (weight 1). A part is a Node name, `Leaf("module:function", keyword = value, ...)` or a whole script, `Script("file.rts", Name = value, ...)` (see "Scripts as parts" below). Required. |
-| `Slot:` | When the Node's weights are held: `CloseToClose` (close to close), `Overnight` (close to next open) or `Day` (next open to its close). On bars finer than a day: the clock times it trades at, `Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` (see "Decision times" below). Set it on a subtree; the Nodes below inherit it. |
+| `Slot:` | When the Node's weights are held: `CloseToClose` (close to close), `Overnight` (close to next open), `Day` (next open to its close) or, for all Nodes of a book, `NextOpen` (decided at the close, traded at the next open). On bars finer than a day: the clock times it trades at, `Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` (see "Decision times" below). Set it on a subtree; the Nodes below inherit it. |
 | `Combine:` | How the parts add up: `Sum` (the default: each part times its weight) or `Priority(budget = 1, tiers = [2, 1])` (tiers share a gross budget: the parts in order, or with `tiers` the parts with the same number together, highest first) or `InverseVol(vol_lookback = 60)` (shares by one over each part's volatility; the parts' weights are their risk budgets). |
-| `Overlays:` | Risk overlays on the Node's combined weights, in order: `Rebalance(when = "month_end")` (or `"week_end"`, or a number of sessions: the weights are taken at the close of the period's last session and held in between; name the exchange with `Calendar:` in `Settings`, or a holiday on that date moves it to the next session), `VolTarget(target, lookback, max_scale = 1)`, `DrawdownBrake(limit, floor, lookback = 252, full_history = False)`, `GrossCap(limit)`, `Scale(factor)`, `WeekdayScale(factors = {"Fri": 0.9})`, `VolRatio(short, long, short_weight = 0.5, min_scale = 0.5, max_scale = 1.5)`, `DispersionScale(symbols = ["SPY", "GLD"], period = 21, threshold = 1.5, strength = 1, window = 1250)` and `AtrGate(symbol, short = 5, long = 60, rules = [[1.2, 0.5]])`. |
-| `EventOverlays:` | On the root Node only, after the slots are added up, in order: `Hedge(symbol, lookback, threshold = 0, side = "both", vol_lookbacks, vol_weights)`, `IntervalCap(overnight, day, margin = {"SYM": rate}, separate = False)`, `SymbolCaps(long, short, classes = {"funds": {"symbols": ["SPY"], "long": 0.6}})`, `PairNetting(pairs = [["SPXL", "SPXS"]])`, `MinChange(absolute, relative)`, `EventWindow(input = "EarnDate", days_before = 2, days_after = 2, scale = 0.5, symbols = {"SYM": 0.25})`, `StressScale(symbol, span = 63, window = 63, center = 0.5, low = 0.75, high = 1.1)` and `DrawdownLadder(triggers = [0.1, 0.2], sizes = [0.7, 0.4], buffer = 0.02, start = "2026-12-15")`; caps after `MinChange`. |
+| `Overlays:` | Risk overlays on the Node's combined weights, in order: `Rebalance(when = "month_end")` (or `"week_end"`, or a number of sessions: the weights are taken at the close of the period's last session and held in between; name the exchange with `Calendar:` in `Settings`, or a holiday on that date moves it to the next session), `VolTarget(target, lookback, max_scale = 1, bars_per_year = 252)` (`bars_per_year`: the rows of the test in a year, 365 for crypto days, 52 for weeks), `DrawdownBrake(limit, floor, lookback = 252, full_history = False)`, `GrossCap(limit)`, `Scale(factor)`, `WeekdayScale(factors = {"Fri": 0.9})`, `VolRatio(short, long, short_weight = 0.5, min_scale = 0.5, max_scale = 1.5)`, `DispersionScale(symbols = ["SPY", "GLD"], period = 21, threshold = 1.5, strength = 1, window = 1250)` and `AtrGate(symbol, short = 5, long = 60, rules = [[1.2, 0.5]])`. |
+| `EventOverlays:` | On the root Node only, after the slots are added up, in order: `VolTarget(target, lookback, max_scale = 1, bars_per_year = 252)` (the whole book at one volatility), `Hedge(symbol, lookback, threshold = 0, side = "both", vol_lookbacks, vol_weights)`, `IntervalCap(overnight, day, margin = {"SYM": rate}, separate = False)`, `SymbolCaps(long, short, classes = {"funds": {"symbols": ["SPY"], "long": 0.6}})`, `PairNetting(pairs = [["SPXL", "SPXS"]])`, `MinChange(absolute, relative)`, `EventWindow(input = "EarnDate", days_before = 2, days_after = 2, scale = 0.5, symbols = {"SYM": 0.25})`, `StressScale(symbol, span = 63, window = 63, center = 0.5, low = 0.75, high = 1.1)` and `DrawdownLadder(triggers = [0.1, 0.2], sizes = [0.7, 0.4], buffer = 0.02, start = "2026-12-15")`; caps after `MinChange`. |
 
 - **Blocks.** Each block takes keywords only, as in the Python library (`docs/reference/WEIGHT_BOOKS_REFERENCE.md` section 2
   says what each does), and refuses an invalid value by name at `-check`. `Block("module:NAME", keyword = value)` in
@@ -689,7 +701,7 @@ Strategy: Book
 - **Reading a Node.** `Weights: Core` in a strategy trades the Node `Core`, whatever its slot. It stands for
   `DynamicSizing: True`, `QtyType: Weight`, `TargetNextOpen: Core` and `TargetThisClose: Core`; these four lines still
   work and mean the same, and `Weights` beside one of them, or beside `Quantity`, `EntryTime` or `ExitTime`, is refused.
-  On a Node with decision times `Weights` is the only way to read it.
+  On a Node with `Slot: NextOpen` or decision times `Weights` is the only way to read it.
   A StatsGroup `Budget: 45` that lists the strategy trades the Node on 45 % of the account, as `weight=0.45` does in
   Python: the Node's own caps and overlays work before that factor. It needs a root Node, and strategies that read
   one Node have one Budget.
@@ -804,8 +816,8 @@ Node: Core
   `Template` or `StatsGroup` sections, other strategies beside the reading one, or the two events reading different
   Nodes) runs as a model on its own capital like any script, its Nodes inside its own run. Such a script may not hold
   `Script(...)` parts in its own Nodes (refused by name): make the nested script a part of the book instead.
-- **Checks.** The book's look-ahead check is always on in live and paper trading. To opt in for a backtest,
-  load the nodes with `t.from_rts(...)` and pass `causal_check="on"` to `pt.weights(...)`. The check reruns the
+- **Checks.** The book's look-ahead check is always on in live and paper trading. In a backtest the run
+  option `check_columns` (`photontest -test book.rts --check-columns`) turns it on. The check reruns the
   whole part and names the script if it detects a later bar being read. The part's own column checks are off.
   The short-history test skips script parts because they read history from the start.
 - **Refused by name.** An `Offsets:` section, intraday or other-timeframe bars, Nodes with
@@ -1221,7 +1233,13 @@ item is refused. "Mapped" means PhotonTest runs it within the limits in
 Notes on the common ones:
 
 - `QtyType: Percent` with `Quantity: 10` means 10% of equity. `Shares` (the default) is a number of
-  shares; `Value` is an amount of money.
+  shares; `Value` is an amount of money. Without `Quantity` each position takes 100% of the account (or of the
+  strategy's own allocation) with every `QtyType`, as in RealTest.
+- `DynamicSizing: True` trades each symbol to the size that `Quantity` gives. It has no signal and no count of positions,
+  so `EntrySetup`, `ExitRule`, `Side: Short`, `MaxPositions`, `MaxSetups` and `AllowNoVolume: False` stop the script there. To
+  hold a few symbols only, give the others the target 0. A target below 0 is a short. Targets are sized on the account
+  and trade whole shares, so another `Allocation`, `Compounded: False` or a `QtyRound` other than 0 or 1 stops too. Every
+  symbol that is due trades on the same day; `MaxPerTurn` does not change that, as in RealTest.
 - `TargetNextOpen:` and `TargetThisClose:` (PhotonTest extension, Rust core, backtests) give a `DynamicSizing: True`
   strategy two targets: the one it trades to at the next open (missing = hold through the open) and the one at this
   close. Give both or neither; `Quantity`, `EntryTime` and `ExitTime` are then not used. `QtyType: Weight` (also an
@@ -1295,7 +1313,7 @@ Strategy: Breakout
 
 ## 10. Groups of strategies
 
-`StatsGroup: Name` lists strategies with `Using:` and puts shared limits on them. `Combined:` puts
+`StatsGroup: Name` lists strategies with `Using:` (one line or several) and puts shared limits on them. `Combined:` puts
 limits on all strategies together. Supported limits include `MaxPositions`, `MaxSameSym` and the
 exposure and investment caps (`MaxExposure`, `MaxInvested`, `MaxLongExp`, `MaxShortExp` and so on).
 A limit PhotonTest does not support is refused by name.
@@ -1398,9 +1416,11 @@ item and the reason.
 | A Data item that is only `NaN` | Its meaning as a missing value cannot be kept. | |
 | A strategy that trades on `TestData` | TestData is not run. | Move the formula to `Data`. |
 | Unknown sections, settings or strategy items | Nothing should be dropped silently. | |
+| A line that would be lost, an item or a group written twice | It would not count. See [2](#2-script-layout). | `Name: value`, once |
+| `Combined(Shares = 0)`, or `Shares = 0` beside another condition inside `Extern(...)` | The number of shares is not known inside a formula of the entry signal. | `Extern(@Name, Shares = 0)` as a condition of its own; `Name` is a strategy or a StatsGroup |
 | The Settings and strategy items listed as refused in [5](#5-settings) and [8](#8-strategy-items) | No settled mapping yet. | |
 | `WalkForward` | Not supported. | `-optimize` |
-| Data providers other than local CSV or Parquet | PhotonTest reads only local files. | Export the bars to CSV. |
+| Data providers other than Yahoo | PhotonTest reads Yahoo and your own CSV or Parquet files. | Export the bars to CSV, or use `DataSource: Yahoo`. |
 
 PhotonTest also keeps every run causal: a decision never uses a price or value that was not known at
 that moment. Where a formula or an order would need a later value, PhotonTest refuses or waits for the

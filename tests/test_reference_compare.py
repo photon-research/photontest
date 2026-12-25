@@ -159,7 +159,7 @@ def _compare_cli(pack_path, *args):
 @needs_rust
 def test_demo_pack_passes_and_json_includes_every_book_check(pack_path, capsys):
     assert _compare_cli(pack_path) == 0
-    assert capsys.readouterr().out.count("no material change") == 9
+    assert capsys.readouterr().out.count("no material change") == 10
     assert _compare_cli(pack_path, "--json") == 0
     report = json.loads(capsys.readouterr().out)
     assert report["exit_code"] == 0

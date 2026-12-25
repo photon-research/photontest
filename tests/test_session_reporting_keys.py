@@ -64,12 +64,12 @@ def _run(strategy, frame, options, bar_core, monkeypatch):
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest([strategy], frame, options={**OPTIONS, **options}, initial_capital=100_000.0)
     monkeypatch.setattr(run_module, "run_simulation", real)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     rows = result if isinstance(result, list) else [result]
     return next(row for row in rows if row["strategy_name"] != "PORTFOLIO")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_overnight_session_reports_one_daily_row(bar_core, monkeypatch):
     row = _run(_strategy(), _frame(CME_HOURS), {"calendar": "CME_Equity", "include_pnl_attribution": True},
                bar_core, monkeypatch)
@@ -86,7 +86,7 @@ def test_overnight_session_reports_one_daily_row(bar_core, monkeypatch):
     assert by_day["pnl"]["AAA"] == [220.0, 230.0, 230.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_midnight_sessions_keep_their_civil_dates(bar_core, monkeypatch):
     row = _run(_strategy(), _frame(XNYS_HOURS), {"calendar": "XNYS", "include_pnl_attribution": True},
                bar_core, monkeypatch)
@@ -107,7 +107,7 @@ def test_engine_session_ids_without_a_calendar_are_the_boundary_dates():
             compute_session_ids(stamps, boundary).tolist()
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_daily_rollup_reads_the_previous_overnight_session(bar_core, monkeypatch):
     # daily(C, 1) on the January 15 session's first bar (2025-01-14 23:00Z) is the January 14
     # session's close, 122 (its 21:00Z bar). The civil roll-up read 100, the lone 2025-01-13

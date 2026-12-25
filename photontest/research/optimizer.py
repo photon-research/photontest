@@ -62,6 +62,7 @@ class _EngineBinding:
 # function above; the legacy name is retained solely as a compatibility seam for callers.
 _eng = _EngineBinding()
 
+from .result_slicing import slice_economic_result
 # Module-level binding so tests can monkeypatch OPT.make_searcher (adaptive genetic/bayesian path).
 from .search import make_searcher
 
@@ -469,6 +470,7 @@ def _score_port(
     obj_fn: ObjectiveFn,
     capture_returns: bool,
     capture_trades: bool = True,
+    score_bars: Optional[int] = None,
 ) -> Trial:
     """Turn an engine portfolio-result dict into a scored Trial (objective + optional returns).
 
@@ -477,6 +479,9 @@ def _score_port(
     identical to serial while not requiring the objective to be picklable."""
     if not port.get("equity_curve"):
         return Trial(i, dict(cfg), None, {}, "empty")
+    if score_bars is not None:
+        n = len(port["equity_curve"])
+        port = slice_economic_result(port, start=max(0, n - score_bars), stop=n)
     from photontest.metrics.calculator import MetricsCalculator
     metrics = MetricsCalculator(port).calculate_all()
     obj_val: Optional[float]
@@ -611,6 +616,13 @@ def run_independent_batch(
             executor.shutdown(wait=True)
 
 
+def _say_slow_sweep(results: Any, seconds: float, left: Optional[int], workers: int = 1) -> None:
+    from photontest.engine.rust.dispatch import CoreFallbackWarning, slow_sweep_line
+
+    if line := slow_sweep_line(results, seconds, left, workers):
+        warnings.warn(line, CoreFallbackWarning, stacklevel=5)
+
+
 def _evaluate_serial(
     configs: list,
     build: BuildFn,
@@ -623,12 +635,15 @@ def _evaluate_serial(
     on_trial_complete: Optional[TrialCompleteFn] = None,
     result_consumer: Optional[Callable[[dict, Any, dict], dict]] = None,
     capture_trades: bool = True,
+    score_bars: Optional[int] = None,
 ) -> "tuple[list[Trial], bool]":
     """In-process serial lane (the fast path). ``should_cancel`` is polled BEFORE each trial; once
     it fires the loop stops dispatching new trials. Returns ``(trials, cancelled)``."""
     trials: list[Trial] = []
     cancelled = False
-    for item in _coerce_work_items(configs):
+    timed = result_consumer is not None  # a script says its time itself: it knows all its tests
+    items = _coerce_work_items(configs)
+    for item in items:
         i = item.ordinal
         cfg = dict(item.config)
         if should_cancel():
@@ -641,16 +656,19 @@ def _evaluate_serial(
             results = _eng.run_backtest_advanced_fast(
                 built.strategies, cache, initial_capital, options=built.options or {},
             )
+            if not timed:
+                timed = True
+                _say_slow_sweep(results, time.perf_counter() - started, len(items) - len(trials) - 1)
             port = _select_portfolio_result(results)
             if result_consumer is None:
-                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades)
+                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades, score_bars)
         except Exception as exc:
             logger.warning("optimizer trial %d failed for %s: %s", i, cfg, exc)
             trial = Trial(i, dict(cfg), None, {}, "error", str(exc))
         else:
             if result_consumer is not None:
                 view = result_consumer(cfg, results, port)
-                trial = _score_port(i, cfg, view, obj_fn, capture_returns, capture_trades)
+                trial = _score_port(i, cfg, view, obj_fn, capture_returns, capture_trades, score_bars)
         trial = _attach_candidate_receipt(
             trial,
             config=cfg,
@@ -675,6 +693,7 @@ def _evaluate_searcher(
     on_trial_complete: Optional[TrialCompleteFn] = None,
     result_consumer: Optional[Callable[[dict, Any, dict], dict]] = None,
     capture_trades: bool = True,
+    score_bars: Optional[int] = None,
 ) -> "tuple[list[Trial], bool]":
     """Adaptive lane: drive the eval loop via ``searcher.ask()``/``searcher.tell()``.
 
@@ -686,6 +705,7 @@ def _evaluate_searcher(
     ``(trials, cancelled)``."""
     trials: list[Trial] = []
     cancelled = False
+    timed = result_consumer is not None
     i = 0
     while True:
         if should_cancel():
@@ -701,16 +721,19 @@ def _evaluate_searcher(
             results = _eng.run_backtest_advanced_fast(
                 built.strategies, cache, initial_capital, options=built.options or {},
             )
+            if not timed:
+                timed = True
+                _say_slow_sweep(results, time.perf_counter() - started, None)
             port = _select_portfolio_result(results)
             if result_consumer is None:
-                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades)
+                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades, score_bars)
         except Exception as exc:
             logger.warning("optimizer trial %d failed for %s: %s", i, cfg, exc)
             trial = Trial(i, dict(cfg), None, {}, "error", str(exc))
         else:
             if result_consumer is not None:
                 view = result_consumer(cfg, results, port)
-                trial = _score_port(i, cfg, view, obj_fn, capture_returns, capture_trades)
+                trial = _score_port(i, cfg, view, obj_fn, capture_returns, capture_trades, score_bars)
         trial = _attach_candidate_receipt(
             trial,
             config=cfg,
@@ -739,6 +762,7 @@ def _evaluate_parallel(
     sample_descriptor: Optional[dict] = None,
     on_trial_complete: Optional[TrialCompleteFn] = None,
     capture_trades: bool = True,
+    score_bars: Optional[int] = None,
 ) -> "tuple[list[Trial], bool]":
     """Process-pool lane with the same economic evidence as the serial path.
 
@@ -765,16 +789,21 @@ def _evaluate_parallel(
     candidate_by_index: dict[int, CandidateBuild | None] = {}
     build_seconds_by_index: dict[int, float] = {}
     trials_by_index: dict[int, Trial] = {}
+    timed = False
 
     def publish_trial(i: int, port: dict | None, engine_elapsed: float, error: str | None) -> None:
+        nonlocal timed
         cfg = cfg_by_index.pop(i)
         built = candidate_by_index.pop(i, None)
         build_seconds = build_seconds_by_index.pop(i, 0.0)
+        if port is not None and not timed:
+            timed = True
+            _say_slow_sweep(port, build_seconds + engine_elapsed, n - len(trials_by_index) - 1, workers)
         if error is not None:
             trial = Trial(i, dict(cfg), None, {}, "error", error)
         else:
             try:
-                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades)
+                trial = _score_port(i, cfg, port, obj_fn, capture_returns, capture_trades, score_bars)
             except Exception as exc:
                 logger.warning("optimizer trial %d failed for %s: %s", i, cfg, exc)
                 trial = Trial(i, dict(cfg), None, {}, "error", str(exc))
@@ -1028,6 +1057,7 @@ def optimize(
     sample_descriptor: Optional[dict] = None,
     on_trial_complete: Optional[TrialCompleteFn] = None,
     result_consumer: Optional[Callable[[dict, Any, dict], dict]] = None,
+    score_bars: Optional[int] = None,
 ) -> OptimizeResult:
     """Search param_space, evaluating each config via the engine on the SHARED cache.
 
@@ -1056,6 +1086,9 @@ def optimize(
 
     ``result_consumer`` is a requested-only serial raw-result consumer, returning
     a temporary scoring view; its failures propagate instead of becoming failed trials.
+
+    ``score_bars`` scores each trial on the last bars of its run only, the first of them included
+    (a walk-forward training window).
     """
     validate_objective_label(objective)
     if result_consumer is not None and int(n_workers) > 1:
@@ -1075,7 +1108,7 @@ def optimize(
             )
         trials, cancelled = _evaluate_searcher(
             searcher, build, cache, initial_capital, obj_fn, capture_returns, cancel_fn,
-            sample_descriptor, on_trial_complete, result_consumer, capture_trades,
+            sample_descriptor, on_trial_complete, result_consumer, capture_trades, score_bars,
         )
         return OptimizeResult(
             best=_select_best(trials, direction),
@@ -1120,12 +1153,12 @@ def optimize(
     if int(n_workers) <= 1:
         trials, cancelled = _evaluate_serial(
             configs, build, cache, initial_capital, obj_fn, capture_returns, cancel_fn,
-            sample_descriptor, on_trial_complete, result_consumer, capture_trades,
+            sample_descriptor, on_trial_complete, result_consumer, capture_trades, score_bars,
         )
     else:
         trials, cancelled = _evaluate_parallel(
             configs, build, cache, initial_capital, obj_fn, capture_returns, int(n_workers),
-            cancel_fn, sample_descriptor, on_trial_complete, capture_trades,
+            cancel_fn, sample_descriptor, on_trial_complete, capture_trades, score_bars,
         )
 
     return OptimizeResult(

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import NewRtsScriptDialog from "../NewRtsScriptDialog";
 import { useRtsScriptStore } from "@/stores/rtsScriptStore";
-import { NEW_RTS_EVENT, RTS_TEMPLATE, rtsTemplateFor } from "@/templates/rtsTemplate";
+import { getDefaultData } from "@/api/settings";
+import { NEW_RTS_EVENT, RTS_TEMPLATE, rtsTemplateFor, rtsTemplateForYahoo } from "@/templates/rtsTemplate";
+
+vi.mock("@/api/settings", () => ({
+  getDefaultData: vi.fn().mockResolvedValue({ default_data: null, effective: { kind: "csv", path: "/data/mine.csv" }, error: null }),
+}));
 
 const ROOTS = [
   { id: "builtin", label: "Built-in Examples", path: "/x", builtin: true, accessible: true },
@@ -46,6 +51,33 @@ describe("NewRtsScriptDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(createScriptSession).toHaveBeenCalledWith("d1", "new_strategy.rts", RTS_TEMPLATE, expect.any(Number)));
     expect(createDefaultRoot).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts on Yahoo prices of SPY when no default data is set, so that it can run", async () => {
+    vi.mocked(getDefaultData).mockResolvedValueOnce({ default_data: null, effective: null, error: null });
+    const createScriptSession = vi.fn().mockResolvedValue({ id: "s9", name: "new_strategy" });
+    useRtsScriptStore.setState({ libraryRoots: vi.fn().mockResolvedValue(ROOTS), createScriptSession });
+    render(<NewRtsScriptDialog />);
+    act(() => { window.dispatchEvent(new CustomEvent(NEW_RTS_EVENT)); });
+    expect((await screen.findByTestId("new-rts-data-file")).textContent).toContain("Yahoo daily prices of SPY");
+    fireEvent.click(await screen.findByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createScriptSession).toHaveBeenCalledWith("r1", "new_strategy.rts", rtsTemplateForYahoo(["SPY"]), expect.any(Number)));
+  });
+
+  it("starts from a ready script as it is", async () => {
+    const createScriptSession = vi.fn().mockResolvedValue({ id: "s9", name: "buy_the_dip" });
+    useRtsScriptStore.setState({ libraryRoots: vi.fn().mockResolvedValue(ROOTS), createScriptSession });
+    render(<NewRtsScriptDialog />);
+    act(() => { window.dispatchEvent(new CustomEvent(NEW_RTS_EVENT)); });
+    fireEvent.click(await screen.findByRole("radio", { name: /^Buy the dip: buy SPY or QQQ/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createScriptSession).toHaveBeenCalledWith(
+      "r1", "buy_the_dip.rts", expect.stringContaining("Strategy: Dip"), expect.any(Number)));
+  });
+
+  it("a new script can go live: cash, and the New York calendar for US stocks", () => {
+    expect(rtsTemplateForYahoo(["SPY"])).toContain("    AccountType: Cash\n    Calendar: NYSE\n");
+    expect(rtsTemplateForYahoo(["SPY", "BTC-USD"])).not.toContain("Calendar");
   });
 
   it("starts the script on a chosen data file (Data page: Use in new)", async () => {

@@ -37,12 +37,6 @@ async def test_health_reports_source_version_not_stale_install(client):
 
 
 @pytest.mark.asyncio
-async def test_health_reports_engine_warmup(client):
-    body = (await client.get("/api/health")).json()
-    assert set(body["engine_warmup"]) == {"state", "seconds", "detail"}
-
-
-@pytest.mark.asyncio
 async def test_health_says_whether_live_routes_are_mounted(client):
     # The shell skips its live daemon probe (no 404 per focus) when this is false.
     import photondesk.main as main

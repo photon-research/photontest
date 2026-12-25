@@ -104,7 +104,7 @@ given with `Dividends: True` is an error.
 ### Imported RTS StratData
 
 Imported RTS `StratData` has bounded, research-only support through the loop.
-With `bar_core="auto"`, the compiled core uses its existing Unsupported route.
+
 See the [consumer field matrix](dsl/DSL_FIELD_CONTEXT_MATRIX.md#imported-rts-stratdata-consumers).
 
 ### RTS research compatibility fields
@@ -117,7 +117,7 @@ for PhotonTest's own rules.
 | Field | Type | Omitted behavior | Contract |
 | --- | --- | --- | --- |
 | `qty_price` | `"order_price"`, `"fill_price"` or `None` | Sized at the order price | `"order_price"`: order-price sizing/fraction basis; `"fill_price"` (RTS `QtyPrice: FillPrice`): the entry is sized again at its fill price (not with `event_realism`); cash and PnL use actual fills |
-| `qty_round` | nonnegative number or expression | Existing global rounding | Prepared step at setup; zero disables strategy rounding |
+| `qty_round` | nonnegative number or expression | Existing global rounding | Prepared step at setup; zero disables strategy rounding. A part of a stop or limit exit reads it on the bar before it fills |
 | `price_round` | nonnegative number or expression | Existing global rounding | Prepared step at order/fill rounding; explicit value overrides global step |
 | `allow_no_volume` | boolean or `None` | Existing global policy | False blocks flat zero-volume bars; True still requires valid prices |
 | `allow_missing_bar` | boolean or `None` | `None` | `True`: an entry whose symbol has no bar on the next row waits for the symbol's next bar, with or without a written `entry_time`. Left out, such an entry is dropped, and one notice counts the dropped ones (terminal, a script's notes, the report, the app). No prices are made up |
@@ -182,7 +182,7 @@ using shares × constraint price × point value. Below-floor entries skip; equal
 passes. Entries that fit at full size bypass the floor. True is a $1 floor.
 StatsGroup `MaxEntries` remains a separate filled-entry budget. Strategy
 `MaxPerTurn` is a per-turn count: fractional values round half up, zero means
-unlimited, and omission keeps the default of one. General
+unlimited, and omission keeps the default of one. It is not used with `DynamicSizing: True`. General
 `MinFreeCash` formulas are refused. Benchmark imports currently accept only the
 bounded `MaxInvested` case; other own cap forms, including `MinFreeCash`, are
 refused.
@@ -345,11 +345,10 @@ uniform alignment remain supported.
 
 Strategy MaxEntries lowers to a one-member StatsGroup fill limit, independently of
 MaxSetups and MaxPositions. Shared/overlapping groups retain their existing caps.
-Static QtyRound truncates imported absolute ExitQty/ExitLimitQty/ExitStopQty shares
-before fraction conversion. Zero disables this rounding; omitted QtyRound is one.
+Static QtyRound rounds imported absolute ExitQty/ExitLimitQty/ExitStopQty shares to the
+nearest lot, halves up, before fraction conversion. Zero disables this rounding; omitted QtyRound is one.
 Unscoped Shares in these exit fields refers to the current position; full residual exits
-drain it. Decimal steps scale by their reciprocal before truncation; no tolerance
-is added. Dynamic QtyRound with partial quantities is refused: the importer does not
+drain it. A half short of it by float dust (1e-9 of a lot) counts. Dynamic QtyRound with partial quantities is refused: the importer does not
 guess which step applies.
 Self Extern(@Self,Shares) and single-strategy Combined(Shares) map to the current
 position; wider scopes require an unavailable aggregate quantity and refuse.
@@ -634,8 +633,8 @@ contract called out below.
 
 Notes:
 
-- Prefer ordinary `series[n]` lookbacks for standard historical access. `Ref(series, n)` is a bounded compatibility helper on this branch, not a broader forward-looking or cross-context runtime indirection feature.
-- Photon-authored `Top`, `WhenTrue`, `SumSince`, `UntilTrue`, `Peak`, `PeakBars`, `Trough`, and `TroughBars` are executable only in `exit_rule`, `exit_limit`, and `exit_stop`. Their series inputs must be simple matrix-backed variables; inline expressions such as `WhenTrue(C > MA(20), C, 50)` are rejected rather than evaluated with different semantics. Imported RTS uses the separate bounded translations below.
+- Prefer ordinary `series[n]` lookbacks for standard historical access. `Ref(series, n)` is a bounded compatibility helper on this branch, not a broader forward-looking or cross-context runtime indirection feature. It works beside a word of the position, as in `Ref(C, 1) > C and BarsHeld >= 1`; everywhere else write `C[1]`.
+- Photon-authored `Top`, `WhenTrue`, `SumSince`, `UntilTrue`, `Peak`, `PeakBars`, `Trough`, and `TroughBars` are executable only in `exit_rule`, `exit_limit`, and `exit_stop`, beside a word of the position such as `BarsHeld`. Their series inputs must be simple matrix-backed variables; inline expressions such as `WhenTrue(C > MA(20), C, 50)` are rejected rather than evaluated with different semantics. Imported RTS uses the separate bounded translations below.
 
 ### Imported RTS numeric functions
 
@@ -666,7 +665,7 @@ and unsupported runtime contexts remain errors.
 | `YInt/Slope/LinReg/StdErr(expr[,x],n)`, `Skewness(expr,n)` | Regression X defaults to 0..n−1; StdErr divides residual square sum by n−2; population skewness. |
 | `CountTrue(cond[,n])`, `Cross(a,b)` | Count uses available startup bars; omitted/zero n is cumulative. Cross needs current and previous inputs, first bar NaN. |
 | `SigSpike(n)`, `HVOL(n,ppy)` | Percent ROC divided by prior-n ROC population deviation; log-return volatility annualized with explicit positive ppy. |
-| `TradeStatAvg/Min/Max/Sum/StdDev(expr[,count[,symbol]])` | Existing trading-context reducers, with imported empty history yielding NaN. Current mapped numeric trade fields only; T.Points is refused. The symbol argument keeps the trades on the symbol with that index (`Symbol`: the evaluating one; truncated; missing reads 0), on the Python loop and Rust (the bar core hands it to the loop). |
+| `TradeStatAvg/Min/Max/Sum/StdDev(expr[,count[,symbol]])` | Existing trading-context reducers, with imported empty history yielding NaN. Current mapped numeric trade fields only; T.Points is refused. The symbol argument keeps the trades on the symbol with that index (`Symbol`: the evaluating one; truncated; missing reads 0), on both engines. |
 | `T.DateIn`, `T.DateOut` | The trade's entry / exit date as a number yyyymmdd (RealTest guide 11744, 11748), also in a TradeStat item: the bar's date on the calendar `EntryDate` reads (intraday too); NaN before the first closed trade. Before row 44 (2026-12-14) Python read the grid row number and Rust refused them. Data with integer bar dates refuses them. |
 
 Date, DateYear, date-looking ToDate and FormatDate remain refused; digit-free
@@ -869,7 +868,7 @@ Any OHLCV base works: `Highest(C, 50)` → `highest_C_50`.
 | `RankN(rank, expr, n)` | Nth ranked value over the lookback window | First-class statistics family |
 | `RSquared(series, n)` | Rolling R-squared | First-class statistics family |
 | `Spearman(a, b, n)` | Rolling Spearman rank correlation | Supports base-pair and static-expression forms |
-| `CorrelAvg(filter, expr, n)` and related universe correlation functions | Correlation against a prepared symbol filter | Runtime `SetupScore` filters such as `IsOrder or Shares > 0` are refused; `GreedyScoring` remains unsupported |
+| `CorrelAvg(filter, expr, n)` and related universe correlation functions | Correlation against a prepared symbol filter | Runs on the slower Python engine. It works in `entry_setup` and `setup_score`; for a rule that also reads the position, as `BarsHeld` does, make it a Library item. Runtime `SetupScore` filters such as `IsOrder or Shares > 0` are refused; `GreedyScoring` remains unsupported |
 | `Skewness(series, n)` | Rolling skewness | First-class statistics family |
 | `Kurtosis(series, n)` | Rolling kurtosis | First-class statistics family |
 | `StdErr(series, n)` or `StdErr(series, x_series, n)` | Standard error over one series or paired regression inputs | First-class statistics family |
@@ -1370,7 +1369,7 @@ results = run_backtest(
 | `rt_rank_mode` | `"default"` | Cross-rank tie semantics (`"default"` or `"realtest"`) |
 | `time_index_guard` | `"warn"` | `"off"`, `"warn"`, `"strict"` — detect time-index alignment issues |
 | `data_validation_mode` | `"strict"` | OHLCV data validation (`"off"`, `"warn"`, `"strict"`); `"strict"` stops on invalid OHLC |
-| `bar_core` | `"auto"` | Compiled bar loop when eligible; `"off"` selects the Python loop. Diagnostics, hooks and unsupported runtime expressions use the existing fallback. |
+| `bar_core` | `"auto"` | Accepted and without effect since 0.12.0: the Python engine is one loop. |
 | `parallel_indicators` | `True` | Enable thread-pool setup; False uses one worker |
 | `max_workers` | `None` | Default up to four physical cores, one inside pooled optimizer/batch workers; an explicit positive integer overrides the cap |
 | `setup_memory_fraction` | `0.5` | Estimated concurrent setup footprint as a share of available memory; range `(0, 1]`, oversized tasks run alone |
@@ -1385,7 +1384,9 @@ for measurements. See `docs/reference/ENGINE_OPTIONS_QUICK_REF.md` for the full 
 
 For US stocks and ETFs, the workspace cost model (a folder with `equity_formula.json` and
 `equity_costs_by_symbol.csv`) becomes a per-fill `Commission` in two steps. PhotonTest holds none
-of the model's numbers; they are read when the columns and the file are built.
+of the model's spread numbers; they are read when the columns and the file are built. Auction orders
+pay no spread, so their cost is a small fixed part plus the order's own push, both constants of
+`cost_preset`.
 
 ```python
 from photontest.research.cost_preset import cost_columns, write_cost_library
@@ -1401,12 +1402,16 @@ symbol's measured adjustments `cm_adj_open`, `cm_adj_close`, `cm_adj_mid` (1 whe
 through each bar's close. The script adds `Include: costs.rts` and sets `Commission:` to the item
 that matches its fill timing.
 
-| Item | Use for | Model order |
-|------|---------|-------------|
-| `CostOpen` | NextOpen entries and exits | `moo` (open_30m spread) |
-| `CostClose` | ThisClose entries and exits | `moc` (close_10m spread) |
-| `CostMarket` | stop and limit orders (midday) | `market` |
-| `CostStop` | stop and limit orders, x the stop multiplier | `stop` |
+| Item | Use for | Cost per side |
+|------|---------|---------------|
+| `CostOpen` | NextOpen entries and exits | opening auction: 1.1 bps (ETF 0.4) + push |
+| `CostClose` | ThisClose entries and exits | closing auction: 0.3 bps + push |
+| `CostMarket` | stop and limit orders | the model's midday spread |
+| `CostStop` | stop and limit orders | the midday spread x 1.1 |
+
+Push = 0.25 bps x daily volatility in % x the order in % of the auction, taken as 0.7% of the 20-day
+median dollar volume at the open and 8% at the close. `level="conservative"` and `"stress"` use
+3.0 / 1.0 / 1.0 bps and twice the push. Every item adds the per-share fee.
 
 For ThisClose entries with NextOpen exits, use `Commission: If(IsExit, CostOpen, CostClose)`.
 The default `CostMarket` and `CostStop` use `[1]` on all exits. This avoids fill-bar features
@@ -1420,7 +1425,7 @@ A fill with missing features pays the scalar commission (0 by default) and emits
 
 | Name | Fields | Value |
 |------|--------|-------|
-| `IsStopLimitFill` | `Commission`, `Slippage` | 1 for a fill of a stop, limit or stop-limit order (entry or exit; a pyramid trailing stop counts as a stop), 0 for a market fill (NextOpen, ThisClose, market, forced and target fills). **PhotonTest addition, not RealTest.** Runs on the Python loop and the Numba core; the Rust core refuses it (Python fallback). Refused with a StatsGroup MinFreeCash cap, whose cost estimate has no fill kind. | Data columns are 32-bit floats, so costs match the model to about 1e-7 relative.
+| `IsStopLimitFill` | `Commission`, `Slippage` | 1 for a fill of a stop, limit or stop-limit order (entry or exit; a pyramid trailing stop counts as a stop), 0 for a market fill (NextOpen, ThisClose, market, forced and target fills). **PhotonTest addition, not RealTest.** Runs on the Python engine; the Rust core refuses it (Python fallback). Refused with a StatsGroup MinFreeCash cap, whose cost estimate has no fill kind. | Data columns are 32-bit floats, so costs match the model to about 1e-7 relative.
 An ordinary RTS run rounds each fill's commission to cents.
 
 ### RealTest-compat cost-realism options (WS3)

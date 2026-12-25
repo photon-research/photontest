@@ -6,6 +6,7 @@ vi.mock("@/hooks/useRunProgress", () => ({ useRunProgress: () => progress.value 
 vi.mock("@/components/layout/PhoneScriptEditor", () => ({
   default: ({ onTest }: { onTest?: (text: string) => void }) => <button type="button" onClick={() => onTest?.("Strategy: T\n")}>Test</button>,
 }));
+vi.mock("@/components/live/PhoneLive", () => ({ default: () => <div data-testid="phone-live" /> }));
 vi.mock("@/api/runs", () => ({
   startRun: vi.fn(async () => ({ id: "r3", session_id: "s1", run_number: 3, status: "pending" })),
   listRuns: vi.fn(async () => [
@@ -49,6 +50,20 @@ const sessions = [{ id: "s1", name: "Trend", workspace_id: 0, run_count: 2 } as 
 
 describe("PhoneShell", () => {
   beforeEach(() => window.history.replaceState(null, "", "/"));
+
+  it("has Live only in a copy with the live part, and a message's link opens it", async () => {
+    const show = (hasLive: boolean) => <PhoneShell sessions={sessions} loading={false} activeSessionId="s1" onSelectSession={vi.fn()} hasLive={hasLive} />;
+    const plain = render(show(false));
+    expect(screen.queryByRole("button", { name: "Live" })).toBeNull();
+    plain.rerender(show(true));
+    fireEvent.click(screen.getByRole("button", { name: "Live" }));
+    expect(await screen.findByTestId("phone-live")).toBeTruthy();
+    plain.unmount();
+    window.history.replaceState(null, "", "/?view=live&deployment=dep1&tab=problems");
+    render(show(true));
+    expect(await screen.findByTestId("phone-live")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Live" }).getAttribute("aria-current")).toBe("page");
+  });
 
   it("walks Scripts → Results (latest run) → Runs → Script with the bottom bar", async () => {
     const select = vi.fn();
@@ -129,7 +144,13 @@ describe("PhoneShell results: period and benchmark", () => {
     const waiting = new Map<string, (value: T) => void>();
     return {
       ask: (key: string) => new Promise<T>((resolve) => { waiting.set(key, resolve); }),
-      arrive: (key: string, value: T) => act(async () => { waiting.get(key)!(value); }),
+      // The page asks in an effect after it draws, so a drawn page may not have asked yet.
+      arrive: async (key: string, value: T) => {
+        await waitFor(() => expect(waiting.has(key)).toBe(true));
+        const give = waiting.get(key)!;
+        waiting.delete(key);
+        await act(async () => { give(value); });
+      },
     };
   }
 

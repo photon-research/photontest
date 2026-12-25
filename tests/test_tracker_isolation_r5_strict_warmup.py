@@ -100,8 +100,8 @@ def _check(real, tracker, *, tracker_first: bool, mode: str, bar_core: str,
     together, state = _run(strategies, options)
     before, _ = _run(strategies, {**options, "start_idx": old_start})
     if bar_core == "auto":
-        assert alone_state.core_path == "core"
-        assert state.core_path == "core"
+        assert alone_state.core_path is None
+        assert state.core_path is None
     assert alone[real.name]["trades"], "the case must trade"
     _assert_same_trades(together[real.name]["trades"], alone[real.name]["trades"])
     np.testing.assert_array_equal(
@@ -117,7 +117,7 @@ def _check(real, tracker, *, tracker_first: bool, mode: str, bar_core: str,
     return alone, together
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 @pytest.mark.parametrize("tracker_first", [True, False])
 def test_longer_tracker_lookback_does_not_delay_reals(bar_core, mode, tracker_first):
@@ -129,7 +129,7 @@ def test_longer_tracker_lookback_does_not_delay_reals(bar_core, mode, tracker_fi
     assert min(t["entry_date"] for t in together["Shadow"]["trades"]) >= 25
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 @pytest.mark.parametrize("setup", [
     "C > MA(C, 25) and Extern(@combined, PositionSum(1)) >= 0",  # with a static gate
@@ -145,7 +145,7 @@ def test_runtime_entry_tracker_gated_until_old_start(bar_core, mode, setup):
     assert min(t["entry_date"] for t in together["Shadow"]["trades"]) >= 25
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 def test_idle_tracker_does_not_delay_reals(bar_core, mode):
     real = _strategy("Real", "C > MA(C, 3)")
@@ -153,7 +153,7 @@ def test_idle_tracker_does_not_delay_reals(bar_core, mode):
     _check(real, tracker, tracker_first=True, mode=mode, bar_core=bar_core, old_start=25)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 def test_analysis_start_below_tracker_lookback(bar_core, mode):
     real = _strategy("Real", "C > MA(C, 3)")
@@ -162,7 +162,7 @@ def test_analysis_start_below_tracker_lookback(bar_core, mode):
            analysis_start=str(_DATES[5].date()))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 def test_shorter_tracker_lookback_keeps_real_start(bar_core, mode):
     real = _strategy("Real", "C > MA(C, 10)")

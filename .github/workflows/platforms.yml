@@ -110,6 +110,9 @@ jobs:
         run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py mcp'
       - name: The PhotonDesk icon
         run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py icon'
+      - name: The computer's scheduler starts the evening run
+        if: runner.os != 'Linux'  # its runner has no systemd user session
+        run: '"$TOOL_PYTHON" .github/scripts/platform_smoke.py evening'
       - name: Unit tests for the operating-system-specific code
         run: |
           uv pip install -q --python "$TOOL_PYTHON" pytest pytest-asyncio

@@ -297,7 +297,7 @@ def test_mixed_fill_time_entry_skip_order_sum_sees_the_whole_pass():
     assert rows["Shadow"]["trades"] == []  # every daily entry shares its pass with the hourly order
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_scheduled_next_close_qty_final_reads_the_decision_row_equity( bar_core):
     # NC-4: a scheduled NextClose freezes Quantity at its decision row; QtyFinal (its
     # Equity read and cash clamp) and the reduced-flag recompute now use the same frozen
@@ -325,7 +325,7 @@ def test_scheduled_next_close_qty_final_reads_the_decision_row_equity( bar_core)
     assert trades[0]["shares"] == 50.
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_scheduled_next_close_decided_before_the_start_places_no_order(bar_core):
     # NC-3: a daily NextClose decided on 2025-01-06 would fill at 2025-01-07 10:00, but the
     # run starts at 2025-01-07 09:00, so the decision row has no sizing history; the run

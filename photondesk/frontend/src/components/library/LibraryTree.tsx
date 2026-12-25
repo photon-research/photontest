@@ -59,7 +59,7 @@ function TreeNode({ entry, depth, onSelect, onOpen, selectedPath }: {
         aria-current={isSelected ? "true" : undefined}
         style={{ paddingLeft: indent }}
         className={`flex w-full text-left items-center gap-1.5 py-1 px-1 cursor-pointer rounded-sm transition-colors ${
-          isSelected ? "bg-indigo-500/20 text-white" : "text-slate-300 hover:bg-slate-800"
+          isSelected ? "bg-indigo-500/20 text-slate-100" : "text-slate-300 hover:bg-slate-800"
         }`}
       >
         {isDir ? (

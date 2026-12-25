@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("numba_cpu_target", ROOT / "tools" / "numba_cpu_target.py")
 target = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(target)
-spec = importlib.util.spec_from_file_location("compile_cache_for_target", ROOT / "tools" / "compile_cache.py")
-compile_cache = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(compile_cache)
 
 
 def test_a_harmless_difference_gets_one_target_with_the_flag_off() -> None:
@@ -53,13 +50,3 @@ def test_a_probe_failure_keeps_detection(monkeypatch) -> None:
     monkeypatch.delitem(sys.modules, "numba", raising=False)
     environ: dict[str, str] = {}
     assert target.apply(environ) == {} and environ == {}
-
-
-def test_the_compile_cache_key_includes_the_target(monkeypatch) -> None:
-    monkeypatch.delenv("NUMBA_CPU_NAME", raising=False)
-    monkeypatch.delenv("NUMBA_CPU_FEATURES", raising=False)
-    detected = compile_cache._environment()
-    monkeypatch.setenv("NUMBA_CPU_NAME", "goldmont")
-    monkeypatch.setenv("NUMBA_CPU_FEATURES", "+avx2,-wbnoinvd")
-    fixed = compile_cache._environment()
-    assert detected != fixed and fixed["numba_settings"]["NUMBA_CPU_NAME"] == "goldmont"

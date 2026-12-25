@@ -67,35 +67,22 @@ describe("ShortcutFooter (X2)", () => {
     expect(await screen.findByText("v0.10.0")).toBeTruthy();
   });
 
-  it("says the engine is being prepared while the startup warm-up runs", async () => {
-    checkHealth.mockResolvedValue({ status: "ok", version: "0.10.0", engine_warmup: { state: "running", seconds: null, detail: null } });
-    render(<ShortcutFooter onOpenGettingStarted={vi.fn()} onOpenShortcuts={vi.fn()} />);
-    expect(await screen.findByText("Preparing the engine…")).toBeTruthy();
-  });
-
-  it("shows nothing about the engine once the warm-up is done", async () => {
-    checkHealth.mockResolvedValue({ status: "ok", version: "0.10.0", engine_warmup: { state: "done", seconds: 12, detail: null } });
-    render(<ShortcutFooter onOpenGettingStarted={vi.fn()} onOpenShortcuts={vi.fn()} />);
-    expect(await screen.findByText("v0.10.0")).toBeTruthy();
-    expect(screen.queryByText("Preparing the engine…")).toBeNull();
-  });
-
   it("keeps checking after a failed call, more slowly, so the label never freezes", async () => {
     vi.useFakeTimers();
     try {
       checkHealth
         .mockRejectedValueOnce(new Error("backend restarting"))
-        .mockResolvedValue({ status: "ok", version: "0.10.0", engine_warmup: { state: "done", seconds: 1, detail: null } });
+        .mockResolvedValue({ status: "ok", version: "0.10.0" });
       render(<ShortcutFooter onOpenGettingStarted={vi.fn()} onOpenShortcuts={vi.fn()} />);
       await act(async () => { await Promise.resolve(); });
       expect(checkHealth).toHaveBeenCalledTimes(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(checkHealth).toHaveBeenCalledTimes(1); // slower than the warm-up pace
+      expect(checkHealth).toHaveBeenCalledTimes(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
       expect(checkHealth).toHaveBeenCalledTimes(2);
       expect(screen.getByText("v0.10.0")).toBeTruthy();
       await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
-      expect(checkHealth).toHaveBeenCalledTimes(2); // answered and not warming up: done
+      expect(checkHealth).toHaveBeenCalledTimes(2); // answered: done
     } finally {
       vi.useRealTimers();
     }

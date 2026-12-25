@@ -46,13 +46,13 @@ def _run(options, *, mats=None, strat=None):
 
 # DRV1-00 / DRV1-10 -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_sqrt_impact_charges_entry(bar_core) -> None:
     # 100 shares of 10,000: 0.1 * sqrt(0.01) * 1e4 = 100 bps on each side (D8: the previous bar's
     # volume, so the entry is on bar 1)
     st = _run({"slippage_model": "sqrt_impact", "slippage_model_coef": 0.1, "bar_core": bar_core},
               mats=_flat(entry_bar=1))
-    assert st.core_path == ("core" if bar_core == "auto" else None)
+    assert st.core_path == None
     (trade,) = st.trades[0]
     assert trade["entry_price"] == pytest.approx(101.0, rel=1e-12)
     assert trade["exit_price"] == pytest.approx(99.0, rel=1e-12)
@@ -144,7 +144,7 @@ def test_string_false_is_false() -> None:
 
 # DRV1-05 ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_priority_decode_after_many_orders(bar_core) -> None:
     # Spill remainders take a priority t * 1_000_000 + counter. Three on bar 0 used to leave
     # the counter at 3 for bar 5's remainder; restarting each bar keeps the counter below
@@ -163,7 +163,7 @@ def test_priority_decode_after_many_orders(bar_core) -> None:
     st = run_simulation(p, selector_mode="realtest",
                         options={"bar_core": bar_core, "max_volume_participation": 0.1, "volume_overflow": "spill"},
                         snapshot_row=8, snapshot_sink=snaps.append)
-    assert st.core_path == ("core" if bar_core == "auto" else None)
+    assert st.core_path == None
     prio = np.asarray(snaps[0].materialize()["carry"]["pend_entry_priority"])[0]
     assert prio.tolist() == [3, 4, 5, 5_000_001]
     assert (prio // 1_000_000).tolist() == [0, 0, 0, 5]
@@ -171,7 +171,7 @@ def test_priority_decode_after_many_orders(bar_core) -> None:
 
 # DRV2-05 ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_stock_shares_not_futures_margin(bar_core, monkeypatch) -> None:
     # 300 SPY shares (point value 1) and 2 ES contracts (50) with futures_margin 5000 and
     # the 0.5 maintenance fraction: the requirement is 2 x 5000 x 0.5, not 302 x 5000 x 0.5.
@@ -198,7 +198,7 @@ def test_stock_shares_not_futures_margin(bar_core, monkeypatch) -> None:
                                               "SPY": {"point_value": 1, "price_currency": "USD"}},
             "selector_mode": "realtest", "use_prev_bar_for_entries": False, "futures_margin": 5000.0})
     (st,) = states
-    assert st.core_path == ("core" if bar_core == "auto" else None)
+    assert st.core_path == None
     held = st.maintenance_decisions[-1]
     assert float(st.shares[:, :].sum()) == 302.0
     assert held.requirement == pytest.approx(5000.0)

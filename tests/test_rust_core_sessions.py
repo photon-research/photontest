@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from tests.core_corpus_inputs import corporate_action_inputs

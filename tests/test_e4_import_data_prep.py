@@ -27,13 +27,12 @@ def test_configured_price_step_retains_float64():
     assert SharedDataCache._estimate_cache_bytes(frame, 2, 1, "float32", "CUSTOM_GRID") == actual_bytes
 
 
-@pytest.mark.parametrize("mode", ["off", "auto", "rust"])
-def test_dvf_keeps_unsorted_first_seen_extra_symbol_axis(tmp_path, mode, monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "rust"])
+def test_dvf_keeps_unsorted_first_seen_extra_symbol_axis(tmp_path, mode):
     from photontest.app_services.adapters.photontest_adapter import run_full_backtest
     from photontest.app_services.domain.portfolio_config import PortfolioConfig
     from photontest.app_services.services.run_spec_builder import build_run_spec_from_portfolio
     from photontest.rts_import import import_rts
-    import photontest.engine.core.bridge as bridge
 
     (tmp_path / "prices.csv").write_text(
         "Date,Symbol,Open,High,Low,Close,Volume,Extra\n"
@@ -87,17 +86,8 @@ Strategy: S
             s: {"price_currency": "USD", "point_value": 1.} for s in ["AAA", "BBB"]}},
     )
     assert not errors
-    core_paths = []
-    original = bridge.run_core
-    def observed(*args, **kwargs):
-        result = original(*args, **kwargs)
-        core_paths.append(result[1])
-        return result
-    monkeypatch.setattr(bridge, "run_core", observed)
     result = run_full_backtest("e4-unsorted-" + mode, spec)
     trades = [t if isinstance(t, dict) else t.model_dump() for t in result.trades]
     assert [(t["symbol"], t["entry_price"]) for t in trades] == [("AAA", 50.)]
-    if mode == "auto":
-        assert core_paths and all(path == "core" for path in core_paths)
     if mode == "rust":
-        assert result.core_path == "rust" and not core_paths
+        assert result.core_path == "rust"

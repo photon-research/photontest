@@ -341,10 +341,20 @@ and check the feature timing in section 17.
 
 | Item | Use for |
 |---|---|
-| `CostOpen` | `NextOpen` entries and exits (open auction) |
-| `CostClose` | `ThisClose` entries and exits (close auction) |
+| `CostOpen` | `NextOpen` entries and exits (opening auction) |
+| `CostClose` | `ThisClose` entries and exits (closing auction) |
 | `CostMarket` | stop and limit orders (midday market order) |
-| `CostStop` | stop and limit orders, times the model's stop multiplier |
+| `CostStop` | stop and limit orders, times the stop multiplier (1.1) |
+
+An auction order gets the official opening or closing price and pays no spread. `CostOpen` and
+`CostClose` charge a small fixed part (1.1 bps at the open for a stock, 0.4 for an ETF, 0.3 at the
+close) plus what your own order moves the auction: 0.25 bps for each 1% of daily volatility and
+each 1% of the auction. The auction size is estimated as 0.7% of the day's dollar volume at the
+open and 8% at the close. Treat the second part as right within a factor of two, count twice as
+much for openings of Nasdaq stocks, and keep orders under about 5% of the auction. The fixed parts
+were measured in stocks above about $30 a share that trade $100 million or more a day, and in ETFs
+above about $25 that trade $10 million or more. For cheaper or thinner names they are an estimate:
+use `level="conservative"` there. `CostMarket` and `CostStop` come from the spread model in `MODEL`.
 
 A strategy that fills two ways switches on `IsExit`.
 
@@ -603,6 +613,111 @@ Compare it with `book_base.rts` as one variant (hl-4y weighted Sharpe, with 2018
 2025+). Limits: the weights size new entries only, so a slow sleeve's open positions keep
 their old size; the sleeves are run from the fixed-size script, so pass that script, not
 the weighted one; a live book would need the data file refreshed each month.
+
+### How much of each finished run?
+
+You tested three strategies, each with the whole account to itself. How much money does each get? The account curve of a
+finished run works like a price: buy a third of each, or more of the calm ones, and look at the account that comes out.
+
+First the runs, one folder each. `photontest -test trend.rts --output runs/Trend` makes one, and `pt.write_report` makes
+one for a Python run. Here the strategies of `book_base.rts` run one at a time:
+
+```python
+import photontest as pt
+from photontest.rts_variants import run_script
+
+for name in ["TrendFast", "TrendSlow", "Dip"]:
+    pt.write_report(run_script("book_base.rts", keep=[name]), f"runs/{name}")
+```
+
+Then the blend:
+
+```python
+import pandas as pd
+import photontest as pt
+from photontest.research.risk_budget import weights_from_returns
+
+runs = ["TrendFast", "TrendSlow", "Dip"]
+curves = pd.DataFrame({name: pd.read_csv(f"runs/{name}/equity.csv", index_col="time", parse_dates=True)["equity"]
+                       for name in runs}).dropna()
+curves = curves[curves.pct_change().abs().gt(0).idxmax().max():]  # from the first day that every run trades
+returns = curves.pct_change().dropna()
+print(returns.corr().round(2))
+
+weights = weights_from_returns(returns)
+month_ends = weights[weights["decision_date"] == weights.index]
+equal_risk = month_ends[runs] / len(runs)
+equal_money = equal_risk * 0 + 1 / len(runs)
+for name, weights in {"equal_money": equal_money, "equal_risk": equal_risk}.items():
+    result = pt.backtest_weights(weights, curves[weights.index[0]:], costs=5)  # 5 basis points on money that moves
+    print(pt.summary(result))
+    print(pt.write_report(result, f"runs/{name}", title=name))
+print(equal_risk.tail(1).round(2))
+```
+
+You see three things:
+
+- **How alike they are.** Near 1, two runs are the same bet twice. Near 0, one can earn while the other loses.
+- **Two reports over the same days**, equal money and equal risk. Equal risk looks back 252 days at each month end (126 at
+  least) and moves toward the split at which each run moves the account equally, by at most a quarter of an equal share a
+  month.
+- **The weights of the last month end**, the ones you would use now.
+
+Two things decide whether the result is right:
+
+1. **Start when every run trades.** A run that still waits for its first trade looks calm and gets too much money. The
+   `idxmax` line cuts those days off.
+2. **Weights only from the days before.** A month end's weights know nothing later than that day, and the money moves at the
+   next close. Weights taken from the whole period have already seen the days you judge them on.
+
+Returns from elsewhere are one more column, added before the `idxmax` line: `curves["Fund"] = (1 + fund).cumprod()`, where
+`fund` holds daily returns (0.01 is 1%) by date.
+
+**Now put the ones you keep into one script** and multiply each `Quantity` by its weight, here 0.2, 0.2 and 0.6:
+
+```rts
+// book_blend.rts
+Settings:
+    DataFile: book_demo.parquet
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+    AccountSize: 1000000
+    Calendar: NYSE
+
+Template: Trend
+    Side: Long
+    QtyType: Percent
+    Quantity: 10 * 0.2
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    MaxPositions: 3
+
+Strategy: TrendFast
+    Using: Trend
+    EntrySetup: C > MA(C, 20) and Symbol <> $SPY
+    ExitRule: C < MA(C, 20)
+
+Strategy: TrendSlow
+    Using: Trend
+    EntrySetup: C > MA(C, 50) and Symbol <> $SPY
+    ExitRule: C < MA(C, 50)
+
+Strategy: Dip
+    Side: Long
+    QtyType: Percent
+    Quantity: 10 * 0.6
+    EntrySetup: C < MA(C, 5) * 0.98 and C > MA(C, 100)
+    ExitRule: BarsHeld >= 3
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    MaxPositions: 3
+```
+
+`photontest -test book_blend.rts --output runs/book` is the test that counts, and the script is what you can trade. In one
+account the strategies share the cash: what one leaves idle is there for the others, so there may be room for larger sizes.
+Past the cash the account borrows. `AccountType: Cash` under `Settings:` stops that: a buy then gets only the shares the
+cash still pays for.
 
 ## 15. Books of sleeve files
 

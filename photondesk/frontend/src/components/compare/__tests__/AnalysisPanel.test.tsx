@@ -53,7 +53,43 @@ function renderPanel(state: Partial<SidePanelState> = {}) {
   };
 }
 
+describe("Correlation of runs", () => {
+  const wave = (shift: number, noise = 0) => Array.from({ length: 30 }, (_, i) => Math.sin(i + shift) / 100 + (i % 2 ? noise : -noise));
+  const days = Array.from({ length: 30 }, (_, i) => `2024-01-${String(i + 1).padStart(2, "0")}`);
+  const show = (returns: Record<string, number[]>, count = 30) => render(
+    <AnalysisPanel state={{ ...DEFAULT_SIDE_PANEL, kind: "correlation" }} onChange={vi.fn()} registry={REGISTRY} items={items} periodSeries={[]} freq="Y"
+      onFreqChange={vi.fn()} onFocusItem={vi.fn()} chartRef={{ current: null }} noun="runs" correlation={{ days: days.slice(0, count), returns }} />,
+  );
+
+  it("shows the runs in their order, the days behind it, and names the closest pair above 0.7", () => {
+    show({ "Trend #12": wave(0), "Bonds #7": wave(1.6), "Trend #15": wave(0, 0.002) });
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Correlation", "Trend #12", "Bonds #7", "Trend #15"]);
+    expect(screen.getByText(/^Trend #12 and Trend #15 are nearly the same bet: 0\.9\d\.$/)).toBeTruthy();
+    expect(screen.getByText(/^Daily returns on the 30 days that all 3 runs trade, 2024-01-01 to 2024-01-30\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Export chart" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Save data CSV"]); // a table is no picture
+  });
+
+  it("names no pair when none is alike, and says when there is too little to compare", () => {
+    const { unmount } = show({ A: wave(0), B: wave(1.6) });
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.queryByText(/nearly the same bet/)).toBeNull();
+    unmount();
+    const few = show({ A: wave(0).slice(0, 12), B: wave(1).slice(0, 12) }, 12);
+    expect(screen.getByText("Too few days to compare: both runs trade on 12 of them in this period.")).toBeTruthy();
+    few.unmount();
+    show({ A: wave(0) });
+    expect(screen.getByText("Select a second run to see how alike they are.")).toBeTruthy();
+  });
+});
+
 describe("AnalysisPanel", () => {
+  it("strategies have no Correlation here: a choice made for runs shows their period returns", () => {
+    const { traces } = renderPanel({ kind: "correlation" });
+    expect(traces).toHaveLength(2);
+    expect(screen.queryByRole("radio", { name: "Correlation" })).toBeNull();
+  });
+
   it("period returns: one bar series per item in its colour", () => {
     const { traces } = renderPanel({ kind: "periods" });
     expect(traces).toHaveLength(2);

@@ -16,6 +16,7 @@ from typing import Any
 
 from photontest import expr_ast as A
 from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
+from photontest.engine.rust.pieces import in_pieces
 from photontest.engine.rust.producer_plan import DECISION_PREFIX
 from photontest.expr_eval import window_count_is_runtime
 from photontest.engine.strategy_clock import _BAR_SIZE_ALIASES, _DECISION_TIMEFRAME_ALIASES, _LEGACY_BAR_SIZE_CODES
@@ -149,9 +150,10 @@ _RUNTIME_DEFAULT_SOURCE = {"highest": "H", "lowest": "L", "ma": "C", "stddev": "
 # W18 script memory (spec 5.1): Rust-only call forms. The Python engine refuses them ("<name> needs the Rust core").
 # W18 per strategy-symbol fill memory: own bars since the last entry / exit fill (rt.rs PosVar::SinceFill)
 # Calendar names a data column of the same name keeps, as [PY] run.py does (a computed matrix never replaces a data
-# column); the older calendar names stay as they were.
+# column); the clock names (Hour, BarTime, EndOfWeek) stay the calendar's.
 # (a supplied is_in_universe column is the membership a formula reads, as [PY]'s mask; else a close is present)
-_COLUMN_FIRST = {"tradingdayofmonth", "tradingdaysleftinmonth", "is_in_universe"}
+_COLUMN_FIRST = {"tradingdayofmonth", "tradingdaysleftinmonth", "is_in_universe",
+                 "year", "month", "day", "dayofweek", "dateyear", "datemonth"}
 _FILL_MEMORY = {"barssinceentry": "BarsSinceEntry", "bars_since_entry": "BarsSinceEntry",
                 "barssinceexit": "BarsSinceExit", "bars_since_exit": "BarsSinceExit"}
 _SCRIPT_MEMORY = frozenset({"valuewhen", "atentry", "highestsince", "lowestsince"})
@@ -322,6 +324,7 @@ class _Lowerer:
         self.combined = False  # inside Combined(...)
         # The field reads the position or portfolio: [PY] evaluates it with eval_scalar (field_text)
         self.scalar = False
+        self.in_piece = False  # inside a formula written in pieces: its windows run in float64
         self.flat_field = False  # lowering a field compiler._compile_optional_expr flattens (_FLAT_FIELDS)
         self.field = ""  # the strategy field being lowered (AtEntry reads exit fields only)
         self.pyramid = False  # the strategy pyramids (AtEntry: adds blend into one position)
@@ -634,6 +637,9 @@ class _Lowerer:
                     return self.window_helper(lname, tuple(fargs))
                 if lname in _SERIES_WINDOWS:
                     return self.series(lname, fargs)
+                early = self.library_available if self.in_library else self.available
+                if (pieces := in_pieces(lname, tuple(fargs), early=early)) is not None:
+                    return self.piece(lname, pieces)
                 if lname in _PREPARED_FAMILIES:
                     return self.prepared(lname, fargs)
                 saved_scope = self.in_portfolio_scope
@@ -866,6 +872,25 @@ class _Lowerer:
         return True
 
     @_outside_field_width
+    def piece(self, name: str, node: A.Expr) -> int:
+        """The formula ``name`` as ``pieces.py`` writes it. Its windows and sums keep float64, and its result has the precision of
+        a price, as [PY]'s: on prices that stand still, WMA(C, 10) is C and not a hair above it. Where a piece is refused (a
+        slower clock, a symbol's Extern), the refusal names the formula."""
+        refusals = self.program.refusals.copy()
+        saved, self.in_piece = self.in_piece, True
+        try:
+            ident = self.expr(node)
+        finally:
+            self.in_piece = saved
+        if self.program.refusals != refusals:
+            self.program.refusals.clear()
+            self.program.refusals.update(refusals)
+            return self._refuse(f"name:{name}")
+        if self.clock or self.in_data or self.producer:
+            return ident  # slower clocks and Data items are prepared in float64
+        return self._add(Node("round32", (ident,)), self._flags((ident,)))
+
+    @_outside_field_width
     def prepared(self, name: str, args: tuple[A.Expr, ...]) -> int:
         """A prepared indicator (indicator_registry.ast_to_indicator_name): its base-clock matrix from the price
         fields. Other forms (formula sources or lengths, other clocks, Data items) are not ported."""
@@ -907,7 +932,7 @@ class _Lowerer:
         formula (_evaluate_extern_requests). eval_scalar, clock and Data preparation evaluate it in float64."""
         from photontest.engine.library import _ast_is_vectorizable
 
-        if (self.clock or self.in_data or self._scalar_here
+        if (self.clock or self.in_data or self._scalar_here or self.in_piece
                 or isinstance(source, A.Number) or not _ast_is_vectorizable(source)):
             return ids
         root, kind = self.numpy_dtypes(ids[0], "", None, source=True)
@@ -1320,8 +1345,6 @@ class _Lowerer:
                     raise ValueError("PercentRankN requires percentile, source and length")
                 args = (args[1], args[0], args[2], A.Variable("C"))
             else:
-                if self.in_library:
-                    raise ValueError("BBTop/BBBot in Library are not supported by the Python reference")
                 if len(args) != 2 or not all(isinstance(arg, A.Number) for arg in args):
                     raise ValueError("BBTop/BBBot require constant length and multiplier")
                 precomputed = True
@@ -1423,7 +1446,7 @@ class _Lowerer:
         if (self.producer or self.clock) and name in _NATIVE_FLOAT64_FAMILIES:
             # tf_resolve._clock_indicator_matrices: [PY]'s clock and producer preparation builds these in float64
             flags.add("native_float64")
-        if producer64:
+        if producer64 or self.in_piece:
             # a fifth attribute (FunctionOptions float64): the node is not the base clock's float32 one
             attr = (*attr, True)
         return self._add(Node(f"fn:{name}", ids, attr), flags)
@@ -2196,6 +2219,7 @@ class _Lowerer:
                 self._in_progress.add(ident)
                 self._stack.append(ident)
                 saved, self.in_library = self.in_library, True
+                saved_piece, self.in_piece = self.in_piece, False  # the item is stored for every reader
                 saved_lag, self._lag = self._lag, 0
                 saved_scope, self._own_scope = self._own_scope, False
                 saved_width, saved_depth = self.width_mode, self._compare_depth
@@ -2210,6 +2234,7 @@ class _Lowerer:
                 finally:
                     self.width_mode, self._compare_depth = saved_width, saved_depth
                     self.in_library, self._lag, self._own_scope = saved, saved_lag, saved_scope
+                    self.in_piece = saved_piece
                     self._stack.pop()
                     self._in_progress.discard(ident)
             return self._lib_ids[ident]
@@ -2237,14 +2262,14 @@ class _Lowerer:
                     self._in_progress.add(ident)
                     self._stack.append(ident)
                     saved_lag, self._lag = self._lag, 0
-                    saved_context = self.in_library, self.in_extern, self.in_data, self.in_data_item
-                    self.in_library = self.in_extern = False
+                    saved_context = self.in_library, self.in_extern, self.in_data, self.in_data_item, self.in_piece
+                    self.in_library = self.in_extern = self.in_piece = False
                     self.in_data = self.in_data_item = True
                     try:
                         self._lib_ids[ident] = self._on_clock(clock, expression)
                         self._bind_self_ref(ident, self._lib_ids[ident])
                     finally:
-                        self.in_library, self.in_extern, self.in_data, self.in_data_item = saved_context
+                        self.in_library, self.in_extern, self.in_data, self.in_data_item, self.in_piece = saved_context
                         self._lag = saved_lag
                         self._stack.pop()
                         self._in_progress.discard(ident)
@@ -2347,6 +2372,8 @@ class _Lowerer:
                 return self.variable(canonical)
             if period > 0:
                 return self.series(family, (A.Number(float(period)),))
+        if (pieces := in_pieces(key, ())) is not None:  # TR and TrueRange are written without brackets
+            return self.piece(key, pieces)
         self.program.refusals[f"name:{key.lstrip('$')}"] += 1
         return add(Node("name", (), key), set())
 

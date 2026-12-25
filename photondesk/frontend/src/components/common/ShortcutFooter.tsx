@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { checkHealth, type EngineWarmup } from "@/api/client";
+import { checkHealth } from "@/api/client";
 import { useShortcutStore, formatKeysForDisplay } from "@/stores/shortcutStore";
 import { NAV_LEADER } from "@/constants/navChords";
 
@@ -19,7 +19,6 @@ const FOOTER_HINTS: Array<{ id: string; label: string }> = [
   { id: "nextTab", label: "Next Tab" },
 ];
 
-const WARMUP_POLL_MS = 5000;
 const RETRY_POLL_MS = 15000;
 
 function Kbd({ keys }: { keys: string }) {
@@ -43,18 +42,13 @@ export default function ShortcutFooter({ onOpenGettingStarted, onOpenShortcuts, 
   const getKeys = useShortcutStore((s) => s.getKeys);
   // B18: the photontest version of the code the backend runs.
   const [version, setVersion] = useState<string | null>(null);
-  // Without the Rust core the backend compiles the Python engine at startup; say so while it does.
-  const [warmup, setWarmup] = useState<EngineWarmup | null>(null);
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = () => {
       checkHealth()
         .then((h) => {
-          if (cancelled) return;
-          setVersion(h.version);
-          setWarmup(h.engine_warmup ?? null);
-          if (h.engine_warmup?.state === "running") timer = setTimeout(poll, WARMUP_POLL_MS);
+          if (!cancelled) setVersion(h.version);
         })
         .catch(() => {
           // A failed call (backend restarting, network blip) never freezes the
@@ -107,16 +101,6 @@ export default function ShortcutFooter({ onOpenGettingStarted, onOpenShortcuts, 
         </span>
       </div>
       <div className="flex-1" />
-      {warmup?.state === "running" && (
-        <span role="status" className="text-indigo-300" title="The backend is compiling the backtest engine once (photontest warmup), so runs start fast.">
-          Preparing the engine…
-        </span>
-      )}
-      {warmup?.state === "failed" && (
-        <span className="text-amber-400" title={warmup.detail ?? undefined}>
-          Engine warm-up failed: the first run may be slow
-        </span>
-      )}
       {version && <span title="photontest version">v{version}</span>}
       <button
         type="button"

@@ -2,7 +2,7 @@
 // trades, and what trading cost. The sentence about the tries is the backend's own.
 
 import { useContext, useEffect, useState } from "react";
-import { getDaysAside, setDaysAside, type DaysAside } from "@/api/scriptReports";
+import { getDaysAside, getFollow, setDaysAside, startFollow, type DaysAside, type Follow } from "@/api/scriptReports";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { errorText } from "@/utils/libraryFiles";
 import { money } from "@/utils/metricFormat";
@@ -22,12 +22,15 @@ export function yearBefore(last: string): string {
 export default function HonestyLine({ run }: { run: RunResult }) {
   const record = useContext(RecordContext);
   const [days, setDays] = useState<DaysAside | null>(null);
-  const [asking, setAsking] = useState<"aside" | "open" | null>(null);
+  const [asking, setAsking] = useState<"aside" | "open" | "follow" | null>(null);
+  const [follow, setFollow] = useState<Follow | null>(null);
+  const [freezing, setFreezing] = useState(false);
   const [why, setWhy] = useState("");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     getDaysAside(run.session_id).then((d) => { if (live) setDays(d); }, () => {});
+    getFollow(run.session_id).then((f) => { if (live) setFollow(f); }, () => {});
     return () => { live = false; };
   }, [run.session_id, run.id]);
 
@@ -53,6 +56,27 @@ export default function HonestyLine({ run }: { run: RunResult }) {
       </span>}
       {share !== null && <span data-honest="five" title="Their share of all winning trades' profit, after costs">best five trades: <span className="text-slate-200">{(share * 100).toFixed(0)}% of all winning trades' profit</span></span>}
       {costs !== null && <span data-honest="costs" title="Commission, and fills worse than their price, on the closed trades">costs paid: <span className="text-slate-200">{free ? "none in the script" : money(costs)}</span></span>}
+      {(follow || record?.showFollow) && <span data-honest="follow">
+        {follow && <>followed since {follow.frozen}: <span className="text-slate-200">{follow.unseen}</span></>}
+        {follow && record?.showFollow && <> · <button type="button" className={LINK} title="Test the frozen script on today's prices"
+          onClick={() => record.showFollow?.(follow.name)}>Show</button></>}
+        {!run.rts?.follow && (!follow || follow.changed) && <>{follow && " · "}<button type="button" className={LINK} onClick={() => setAsking("follow")}>
+          {follow ? "Follow this version too" : "Freeze and follow"}</button></>}
+      </span>}
+      <ConfirmDialog
+        open={asking === "follow"}
+        title="Freeze and follow this script?"
+        message={`The script, its settings and its data stay as this run had them. Every new day is then one that nobody has seen. photontest evening adds the new days, and so does Show.${start && !viewed ? ` The days set aside from ${start} are the first unseen ones, and they are opened now.` : ""}`}
+        confirmLabel={freezing ? "Freezing…" : "Freeze and follow"}
+        confirmDisabled={freezing}
+        onConfirm={() => {
+          setFreezing(true);
+          startFollow(run.session_id, run.id).then((f) => { setFollow(f); close(); }, (e) => setError(errorText(e))).finally(() => setFreezing(false));
+        }}
+        onCancel={close}
+      >
+        {error && <p role="alert" className="mt-2 text-mini text-slate-200">{error}</p>}
+      </ConfirmDialog>
       <ConfirmDialog
         open={asking === "aside"}
         title="Set these days aside?"

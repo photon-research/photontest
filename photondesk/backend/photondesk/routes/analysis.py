@@ -8,6 +8,7 @@ import uuid
 from fastapi import APIRouter, HTTPException
 
 from photondesk.models import MonteCarloRequest, WalkForwardRequest
+from photontest.app_services.services.analytics import account_trades
 
 router = APIRouter(prefix="/api/sessions", tags=["analysis"])
 
@@ -71,7 +72,7 @@ def _validate_monte_carlo_request(run, body: MonteCarloRequest) -> int:
         raise HTTPException(400, "block_size is only valid for block_bootstrap")
 
     observations = (
-        len(run.trades or [])
+        len(account_trades(run.trades or []))
         if body.method == "trade_shuffle"
         else max(len(_portfolio_curve(run)) - 1, 0)
     )
@@ -120,7 +121,7 @@ async def start_monte_carlo(session_id: str, run_id: str, body: MonteCarloReques
     n_simulations = _validate_monte_carlo_request(run, body)
 
     if body.method == "trade_shuffle":
-        if not run.trades:
+        if not account_trades(run.trades or []):
             raise HTTPException(400, "Run has no trades for trade shuffle")
     elif body.method == "returns_bootstrap":
         if not run.equity_series or not run.equity_series.get("curves"):
@@ -158,7 +159,7 @@ async def start_monte_carlo(session_id: str, run_id: str, body: MonteCarloReques
         supervisor.create_task(
             asyncio.to_thread(
                 mc.start_trade_shuffle,
-                job_id, run.trades, initial_capital,
+                job_id, account_trades(run.trades), initial_capital,
                 n_simulations, run.metrics or {},
                 body.seed,
             ), name=f"analysis:{job_id}", request_cancel=lambda: mc.cancel_job(job_id)
@@ -280,6 +281,7 @@ async def start_walk_forward(session_id: str, run_id: str, body: WalkForwardRequ
         "in_sample_bars": body.in_sample_bars,
         "oos_bars": body.oos_bars,
         "step_bars": step_bars,
+        "window_rules": 2,  # 2: first day and full look-back count (0.11.1); an older saved answer is not reused
         "research_provenance": build_research_provenance(
             kind="rolling_oos_test",
             source=run.receipt or {"run_id": run_id, "portfolio_config": run.portfolio_config},

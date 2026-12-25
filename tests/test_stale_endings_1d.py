@@ -14,7 +14,7 @@ from photontest.engine.compiler import compile_portfolio
 from photontest.engine.driver import run_simulation
 from photontest.engine.driver_runtime import stale_close_table
 
-ENGINES = ["off", "auto"]  # the Python loop and the Numba core
+ENGINES = ["off"]  # the Python loop and the Numba core
 LIFECYCLE = [True, False]
 
 
@@ -42,7 +42,7 @@ def _run(*, core, lifecycle, end_missing, rows=14, back=None, slots=False, dates
         warnings.simplefilter("ignore")
         state = run_simulation(portfolio, options=dict(opts, bar_core=core))
     if core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None
     return state
 
 

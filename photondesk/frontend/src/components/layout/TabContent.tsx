@@ -14,6 +14,7 @@ const LiveDashboard = lazy(() => import("@/components/live/LiveDashboard"));
 const SweepResultsTab = lazy(() => import("@/components/sweep/SweepResultsTab"));
 const OptimizeTab = lazy(() => import("@/components/optimize/OptimizeTab"));
 const TemplateGallery = lazy(() => import("@/components/templates/TemplateGallery"));
+const EveningPage = lazy(() => import("@/components/settings/EveningPage"));
 const ReconciliationArtifactPanel = lazy(() => import("@/components/results/ReconciliationArtifactPanel"));
 
 function TabLoading() {
@@ -55,6 +56,8 @@ function renderTab(type: string | undefined, node: TabNode) {
     case TAB_TYPES.RECENT_RUNS:
       // Persisted Recent Runs tabs open the merged Compare surface.
       return <CompareTab />;
+    case TAB_TYPES.EVENING:
+      return <EveningPage />;
     case TAB_TYPES.RECONCILIATION:
       return <div className="h-full overflow-y-auto"><ReconciliationArtifactPanel /></div>;
     case TAB_TYPES.TEMPLATE_GALLERY:

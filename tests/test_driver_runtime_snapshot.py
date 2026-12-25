@@ -1189,7 +1189,7 @@ def test_runtime_symbol_views_skip_non_numeric_matrices():
     assert set(arrays) == {"C"}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_strategy_drawdown_bars_read_at_the_previous_close_is_not_counted_twice(bar_core):
     # SSS-7: a NextOpen exit rule reads the previous bar's close, which the drawdown-bar
     # counter already includes, and added one more bar: the exit decided a bar early.

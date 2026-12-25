@@ -250,6 +250,17 @@ def _numeric_value(node: Expr) -> int | float | None:
     return value
 
 
+def _written_number(node: Expr) -> Expr:
+    """``1 + 2`` as the number 3: a count may be written as arithmetic."""
+    if not isinstance(node, BinOp) or node.op not in "+-*/":
+        return node
+    left, right = _written_number(node.left), _written_number(node.right)
+    if not isinstance(left, Number) or not isinstance(right, Number) or node.op == "/" and not right.value:
+        return node
+    a, b = float(left.value), float(right.value)
+    return Number({"+": a + b, "-": a - b, "*": a * b}[node.op] if node.op != "/" else a / b)
+
+
 def _numeric_token(node: Expr) -> str | None:
     value = _numeric_value(node)
     if value is None:
@@ -301,7 +312,7 @@ def _ast_to_indicator_name(func_name: str, args: list[Expr]) -> str | None:
         if left is None or right is None or period is None:
             return None
         return f"correl_{left}_{right}_{period}"
-    if low in {"bbpct", "bbwidth"} and len(args) == 2:
+    if low in {"bbpct", "bbwidth", "bbtop", "bbbot"} and len(args) == 2:
         period = _period_value(args[0])
         mult_value = _numeric_value(args[1])
         if period is None or mult_value is None:
@@ -578,6 +589,7 @@ def postprocess_signature(func_name: str, args: tuple[Expr, ...]) -> tuple[Expr,
         return None
 
     if low in REALTEST_SERIES_FUNCTIONS:
+        args = (args[0], *map(_written_number, args[1:]))
         if low in REALTEST_WINDOW_FUNCTIONS and len(args) in {4, 6}:
             return args[0], (_numeric_value(args[1]), *args[2:-1], _numeric_value(args[-1]))
         if low in REALTEST_WINDOW_FUNCTIONS and len(args) in {5, 7}:

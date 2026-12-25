@@ -97,7 +97,7 @@ TARGETS = [2.0, 4.0, 0.0, -1.0, -1.0]
 PRICES = [100.0, 110.0, 120.0, 130.0, 140.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_next_close_target_uses_prior_decision_and_fills_at_close(bar_core) -> None:
     state = _run(
         [_target("real", "target", timing="next_close")],
@@ -114,7 +114,7 @@ def test_next_close_target_uses_prior_decision_and_fills_at_close(bar_core) -> N
     assert state.equity_curves[-1, 0] == pytest.approx(100_060.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_target_formula_reads_the_decision_row_close_equity(bar_core) -> None:
     """TGT-15 (RealTest job edd5a3be): a DynamicSizing formula reads the account at its
     decision row's close for every EntryTime. HOLD (100 sh from bar 1 @100) closes bar 2 at
@@ -140,7 +140,7 @@ def test_target_formula_reads_the_decision_row_close_equity(bar_core) -> None:
         targets.append(_target(timing, f"If(dec_{timing} > 0, Equity / 1000, Shares)", timing=timing))
     state = _run([seed] + targets, matrices, bar_core=bar_core)
     assert _decision_errors(state) == []
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     assert {name: _fills(state, name) for name in ("next_close", "next_open", "this_close")} == {
         "next_close": [(3, 110.0)], "next_open": [(3, 110.0)], "this_close": [(2, 110.0)]}
 
@@ -173,7 +173,7 @@ def test_next_close_target_with_tracker_keeps_real_results(
 
 
 @pytest.mark.parametrize("timing", ["this_close", "next_open", "next_close"])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_round_quantity_formula_matches_unrounded_equivalent(timing, bar_core) -> None:
     matrices = _matrices([0.0] * 4, [100.0, 100.0, 100.0, 100.0])
     rounded = _run(

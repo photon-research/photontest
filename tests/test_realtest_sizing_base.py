@@ -48,13 +48,13 @@ def _run(strategies, frame, bar_core, monkeypatch, *, capital=1_000_000.0, optio
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest(strategies, frame, options={**OPTIONS, **(options or {})},
                           initial_capital=capital)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     items = result if isinstance(result, list) else [result]
     return {(item["strategy_name"], trade["symbol"]): trade["shares"]
             for item in items for trade in item["trades"]}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_entries_size_from_the_close_before_the_fill_bar(bar_core, monkeypatch) -> None:
     """Shared account (job 23b0e684): HOLD gains 100,000 on the 1/8 close and 100,000 more
     at the 1/9 open; STP stops out at 80 inside 1/8 (-20,000). The account is 1,000,000 at
@@ -92,7 +92,7 @@ def test_entries_size_from_the_close_before_the_fill_bar(bar_core, monkeypatch) 
     }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_this_close_sizes_from_the_previous_close_not_the_open(bar_core, monkeypatch) -> None:
     """Job afa29b90: HOLD gaps from 100 to 150 at the 1/8 open (1,000,000 -> 1,050,000).
     ThisClose decided 1/8 and NextOpen decided 1/7 (filling at the 1/8 open) both size from
@@ -115,7 +115,7 @@ def test_this_close_sizes_from_the_previous_close_not_the_open(bar_core, monkeyp
     assert (shares[("TCP", "TCP")], shares[("NO7P", "NO7P")]) == (100.0, 100.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_start_percent_sleeves_size_from_their_own_close_before_the_fill_bar(bar_core, monkeypatch) -> None:
     """StartPercent sleeves (job 8abbbb05): each 8% sleeve (80,000) buys 400 HOLD, worth
     120,000 at the 1/8 close and 160,000 at the 1/9 open; PRB costs 50. Decided on 1/8,

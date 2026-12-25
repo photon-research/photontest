@@ -25,6 +25,7 @@ if _numba_target_path.is_file():
 import numpy as np
 import pandas as pd
 import photontest.data as _photontest_data
+import photontest.local_security as _local_security
 
 
 # Test databases skip fsync. On this laptop's disk a protection-fuzz worker spent most of its time waiting for the
@@ -56,6 +57,8 @@ os.environ.setdefault(
 # owner's ~/.local/share/photondesk database. Force a process-local one.
 os.environ["PHOTONDESK_DATA_DIR"] = str(_PROCESS_TEST_ROOT / "photondesk")
 os.environ.pop("PHOTONDESK_DB_PATH", None)
+# Never the keys and the token of this computer's owner (photontest-live setup).
+_local_security.live_settings_path = lambda: _PROCESS_TEST_ROOT / "live.env"
 # A large CSV fixture must not fill the owner's CSV load cache; tests that exercise it set their own folder.
 os.environ["PHOTONTEST_CSV_CACHE_DIR"] = str(_PROCESS_TEST_ROOT / "csv_cache")
 # The made-up downloads below are saved like real ones, so never in the owner's ~/PhotonTest (2026-12-23: a test left 15

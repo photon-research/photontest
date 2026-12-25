@@ -637,7 +637,6 @@ def test_scheduled_working_order_keeps_creation_row_quantity_step() -> None:
     assert not [w for w in caught if "not finite" in str(w.message)]
 
 
-
 def test_scheduled_fill_priced_working_order_reports_its_fill_row_step() -> None:
     # QtyPrice: FillPrice reads the step at its fill row, which a daily clock leaves empty on bar 3: still reported
     matrices = _matrices()
@@ -825,39 +824,3 @@ def test_bit_identical_retained_rows_share_one_readonly_array() -> None:
     assert runtime_scores.rows[0] is not runtime_scores.rows[1]
     assert np.isfinite(runtime_scores.at(1, 2, 0))
     assert np.isfinite(portfolio.setup_scores_packed.at(0, 2, 0))
-
-
-@pytest.mark.parametrize("setup_skip", [None, "skip", "SetupSum(1) > 1"])
-@pytest.mark.parametrize("selector", ["realtest", "sequential"])
-def test_core_retains_static_skip_plane_only_when_used(monkeypatch, setup_skip, selector):
-    from photontest.engine.core import program
-    from photontest.engine.state_digest import state_digest
-
-    captured = []
-    readonly = program._readonly_program
-
-    def capture(prog):
-        captured.append((prog.SS_MAT.shape, prog.SS_SETUPSUM))
-        return readonly(prog)
-
-    monkeypatch.setattr(program, "_readonly_program", capture)
-    options = {"use_prev_bar_for_entries": False, "selector_mode": selector,
-               "allocator_mode": "realtest", "bar_core": "auto"}
-
-    def simulate(core):
-        portfolio = compile_portfolio(
-            [_orders_strategy("A", setup_skip=setup_skip)], _matrices(),
-            options=dict(options, bar_core=core), initial_capital=10_000.0,
-        )
-        portfolio.bar_dates = list(pd.bdate_range("2024-01-01", periods=4))
-        portfolio.symbols = ["A", "B"]
-        return run_simulation(portfolio, selector_mode=selector, options=dict(options, bar_core=core))
-
-    loop, core = simulate("off"), simulate("auto")
-    assert core.core_path == "core", core.core_path
-    assert state_digest(loop.trades) == state_digest(core.trades)
-    np.testing.assert_array_equal(loop.equity_curves, core.equity_curves)
-    assert captured
-    assert captured[-1][0] == ((1, 4, 2) if setup_skip == "skip" else (1, 1, 1))
-    if setup_skip and "SetupSum" in setup_skip and selector == "realtest":
-        assert captured[-1][1]

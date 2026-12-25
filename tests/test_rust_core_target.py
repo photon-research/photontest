@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from photontest.advanced_strategy import AdvancedStrategy
-from photontest.engine.core.corpus import target_case
+from tests.engine_cases import target_case
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.shared_cache import SharedDataCache
@@ -150,7 +150,7 @@ def test_target_corpus_on_rust(family, seed, target_only):
         candidate = _rust(strategies, frame, capital, options)
         fallback = next((row["core_fallback"] for row in _rows(candidate) if row.get("core_fallback")), None)
         if (seed, family, target_only) in PYTHON_CLOSE_ORDER:
-            assert fallback is not None and "Target-Close-Order-1" in fallback["reason"], fallback
+            assert fallback is not None and "a close-time target sleeve beside" in fallback["reason"], fallback
             assert all(row.get("core_path") == "python" for row in _rows(candidate))
         elif fallback is not None:
             assert any(text in fallback["reason"] for text in SLICE_REFUSALS), fallback

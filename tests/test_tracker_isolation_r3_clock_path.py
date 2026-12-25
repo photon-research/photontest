@@ -123,8 +123,8 @@ def _assert_real_unchanged(
     alone, alone_portfolio, alone_state = _run([real], options)
     together, portfolio, state = _run([_tracker(clock), real], options)
     if bar_core == "auto" and core_runs:
-        assert alone_state.core_path == "core"
-        assert state.core_path == "core"
+        assert alone_state.core_path is None
+        assert state.core_path is None
     assert alone_portfolio.strategies[0].execution_source_rows is None
     compiled_real = portfolio.strategies[1]
     assert compiled_real.execution_source_rows is None
@@ -141,7 +141,7 @@ def _assert_real_unchanged(
     assert together["Shadow"]["trades"]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 @pytest.mark.parametrize("entry", sorted(_ENTRIES))
 @pytest.mark.parametrize("clock", sorted(_TRACKER_CLOCKS))
@@ -151,7 +151,7 @@ def test_tracker_clock_keeps_real_on_single_clock_path(clock, entry, mode, bar_c
     )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", sorted(_MODES))
 @pytest.mark.parametrize("sizing", sorted(_SIZING))
 @pytest.mark.parametrize("real_clock", [None, "1h"])

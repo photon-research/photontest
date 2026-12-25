@@ -67,6 +67,12 @@ describe("RunsCompareTab", () => {
     expect(selected()).toEqual(["r7", "r6", "r5", "r4", "r3"]);
   });
 
+  it("ticks no run without a curve by itself", () => {
+    const runs = [run(1), { ...run(2), kind: "rts_optimize" as const }, { ...run(3), kind: "rts_test" as const }, { ...run(4), kind: "rts_orders" as const }];
+    render(<RunsCompareTab sessionId="s1" runs={runs} />);
+    expect(selected()).toEqual(["r3", "r1"]);
+  });
+
   it("selects nothing until a run has completed", () => {
     render(<RunsCompareTab sessionId="s1" runs={[run(1, "running"), run(2)]} />);
     expect(selected()).toEqual(["r2"]);

@@ -213,6 +213,17 @@ def _yahoo_zone(symbol: str) -> str:
     return ticker.history_metadata["exchangeTimezoneName"]
 
 
+#: From when on Yahoo's daily close of a New York session is taken as final. After the close of 2026-12-23 half of 26 stocks, ETFs
+#: and indexes had another close than later, by up to 0.044%; the last one settled between 26 and 31 minutes.
+CLOSE_SETTLES = pd.Timedelta(minutes=45)
+
+
+def close_settles(day: pd.Timestamp) -> pd.Timestamp | None:
+    """When the closes of the New York session of ``day`` are final; None for a day without one."""
+    closes = _new_york_sessions(day, day)
+    return closes.iloc[0] + CLOSE_SETTLES if len(closes) else None
+
+
 def _quote_time(meta: Mapping) -> pd.Timestamp:
     when = meta["regularMarketTime"]
     when = pd.Timestamp(when, unit="s", tz="UTC") if isinstance(when, (int, float)) else pd.Timestamp(when)
@@ -641,10 +652,11 @@ def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
     """Daily (date, symbol) bars from Yahoo Finance, whole history, adjusted for splits and dividends.
 
     Each symbol is saved in ``yahoo_folder()`` and downloaded again only when a session has closed since its last bar
-    (at most once an hour while Yahoo has not published that close; ``stale_yahoo`` names those symbols). A new
+    (at most once in 50 minutes while Yahoo has not published that close; ``stale_yahoo`` names those symbols). A new
     dividend changes every older adjusted price, so a download replaces the whole file, unless it holds less history
     than the file has. An unfinished bar is never saved. A close that the list lacked (``fill_yahoo_closes``) is asked for
-    again in the same way, and the run says so when the real one is another. A symbol Yahoo does not
+    again in the same way, and the run says so when the real one is another. A close read before it was final (``CLOSE_SETTLES``)
+    is used, and asked for once more when it is. A symbol Yahoo does not
     have raises, naming every such symbol: running on the others would change rankings and trades.
     """
     try:
@@ -659,7 +671,9 @@ def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
 
         missing = saved is None or saved.index[-1] < finished(saved) or any(
             pd.Timestamp(day) >= saved.index[-1] - YAHOO_WAIT for name in YAHOO_ATTRS[1:] for day in saved.attrs.get(name) or ())
-        if missing and (saved is None or time.time() - path.stat().st_mtime > 3600):
+        settles = None if saved is None else close_settles(saved.index[-1])
+        early = settles is not None and path.stat().st_mtime < settles.timestamp() and settles <= _utc_now()
+        if early or missing and (saved is None or time.time() - path.stat().st_mtime > 3000):
             try:
                 frame = _download_yahoo(symbol.upper())
                 frame = frame.loc[:finished(frame)]

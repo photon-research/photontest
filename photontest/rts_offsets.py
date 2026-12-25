@@ -38,8 +38,7 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
     """Run the script's offset set, or the one offset ``offset`` alone; called by ``run_rts``."""
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.realtest_execution import (
-        RTSRunResult, _import_rts_located, _raise_rts_refusal, _rts_data_spec, _rts_data_used,
-        _rts_default_data_used, _rts_input_bindings, run_rts,
+        _NO_BARS, RTSRunResult, _rts_data_spec, _rts_data_used, _rts_default_data_used, prepare, run_rts,
     )
     from photontest.rts_check import refusal_at, refusal_from_exception, script_default_data
     from photontest.rts_variants import script_holdout
@@ -68,9 +67,8 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
         raise refusal_from_exception(index, exc, file=str(source), code="data.default") from exc
     if script_holdout(source, index, authored, default_data):
         raise refuse("Days of this script are set aside, and offset sets cannot leave them out yet (v1)")
-    config, notes = _import_rts_located(source, index, file_bindings=_rts_input_bindings(authored, file_bindings),
-                                        mode=mode, _script=authored, default_data=default_data)
-    _raise_rts_refusal(index, notes, config, default_data, mode=mode, engine_options=engine_options)
+    config, notes, _ = prepare(source, authored, index, mode=mode, data=default_data, bindings=file_bindings,
+                               engine_options=engine_options)
     options = config.get("engine_options") or {}
     bar = options.get("timeframe")
     if bar not in _BARS:
@@ -113,7 +111,7 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
     except ValueError as exc:
         raise refusal_at(index, "", str(exc), "data.load") from exc
     if fine.empty:
-        raise refusal_at(index, "", "RTS operation has no data in the requested interval", "data.no_bars")
+        raise refusal_at(index, "", _NO_BARS, "data.no_bars")
     data_used = _rts_data_used(config, fine, _rts_default_data_used(notes, default_data))
     # The label of the fine stamps: the engine_options override, then the Import's BarTimes (imported config), then
     # what the loader recorded on the frame (stored Parquet metadata never beats an explicit BarTimes).

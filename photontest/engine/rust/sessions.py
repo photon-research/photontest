@@ -687,6 +687,34 @@ def _bar_datetime(stamps, timezone=None) -> np.ndarray:
             + stamps.minute.to_numpy(np.int64)).astype(np.float64)
 
 
+_DATE_WORDS = {"date", "bardate", "dayofweek", "day", "month", "year", "datemonth", "dateyear", "bardatetime"}
+_TIME_WORDS = {"time", "bartime", "hour", "minute"}
+
+
+def _daily_word(node, options) -> bool:
+    """A calendar word that the core's own Daily clock has; the time of day only where a day is made of shorter bars."""
+    name = node.op.removeprefix("synth:")
+    return name in _DATE_WORDS or name in _TIME_WORDS and str(options.get("timeframe") or "1d").lower() != "1d"
+
+
+def _daily_calendar(calendars, data, options, name) -> dict:
+    """The calendar words of the core's own Daily clock, built once into ``calendars["1d"]``: the day's date, and for the
+    time of day the end of the day's last bar."""
+    from photontest.bar_context import build_bar_context_vectors
+    from photontest.engine.rust.spec import BAR_MS, bar_days
+
+    if "1d" not in calendars:
+        timeframe = str(options.get("timeframe") or "1d").lower()
+        days = np.unique(bar_days(data["t"], BAR_MS.get(timeframe, BAR_MS["1d"])))
+        calendars["1d"] = build_bar_context_vectors(pd.to_datetime(days, unit="ms"))
+    calendar = calendars["1d"]
+    if name in _TIME_WORDS | {"bardatetime"} and "BarDateTime" not in calendar:
+        stamp = calendar["BarDateTime"] = _daily_bar_datetime(data, options)
+        time = calendar["BarTime"] = np.asarray(stamp) % 10000
+        calendar["hour"], calendar["minute"] = time // 100, time % 100
+    return calendar
+
+
 def _daily_bar_datetime(data, options) -> np.ndarray:
     """[PY]'s Daily producer period of an intraday test without a session declaration ends with its day's last bar
     when the day is complete; the core gives the next UTC midnight, so only where every day but the data's last
@@ -699,7 +727,7 @@ def _daily_bar_datetime(data, options) -> np.ndarray:
     days = ends.index.to_numpy(np.int64)
     if bar_ms < _DAY_MS and (options.get("bars_per_session") or np.any(ends.to_numpy()[:-1] != days[:-1] + _DAY_MS)):
         from photontest.engine.rust.dispatch import RustUnsupported
-        raise RustUnsupported("BarDateTime of a Daily period whose last bar ends before midnight (the period ends "
+        raise RustUnsupported("The time of a Daily period whose last bar ends before midnight (the period ends "
                               "with its last bar)")
     return _bar_datetime(pd.to_datetime(days + _DAY_MS, unit="ms"))
 
@@ -823,17 +851,8 @@ def calendar_columns(program, data, options, sessions):
             dtype = np.float32 if supports_f32 else np.float64
             out[ident] = np.isfinite(data["C"]).astype(dtype, copy=False)
             continue
-        if supports_grid and node.clock == "1d" and node.op.removeprefix("synth:") in {
-                "date", "bardate", "dayofweek", "day", "month", "year", "datemonth", "dateyear",
-                "bardatetime"}:
-            if "1d" not in calendars:
-                from photontest.engine.rust.spec import BAR_MS, bar_days
-                timeframe = str(options.get("timeframe") or "1d").lower()
-                days = np.unique(bar_days(data["t"], BAR_MS.get(timeframe, BAR_MS["1d"])))
-                calendars["1d"] = build_bar_context_vectors(pd.to_datetime(days, unit="ms"))
-            if name == "bardatetime" and "BarDateTime" not in calendars["1d"]:
-                calendars["1d"]["BarDateTime"] = _daily_bar_datetime(data, options)
-            values = calendars["1d"][aliases.get(name, name)]
+        if supports_grid and node.clock == "1d" and _daily_word(node, options):
+            values = _daily_calendar(calendars, data, options, name)[aliases.get(name, name)]
             out[ident] = ("grid", np.ascontiguousarray(values, dtype=np.float64))
             continue
         if supports_grid and node.clock == "1w" and str(options.get("timeframe") or "1d").lower() == "1d" and \
@@ -918,17 +937,8 @@ def calendar_columns(program, data, options, sessions):
                     calendars[k, j] = calendar
                 calendar = calendars[k, j]
                 row = slice(None)
-            elif node.clock == "1d" and node.op.removeprefix("synth:") in {
-                    "date", "bardate", "dayofweek", "day", "month", "year", "datemonth", "dateyear",
-                "bardatetime"}:
-                if "1d" not in calendars:
-                    from photontest.engine.rust.spec import BAR_MS, bar_days
-                    timeframe = str(options.get("timeframe") or "1d").lower()
-                    days = np.unique(bar_days(data["t"], BAR_MS.get(timeframe, BAR_MS["1d"])))
-                    calendars["1d"] = build_bar_context_vectors(pd.to_datetime(days, unit="ms"))
-                if node.op.removeprefix("synth:") == "bardatetime" and "BarDateTime" not in calendars["1d"]:
-                    calendars["1d"]["BarDateTime"] = _daily_bar_datetime(data, options)
-                calendar = calendars["1d"]
+            elif node.clock == "1d" and _daily_word(node, options):
+                calendar = _daily_calendar(calendars, data, options, name)
                 row = slice(None)
             elif node.clock == "1w" and str(options.get("timeframe") or "1d").lower() == "1d" and \
                     node.op.removeprefix("synth:") in {"date", "bardate", "dayofweek", "day", "month", "year",

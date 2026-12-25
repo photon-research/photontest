@@ -92,20 +92,20 @@ GAP_UP = {("2024-01-04", "AAA"): {"O": 110.0, "H": 111.0, "L": 109.0, "C": 110.0
 GAP_DOWN = {("2024-01-04", "AAA"): {"O": 90.0, "H": 91.0, "L": 89.0, "C": 90.0}}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_gap_down_sizes_from_the_order_price_control(tmp_path, bar_core):
     trades = _run(tmp_path, _strategy("30", "Percent"), bar_core, bars=GAP_DOWN)
     assert _fills(trades) == [("AAA", "2024-01-04", 300.0, 90.0)]  # b_pct30_gapdown
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("qty,qty_type", [("30", "Percent"), ("30000", "Value")])
 def test_gap_up_sizes_from_the_order_price(tmp_path, bar_core, qty, qty_type):
     trades = _run(tmp_path, _strategy(qty, qty_type), bar_core, bars=GAP_UP)
     assert _fills(trades) == [("AAA", "2024-01-04", 300.0, 110.0)]  # b_pct30_gapup, b_value_gapup
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["sequential", "turns", "global"])
 def test_python_selectors_size_from_the_order_price(bar_core, selector_mode):
     """A NextOpen market order's price is the decision close; the Python selectors' fills

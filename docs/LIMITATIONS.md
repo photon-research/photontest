@@ -13,7 +13,7 @@
 | Futures trend | **Good** | Uses continuous contracts and can charge a cost at each roll. It does not simulate the two trades of a roll |
 | Long/short stocks and ranking | Usable | One borrow rate for all shorts on the fast engine. No report by rank group or by factor |
 | Stocks during the day | Usable | Bars of 1 minute or longer. Some rules run only on the slower Python engine |
-| Earnings and other events | Usable | You supply the event dates. No event study tool |
+| Earnings and other events | Usable | You supply the event dates. `photontest signal` shows [the days around them](guides/IMPORT_REALTEST_SCRIPT.md#the-days-around-earnings-news-or-any-dated-event-photontest-extension) |
 | Pairs | Usable | You write each pair by hand. Nothing links the two orders, so one side can fill alone |
 | Quick tests without code | Usable | You write a short script. There is no point-and-click rule builder |
 | Futures carry and spreads | Weak | Prices below zero are refused, and there is no ready next-contract data |
@@ -106,7 +106,8 @@ runs are protected. Operators can preview or perform conservative cleanup with
   owner. RTS spells it `TargetNextOpen` and `TargetThisClose` (`Weights:` for a `Node:`). A backtest's close event decides on the bar's final
   close (`docs/reference/TARGET_POSITION_MODE.md`).
 - A weights sleeve (`pt.weights`) takes daily bars, or finer ones with decision times (backtests only;
-  `docs/reference/WEIGHT_BOOKS_REFERENCE.md`, "Decision times", with what is refused there).
+  `docs/reference/WEIGHT_BOOKS_REFERENCE.md`, "Decision times", with what is refused there). The slot `next_open` is for
+  all parts of a book or none, and for backtests only ("Next open" on the same page).
 - A whole script as a part of a weights book (`Script(...)`, `t.script`) is a model valued at each close: its stop and
   limit orders and intraday exits act in the book only at the next open or close (run the script side by side to
   trade them as orders). It stands at the book's level only, runs on the Rust core on daily bars, and refuses
@@ -123,7 +124,7 @@ runs are protected. Operators can preview or perform conservative cleanup with
   together, nor a target tracker; such a run is refused by name. Give each kind its own group, or cap the account.
 - Target books with FuturesMargin run on the Rust core only: the Python engine refuses FuturesMargin on a target
   strategy (and beside a rules sleeve with collateral its target cash check reads the plain cash, not the futures
-  free cash), the Numba bar core refuses target mode with futures margin, and Orders runs and live trading refuse it.
+  free cash), and Orders runs and live trading refuse it.
   A supplied roll-cost matrix charges target slots on every core; an authored `RollCost` on a target strategy runs on
   the Rust core only (the Python engine refuses it). Roll costs are not added to the target trade episodes
   (`docs/reference/TARGET_POSITION_MODE.md`, "Futures").
@@ -211,9 +212,7 @@ dynamic/noninteger selectors remain refused. Other unsupported shapes are refuse
 
 #### Imported StratData
 
-Imported RTS `StratData` has bounded, research-only support through the loop.
-With `bar_core="auto"`, the compiled core uses its existing Unsupported route;
-no new execution mode or live support is added.
+Imported RTS `StratData` has bounded, research-only support on the Python engine; there is no live support.
 
 #### Catalog datasets (`StoreValue`)
 
@@ -699,7 +698,7 @@ of its forecasts before the bar loop ([guide](guides/COLUMNS_AND_LEARN.md#11-lea
 
 **Benchmark.** `tools/perf_learn_bench.py` runs 500 synthetic symbols over 2,520 daily bars with one
 `Learn(target = FwdRet(5))` of four features and the default monthly refits and window (81 refits), each run in a
-fresh process after `photontest warmup`. Measured 2026-12-11 on a laptop (Intel Core Ultra 9 285H, 16 logical cores, Linux, Python
+fresh process. Measured 2026-12-11 on a laptop (Intel Core Ultra 9 285H, 16 logical cores, Linux, Python
 3.12, NumPy 2.2.6, LightGBM 4.7.0) while other jobs kept the load near 10, so times on a quiet machine are lower.
 Peak memory is the whole process, including about 330 MB to build the panel.
 

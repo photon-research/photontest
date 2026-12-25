@@ -57,6 +57,8 @@ export interface RunStartOptions extends RunRecordOptions {
   /** Show the days set aside, once, for this reason; `reopen` when they were opened before. */
   open_holdout?: string;
   reopen?: boolean;
+  /** Run the frozen script of this follow, instead of the portfolio's text. */
+  follow?: string;
 }
 
 /** Start a run. When nothing changed, the answer is the earlier run (`reused`). */
@@ -155,6 +157,36 @@ export async function explainTrade(
 ): Promise<TradeExplanation> {
   return apiPost<TradeExplanation>(`/sessions/${sessionId}/runs/${runId}/explain`, body);
 }
+
+/** One order of a trade file (`_f`) beside the run's (`_r`): null where a side has none. */
+export interface ComparedOrder {
+  strategy: string;
+  symbol: string;
+  /** 1 buy, -1 sell. */
+  side: number;
+  day: string;
+  day_f: string | null;
+  shares_f: number | null;
+  price_f: number | null;
+  day_r: string | null;
+  shares_r: number | null;
+  price_r: number | null;
+  /** Sessions the file's order lies after the run's. */
+  late: number;
+  differs: boolean;
+}
+
+/** What `pt.compare_trades` says: the sentence, what was left out, and every order; `first` is the first different one. */
+export interface FileComparison {
+  line: string;
+  notes: string[];
+  first: number | null;
+  orders: ComparedOrder[];
+}
+
+/** Reads the run's prices again, so a large run takes a while. */
+export const compareRunWithFile = (sessionId: string, runId: string, file: { name: string; text: string }) =>
+  apiPost<FileComparison>(`/sessions/${sessionId}/runs/${runId}/compare-file`, file, { timeoutMs: 600_000 });
 
 export async function getExtendedMetrics(
   sessionId: string,

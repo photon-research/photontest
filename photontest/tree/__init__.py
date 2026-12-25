@@ -4,7 +4,7 @@
 A *leaf* is ``fn(bars, **params) -> DataFrame`` of weights (fractions of equity, dates x symbols, decision rows:
 row t holds the weights decided on data up to the close of t). A *node* combines its children (leaves or nodes)
 with a *combiner* and applies its *overlays*; a *slot* on a subtree root says when its weights are held
-(``close_to_close``, ``overnight``, ``day``, or ``times(...)`` on bars finer than a day). The *book* adds its subtrees up by slot and applies *event overlays*
+(``close_to_close``, ``overnight``, ``day``; ``next_open`` for a whole book; or ``times(...)`` on bars finer than a day). The *book* adds its subtrees up by slot and applies *event overlays*
 that see every slot. A *script part* (``t.script``) is a whole RTS script beside the nodes: it runs as a model on its
 own capital and adds its weights after each close and next open. ``t.column(book)`` turns the book into a column function whose outputs are the event targets
 ``book_open`` and ``book_close`` (and ``<node>_open``, ``<node>_close`` for each node standing alone), ready for a

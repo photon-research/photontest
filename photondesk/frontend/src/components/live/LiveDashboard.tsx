@@ -1,13 +1,13 @@
 // frontend/src/components/live/LiveDashboard.tsx
 import { useEffect } from "react";
-import { useLiveStore } from "@/stores/liveStore";
+import { lostSince, useLiveStore } from "@/stores/liveStore";
 import DeploymentList from "./DeploymentList";
 import DeploymentDetail from "./DeploymentDetail";
 import KillSwitchToggle from "./KillSwitchToggle";
 import LiveOverview from "./LiveOverview";
-import { AlertTriangle } from "lucide-react";
 
 const POLL_INTERVAL_MS = 30_000;
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 export default function LiveDashboard() {
   const fetchStatus = useLiveStore((s) => s.fetchStatus);
@@ -15,6 +15,7 @@ export default function LiveDashboard() {
   const status = useLiveStore((s) => s.status);
   const loading = useLiveStore((s) => s.loading);
   const error = useLiveStore((s) => s.error);
+  const lost = useLiveStore(lostSince);
   const selectedId = useLiveStore((s) => s.selectedDeploymentId);
   const linkError = useLiveStore((s) => s.linkError);
   const setLinkError = useLiveStore((s) => s.setLinkError);
@@ -96,7 +97,7 @@ export default function LiveDashboard() {
     </div>
   );
 
-  if (error || (status && !status.available)) {
+  if (lost === null && (error || (status && !status.available))) {
     return (
       <div data-live-page className="h-full flex flex-col bg-slate-950">
         {daemons.length > 1 && (
@@ -111,7 +112,7 @@ export default function LiveDashboard() {
               : "The PhotonTest live daemon is not reachable or not ready."}
           </p>
           <p className="text-mini text-slate-500 text-center max-w-md">
-            Start the dedicated-account daemon, then retry. PhotonDesk never writes its SQLite state directly.
+            Start PhotonLive, then press Retry.
           </p>
           <button
             type="button"
@@ -134,21 +135,17 @@ export default function LiveDashboard() {
         <div className="flex-1" />
         {status && (
           <span className="text-mini text-slate-500">
-            {status.deployment_count} deployments · {status.alert_count} alerts
+            {count(status.deployment_count, "deployment")} · {count(status.alert_count, "alert")}
           </span>
         )}
         <KillSwitchToggle />
       </div>
-      <div className="flex items-start gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-mini text-amber-100">
-        <AlertTriangle size={14} className="mt-0.5 flex-shrink-0 text-amber-300" aria-hidden="true" />
-        <div className="min-w-0">
-          <div className="font-semibold">Dedicated-account scheduled execution</div>
-          <div className="text-amber-200/80">
-            One deployment is the sole writer for one broker account. Multiple strategies and sleeves live inside that deployment.
-          </div>
-        </div>
-      </div>
       {killSwitchBanner}
+      {lost !== null && (
+        <div role="status" className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-mini text-amber-100">
+          No answer from PhotonLive since {new Date(lost).toTimeString().slice(0, 5)}. A book that runs goes on. You cannot stop it from here: use the server.
+        </div>
+      )}
       {linkError && (
         <div role="alert" className="flex items-start gap-2 border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-mini text-red-200">
           <span className="flex-1">Could not open the link: {linkError} Nothing else was selected in its place.</span>

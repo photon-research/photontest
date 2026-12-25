@@ -396,13 +396,14 @@ def test_inverse_vol_shares_are_in_proportion_to_one_over_the_volatility():
 
 
 def test_inverse_vol_measures_what_the_part_holds_now_in_its_slot():
-    """Part one moves from X to Y on row 3 and is empty on row 4; the day slot reads close over open."""
+    """Part one moves from X to Y on row 3 and is empty on row 4; the day slot reads close less open
+    over the close before, at which its shares are counted (so its closes here are the opens of the next day)."""
     moves = {"X": [0, 0.01, 0.03, 0.02, 0.01], "Y": [0, 0.02, -0.02, 0.04, 0.03], "Z": [0, 0.01, 0.00, 0.01, 0.02]}
     one = t.leaf(_const({"X": [1, 1, 1, 0, 0], "Y": [0, 0, 0, 0.5, 0]}))
     two = t.leaf(_const({"Z": [1.0] * 5}))
     held = _bars({name: _close(values) for name, values in moves.items()})
-    day = _bars({name: 100.0 * (1 + np.asarray(values)) for name, values in moves.items()},
-                {name: [100.0] * 5 for name in moves})
+    day = _bars({name: _close(values) for name, values in moves.items()},
+                {name: np.r_[100.0, _close(values)[:-1]] for name, values in moves.items()})
     for bars, slot, key in ((held, "close_to_close", "n_close"), (day, "day", "n_open")):
         out = _book(t.node("n", one, two, slot=slot, combine=t.inverse_vol(2)), bars=bars)[key].fillna(
             pd.DataFrame({"X": 0.0, "Y": 0.0, "Z": 0.0}, index=WEEK))
@@ -684,7 +685,50 @@ def test_a_block_made_for_another_place_is_refused_when_the_book_is_built():
             (lambda: t.node("n", leaf, slot="day", overlays=[t.hedge("X", 20)]), "hedge is an event overlay, not a node overlay"),
             (lambda: t.node("n", leaf, slot="day", combine=t.gross_cap(1.0)), "gross_cap is a node overlay, not a combiner"),
             (lambda: t.node("n", t.priority(1.0), slot="day"), "priority is a combiner, not a leaf"),
-            (lambda: t.book(t.node("n", leaf, slot="day"), event_overlays=[t.vol_target(0.1, 20)]),
-             "vol_target is a node overlay, not an event overlay")):
+            (lambda: t.node("n", leaf, slot="day", combine=t.vol_target(0.1, 20)), "vol_target is an overlay, not a combiner"),
+            (lambda: t.book(t.node("n", leaf, slot="day"), event_overlays=[t.gross_cap(1.0)]),
+             "gross_cap is a node overlay, not an event overlay")):
         with pytest.raises(TypeError, match=text):
             build()
+
+
+def test_vol_target_over_the_whole_book_sizes_every_slot_by_the_books_own_return():
+    """Two slots, by hand: the overnight part over the night, the day part over the day, one scale for both."""
+    rng = np.random.default_rng(4)
+    close = 100 * np.cumprod(1 + rng.normal(0, 0.02, 40))
+    bars = _bars({"X": close}, open_={"X": np.r_[100.0, close[:-1]] * (1 + rng.normal(0, 0.01, 40))},
+                 dates=pd.bdate_range("2026-01-05", periods=40))
+    night = t.node("night", t.leaf(_const({"X": 0.6})), slot="overnight")
+    day = t.node("day", t.leaf(_const({"X": 0.4})), slot="day")
+    out = _book(night, day, bars=bars, event_overlays=[t.vol_target(0.1, lookback=10)])
+    x, open_ = bars.C["X"], bars.O["X"]
+    moves = 0.6 * (open_ / x.shift(1) - 1) + 0.4 * (x - open_) / x.shift(1)
+    vol = moves.where(moves.notna(), 0.0).rolling(10).std() * 252 ** 0.5
+    scale = (0.1 / vol).clip(upper=1.0).fillna(0.0)
+    assert scale.iloc[11:].max() < 1
+    _near(out["book_close"]["X"], 0.6 * scale)
+    _near(out["book_open"]["X"], 0.4 * scale)
+    _near(out["night_close"]["X"], [0.6] * 40)  # a part standing alone is not sized
+
+
+def test_vol_target_counts_the_bars_a_year_it_is_told():
+    """``bars_per_year`` is a parameter of the book only where it is stated, so a live log of an older book keeps its key;
+    later dates (a weekend, say) never change an earlier weight."""
+    rng = np.random.default_rng(6)
+    close = 100 * np.cumprod(1 + rng.normal(0, 0.03, 40))
+    days = pd.date_range("2026-01-05", periods=40)
+    bars, shorter = _bars({"X": close}, dates=days), _bars({"X": close[:33]}, dates=days)
+
+    def table(bars, **said):
+        return _book(t.node("n", t.leaf(_const({"X": 1.0})), slot="close_to_close", overlays=[t.vol_target(0.1, 10, **said)]),
+                     bars=bars)["book_close"]["X"]
+
+    unsaid, crypto = table(bars), table(bars, bars_per_year=365)
+    _near(unsaid, table(bars, bars_per_year=252))
+    _near(crypto[11:] / unsaid[11:], [(252 / 365) ** 0.5] * 29)
+    for said in ({}, {"bars_per_year": 365}):
+        _near(table(shorter, **said), table(bars, **said)[:33])
+    assert dict(t.vol_target(0.1, 10).params) == {"lookback": 10, "max_scale": 1.0, "target": 0.1}
+    assert dict(t.vol_target(0.1, 10, bars_per_year=365).params)["bars_per_year"] == 365
+    with pytest.raises(ValueError, match="vol_target: bars_per_year must be > 0"):
+        t.vol_target(0.1, 10, bars_per_year=0)

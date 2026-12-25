@@ -4,7 +4,7 @@
 // only.  happy-dom cannot render flexlayout-react so we stub it out.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 
 // ── API mocks (must be hoisted before any store imports) ──────────────────────
@@ -352,6 +352,17 @@ describe("AppShell integration (real stores, mocked API)", () => {
     expect(libraryApi.browseRoot).toHaveBeenCalledTimes(1); // the examples stay in the Library
   });
 
+  it.each(["/home/me/elsewhere/mine.rts", '"C:\\scripts\\mine.rts"'])("opens a script outside the library by its pasted path: %s", async (pasted) => {
+    vi.mocked(libraryApi.listRoots).mockResolvedValue([]);
+    vi.mocked(libraryApi.loadFile).mockResolvedValue(STARTER);
+    render(<AppShell />);
+    window.dispatchEvent(new CustomEvent("photondesk:open-palette"));
+    fireEvent.click(await screen.findByText("Open file…"));
+    fireEvent.change(screen.getByPlaceholderText("Open file…..."), { target: { value: pasted } });
+    fireEvent.click(await screen.findByText("Open this file"));
+    await waitFor(() => expect(libraryApi.loadFile).toHaveBeenCalledWith(null, pasted.replaceAll('"', "")));
+  });
+
   it("switches to library sidebar when Browse Library is clicked from New menu", async () => {
     render(<AppShell />);
     expandSidebar();
@@ -469,6 +480,21 @@ describe("AppShell integration (real stores, mocked API)", () => {
     await waitFor(() => {
       expect(useSessionStore.getState().activeSessionId).toBe("s-new");
     });
+  });
+
+  it("leaves a link to a Live book in front on the very first start, and opens the script on the next one", async () => {
+    window.history.replaceState({}, "", "/?view=live&deployment=d1&tab=today");
+    try {
+      const first = render(<AppShell />);
+      await waitFor(() => expect(vi.mocked(sessionsApi.listSessions)).toHaveBeenCalledWith({ workspace_id: 0 }));
+      await act(() => new Promise((done) => setTimeout(done, 100)));
+      expect(vi.mocked(sessionsApi.createSession)).not.toHaveBeenCalled();
+      first.unmount();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+    render(<AppShell />);
+    await waitFor(() => expect(vi.mocked(sessionsApi.createSession)).toHaveBeenCalledWith(STARTER_SESSION));
   });
 
   it("does not seed the demo when any prior session exists elsewhere in the installation", async () => {

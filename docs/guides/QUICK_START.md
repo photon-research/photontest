@@ -91,6 +91,21 @@ The one-command installer already brought it. In your own Python environment, in
 A fresh PhotonDesk opens your copy of the book. Press Ctrl+Enter to run it. See
 the [PhotonDesk README](../../photondesk/README.md).
 
+## Start your own from a short script
+
+`photontest quickstart` also leaves three short scripts in `~/PhotonTest/scripts`. Each works as it is, on free Yahoo prices:
+
+- [The 200-day line with a band](../../photontest/quickstart/trend_200_days.rts): hold SPY while it is above its 200-day average.
+- [Buy the dip](../../photontest/quickstart/buy_the_dip.rts): buy SPY or QQQ after a short fall inside a long rise.
+- [Monthly ETF rotation](../../photontest/quickstart/etf_rotation.rts): hold the three strongest of eight funds.
+
+```bash
+photontest -test ~/PhotonTest/scripts/buy_the_dip.rts
+```
+
+In PhotonDesk, **New script** offers the same three. They also trade on a paper account as they are, with PhotonLive.
+Can live read yours? `photontest -check FILE --live` says it, and what to change. The start still tests it on today's prices.
+
 ## 4. Change the book
 
 Open `~/PhotonTest/scripts/classic_etf_portfolio.rts` in PhotonDesk or any editor.
@@ -164,7 +179,7 @@ trades = pt.trades_frame(result)
 print(trades[["symbol", "entry_date", "exit_date", "entry_price", "exit_price", "shares", "pnl"]].head())
 metrics = pt.calculate_metrics(result)
 print(f"Final equity {result['final_equity']:,.2f}  Sharpe {metrics['Sharpe']:.2f}  MaxDD {metrics['MaxDD']:.2f}%")
-print(pt.write_report(result, "results", data=data)["report"])  # open this page in your browser
+print(pt.write_report(result, "results", data=data))  # results/report.html: open this page in your browser
 ```
 
 What the pieces mean:
@@ -193,8 +208,11 @@ The result is a plain dictionary. The parts you will use most:
   costs and `pnl`. Shares can be fractional: pass
   `options={"core": "rust_only", "qty_round_step": 1}` to
   `run_backtest` for whole shares.
-- `pt.write_report(result, "results")` writes the page a script's Test writes, `report.html`, with `summary.csv`,
-  `trades.csv` and `equity.csv` beside it, and returns their paths. `data=` adds SPY's line when the prices hold it.
+- `pt.write_report(result, "results", data=data)` writes the page a script's Test writes, `report.html`, with `summary.csv`,
+  `trades.csv` and `equity.csv` beside it. It takes any run: one strategy, several in one account, a weights book, intraday bars.
+  It returns the page's path (`["trades"]` gives that table's). With `data=`, SPY bought and held stands beside your account when
+  the prices hold it; `benchmark="QQQ"` takes another symbol of your prices. Run it again and it replaces its own files. A script
+  counts the yearly return from its first trade day, a Python run from its first bar.
 - `pt.calculate_metrics(result)` returns the full metrics dictionary. The metric
   definitions are in [`METRICS_README.md`](../reference/METRICS_README.md).
 - `result["equity_curve"]` holds account equity on each bar of
@@ -215,13 +233,6 @@ result = pt.run_backtest(strategy, data, options={"core": "rust_only", "analysis
 Engine options (costs, rounding, timing, intraday settings) are listed in
 [`ENGINE_OPTIONS_QUICK_REF.md`](../reference/ENGINE_OPTIONS_QUICK_REF.md). Read
 [`LIMITATIONS.md`](../LIMITATIONS.md) before relying on results.
-
-## Python engine warmup
-
-The Python engine can spend several minutes compiling on its first run.
-`photontest warmup` builds and verifies the cache. To check a warm cache, run
-`photontest warmup --check`. Use the same user and `NUMBA_CACHE_DIR`, if set, for
-warmup and later runs.
 
 ## Next
 

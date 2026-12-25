@@ -22,6 +22,15 @@ DSL_DOCS = "docs/reference/dsl"
 RTS_GUIDE = "docs/RTS_LANGUAGE.md"
 AGENT_GUIDE = "docs/agent/AGENTS.md"
 AGENT_DOCS = (RTS_GUIDE, AGENT_GUIDE, "docs/agent/README.md", "docs/agent/COOKBOOK.md")
+WEIGHT_BOOKS = (
+    "## Weight books (how much of the account each symbol holds)",
+    "",
+    "- [Weight books](docs/guides/WEIGHT_BOOKS.md): blend functions that return weights, with volatility targets, caps,",
+    "  hedges and rebalance dates; `pt.weights(...)` in Python, `Weights: <Node>` in a script",
+    "- [Weight book recipes](docs/guides/WEIGHT_BOOK_RECIPES.md)",
+    "- [Move a weight book from another framework](docs/guides/WEIGHT_BOOK_PORTING.md)",
+    "- [Weight books: reference](docs/reference/WEIGHT_BOOKS_REFERENCE.md): every block and parameter",
+)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)")
 INLINE_LINK = re.compile(
     r"(?<!`)(?P<ticks>`+)(?!`)(?s:.*?)(?<!`)(?P=ticks)(?!`)"
@@ -95,7 +104,7 @@ def render_index() -> str:
         lines.append(f"- [{_title(ROOT / doc)}]({doc})")
         if doc == RTS_GUIDE:
             lines += _section_links(doc)
-    lines += ["", "## MCP tools (photontest-mcp)", ""]
+    lines += ["", *WEIGHT_BOOKS, "", "## MCP tools (photontest-mcp)", ""]
     names = _tool_names()
     lines += [f"- {name}" for name in names if not name.startswith("live_")]
     lines += ["", "With PhotonLive Pro (a separate paid product) installed, also:", ""]

@@ -345,8 +345,8 @@ struct Order {
     allocation_commission: f64,
     /// The candidate's Quantity value at its decision row (E1c: QtyPrice: FillPrice sizes it again at the fill).
     quantity: f64,
-    // Rounded stop, raw stop and its tick for a stop-limit. The order anchor is the limit.
-    stop_limit: Option<(f64, f64, f64)>,
+    // The rounded stop of a stop-limit. The order anchor is the limit.
+    stop_limit: Option<f64>,
     remainder: bool,
     /// MinOrder's reference price of a price order: its limit, else its stop (a stop-limit keeps its limit when it
     /// fills as a stop); NaN for a market order, which takes its decision close at the fill.
@@ -354,9 +354,6 @@ struct Order {
     /// Row 35: the close batch a close-time order belongs to ([PY] _deferred_close_batches: 0 main, 1 re-entry,
     /// 2 release); a batch reports its missed price orders after its fills.
     batch: u8,
-    /// A working order's levels for one later bar's fill check (`resting_check`): its f32 lattice proof reads the
-    /// stored level without the global order-price step.
-    resting_check: bool,
 }
 
 /// A group's allowance is evaluated at its first fill attempt and frozen for its owner period.
@@ -820,12 +817,12 @@ const GENERIC_SLIP: usize = usize::MAX;
 
 /// The route formula slot of a limit/stop fill ([PY] driver_fill_math.route_slippage_slot): an intraday touch takes
 /// the order's own slot; a fill through the level at the open takes the open slot, at the close the close slot;
-/// a fill exactly at the level at the open keeps its slot only for buy stops and sell limits. Class: 0 open,
-/// 1 intraday, 2 close; `transaction_side` is +1 for a buy.
+/// a fill exactly at the level at the open keeps its slot only for buy stops and sell limits. Exactly: as the prices are
+/// stored (f32), as `reaches`. Class: 0 open, 1 intraday, 2 close; `transaction_side` is +1 for a buy.
 fn route_slot(transaction_side: f64, kind: &str, class: u8, raw: f64, trigger: f64) -> usize {
     let slot = match kind { "limit" => LIMIT_COST, "stop" => STOP_COST, _ => return if class == 2 { CLOSE_COST } else { OPEN_COST } };
     if class == 1 { return slot; }
-    if raw == trigger {
+    if raw as f32 == trigger as f32 {
         if class == 0 {
             return if (kind == "stop" && transaction_side > 0.0) || (kind == "limit" && transaction_side < 0.0) { slot } else { OPEN_COST };
         }
@@ -1329,21 +1326,13 @@ fn pairwise_sum(values: &[f64]) -> f64 {
     sum
 }
 
-/// Entry equality may be proven by the raw observation or explicit tick lattice
-/// when a rounded decimal trigger has the same stored float32 representation.
-/// These inputs belong to this order and this OHLC observation; no price epsilon.
-fn entry_qualifies(kind: &str, side: f64, market: f64, trigger: f64, raw: f64, step: f64, steps: [f64; 2]) -> bool {
-    if !market.is_finite() || !trigger.is_finite() { return false; }
+/// Whether a bar's price reaches the level of a stop or limit order that buys (`side` > 0) or sells: the one rule of
+/// entries and exits (an exit trades against its position's side). Bars are stored as float32, so a level counts as
+/// the price it is stored as: a stop at 9.79 is the bar price 9.789999961853027. The next float32 price is not it.
+fn reaches(kind: &str, side: f64, market: f64, level: f64) -> bool {
     let above = (kind == "stop") == (side > 0.0);
-    if if above { market >= trigger } else { market <= trigger } { return true; }
-    raw.is_finite()
-        && market.to_bits() == (market as f32 as f64).to_bits()
-        && (trigger as f32).to_bits() == (market as f32).to_bits()
-        && (raw.to_bits() == market.to_bits()
-            // Order creation already validated this raw price and tick.
-            || (step.is_finite() && step > 0.0
-                && price_round(order_step(steps, raw, side, kind == "stop"), step)
-                    .is_ok_and(|rounded| rounded.to_bits() == trigger.to_bits())))
+    market.is_finite() && level.is_finite()
+        && (if above { market >= level } else { market <= level } || (level as f32) as f64 == market)
 }
 
 /// One position or order as an aggregate item: its strategy, symbol and item variables (Side, Shares,
@@ -2812,6 +2801,12 @@ impl<'a> Ctx<'a> {
         self.warnings.borrow_mut().push((si, j, t, value, kind));
     }
 
+    /// Whether an exit of this kind is an order that rests inside the bar, not one decided at a close.
+    fn resting_exit(&self, si: usize, kind: &str) -> bool {
+        let st = &self.spec.strategies[si];
+        (kind == "stop" && st.exit_stop_at == 0) || (kind == "limit" && !st.exit_limit_this_close && st.exit_limit_at == 0)
+    }
+
     fn qty_step(&self, si: usize, j: usize, bar: usize, pos: &[Option<Pos>]) -> Result<f64, String> {
         let st = &self.spec.strategies[si];
         let step = self.fixed(si, j, st.ids.qty_round, Some(bar), pos)?.unwrap_or(st.qty_round_step);
@@ -2915,53 +2910,39 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// Same-bar entry/exit filter ([PY] exits.py can_same_bar_exit_after_intrabar_entry).
-fn same_bar_allowed(entry: &str, exit: &str, ambiguity: &str, side: f64, o: f64, c: f64, bar_shape_stops: bool) -> bool {
-    match (entry, exit) {
-        ("limit", "stop") | ("stop", "limit") => true,
-        ("limit", "limit") => {
-            if ambiguity == "target" {
-                return true;
-            }
-            if ambiguity != "default" || !o.is_finite() || !c.is_finite() || o == c {
-                return false;
-            }
-            if side > 0.0 { c > o } else { c < o }
-        }
-        ("stop", "stop") => {
-            if ambiguity == "stop" {
-                return true;
-            }
-            if !bar_shape_stops || ambiguity != "default" || !o.is_finite() || !c.is_finite() || o == c {
-                return false;
-            }
-            if side > 0.0 { c < o } else { c > o }
-        }
-        _ => false,
+/// Whether a level the bar of a limit or stop entry touches was reached after that entry. For certain: the level the
+/// order was moving towards (a limit entry's stop, a stop entry's target), one already due at the entry price `start` and
+/// one the bar closes at or beyond. The
+/// other may have come before the entry, so Ambiguity decides: Stop counts the stop, Target the target, Neither
+/// nothing, Default follows the bar's shape (a rising bar made its low first; a doji counts the stop only).
+#[allow(clippy::too_many_arguments)]
+fn reached_after_entry(entry: &str, exit: &str, level: f64, mode: &str, side: f64, start: f64, o: f64, c: f64) -> bool {
+    entry != exit || reaches(exit, -side, start, level) || reaches(exit, -side, c, level) || match (mode, exit) {
+        ("stop" | "target", _) => (mode == "stop") == (exit == "stop"),
+        ("neither", _) => false,
+        (_, "stop") => side * (c - o) <= 0.0,
+        _ => side * (c - o) > 0.0,
     }
 }
 
-/// Both levels touched ([PY] exits.py resolve_ambiguity): (price, kind) or no exit.
-fn ambiguity(side: f64, o: f64, c: f64, stop: f64, limit: f64, mode: &str) -> Option<(f64, &'static str)> {
+/// Both levels touched ([PY] exits.py resolve_ambiguity): (price, kind) or no exit. `entry`: the kind of a limit or
+/// stop entry that filled inside this bar; the bar went on from there, so its open and shape before it say nothing.
+/// `start`: that entry's price, else the open; a level the position starts at or beyond is due at once.
+#[allow(clippy::too_many_arguments)]
+fn ambiguity(side: f64, start: f64, o: f64, c: f64, stop: f64, limit: f64, mode: &str, entry: Option<&str>) -> Option<(f64, &'static str)> {
     match mode {
         "stop" => return Some((stop, "stop")),
         "target" => return Some((limit, "limit")),
         "neither" => return None,
         _ => {}
     }
-    if o.is_finite() {
-        if (side > 0.0 && o <= stop) || (side < 0.0 && o >= stop) {
-            return Some((stop, "stop"));
-        }
-        if (side > 0.0 && o >= limit) || (side < 0.0 && o <= limit) {
-            return Some((limit, "limit"));
-        }
-    }
+    if reaches("stop", -side, start, stop) { return Some((stop, "stop")); }
+    if reaches("limit", -side, start, limit) { return Some((limit, "limit")); }
     if !(o.is_finite() && c.is_finite()) || c == o {
         return Some((stop, "stop"));
     }
-    let low_first = c > o;
-    if low_first == (side > 0.0) { Some((stop, "stop")) } else { Some((limit, "limit")) }
+    let stop_first = entry.map_or((c > o) == (side > 0.0), |kind| kind == "limit");
+    if stop_first { Some((stop, "stop")) } else { Some((limit, "limit")) }
 }
 
 pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>], first_rows: &[usize], n_rows: usize, bar_ms: i64)
@@ -4206,7 +4187,6 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
     let mut exposure: Vec<f64> = Vec::with_capacity(n_rows * s_count * 2);
     let mut held_prev_close = vec![false; s_count * n_sym];
     let mut exited_this_bar = vec![false; s_count * n_sym];
-    let bar_shape_stops = spec.same_bar_policy == "realtest_bar_path";
     let mut pending: Vec<Order> = Vec::new();
     // Orders that rested through the previous bar and died unfilled at its close (book snapshots count them).
     let mut last_dead: Vec<Order> = Vec::new();
@@ -4485,7 +4465,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                     order.limit_extra /= ratio;
                     order.min_order_px /= ratio;
                     // Row 36 ([PY] pend_entry_stop_px / ratio): a stop-limit's stop leg is a price too
-                    if let Some(leg) = order.stop_limit.as_mut() { leg.0 /= ratio; leg.1 /= ratio; }
+                    if let Some(stop) = order.stop_limit.as_mut() { *stop /= ratio; }
                 }
             }
         }
@@ -4765,8 +4745,8 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                     let stop = if st.exit_stop_at == 3 {
                         cx.resting_level(k, 0, st.ids.exit_stop, Some(fb), i, t, &ctx, &mut pos)?
                     } else { None };
-                    let hit = if stop.is_some_and(|s| st.side * (qualify - s) <= 0.0) { Some(("stop", STOP_COST)) }
-                        else if limit.is_some_and(|l| st.side * (qualify - l) >= 0.0) { Some(("limit", LIMIT_COST)) }
+                    let hit = if stop.is_some_and(|s| reaches("stop", -st.side, qualify, s)) { Some(("stop", STOP_COST)) }
+                        else if limit.is_some_and(|l| reaches("limit", -st.side, qualify, l)) { Some(("limit", LIMIT_COST)) }
                         else { None };
                     if let Some((kind, cost)) = hit {
                         let qty = cx.exit_qty(k, kind, Some(fb), &ctx, &pos)?;
@@ -5150,7 +5130,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
         }
         lap(2, &mut clock);
         // (exited_list also holds the bar's maintenance closes)
-        let stopped = intrabar_exits(&cx, t, &local, &mut pos, &mut exited_this_bar, &mut exited_list, bar_shape_stops, rest,
+        let stopped = intrabar_exits(&cx, t, &local, &mut pos, &mut exited_this_bar, &mut exited_list, rest,
             &coarse_symbols, &mark, &mut trades, &mut cash, &mut realized, &mut cum_comm)?;
         // E7: target mode's NextClose, then ThisClose decisions fill at the close, after the bar's stop and limit exits
         // (they filled at the open or intrabar, before the close: their cash and book are known there). Sound rule,
@@ -5572,8 +5552,8 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                     let stop = if level_on(st.exit_stop_at) {
                         cx.resting_level(k, 0, st.ids.exit_stop, fbar(st.exit_stop_at), i, t, &ctx, &mut pos)?
                     } else { None };
-                    let hit = if stop.is_some_and(|s| st.side * (raw - s) <= 0.0) { Some(("stop", STOP_COST, st.exit_stop_at)) }
-                        else if limit.is_some_and(|l| st.side * (raw - l) >= 0.0) { Some(("limit", LIMIT_COST, st.exit_limit_at)) }
+                    let hit = if stop.is_some_and(|s| reaches("stop", -st.side, raw, s)) { Some(("stop", STOP_COST, st.exit_stop_at)) }
+                        else if limit.is_some_and(|l| reaches("limit", -st.side, raw, l)) { Some(("limit", LIMIT_COST, st.exit_limit_at)) }
                         else { None };
                     if let Some((kind, cost, mode)) = hit {
                         if session_close { before_level = pos[k].clone(); }
@@ -5615,7 +5595,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                     }
                     continue;
                 }
-                if limit.is_some_and(|price| st.side * (raw - price) >= 0.0) {
+                if limit.is_some_and(|price| reaches("limit", -st.side, raw, price)) {
                     let qty = cx.exit_qty(k, "limit", Some(i), &ctx, &pos)?;
                     if qty <= 0.0 { continue; }
                     let px = cx.exec_price(si, j, i, raw, true, LIMIT_COST, GENERIC_SLIP, &pos)?;
@@ -5742,7 +5722,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                     sizing_basis: cx.allocation.borrow()[si], price_step: 0.0, kind: "market", shares: leg.settled,
                     reduce_cut: false, rest_shares: leg.settled, expiry_row: t + 1, priority: 0, created_row: t,
                     fill_allowed: true, entry_score: f64::NAN, limit_extra: 0.0, quantity: f64::NAN, stop_limit: None,
-                    remainder: false, min_order_px: f64::NAN, batch: 0, resting_check: false };
+                    remainder: false, min_order_px: f64::NAN, batch: 0 };
                 cx.proven.set(PROVEN_MODEL);
                 let filled = commit_entry(&cx, &order, t, i, raw, Some(i), 2, None, &mut pos, &mut cash, &mut cum_comm,
                     &mut budgets, eq_base, prev_gross[si]);
@@ -5827,7 +5807,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 raw = px;
                 resolved = match order.stop_limit {
                     Some(_) if physical_cap.is_some() => Order { kind: "limit", ..order.clone() },
-                    Some(stop) => Order { kind: "stop", anchor: stop.0, ..order.clone() },
+                    Some(stop) => Order { kind: "stop", anchor: stop, ..order.clone() },
                     None => order.clone(),
                 };
                 &resolved
@@ -7258,7 +7238,8 @@ fn session_close_route(spec: &PortfolioSpec, p: &mut Pos, t: usize, session_last
 
 /// W2-0b R1 ([PY] driver _part_leg_shares, kernel _part_leg_shares): the shares a part ExitStop / ExitLimit
 /// (ExitQty below 1) of `held` sells: whole lots of the strategy's entry step (`qty_step`, a lot size overriding),
-/// rounded down, as live rounds the target to the venue's lot. A whole leg is never rounded.
+/// rounded down, as live rounds the target to the venue's lot. A whole leg is never rounded. `bar`: the bar the step is
+/// read on, for an order resting inside a bar the one before it, as its level and its ExitQty.
 fn part_leg_shares(cx: &Ctx, k: usize, bar: Option<usize>, held: f64, qty: f64, pos: &[Option<Pos>])
     -> Result<f64, String> {
     let qty = qty.clamp(0.0, 1.0);
@@ -7289,7 +7270,8 @@ fn close(
         (shares, if shares >= p.shares { 1.0 } else { shares / p.shares })
     } else if matches!(kind, "stop" | "limit") && qty < 1.0 {
         // W2-0b R1: a part ExitStop / ExitLimit sells whole lots of the entry step, rounded down
-        let shares = part_leg_shares(cx, k, bar, p.shares, qty, pos)?;
+        let resting = cx.resting_exit(k / cx.n_sym, kind);
+        let shares = part_leg_shares(cx, k, if resting { bar.and_then(|i| i.checked_sub(1)) } else { bar }, p.shares, qty, pos)?;
         (shares, if p.shares > 0.0 { shares / p.shares } else { 0.0 })
     } else { (p.shares * qty, qty) };
     if shares <= 0.0 { return Ok(()); }
@@ -7365,10 +7347,7 @@ fn close(
     // Intrabar orders read commission inputs from completed history. A coarse strategy reads
     // the prior grid row so its period map can publish across missing symbol bars.
     // On the base clock, use the preceding completed symbol bar.
-    let st_exit = &cx.spec.strategies[si];
-    let intrabar_order = boundary != "feedback"
-        && ((kind == "stop" && st_exit.exit_stop_at == 0)
-            || (kind == "limit" && !st_exit.exit_limit_this_close && st_exit.exit_limit_at == 0));
+    let intrabar_order = boundary != "feedback" && cx.resting_exit(si, kind);
     let commission_bar = if intrabar_order
         && field(&cx.spec.strategies[si], "commission").is_some()
     {
@@ -8267,7 +8246,7 @@ fn allocate_and_fill(
                     let stop_limit = if let (Some(_), Some(stop)) = (limit_leg, stop_leg) {
                         let raw = stop / r_src;
                         let tick = if i != usize::MAX { cx.step(si, j, Some(i), raw, pos)? } else { 0.0 };
-                        Some((price_round(order_step(spec.order_price_steps, raw, st.side, true), tick)?, raw, tick))
+                        Some(price_round(order_step(spec.order_price_steps, raw, st.side, true), tick)?)
                     } else { None };
                     // 66d [PY] _compute_entry_shares sizes zero, before reading Quantity, while new exposure is blocked
                     let q = if !st.tracker && cx.exposure_blocked.get() { 0.0 } else { cand_value(cx,c,2,pos)?.unwrap_or(st.quantity) };
@@ -8832,7 +8811,7 @@ fn allocate_and_fill(
                         fill_allowed: guard.map_or(true, |g| g[k]), entry_score: c.entry[3],
                         limit_extra: if extra.is_finite() { extra.max(0.0) } else { 0.0 }, quantity: q, stop_limit, remainder: false,
                         min_order_px: if kind == "market" { f64::NAN } else { anchor },
-                        batch: if allocation_only { 2 } else if guard.is_some() { 1 } else { 0 }, resting_check: false };
+                        batch: if allocation_only { 2 } else if guard.is_some() { 1 } else { 0 } };
                     // [PY] _defer_split: NextClose takes its turn with the ordinary strategies but fills at the close
                     if spec.realtest && matches!(st.entry_time.as_str(), "this_close" | "next_close") { close_orders.push(order); } else { new_orders.push(order); }
                 }
@@ -9060,7 +9039,7 @@ fn allocate_and_fill(
             let check = checks[slot].as_ref().unwrap_or(o);
             let kind = if physical_cap.is_some() { "limit" }
                 else { stop_limit_fill(cx, check, i, check.stop_limit.unwrap_or(stop)).ok_or("unresolved stop-limit fill")?.2 };
-            resolved = Order { kind, anchor: if kind == "stop" { stop.0 } else { o.anchor }, ..o.clone() };
+            resolved = Order { kind, anchor: if kind == "stop" { stop } else { o.anchor }, ..o.clone() };
             &resolved
         } else { o };
         filled[slot] = commit_entry(cx,filling,t,i,raw,cost_bar,class as u8,physical_cap,pos,cash,cum_comm,budgets,eq_base,trade_bases[si])?;
@@ -9175,14 +9154,13 @@ fn slot_label(cx: &Ctx, si: usize, j: usize, c: &Cand, pos: &[Option<Pos>], setu
 /// E8 ([PY] _resolve_stop_limit_order): the stop triggers the order, then it fills only within the limit. Triggered at
 /// the open: the open when within the limit, else the limit if the bar reaches it later. Triggered inside the bar: the
 /// stop when it is within the limit. An explicit NextOpen order needs the open to pass both legs.
-fn stop_limit_fill(cx: &Ctx, o: &Order, i: usize, (stop, raw_stop, stop_tick): (f64, f64, f64)) -> Option<(usize, f64, &'static str)> {
+fn stop_limit_fill(cx: &Ctx, o: &Order, i: usize, stop: f64) -> Option<(usize, f64, &'static str)> {
     let b = cx.symbols[o.symbol].execution();
     let st = &cx.spec.strategies[o.strategy];
     let side = st.side;
     let (op, h, l) = (b.o(i), b.h(i), b.l(i));
-    let steps = if o.resting_check { [0.0; 2] } else { cx.spec.order_price_steps };
-    let stop_ok = |market| entry_qualifies("stop", side, market, stop, raw_stop, stop_tick, steps);
-    let limit_ok = |market| entry_qualifies("limit", side, market, o.anchor, o.raw_anchor, o.price_step, steps);
+    let stop_ok = |market| reaches("stop", side, market, stop);
+    let limit_ok = |market| reaches("limit", side, market, o.anchor);
     if st.price_at_open { return (stop_ok(op) && limit_ok(op)).then_some((0, op, "stop")); }
     // Row 35 (R5.4): a close-time stop-limit needs the close through both legs
     if matches!(st.entry_time.as_str(), "this_close" | "next_close") {
@@ -9193,11 +9171,7 @@ fn stop_limit_fill(cx: &Ctx, o: &Order, i: usize, (stop, raw_stop, stop_tick): (
     if stop_ok(op) {
         if limit_ok(op) { return Some((0, op, "stop")); }
         let market = if side > 0.0 { l } else { h };
-        let touched = if o.limit_extra > 0.0 {
-            market.is_finite() && if side > 0.0 { market <= o.anchor - o.limit_extra }
-                else { market >= o.anchor + o.limit_extra }
-        } else { limit_ok(market) };
-        return touched.then_some((1, o.anchor, "limit"));
+        return reaches("limit", side, market, o.anchor - side * o.limit_extra).then_some((1, o.anchor, "limit"));
     }
     let market = if side > 0.0 { h } else { l };
     let within = if side > 0.0 { stop <= o.anchor } else { stop >= o.anchor };
@@ -9206,9 +9180,9 @@ fn stop_limit_fill(cx: &Ctx, o: &Order, i: usize, (stop, raw_stop, stop_tick): (
 
 /// A working order's levels on a later bar `t` (local bar `i`) under a PriceRound formula: [PY] driver.py
 /// _resolve_stop_limit rounds the stored level again with this bar's step (_rt_price_round_step reads the current row),
-/// so a step that changed while the order rests moves its trigger and touch price; the f32 lattice proof reads the
-/// stored level with this bar's step. The stored level itself stays the order's (reservations, slip routes, the fill's
-/// order price). None where the step cannot change (a number, the default tick) and on the creation bar.
+/// so a step that changed while the order rests moves its trigger and touch price. The stored level itself stays the
+/// order's (reservations, slip routes, the fill's order price). None where the step cannot change (a number, the
+/// default tick) and on the creation bar.
 fn resting_check(cx: &Ctx, o: &Order, t: usize, i: usize, pos: &[Option<Pos>]) -> Result<Option<Order>, String> {
     let st = &cx.spec.strategies[o.strategy];
     let Some(id) = st.ids.price_round else { return Ok(None) };
@@ -9217,11 +9191,10 @@ fn resting_check(cx: &Ctx, o: &Order, t: usize, i: usize, pos: &[Option<Pos>]) -
     let (si, j) = (o.strategy, o.symbol);
     let step = cx.step(si, j, Some(i), o.anchor, pos)?;
     let stop_limit = match o.stop_limit {
-        Some((stop, _, _)) => { let tick = cx.step(si, j, Some(i), stop, pos)?; Some((price_round(stop, tick)?, stop, tick)) }
+        Some(stop) => Some(price_round(stop, cx.step(si, j, Some(i), stop, pos)?)?),
         None => None,
     };
-    Ok(Some(Order { anchor: price_round(o.anchor, step)?, raw_anchor: o.anchor, price_step: step, stop_limit,
-                    resting_check: true, ..o.clone() }))
+    Ok(Some(Order { anchor: price_round(o.anchor, step)?, stop_limit, ..o.clone() }))
 }
 
 fn entry_fill(cx: &Ctx, o: &Order, t: usize, i: usize, orders_bar: bool) -> Option<(usize, f64, Option<f64>)> {
@@ -9231,8 +9204,7 @@ fn entry_fill(cx: &Ctx, o: &Order, t: usize, i: usize, orders_bar: bool) -> Opti
     let b = cx.symbols[o.symbol].execution();
     let side = cx.spec.strategies[o.strategy].side;
     let (op,l,h) = (b.o(i),b.l(i),b.h(i));
-    let steps = if o.resting_check { [0.0; 2] } else { cx.spec.order_price_steps };
-    let qualifies = |market| entry_qualifies(o.kind, side, market, o.anchor, o.raw_anchor, o.price_step, steps);
+    let qualifies = |market| reaches(o.kind, side, market, o.anchor);
     let close_time = matches!(cx.spec.strategies[o.strategy].entry_time.as_str(), "this_close" | "next_close");
     let priced = matches!(o.kind, "stop" | "limit");
     let fill = match o.kind {
@@ -9250,13 +9222,7 @@ fn entry_fill(cx: &Ctx, o: &Order, t: usize, i: usize, orders_bar: bool) -> Opti
             Some(if qualifies(op) {(0,op)} else {(1,o.anchor)}) } else { None },
         "limit" => if qualifies(op) { Some((0,op)) } else {
             let market = if side > 0.0 { l } else { h };
-            // Python's float32 equivalence token belongs to the original limit,
-            // never to the extra penetration threshold (driver_entry_semantics.py:197-219).
-            let touched = if o.limit_extra > 0.0 {
-                market.is_finite() && if side > 0.0 { market <= o.anchor - o.limit_extra }
-                    else { market >= o.anchor + o.limit_extra }
-            } else { qualifies(market) };
-            if touched { Some((1,o.anchor)) } else { None }
+            reaches("limit", side, market, o.anchor - side * o.limit_extra).then_some((1, o.anchor))
         },
         // 543 row 10: price_on_market='close' fills a market entry without an EntryTime at the close
         _ if close_time || cx.spec.strategies[o.strategy].market_close => b.c(i).is_finite().then_some((2,b.c(i))),
@@ -9278,7 +9244,7 @@ fn entry_fill(cx: &Ctx, o: &Order, t: usize, i: usize, orders_bar: bool) -> Opti
 fn orders_entry(cx: &Ctx, o: &Order, shares: f64, has_bar: bool) -> Option<OrdersEvent> {
     let st = &cx.spec.strategies[o.strategy];
     if st.tracker || o.kind == "market" || !(shares.is_finite() && shares > 0.0) { return None; }
-    let stop = o.stop_limit.map(|leg| leg.0).or_else(|| (o.kind == "stop").then_some(o.anchor));
+    let stop = o.stop_limit.or_else(|| (o.kind == "stop").then_some(o.anchor));
     let limit = (o.kind == "limit").then_some(o.anchor);
     Some(OrdersEvent {
         owner: o.strategy, symbol: o.symbol, action: if has_bar { "entry" } else { "no_bar" },
@@ -10265,7 +10231,7 @@ fn set_levels(cx: &Ctx, t: usize, local: &Local, pos: &mut Book, plan: &crate::c
 #[allow(clippy::too_many_arguments)]
 fn intrabar_exits(
     cx: &Ctx, t: usize, local: &Local, pos: &mut Book, exited_this_bar: &mut [bool], exited: &mut Vec<usize>,
-    bar_shape_stops: bool, rest: Resting, coarse_symbols: &[usize], mark: &[f64],
+    rest: Resting, coarse_symbols: &[usize], mark: &[f64],
     trades: &mut Vec<Trade>, cash: &mut f64, realized: &mut [f64], cum_comm: &mut [f64],
 ) -> Result<bool, String> {
     let spec = cx.spec;
@@ -10288,7 +10254,7 @@ fn intrabar_exits(
                 export.events.push(OrdersEvent {
                     // the shares the leg sells (W2-0b M5: [PY] _part_leg_shares in the order rows)
                     owner: si, symbol: j, action: "exit", side: st.side,
-                    shares: part_leg_shares(cx, k, Some(local.at(j, t)), held.shares, qty, pos)?,
+                    shares: part_leg_shares(cx, k, local.at(j, t).checked_sub(1), held.shares, qty, pos)?,
                     price: None, boundary: "intraday", synthetic: false, stop, limit, attached: p.entry_row == t,
                     lifetime: None,
                 });
@@ -10305,56 +10271,52 @@ fn intrabar_exits(
         let (mut o, h, l, mut c) = (b.o(i), b.h(i), b.l(i), b.c(i));
         // [PY] driver.py px_open/px_close: a Daily-only symbol's intrabar phase reads its last published mark (the
         // Daily open from its own event row, which can come before the range row), never today's unpublished close
-        if coarse_symbols.contains(&j) { (o, c) = (mark[j], mark[j]); }
+        if coarse_symbols.contains(&j) { (o, c) = (mark[j], f64::NAN); }
         let entry_bar = p.entry_row == t;
         let side = st.side;
         // W2-0b R2: a leg sized to nothing (ExitQty 0, or a target whose ExitQty failed) does not rest, so it never
         // takes the bar from the other leg in the trigger arbitration below ([PY] _eval_intrabar_exits)
         let held_shares = pos[k].as_ref().map_or(0.0, |q| q.shares);
-        let mut stop_hit = part_leg_shares(cx, k, Some(i), held_shares, stop_qty, pos)? > 0.0
-            && stop.is_some_and(|s| l.is_finite() && h.is_finite() && if side > 0.0 { l <= s } else { h >= s });
-        let mut limit_hit = part_leg_shares(cx, k, Some(i), held_shares, limit_qty, pos)? > 0.0
-            && limit.is_some_and(|x| l.is_finite() && h.is_finite() && if side > 0.0 { h >= x } else { l <= x });
-        let intrabar_entry = entry_bar && (p.entry_kind == "limit" || p.entry_kind == "stop");
+        let mut stop_hit = part_leg_shares(cx, k, i.checked_sub(1), held_shares, stop_qty, pos)? > 0.0
+            && l.is_finite() && h.is_finite()
+            && stop.is_some_and(|s| reaches("stop", -side, if side > 0.0 { l } else { h }, s));
+        let mut limit_hit = part_leg_shares(cx, k, i.checked_sub(1), held_shares, limit_qty, pos)? > 0.0
+            && l.is_finite() && h.is_finite()
+            && limit.is_some_and(|x| reaches("limit", -side, if side > 0.0 { h } else { l }, x));
+        let priced_entry = entry_bar && (p.entry_kind == "limit" || p.entry_kind == "stop");
+        if priced_entry && !spec.same_bar_entry_exit { (stop_hit, limit_hit) = (false, false); }
+        // a limit or stop entry filled at the open holds the whole bar, as a market entry does
+        let intrabar_entry = priced_entry && p.raw_fill != b.o(i);
+        // where the bar's path starts for the position. [PY] R1b-2: an exit attached to a limit/stop entry that filled
+        // mid-bar gaps to the entry's raw fill, not to the bar's open (the open came before the entry); held positions
+        // and open entries gap to the open.
+        let start = if intrabar_entry { p.raw_fill } else { o };
         if intrabar_entry {
-            if !spec.same_bar_entry_exit {
-                stop_hit = false;
-                limit_hit = false;
-            } else if bar_shape_stops {
-                stop_hit = stop_hit && same_bar_allowed(p.entry_kind, "stop", &spec.ambiguity_mode, side, o, c, true);
-                limit_hit = limit_hit && same_bar_allowed(p.entry_kind, "limit", &spec.ambiguity_mode, side, o, c, true);
-            }
+            let after = |exit: &str, level: Option<f64>| reached_after_entry(p.entry_kind, exit, level.unwrap_or(f64::NAN),
+                &spec.ambiguity_mode, side, start, o, c);
+            stop_hit = stop_hit && after("stop", stop);
+            limit_hit = limit_hit && after("limit", limit);
         }
-        let mut hit = match (stop_hit, limit_hit) {
-            (true, true) => ambiguity(side, o, c, stop.unwrap(), limit.unwrap(), &spec.ambiguity_mode),
+        let hit = match (stop_hit, limit_hit) {
+            (true, true) => ambiguity(side, start, o, c, stop.unwrap(), limit.unwrap(), &spec.ambiguity_mode,
+                                      intrabar_entry.then_some(p.entry_kind)),
             (true, false) => Some((stop.unwrap(), "stop")),
             (false, true) => Some((limit.unwrap(), "limit")),
             _ => None,
         };
-        if let Some((_, kind)) = hit {
-            if intrabar_entry && !bar_shape_stops && !same_bar_allowed(p.entry_kind, kind, &spec.ambiguity_mode, side, o, c, false) {
-                hit = None;
-            }
-        }
         let Some((mut raw, kind)) = hit else { continue };
         let trigger = raw;
         let qty = if kind == "stop" { stop_qty } else { limit_qty };
         if qty <= 0.0 { continue; }
-        // [PY] R1b-2: an exit attached to a limit/stop entry that filled mid-bar gaps to the entry's raw fill, not
-        // to the bar's open (the open came before the entry); held positions and open entries gap to the open.
-        let gap = if intrabar_entry { p.raw_fill } else { o };
-        if gap.is_finite() {
-            raw = if kind == "stop" {
-                if side > 0.0 { gap.min(raw) } else { gap.max(raw) }
-            } else if side > 0.0 { gap.max(raw) } else { gap.min(raw) };
-        }
-        // a gap fill at the open is an open-route fill: its cost formulas read the previous bar
-        let cost_bar = if o.is_finite() && raw == o && i > 0 { Some(i - 1) } else { Some(i) };
+        if reaches(kind, -side, start, raw) { raw = start; }
+        // a gap fill at the open is an open-route fill: its cost formulas read the previous bar. After an entry inside the
+        // bar the open is past: an exit at the same price is an intraday fill
+        let at_open = !intrabar_entry && o.is_finite() && raw == o;
+        let cost_bar = if at_open && i > 0 { Some(i - 1) } else { Some(i) };
         let route = if kind == "stop" { STOP_COST } else { LIMIT_COST };
-        let at_open = o.is_finite() && raw == o;
         // A held stop gapping through its level at the open uses the generic Slippage under imported Compounded
         // metadata ([PY] D:11893-11897); an entry-bar exit keeps its slot.
-        let slot = if spec.rt_compounded_metadata && kind == "stop" && !entry_bar && at_open && raw != trigger { GENERIC_SLIP }
+        let slot = if spec.rt_compounded_metadata && kind == "stop" && !entry_bar && at_open && raw as f32 != trigger as f32 { GENERIC_SLIP }
             else { route_slot(-side, kind, if at_open { 0 } else { 1 }, raw, trigger) };
         let px = cx.exec_price_at(si, j, cost_bar, Some(i), raw, raw, true, route, slot, pos)?;
         let bars = cx.bars_held(&p, si, j, t);
@@ -10515,23 +10477,28 @@ mod tests {
         assert_eq!(route_slot(1.0, "stop", 0, 50.0, 50.0), STOP_COST);
         assert_eq!(route_slot(-1.0, "limit", 0, 50.0, 50.0), LIMIT_COST);
         assert_eq!(route_slot(1.0, "limit", 0, 50.0, 50.0), OPEN_COST);
+        // a cent price as the data stores it
+        assert_eq!(route_slot(-1.0, "limit", 0, f64::from(9.79f32), 9.79), LIMIT_COST);
+        assert_eq!(route_slot(1.0, "stop", 0, f64::from(9.79f32), 9.79), STOP_COST);
         assert_eq!(route_slot(1.0, "market", 2, 1.0, 1.0), CLOSE_COST);
         assert_eq!(route_slot(1.0, "market", 0, 1.0, 1.0), OPEN_COST);
     }
 
     #[test]
-    fn rounded_entry_touch_requires_observation_or_tick_proof() {
-        let market = 0.035157f32 as f64;
-        let trigger = round_step(market, 0.000001).unwrap();
-        assert!(market < trigger);
-        assert!(entry_qualifies("stop", 1.0, market, trigger, market, 0.000001, [0.0; 2]));
-        assert!(entry_qualifies("limit", -1.0, market, trigger, market, 0.000001, [0.0; 2]));
-        let other_raw = market + 1e-10;
-        assert!(!entry_qualifies("stop", 1.0, market, trigger, other_raw, 0.0, [0.0; 2]));
-        assert!(entry_qualifies("stop", 1.0, market, trigger, other_raw, 0.000001, [0.0; 2]));
-        assert!(!entry_qualifies("stop", 1.0, market - 1e-10, trigger, market, 0.000001, [0.0; 2]));
-        let lower_market = f32::from_bits((market as f32).to_bits() - 1) as f64;
-        assert!(!entry_qualifies("stop", 1.0, lower_market, trigger, market, 0.000001, [0.0; 2]));
+    fn a_level_is_reached_at_the_price_it_is_stored_as_and_not_one_step_before() {
+        for cents in 1..20_000u32 {
+            let level = f64::from(cents) / 100.0;
+            let stored = level as f32;
+            for (kind, side) in [("stop", 1.0), ("stop", -1.0), ("limit", 1.0), ("limit", -1.0)] {
+                let above = (kind == "stop") == (side > 0.0);
+                let before = f32::from_bits(if above { stored.to_bits() - 1 } else { stored.to_bits() + 1 });
+                let beyond = f32::from_bits(if above { stored.to_bits() + 1 } else { stored.to_bits() - 1 });
+                assert!(reaches(kind, side, f64::from(stored), level), "{kind} {side} {level}");
+                assert!(reaches(kind, side, f64::from(beyond), level), "{kind} {side} {level}");
+                assert!(!reaches(kind, side, f64::from(before), level), "{kind} {side} {level}");
+            }
+        }
+        assert!(!reaches("stop", 1.0, f64::NAN, 1.0) && !reaches("stop", 1.0, 1.0, f64::NAN));
     }
 }
 

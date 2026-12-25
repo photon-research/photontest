@@ -7,12 +7,9 @@ the tests `tools/select_test_gates.py` maps to the files this branch changed
 files). full: the fast suite plus the PhotonDesk backend tests, once before a merge to
 main. deep: the same with every seed of the engine grids and the whole protection fuzz (PHOTONTEST_DEEP_TESTS=1),
 before a release. Every lane names its Rust core and stops when that does not import (its tests would skip) or is the
-wrong build: not from the Rust sources this branch changed, or another checkout's. Each lane first compiles the engine core into the numba cache (`photontest warmup`), so
-workers do not each compile it. The lane runs on the CPUs of the largest numba feature set (numba keys its cache on
-the CPU's features, and this laptop's two low-power cores differ), so warmup compiles once instead of once per set.
-Before warmup the lane seeds the numba cache from the shared store when the store holds this exact code, and a tree that
-started empty publishes its warmup there, before any test (`tools/compile_cache.py`). A cache tool error never changes the tests or the exit
-code.
+wrong build: not from the Rust sources this branch changed, or another checkout's. The lane runs on the CPUs
+of the largest numba feature set (numba keys its cache on the CPU's features, and this laptop's two low-power cores
+differ), so the small compiled functions compile once instead of once per set.
 Workers steal queued tests from each other at the end (`--dist worksteal`), so one worker's backlog does not set the
 wall time. With TEST_LANE_JUNIT_DIR set, each pytest run writes its per-test times there as junit XML
 (`<lane>-tests.xml`, `<lane>-photondesk-backend.xml`); `tools/refresh_test_durations.py` turns them into the shard
@@ -93,18 +90,6 @@ def rust_build_problem(python: str, env: dict, paths: list[str]) -> str | None:
     return None
 
 
-def compile_cache(python: str, env: dict, *args: str) -> list[str]:
-    """Run tools/compile_cache.py with the lane's Python (the cache key holds its package versions) and return what it
-    prints for the lane. A failure prints one line and the lane goes on cold."""
-    try:
-        done = subprocess.run([python, str(ROOT / "tools/compile_cache.py"), *args], cwd=ROOT, env=env, text=True,
-                              stdout=subprocess.PIPE)
-    except OSError as error:
-        print(f"compile cache: {args[0]} failed, continuing cold: {error}", flush=True)
-        return []
-    return done.stdout.split() if done.returncode == 0 else []
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lane", choices=tuple(LANE_WORKERS))
@@ -160,7 +145,7 @@ def main() -> int:
     target = apply_numba_target(env)  # one compile for all core types when they differ only harmlessly
     backend.update(target)
     cpus = numba_cpus(python, env)
-    if cpus:  # inherited by warmup, pytest and its workers
+    if cpus:  # inherited by pytest and its workers
         os.sched_setaffinity(0, cpus)
     started = time.monotonic()
     pinned = f", pinned to {len(cpus)} CPUs" if cpus else (", one numba target" if target else "")
@@ -168,11 +153,6 @@ def main() -> int:
                  if args.lane in ("full", "deep") and int(workers) > int(BESIDE_WORKERS) else "")
     print(f"Test lane: {args.lane} (-n {workers}{alongside}{pinned})", flush=True)
     try:
-        seeded = compile_cache(python, env, "seed")  # the key and time the lane started from, when it may publish
-        warmup = "import sys; from photontest.cli import main; sys.exit(main(['warmup']))"
-        subprocess.run([python, "-c", warmup], cwd=ROOT, env=env, check=True)
-        if len(seeded) == 2:  # before any test: a test can compile under a patched constant the key cannot see
-            compile_cache(python, env, "publish", "--expect-key", seeded[0], "--since-ns", seeded[1])
         # full and deep: the whole tests/ run keeps the lane's workers and the PhotonDesk backend runs beside it on
         # BESIDE_WORKERS, printing after it, so its minutes no longer add to the wall time (2026-12-18). The short
         # quick and changed runs stay one after the other: there the backend would be the long run.

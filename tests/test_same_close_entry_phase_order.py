@@ -314,7 +314,7 @@ def test_reentry_pass_counts_deferred_close_fills_against_max_positions() -> Non
     import warnings
 
     import photontest.engine.run as run_module
-    from photontest.engine.core.corpus import mode_case
+    from tests.engine_cases import mode_case
 
     strategies, frame, options, capital = mode_case(2)
     over: list[tuple[int, int]] = []
@@ -331,7 +331,7 @@ def test_reentry_pass_counts_deferred_close_fills_against_max_positions() -> Non
     assert over == []
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_this_close_entry_watermark_starts_at_the_entry(bar_core):
     # TCL-3: the close-phase watermark update ran over the new ThisClose position, so its
     # high since entry took the entry bar's high before the entry (110 > the 100 close) and a
@@ -353,7 +353,7 @@ def test_this_close_entry_watermark_starts_at_the_entry(bar_core):
     assert state.trades[0] == []
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("working_orders_mode", ["creation_time"])
 def test_this_close_entry_does_not_fill_at_a_missing_close(bar_core, working_orders_mode):
     # TCL-9: a finite open admitted a ThisClose candidate whose close was NaN; it filled at
@@ -374,7 +374,7 @@ def test_this_close_entry_does_not_fill_at_a_missing_close(bar_core, working_ord
     assert float(state.cash[0]) == 100_000.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("entry_time", ["this_close", "next_close"])
 def test_close_entry_cash_clip_uses_the_close(bar_core, entry_time):
     # TCL-1, NC-6: under RealTest fill_time the allocator clipped a close-filled long's size
@@ -421,7 +421,7 @@ def test_this_close_fill_stats_group_mark_is_the_close():
     assert seen["long"] == pytest.approx(2000.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_fill_time_close_qty_final_is_clamped_to_the_live_cash(bar_core):
     # FTC-2: a deferred ThisClose fill's QtyFinal was clamped to the cash before the bar's
     # fills, ignoring the bar's earlier fills, and overdrew cash. It is now clamped to the
@@ -443,7 +443,7 @@ def test_fill_time_close_qty_final_is_clamped_to_the_live_cash(bar_core):
                                   symbols=["A", "B"])
     state = run_simulation(portfolio, selector_mode="realtest", options=options)
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     assert float(state.shares[0, 0]) == pytest.approx(600.0)
     assert float(state.shares[1, 1]) == pytest.approx(400.0)
     assert float(state.cash[0]) == pytest.approx(0.0, abs=1e-6)

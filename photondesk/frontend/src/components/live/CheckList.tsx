@@ -8,7 +8,7 @@ export function Problems({ rows, link }: {
   link?: (where: string) => (() => void) | undefined;
 }) {
   return (
-    <ol className="mb-3 space-y-2 text-mini" data-testid="check-problems">
+    <ol data-live-page className="mb-3 space-y-2 text-mini" data-testid="check-problems">{/* its pale reds are readable on a light theme too */}
       {rows.map(({ where, problem, fix }) => {
         const open = link?.(where);
         return (
@@ -28,6 +28,7 @@ export function Problems({ rows, link }: {
 export function ScriptTrades({ check }: { check: DeploymentCheck }) {
   return (
     <div className="mb-3 max-h-72 space-y-1 overflow-y-auto text-mini text-slate-300" data-testid="script-trades">
+      {check.script?.changes && <pre className="mb-2 whitespace-pre-wrap rounded bg-slate-900 px-2 py-1 text-slate-100">{check.script.changes.join("\n")}</pre>}
       {Object.entries(check.script?.trades ?? {}).map(([name, symbols]) => (
         <div key={name}><span className="font-semibold text-slate-100">{name}</span> may buy: {symbols.join(", ")}</div>
       ))}

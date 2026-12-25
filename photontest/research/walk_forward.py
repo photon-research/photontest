@@ -1,37 +1,35 @@
 """P3-D2: true walk-forward optimization (nests the D1 optimizer; recon-neutral).
 
 For each OOS window: optimize parameters on the in-sample window (D1 optimize), FREEZE the winner,
-then run it forward on the out-of-sample window — with pre-window WARMUP bars so indicators are warm
-at OOS start — and score ONLY the within-window OOS bars. Each window is an independent diagnostic:
+then run it forward on the out-of-sample window and score ONLY the window's own bars. Every run, training
+or test, reads all earlier bars, so an indicator has the value it has in one long run; trading starts at the
+training window, and ``warmup_bars`` before the test window. Each window is an independent diagnostic:
 holdings, cash, orders, and switching costs do not carry between winners. Non-overlapping windows may
 also produce a hypothetical compounded index; overlapping windows retain their individual evidence
 but have no combined investment history or aggregate candidate-return matrix.
 
 Recon-neutral: builds a fresh SharedDataCache per window by date-slicing the source DataFrame and
-calls the engine as a black box; no engine edits. Daily assumption: one equity point per date
-(OOS scoring takes the last n_oos equity points, robust to warmup-count off-by-one).
+calls the engine as a black box; no engine edits. One equity point per date: a window is the last
+bars of its run, cut by ``slice_economic_result``.
 """
 from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Optional
 
 import numpy as np
 
-from .optimizer import _select_portfolio_result, optimize
+from .optimizer import _curve_to_returns, _select_portfolio_result, _unpack_build, optimize
 from .provenance import identity
-from .result_slicing import slice_economic_result
+from .result_slicing import join_windows, slice_economic_result
 from .types import SampleDescriptor
 
 logger = logging.getLogger(__name__)
 
-# P2.4: default pre-window warmup so each OOS forward run starts with WARM indicator state. With a
-# cold start (warmup_bars=0) the first OOS bars run on indicators with no history (NaN / no signal),
-# which biases the stitched OOS curve. 60 covers common lookbacks (SMA-50, RSI-14, ATR-14, ...) with
-# margin; ``warm_start = max(0, oos_start - warmup_bars)`` clamps it to whatever prior data exists,
-# so short series are harmless and the scored OOS window (last n_oos points) is unchanged.
+# Bars a test window's run trades before the window, so it opens with the positions the strategy would hold.
+# Indicators do not depend on it: they read every earlier bar. Clamped to the bars there are.
 DEFAULT_WFO_WARMUP_BARS = 60
 
 
@@ -162,7 +160,7 @@ def build_wfo_run_identity(
 ) -> dict[str, Any]:
     """Bind the optimizer contract and every WFO-specific reconstruction input."""
     return {
-        "schema_version": 1,
+        "schema_version": 2,  # 2: windows read all earlier bars (0.11.1); older ones cannot be resumed
         "optimization_identity": dict(optimization_identity),
         "windows": list(window_plan),
         "anchored": bool(anchored),
@@ -176,11 +174,38 @@ def _unique_dates(df) -> list:
     return list(dict.fromkeys(df.index.get_level_values(0)))  # preserve order, unique
 
 
-def _slice_by_dates(df, date_set):
+def _trading_from(build, dates: list, first: int):
+    """``build`` whose runs start trading on bar ``first`` and only read the bars before it."""
+    if first == 0:
+        return build
+
+    def build_from(config):
+        built = _unpack_build(build(config))
+        options = dict(built.options or {})
+        own = options.pop("start_idx", None)  # the engine too reads it before ``analysis_start``
+        if own is None and options.get("analysis_start") is not None:
+            from photontest.engine.run import derive_start_idx
+
+            own = derive_start_idx(dates, analysis_start=options["analysis_start"])
+        if own is not None and own > first:
+            return built  # the strategy's own later start stays
+        # The run starts on this bar also when a strict indicator is not ready yet: it reads as not available.
+        options.update(analysis_start=str(dates[first]), rt_execution_warmup=False)
+        return replace(built, options=options)
+
+    return build_from
+
+
+def _window_run(df, dates: list, build, start: int, last: int, run_in: int = 0) -> tuple:
+    """What the window ``[start, last]`` runs on: every bar up to its last one, ``build`` trading from ``run_in`` bars
+    before it, and the window's own dates."""
+    from photontest.shared_cache import SharedDataCache
+
+    first = max(0, start - max(0, int(run_in)))
     # pandas Index.isin (NOT np.isin) — np.isin fails to match Timestamp objects against a
     # datetime64[ns] level and silently returns an empty slice.
-    lvl0 = df.index.get_level_values(0)
-    return df[lvl0.isin(list(date_set))]
+    loaded = df[df.index.get_level_values(0).isin(dates[:last + 1])]
+    return SharedDataCache.from_df(loaded), _trading_from(build, dates, first), dates[start:last + 1]
 
 
 def _sample_descriptor(
@@ -241,7 +266,7 @@ def _oos_alignment_error(
     if len(equity_curve) < len(expected_dates):
         return (
             f"equity curve has {len(equity_curve)} points for "
-            f"{len(expected_dates)} loaded dates"
+            f"{len(expected_dates)} window dates"
         )
     observed_dates = portfolio.get("bar_dates")
     if observed_dates is None:
@@ -261,40 +286,30 @@ def _oos_alignment_error(
     return None
 
 
-def _oos_forward_returns(build, cfg, oos_cache, *, n_oos: int, initial_capital: float, eng) -> dict:
-    """Run one candidate on one warmed OOS sample with an explicit cell status."""
-    from .optimizer import _curve_to_returns
+def _run_window(run: tuple, config: dict, initial_capital: float) -> tuple[Optional[dict], str, Optional[str]]:
+    """Run one setting on a ``_window_run`` and cut the window out: ``(row, status, error)``."""
+    from . import optimizer
+
+    cache, build, window_dates = run
     try:
-        strategies, options = build(cfg)
-        results = eng.run_backtest_advanced_fast(strategies, oos_cache, initial_capital, options=options or {})
-        port = _select_portfolio_result(results)
-        eq = list(port.get("equity_curve") or [])
+        strategies, options = build(config)
+        portfolio = _select_portfolio_result(optimizer._eng.run_backtest_advanced_fast(
+            strategies, cache, initial_capital, options=options or {}))
+        equity = list(portfolio.get("equity_curve") or [])
+        if not equity:
+            return None, "empty", "engine produced no equity curve"
+        error = _oos_alignment_error(equity, portfolio, window_dates)
+        if error:
+            return None, "alignment_error", error
+        start = len(equity) - len(window_dates)
+        return slice_economic_result(portfolio, start=start, stop=len(equity)), "ok", None
     except Exception as exc:
-        logger.warning("WFO candidate OOS run failed for %s: %s", cfg, exc)
-        return {"status": "error", "returns": None, "error": str(exc)}
-    raw_expected_dates = getattr(oos_cache, "all_dates", None)
-    if raw_expected_dates is None:
-        return {
-            "status": "alignment_error",
-            "returns": None,
-            "error": "OOS cache is missing all_dates; cannot verify candidate OOS alignment",
-        }
-    expected_dates = list(raw_expected_dates)
-    alignment_error = _oos_alignment_error(eq, port, expected_dates)
-    if alignment_error:
-        return {
-            "status": "alignment_error",
-            "returns": None,
-            "error": alignment_error,
-        }
-    oos_slice = slice_economic_result(port, start=len(eq) - n_oos, stop=len(eq))
-    returns = _curve_to_returns(
-        oos_slice["equity_curve"],
-        initial_capital=oos_slice["initial_capital"],
-    )
-    if not returns:
-        return {"status": "empty", "returns": None, "error": "no valid OOS return periods"}
-    return {"status": "ok", "returns": returns, "error": None}
+        logger.warning("window run failed for %s: %s", config, exc)
+        return None, "error", str(exc)
+
+
+def _window_returns(row: dict) -> list[float]:
+    return _curve_to_returns(row["equity_curve"], initial_capital=row["initial_capital"])
 
 
 def _cfg_key(cfg: dict):
@@ -523,6 +538,10 @@ def walk_forward_optimize(
     (rolling). Returns per-window winners and, only for non-overlapping windows, a hypothetical
     independent-window OOS index.
 
+    ``warmup_bars``: how many bars the winner trades before each OOS window, so the window opens with the
+    positions it would hold; they are not scored. In-sample windows open flat. Indicators read every earlier
+    bar in both, whatever this number is.
+
     ``in_sample_bars`` / ``oos_bars`` / ``step_bars`` (P2.9, opt-in): when ``oos_bars`` (and
     ``in_sample_bars``) are supplied, the timeline is windowed by EXPLICIT bar counts (RealTest-style)
     instead of the even ``n_windows`` split — anchored IS expands from index 0 each window, rolling IS
@@ -552,9 +571,6 @@ def walk_forward_optimize(
         inspect the counts.
 
     ``n_workers`` is passed to each window's in-sample :func:`optimize` (its process pool)."""
-    from photontest.shared_cache import SharedDataCache
-    from . import optimizer as _optimizer
-    _eng = _optimizer._eng
     from photontest.metrics.calculator import MetricsCalculator
     from .optimizer import resolve_direction, resolve_objective, validate_objective_label
 
@@ -597,9 +613,6 @@ def walk_forward_optimize(
     if len(prior_windows) > len(window_specs):
         raise ValueError("WFO resume contains more windows than the frozen plan")
     windows: list[WFOWindow] = []
-    concat_equity: list[float] = []
-    concat_dates: list = []
-    level = 100.0  # compounding base for the stitched OOS curve
 
     # P1.5b candidate-OOS capture state. ``cand_keys`` is the canonical searched-config order (set
     # from the first window); ``cand_cols[key]`` accumulates that config's stitched OOS returns
@@ -659,12 +672,6 @@ def walk_forward_optimize(
                     f"WFO resume window {expected_index} is missing OOS opening equity; "
                     "rerun WFO without resume into a new output to use corrected sample returns"
                 )
-            base = prior.oos_opening_equity
-            if base:
-                for equity in prior.oos_equity:
-                    concat_equity.append(level * (equity / base))
-                level = concat_equity[-1]
-                concat_dates.extend(prior.oos_dates)
         windows.append(prior)
 
     for i, (is_pos, oos_pos) in enumerate(
@@ -676,8 +683,6 @@ def walk_forward_optimize(
         is_dates = [dates[p] for p in is_pos]
         oos_dates = [dates[p] for p in oos_pos]
         warm_start = max(0, oos_pos[0] - int(warmup_bars))
-        oos_with_warm_dates = [dates[p] for p in range(warm_start, oos_pos[-1] + 1)]
-        n_oos = len(oos_pos)
         is_rng = (is_dates[0], is_dates[-1])
         oos_rng = (oos_dates[0], oos_dates[-1])
         training_sample = _sample_descriptor(
@@ -698,8 +703,10 @@ def walk_forward_optimize(
         )
 
         # --- IS: optimize on the in-sample window (nested D1) ---
-        is_res = optimize(build, SharedDataCache.from_df(_slice_by_dates(df, is_dates)),
+        is_cache, is_build, _ = _window_run(df, dates, build, is_pos[0], is_pos[-1])
+        is_res = optimize(is_build, is_cache,
                           param_space, objective=objective, method=method, direction=direction,
+                          score_bars=len(is_pos),
                           initial_capital=initial_capital, seed=seed, n_iter=n_iter,
                           max_trials=max_trials, sample_descriptor=training_sample,
                           should_cancel=cancel_fn, n_workers=n_workers)
@@ -719,49 +726,18 @@ def walk_forward_optimize(
         # (don't re-run the IS window). §5.1 needs the grouped dict, not just the scalar objective.
         is_metrics = dict(is_res.best.metrics) if is_res.best.metrics else {}
 
-        # --- OOS: run the FROZEN winner forward with warmup, score within-window ---
-        oos_cache = SharedDataCache.from_df(_slice_by_dates(df, oos_with_warm_dates))
-        if capture_candidate_oos and getattr(oos_cache, "all_dates", None) is None:
-            alignment_error = (
-                "OOS cache is missing all_dates; cannot verify candidate OOS alignment"
-            )
-            _on_window_failure(i, "oos_alignment", alignment_error)
+        # --- OOS: run the FROZEN winner forward and score its window only ---
+        oos_run = _window_run(df, dates, build, oos_pos[0], oos_pos[-1], warmup_bars)
+        oos_slice, run_status, error = _run_window(oos_run, best_cfg, initial_capital)
+        if oos_slice is None:
+            status, detail = (("oos_alignment", error) if run_status == "alignment_error"
+                              else ("empty_oos", f"OOS forward run produced no usable equity: {error}"))
+            _on_window_failure(i, status, detail)
             _record_window(WFOWindow(i, is_rng, oos_rng, best_cfg, is_res.best.objective,
-                                     is_res.n_trials, [], [], None, "oos_alignment",
+                                     is_res.n_trials, [], [], None, status,
                                      is_metrics=is_metrics, training_sample=training_sample,
                                      oos_sample=oos_sample))
             continue
-        oos_port: dict = {}
-        try:
-            strategies, options = build(best_cfg)
-            results = _eng.run_backtest_advanced_fast(strategies, oos_cache, initial_capital, options=options or {})
-            oos_port = _select_portfolio_result(results)
-            eq = list(oos_port.get("equity_curve") or [])
-        except Exception as exc:
-            logger.warning("WFO window %d OOS run failed for %s: %s", i, best_cfg, exc)
-            eq = []
-        if not eq:
-            _on_window_failure(i, "empty_oos", "OOS forward run produced no usable equity")
-            _record_window(WFOWindow(i, is_rng, oos_rng, best_cfg, is_res.best.objective,
-                                     is_res.n_trials, [], [], None, "empty_oos",
-                                     is_metrics=is_metrics, training_sample=training_sample,
-                                     oos_sample=oos_sample))
-            continue
-        alignment_error = _oos_alignment_error(eq, oos_port, oos_with_warm_dates)
-        if alignment_error:
-            _on_window_failure(i, "oos_alignment", alignment_error)
-            _record_window(WFOWindow(i, is_rng, oos_rng, best_cfg, is_res.best.objective,
-                                     is_res.n_trials, [], [], None, "oos_alignment",
-                                     is_metrics=is_metrics, training_sample=training_sample,
-                                     oos_sample=oos_sample))
-            continue
-        # OOS metrics: MetricsCalculator on the within-window OOS slice (so Sharpe etc. reflect
-        # only the out-of-sample bars, not warmup). WFE = OOS objective / IS objective (guard 0/None).
-        oos_slice = slice_economic_result(
-            oos_port,
-            start=len(eq) - n_oos,
-            stop=len(eq),
-        )
         oos_eq = list(oos_slice["equity_curve"])
         opening_equity = oos_slice["initial_capital"]
         oos_ret = (
@@ -769,11 +745,7 @@ def walk_forward_optimize(
             if opening_equity
             else None
         )
-        if opening_equity:
-            for e in oos_eq:
-                concat_equity.append(level * (e / opening_equity))
-            level = concat_equity[-1] if concat_equity else level
-            concat_dates.extend(oos_dates[:len(oos_eq)])
+        # WFE = OOS objective / IS objective (guard 0/None).
         try:
             oos_metrics = MetricsCalculator(oos_slice).calculate_all()
         except Exception as exc:
@@ -802,11 +774,7 @@ def walk_forward_optimize(
                 "window": i,
                 "configs": [dict(cfg) for _key, cfg in win_cand],
             })
-            capture_windows.append({
-                "window": i,
-                "cache": oos_cache,
-                "n_oos": n_oos,
-            })
+            capture_windows.append((i, oos_pos[0], oos_pos[-1]))
 
     candidate_oos_returns = None
     if capture_candidate_oos and overlapping_oos:
@@ -831,28 +799,25 @@ def walk_forward_optimize(
         cand_cols = {key: [] for key in cand_keys}
         cells: list[dict] = []
         complete = True
-        for window in capture_windows:
+        for window, start, last in capture_windows:
+            oos_run = _window_run(df, dates, build, start, last, warmup_bars)  # one window's table at a time
             for key in cand_keys:
                 if cancel_fn():
                     cancelled = True
                     complete = False
                     break
-                result = _oos_forward_returns(
-                    build,
-                    candidate_configs_by_key[key],
-                    window["cache"],
-                    n_oos=window["n_oos"],
-                    initial_capital=initial_capital,
-                    eng=_eng,
-                )
+                row, run_status, error = _run_window(oos_run, candidate_configs_by_key[key], initial_capital)
+                returns = _window_returns(row) if row else []
+                if row and not returns:
+                    run_status, error = "empty", "no valid OOS return periods"
                 cells.append({
-                    "window": window["window"],
+                    "window": window,
                     "config": dict(candidate_configs_by_key[key]),
-                    "status": result["status"],
-                    "error": result.get("error"),
+                    "status": run_status,
+                    "error": error,
                 })
-                if result["status"] == "ok":
-                    cand_cols[key].extend(result["returns"])
+                if run_status == "ok":
+                    cand_cols[key].extend(returns)
                 else:
                     complete = False
             if cancelled:
@@ -873,6 +838,8 @@ def walk_forward_optimize(
     mean_wfe = float(np.mean(wfes)) if wfes else None
     aggregate_status = "hypothetical_independent_window_index"
     aggregate_reason = None
+    concat_dates, concat_equity = join_windows(
+        ((w.oos_dates, w.oos_equity, w.oos_opening_equity) for w in windows if w.status == "ok"), 100.0)
     if overlapping_oos:
         concat_equity = []
         concat_dates = []
@@ -951,19 +918,16 @@ def cross_validated_optimize(
     sample. A training sample split by the test block runs as separate continuous segments, scored
     as the bar-weighted mean of the segment objectives (RES-00). ``selection_score`` / ``cv_score``
     aggregate TRAINING objectives; validation objectives
-    and return series are reported separately and never influence selection. Validation caches include
-    a bounded pre-window warmup, but metrics and returns use only the validation dates.
+    and return series are reported separately and never influence selection. A validation run reads all
+    earlier bars and trades from ``warmup_bars`` before its fold; only the fold is scored. A training segment reads
+    its own bars only: one after the test block must not learn from the block's prices, not even as look-back.
 
     ``capture_candidate_returns`` (P1.5b, opt-in): also retain EACH config's per-fold OOS return
     SERIES on ``CVScoredConfig.fold_returns`` so the overfit gate can build a candidate x period OOS
     matrix and run honest RC/SPA/PBO over the REAL candidate set (NOT folds-as-models). Off by
     default; stores return series only (bounded memory)."""
-    from photontest.shared_cache import SharedDataCache
-    from . import optimizer as _optimizer
-    _eng = _optimizer._eng
     from photontest.metrics.calculator import MetricsCalculator
     from .optimizer import (
-        _curve_to_returns,
         _grid_configs,
         _random_configs,
         resolve_direction,
@@ -999,23 +963,16 @@ def cross_validated_optimize(
         warm_start = max(0, validation_pos[0] - max(0, int(warmup_bars)))
         warmup_pos = list(range(warm_start, validation_pos[0]))
         warmup_dates = [dates[pos] for pos in warmup_pos]
-        loaded_validation_dates = warmup_dates + validation_dates
         # RES-00: the training sample of a middle fold is two runs of bars (before and after
-        # the test block); each runs on its own so no position spans the test period.
+        # the test block); each runs on its own bars so neither a position nor a look-back spans the test period.
         train_segments = np.split(
             np.asarray(train_pos), np.flatnonzero(np.diff(train_pos) > 1) + 1
         )
         fold_inputs.append({
             "index": fold_index,
-            "train_caches": [
-                (SharedDataCache.from_df(_slice_by_dates(df, [dates[p] for p in segment])),
-                 len(segment))
-                for segment in train_segments
-            ],
-            "validation_cache": SharedDataCache.from_df(
-                _slice_by_dates(df, loaded_validation_dates)
-            ),
-            "n_validation": len(validation_dates),
+            "train_runs": [_window_run(df, dates[int(segment[0]):], build, 0, len(segment) - 1)
+                           for segment in train_segments],
+            "validation_run": _window_run(df, dates, build, validation_pos[0], validation_pos[-1], warmup_bars),
             "training_sample": _sample_descriptor(
                 role="training",
                 score_dates=train_dates,
@@ -1038,60 +995,29 @@ def cross_validated_optimize(
             return None
         return float(np.median(values)) if agg == "median" else float(np.mean(values))
 
-    def _evaluate(cache, cfg, *, n_scored: Optional[int] = None):
+    def _evaluate(run, cfg):
+        row, status, error = _run_window(run, cfg, initial_capital)
+        if row is None:
+            return {"status": status, "error": error}
         try:
-            strategies, options = build(cfg)
-            result = _eng.run_backtest_advanced_fast(
-                strategies, cache, initial_capital, options=options or {},
-            )
-            portfolio = _select_portfolio_result(result)
-            equity = list(portfolio.get("equity_curve") or [])
-            if not equity:
-                return {"status": "empty", "error": "engine produced no equity curve"}
-            if n_scored is not None:
-                raw_expected_dates = getattr(cache, "all_dates", None)
-                expected_dates = list(raw_expected_dates) if raw_expected_dates is not None else []
-                alignment_error = _oos_alignment_error(equity, portfolio, expected_dates)
-                if alignment_error:
-                    return {"status": "alignment_error", "error": alignment_error}
-                equity = equity[-int(n_scored):]
-            if n_scored is not None:
-                scored_portfolio = slice_economic_result(
-                    portfolio,
-                    start=len(portfolio.get("equity_curve") or []) - int(n_scored),
-                    stop=len(portfolio.get("equity_curve") or []),
-                )
-            else:
-                scored_portfolio = dict(portfolio)
-            metrics = MetricsCalculator(scored_portfolio).calculate_all()
-            raw_score = obj_fn(metrics, scored_portfolio)
+            raw_score = obj_fn(MetricsCalculator(row).calculate_all(), row)
             if raw_score is None or not math.isfinite(float(raw_score)):
                 return {"status": "invalid_objective", "error": "objective is not finite"}
-            return {
-                "status": "ok",
-                "score": float(raw_score),
-                "returns": _curve_to_returns(
-                    equity,
-                    initial_capital=(
-                        scored_portfolio.get("initial_capital")
-                        if n_scored is not None else None
-                    ),
-                ),
-            }
+            return {"status": "ok", "score": float(raw_score), "returns": _window_returns(row)}
         except Exception as exc:
             logger.warning("CV fold eval failed for %s: %s", cfg, exc)
             return {"status": "error", "error": str(exc)}
 
-    def _evaluate_training(segments, cfg):
+    def _evaluate_training(runs, cfg):
         """Bar-weighted mean of the segment scores; any failed segment fails the fold."""
-        results = [_evaluate(cache, cfg) for cache, _ in segments]
+        results = [_evaluate(run, cfg) for run in runs]
         failed = next((r for r in results if r["status"] != "ok"), None)
         if failed is not None or len(results) == 1:
             return failed or results[0]
-        total = sum(n for _, n in segments)
+        bars = [len(window_dates) for *_, window_dates in runs]
         return {
             "status": "ok",
-            "score": sum(r["score"] * n for r, (_, n) in zip(results, segments)) / total,
+            "score": sum(r["score"] * n for r, n in zip(results, bars)) / sum(bars),
         }
 
     scored: list[CVScoredConfig] = []
@@ -1101,10 +1027,8 @@ def cross_validated_optimize(
         fold_returns: list[Optional[list]] = []
         fold_results: list[dict] = []
         for fold in fold_inputs:
-            train_result = _evaluate_training(fold["train_caches"], cfg)
-            validation_result = _evaluate(
-                fold["validation_cache"], cfg, n_scored=fold["n_validation"],
-            )
+            train_result = _evaluate_training(fold["train_runs"], cfg)
+            validation_result = _evaluate(fold["validation_run"], cfg)
             if train_result["status"] == "ok":
                 training_scores.append(train_result["score"])
             if validation_result["status"] == "ok":

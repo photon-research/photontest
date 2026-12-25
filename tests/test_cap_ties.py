@@ -31,7 +31,7 @@ def _entries(side, options):
             "qty_round_step": 0}
     _, loop, _ = _simulate([strategy], _frame(), dict(base, **options, bar_core="off"), CAPITAL)
     _, core, _ = _simulate([strategy], _frame(), dict(base, **options, bar_core="auto"), CAPITAL)
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     return len(loop.trades[0])
 

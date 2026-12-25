@@ -45,7 +45,7 @@ def _held_a(exit_stop, **kw):
                             symbols=["AAA"], **kw), entry
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_finding1_pending_orders_are_the_opening_ones(bar_core):
     # One strategy: its buy limit at 99 on BBB rests from bar 1 (B's low 99.5 misses it); on bar 2 it fills only
     # when B's low reaches it, and AAA is bought at the open. AAA's attached stop reads PendingCount: 1 after the
@@ -68,7 +68,7 @@ def test_finding1_pending_orders_are_the_opening_ones(bar_core):
                          bar_core=bar_core, entry_order_days=5)
     assert [r for r in out["calm"][0] if r[1] == 0] == []
     assert [r for r in out["fill"][0] if r[1] == 0] == []
-    assert out["fill"][1] == out["calm"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == out["calm"][1] == None
 
 
 def _target_b(qty, timing):
@@ -77,7 +77,7 @@ def _target_b(qty, timing):
                             symbols=["BBB"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_finding2_equal_size_target_reversal_is_not_seen(bar_core):
     # A and target B each hold 10 at 100 (cash 8,000); on bar 2 B's NextClose target reverses +10 to -10 at
     # 100. A's bar-2 stop reads AccountEquity: 10,000 at the open, so it stays 50
@@ -93,10 +93,10 @@ def test_finding2_equal_size_target_reversal_is_not_seen(bar_core):
                          bar_core=bar_core, liquidate_on_end=False)
     assert out["calm"][0] == []
     assert out["fill"][0] == out["calm"][0]
-    assert out["fill"][1] == out["calm"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == out["calm"][1] == None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_finding4_spill_addition_to_a_held_position_is_not_seen(bar_core):
     # bar 1: A's 20-share buy limit at 99 fills 10 (10% of bar 0's volume of 100); the other 10 rest at 99.
     # On bar 2 the remainder fills only when the low reaches 99. A's bar-2 stop reads position_shares: 10 at
@@ -118,10 +118,10 @@ def test_finding4_spill_addition_to_a_held_position_is_not_seen(bar_core):
                          entry_order_days=5)
     assert out["calm"][0] == []
     assert out["fill"][0] == out["calm"][0]
-    assert out["fill"][1] == out["calm"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == out["calm"][1] == None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_finding5_attached_stop_of_an_open_entry_does_not_see_a_later_intrabar_entry(bar_core):
     # bar 2: A buys 10 AAA at the open of 100 (cash 9,000); B's buy limit at 90 fills only when B's low reaches
     # it (cash 8,100). A's attached stop reads Cash: 9,000 after the open phase, so it stays 50
@@ -142,11 +142,14 @@ def test_finding5_attached_stop_of_an_open_entry_does_not_see_a_later_intrabar_e
                          bar_core=bar_core)
     assert out["calm"][0] == []
     assert out["fill"][0] == out["calm"][0]
-    assert out["fill"][1] == out["calm"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == out["calm"][1] == None
 
 
-BAR_DATA_TRADES = [(2, 99.427092, 3, "stop", 98.994211), (4, 99.032565, 5, "stop", 98.571863),
-                   (6, 99.030201, 6, "limit", 99.426321), (7, 99.135615, 8, "limit", 99.532157)]
+# The entries are limits filled inside the bar. An exit that the price reaches after such an entry for certain is taken on the
+# entry bar: the stops of bars 4 and 9 lie below the limit the price fell through, and bar 5 closes above its target
+BAR_DATA_TRADES = [(2, 99.427092, 3, "stop", 98.994211), (4, 99.032565, 4, "stop", 98.59367),
+                   (5, 98.540359, 5, "limit", 98.93452), (6, 99.030201, 6, "limit", 99.426321),
+                   (7, 99.135615, 8, "limit", 99.532157), (9, 97.762149, 9, "stop", 97.25426)]
 
 
 def _bar_data_run(low_b, bar_core):
@@ -181,18 +184,18 @@ def _bar_data_run(low_b, bar_core):
                                   initial_capital=10_000.0, symbols=["AAA", "BBB"])
     state = run_simulation(portfolio, selector_mode="sequential",
                            options={"bar_core": bar_core, "fee_bps": 0.0, "slippage_bps": 0.0})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     rows = [(t["entry_date"], round(t["entry_price"], 6), t["exit_date"], t["exit_kind"], round(t["exit_price"], 6))
             for t in state.trades[0]]
     return rows, len(state.trades[1])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_bar_data_levels_are_unchanged(bar_core):
     calm, calm_b = _bar_data_run(0.0, bar_core)
     fill, fill_b = _bar_data_run(3.0, bar_core)
     assert fill_b > calm_b  # the control: B fills more with the lower lows
-    assert fill == calm == BAR_DATA_TRADES  # the trades of main 80c43d647 (before Wave S)
+    assert fill == calm == BAR_DATA_TRADES
 
 
 def test_finding10_rust_refuses_an_extern_cash_read_in_an_exit_level():
@@ -280,7 +283,7 @@ def test_rust_bar_data_levels_are_unchanged():
     assert out[3.0][0] == out[0.0][0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_8a_finding4_attached_stop_of_an_intrabar_entry_does_not_see_an_earlier_processed_intrabar_entry(bar_core):
     # bar 2: B (created first) buys 10 BBB at limit 90, then A buys 10 AAA at limit 99, in creation order. Nothing says
     # B's 90 traded before A's 99. A's attached stop reads Cash: 9,010 after its own fill on the opening account
@@ -303,10 +306,10 @@ def test_8a_finding4_attached_stop_of_an_intrabar_entry_does_not_see_an_earlier_
                          bar_core=bar_core)
     assert out["calm"][0] == []
     assert out["fill"][0] == out["calm"][0]
-    assert out["fill"][1] == out["calm"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == out["calm"][1] == None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_8b_attached_stop_counts_itself_but_not_an_earlier_processed_intrabar_entry(bar_core):
     # One strategy, bar 2: its BBB buy limit at 99 is processed after its AAA buy limit at 90 (symbol order). BBB's
     # attached stop reads PosCount: 1 on the opening account with its own fill (it counts itself), so it stays 50;
@@ -326,7 +329,7 @@ def test_8b_attached_stop_counts_itself_but_not_an_earlier_processed_intrabar_en
         out[name] = _run([a], {"O": o, "H": h, "L": low, "C": c, "entry_a": entry, "lim": lim}, bar_core=bar_core)
     assert out["calm"][0] == []
     assert out["fill"][0] == out["calm"][0]
-    assert out["fill"][1] == ("core" if bar_core == "auto" else None)
+    assert out["fill"][1] == None
 
 
 def _counted_run(exit_stop, bar_core="off"):
@@ -345,9 +348,8 @@ def _counted_run(exit_stop, bar_core="off"):
 
 
 def test_8b_a_price_only_attached_level_makes_no_account_copy():
-    # FillPrice and bar data only: no opening copy, and the compiled core keeps the strategy
+    # FillPrice and bar data only: no opening copy
     assert _counted_run("FillPrice - 5") == (0, None)
-    assert _counted_run("FillPrice - 5", "auto") == (0, "core")
     assert _counted_run("if(Cash < 8500, 101, 50)")[0] > 0
 
 

@@ -28,7 +28,7 @@ def _shares(side, options):
             'exposure_mode': 'weight'}
     _, loop, _ = _simulate([strategy], _frame(), dict(base, **options, bar_core='off'), 10000.)
     _, core, _ = _simulate([strategy], _frame(), dict(base, **options, bar_core='auto'), 10000.)
-    assert core.core_path == 'core'
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     return sum(trade['shares'] for trade in loop.trades[0])
 

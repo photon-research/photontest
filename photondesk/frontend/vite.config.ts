@@ -111,6 +111,8 @@ export default defineConfig({
     host: frontendHost,
     port: frontendPort,
     strictPort: true,
+    // New script offers the ready scripts of the Python package (src/templates/rtsTemplate.ts).
+    fs: { allow: [".", "../../photontest/quickstart"] },
     watch: {
       ignored: [
         "**/test-results/**",

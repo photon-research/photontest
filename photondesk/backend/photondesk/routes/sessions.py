@@ -111,10 +111,21 @@ def delete_session(session_id: str):
 
 @router.post("/{session_id}/clone", response_model=SessionOut, status_code=201)
 def clone_session(session_id: str):
-    session = _get_store().clone(session_id)
+    from pathlib import Path
+
+    from photondesk.services.library_service import copy_rts_file
+
+    session = _get_store().get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    return session
+    if session.source_format != "rts" or not session.origin_path:
+        return _get_store().clone(session_id)
+    path = Path(session.origin_path)
+    try:
+        copy, stamp = copy_rts_file(path, session.source_text or "", session.origin_file)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not write a copy of {path}: {exc.strerror or exc}") from exc
+    return _get_store().clone(session_id, str(copy), stamp)
 
 
 def _parse_and_validate_pts(source_text: str) -> tuple[dict | None, list[dict], bool]:

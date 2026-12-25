@@ -115,12 +115,13 @@ Yahoo and other downloaded prices need no folder. Review a script from someone e
 `list_columns` lists the trusted column functions a script can name in `Column(...)`: their outputs, parameters with
 defaults, warm-ups, extra inputs, full-history outputs and, for a weights tree, its nodes and slots; a node that trades at clock times on minute bars
 shows its slot as `{"at": ["09:31", "every 5m 09:35-11:15"], "flat": "11:20"}` (`flat` null: held overnight)
-(`docs/guides/WEIGHT_BOOKS.md`; every block: `docs/reference/WEIGHT_BOOKS_REFERENCE.md`). A tree's parameters are named `<node>__<param>`; pass them in `Column(...)` like any parameter.
+(`docs/guides/WEIGHT_BOOKS.md`; every block: `docs/reference/WEIGHT_BOOKS_REFERENCE.md`). A tree's parameters are named `<node>__<param>`, and a part's weight `<node>__weight` (0: the part holds nothing, its warm-up still counts); pass them in `Column(...)` like any parameter.
 A script can also write the tree itself as `Node:` sections from installed blocks (`Leaf("module:function", ...)`
 for a one-output column; combiners `Sum`, `Priority`, `InverseVol`; node overlays `Rebalance`, `VolTarget`, `DrawdownBrake`, `GrossCap`, `Scale`,
-`WeekdayScale`, `VolRatio`, `DispersionScale`, `AtrGate`; event overlays `Hedge`, `IntervalCap`, `SymbolCaps`,
+`WeekdayScale`, `VolRatio`, `DispersionScale`, `AtrGate`; event overlays `VolTarget` (the whole book), `Hedge`, `IntervalCap`, `SymbolCaps`,
 `PairNetting`, `MinChange`, `EventWindow`, `StressScale`, `DrawdownLadder`), traded by a
-strategy with the one field `Weights: <Node>`; on minute bars a Node's slot is
+strategy with the one field `Weights: <Node>`; a Node's slot is `CloseToClose`, `Overnight` or `Day`, or for a whole book
+that decides in the evening `NextOpen` (backtests only); on minute bars a Node's slot is
 `Slot: Times("09:31", "every 5m 09:35-11:15", flat = "11:20")` and `Settings` needs `Calendar: XNYS` (`docs/RTS_LANGUAGE.md`, Nodes); `check_script`
 names its errors and the sweep tools vary its numbers. A Node may also hold a whole script as its only part
 (`Script("file.rts", Name = value)`, `docs/RTS_LANGUAGE.md` "Scripts as parts"): it runs as a model and adds its
@@ -134,10 +135,12 @@ recoverable, so `live_get_deployment` still shows the deployment active.
 A column or leaf may also read a dated series that is not a symbol (a volatility index, a spread, a rate) as
 `bars["VIX"]`: declare it in `inputs` and name its file in the run option `series` (`{"VIX": {"path": ..., "at":
 "close" | "open", "stale": "last" | "missing"}}`; `docs/guides/COLUMNS_AND_LEARN.md`, "Dated series that are not
-symbols"). There is no RTS syntax for it yet. A late live value gives the recoverable reason `series_value_stale:<name>`.
+symbols"). That option works from Python (`pt.run_backtest`, `pt.run_rts`) and in a live config. The MCP tools refuse it
+in `engine_options` and there is no RTS syntax for it, so run such a book from Python. A late live value gives the
+recoverable reason `series_value_stale:<name>`.
 A live futures book (PhotonOMS on IBKR, daily `next_open` target owners) reports its futures faults by root or
 research symbol in the same reasons: `futures_roll_due:<symbol>` (warning) and `futures_roll_overdue:<symbol>`,
-`futures_contracts_conflict:<root>`, `futures_contract_mismatch:<symbol>` (critical; `photontest_live/README.md`,
+`futures_contracts_conflict:<root>`, `futures_contract_mismatch:<symbol>` (critical; `docs/live/REFERENCE.md`,
 "Futures books").
 
 ### Python columns written by the agent (`--python-dir`, off by default)

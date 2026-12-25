@@ -40,7 +40,10 @@ import type { RunPeriods, StatsPeriod, StatsRow, StrategyExposure } from "@/type
 const BOOK = "Account";
 /** The account's name in saved tables, as it always was. */
 const BOOK_IN_FILES = "Portfolio";
-const rowName = (row: StrategyRow): string => row.strategy ?? (row.isBook ? BOOK : LEFTOVER_CASH_LABEL);
+/** A strategy's name as shown: a tracker says that it is not part of the account, as the command line does. */
+const shownName = (name: string, tracker: boolean): string => (tracker ? `${name} (tracker)` : name);
+const rowName = (row: StrategyRow): string =>
+  row.strategy !== null ? shownName(row.strategy, row.isTracker) : row.isBook ? BOOK : LEFTOVER_CASH_LABEL;
 const BOOK_COLOR = "#cbd5e1";
 
 export const strategyCurveKey = (name: string): string => `Strategy: ${name} [alloc]`;
@@ -60,6 +63,7 @@ export interface StrategyRow {
   runLabel: string;
   strategy: string | null;
   isBook: boolean;
+  isTracker: boolean;
   period: string;
   color: string;
   metrics: Record<string, number | null>;
@@ -91,6 +95,7 @@ export function toStrategyRows(
       runLabel: run?.label ?? row.run_id,
       strategy: isBook ? null : (row.strategy ?? null),
       isBook,
+      isTracker: !!row.is_tracker,
       period: row.period,
       color: isBook ? BOOK_COLOR : colorOf(row, run),
       metrics: row.metrics ?? {},
@@ -284,6 +289,10 @@ export default function StrategyView({
     () => [...allRows.filter((r) => r.strategy === null && !r.isBook), ...allRows.filter((r) => r.isBook)],
     [allRows],
   );
+  const trackers = useMemo(
+    () => new Set(stats.filter((s) => s.is_tracker).map((s) => `${s.run_id}:${s.strategy}`)),
+    [stats],
+  );
   const visibleRows = useMemo(() => [...bodyRows, ...bookRows], [bodyRows, bookRows]);
 
   // Keep the focused strategy when the period changes (row keys include the period).
@@ -359,7 +368,7 @@ export default function StrategyView({
     out.push({
       key: "_contribution",
       label: "Contrib %",
-      title: "Strategy Net Profit as a percent of the portfolio's (derived, not an engine metric).",
+      title: "Strategy Net Profit as a percent of the portfolio's (derived, not an engine metric). A tracker trades beside the account and has none.",
       value: (row) => row.contribution,
       polarity: "higher",
       text: (row) => (row.contribution === null ? "—" : `${row.contribution.toFixed(1)}%`),
@@ -410,6 +419,9 @@ export default function StrategyView({
         if (isHidden(ref.runId, name)) continue;
         const equity = es.curves[strategyCurveKey(name)];
         if (!equity) continue;
+        const tracker = trackers.has(seriesKey(ref.runId, name));
+        if (tracker && single && equityMode === "stacked") continue;  // it earns nothing for the account
+        const shown = shownName(name, tracker);
         const values = exposure?.series[name];
         const focused = focusedRow?.runId === ref.runId && focusedRow?.strategy === name;
         const eq = clip(es.dates, equity);
@@ -419,7 +431,7 @@ export default function StrategyView({
         if (eq.dates[0] !== es.dates[0]) returns[0] = 0;  // the bar before the period is where it starts from
         out.push({
           key: seriesKey(ref.runId, name),
-          label: single ? name : `${name} · ${ref.label}`,
+          label: single ? shown : `${shown} · ${ref.label}`,
           color: colorFor(name, ref),
           focused,
           dates: eq.dates,
@@ -430,7 +442,7 @@ export default function StrategyView({
       }
     }
     return out;
-  }, [runs, results, exposures, strategyNames, strategyFilter, hidden, focusedRow, single, colorFor, clip]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [runs, results, exposures, strategyNames, strategyFilter, hidden, focusedRow, single, colorFor, clip, trackers, equityMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // What the percentages are of, once per distinct answer (an older run says so).
   const percentNotes = useMemo(() => {
@@ -454,7 +466,7 @@ export default function StrategyView({
   }, [single, results, runs, clip]);
 
   const itemName = (row: StrategyRow, book: string) =>
-    `${row.strategy ?? book}${single ? "" : ` · ${row.runLabel}`}${period === "year" ? ` ${row.period}` : ""}`;
+    `${row.strategy === null ? book : rowName(row)}${single ? "" : ` · ${row.runLabel}`}${period === "year" ? ` ${row.period}` : ""}`;
   const analysisItems: AnalysisItem[] = useMemo(
     () => visibleRows
       .filter((row) => row.isBook || (row.strategy !== null && !isHidden(row.runId, row.strategy)))
@@ -584,7 +596,7 @@ export default function StrategyView({
                   className={`flex items-center gap-1 px-2 py-0.5 rounded text-mini border cursor-pointer ${off ? "border-slate-800 text-slate-500 opacity-50" : "border-slate-700 bg-slate-900 text-slate-300"}`}
                 >
                   <span className="w-2 h-2 rounded-full" style={{ backgroundColor: off ? "#475569" : colorFor(name, undefined) }} />
-                  {name}
+                  {shownName(name, trackers.has(seriesKey(runs[0].runId, name)))}
                 </button>
               );
             })}

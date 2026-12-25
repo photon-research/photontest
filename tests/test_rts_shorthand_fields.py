@@ -451,7 +451,7 @@ def test_check_and_audit_name_the_short_forms(tmp_path):
     with contextlib.redirect_stdout(out):
         assert _rts_check_main([str(path)]) == 0
     assert out.getvalue().splitlines()[-2:] == [
-        "PhotonTest additions (not RealTest): Default template, Hold, Symbols, Filter", "check: ok"]
+        "PhotonTest additions (not RealTest): Default template, Hold, Symbols, Filter", "check: ok. Prices and history are checked by the test."]
     report = audit_rts_file(path)
     assert not [finding for finding in report.findings if finding.compatibility_class in {"unknown", "unsupported"}]
     assert {finding.construct for finding in report.findings if finding.compatibility_class == "translated"

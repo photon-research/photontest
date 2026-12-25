@@ -4,7 +4,7 @@ For people who place their orders by hand. One command each evening gives you to
 sizes for what your broker really shows. It sends nothing to a broker.
 
 ```bash
-photontest evening dip.rts trend.rts   # the first evening: the scripts to follow
+photontest evening dip.rts trend.rts   # the first evening: your scripts
 photontest evening                     # every evening after that, when the US market has closed
 ```
 
@@ -77,5 +77,61 @@ ends with the command to run next. Older pages are in the folder `old`.
 - Add a script on any evening: `photontest evening new.rts`. Stop one: `photontest evening --drop old.rts`.
 - With `OrdersMode: Template` in `dip.rts`, `today_dip.csv` is the file for your broker. It exists only when the template can
   carry all orders on the page.
-- It cannot follow every script yet and says so by name: trades at the close, short sales, adding to a position, selling in
+- It cannot make sheets for every script yet and says so by name: trades at the close, short sales, adding to a position, selling in
   stages (`ExitQty`), rules that read their own past trades (`S.Equity`, `T.` words), intraday bars and `Learn`.
+
+## Let it start by itself
+
+```bash
+photontest evening --auto --message https://ntfy.sh/a-long-name-only-you-know
+photontest evening --stop
+```
+
+The computer's own scheduler then starts it once an hour, and it works from 45 minutes after the US market has closed, when Yahoo's
+closes are final. The computer has to be on; one that was asleep catches up. On Linux you have to be logged in, or run
+`loginctl enable-linger` once.
+
+- **Orders ready:** made without a question when no order of yours can have filled since your last answer.
+- **Check the account:** when an order can have filled, it waits for you. Run `photontest evening` and answer as always.
+- **Your phone** gets one message when there are orders, a question, prices missing or no sheet. On an evening with nothing to do it
+  stays quiet:
+
+```text
+2 orders for the open of 12/24/26.
+Check SPY at your broker, then run photontest evening. If all went as planned: 1 order for the open of 12/24/26.
+No prices of IWM yet. Trying again at 23:45.
+```
+
+For messages install the free app [ntfy](https://ntfy.sh) and subscribe to a long name that nobody can guess, or give the webhook of
+a Slack or Discord chat. Whoever knows the address can read or write there, so the messages name symbols and never your shares or
+money. Without `--message` it only makes the page.
+
+PhotonDesk has the same switch and the last page under Settings, Evening run.
+
+## Freeze a script and watch it on new days
+
+A backtest is easy to tune to days you have seen. This shows how a script does on days nobody has seen, with no orders and no
+broker:
+
+```bash
+photontest follow dip.rts           # freeze it as it is now, with its Includes and settings
+photontest evening                  # adds each new day, after your order sheets
+photontest follow --drop dip.rts    # end it; what it showed is kept
+```
+
+```text
+dip, frozen 12/23/26: 01/15/27 +0.31%. So far 14 unseen days, +1.2%, largest fall 0.8%.
+  01/06/27 was shown as -48.20% and is now +0.40%: a price was revised.
+```
+
+- **You change the script:** the frozen one goes on as it was, and the page says so. `photontest follow dip.rts` follows the new
+  one too, with its own first unseen day.
+- **An old price changes:** a day that moves by more than 0.05% of the account is named with both values, and the new one counts. A
+  new dividend can do this too: it moves all older prices a little, and a limit may then just be reached.
+- **More than one day in ten has changed:** the first line says so. The result is then no longer the one you froze.
+- **You missed some evenings:** all missing days come at once.
+- **Days set aside** that no test has shown yet are the first unseen days. Following opens them, and that is recorded.
+- The script needs `EndDate: Latest` or none. Scripts with `Offsets` cannot be followed yet.
+
+Each follow is one file in `PhotonTest/evening/follow` in your home folder. It works for every script `-test` can run, also those
+the order sheets cannot take.

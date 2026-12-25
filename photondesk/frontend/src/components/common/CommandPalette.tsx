@@ -41,8 +41,8 @@ export default function CommandPalette({ open, onClose, commands }: Props) {
   // Read from the current commands, so a list still loading fills in while it is open.
   const submenu = useMemo(() => {
     const parent = commands.find((cmd) => cmd.id === submenuId);
-    return parent?.submenu ? { title: parent.label, commands: parent.submenu() } : null;
-  }, [commands, submenuId]);
+    return parent?.submenu ? { title: parent.label, commands: parent.submenu(query) } : null;
+  }, [commands, submenuId, query]);
 
   const activeCommands = submenu ? submenu.commands : commands;
 

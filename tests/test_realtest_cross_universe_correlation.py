@@ -9,7 +9,7 @@ from photontest.realtest_execution import _strategy_from_dict
 from photontest.rts_import import import_rts
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_imported_strategy_executes_cross_universe_correlation_data_item(tmp_path, bar_core):
     source = tmp_path / "correlation.rts"
     source.write_text(
@@ -56,7 +56,7 @@ def test_imported_strategy_executes_cross_universe_correlation_data_item(tmp_pat
     assert result["trades"]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mask", ["IsOrder", "Shares > 0", "IsOrder or Shares > 0"])
 def test_runtime_correlation_mask_refuses_with_named_support_boundary(bar_core, mask):
     index = pd.MultiIndex.from_product(

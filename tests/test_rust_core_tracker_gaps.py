@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from tests.rust_core_reference import python_carry_reference  # noqa: F401  (Python's carry fields for the compare)
 from tests.test_mixed_source_execution import _coarse_strategy, _daily_frame, _fine_frame, _options

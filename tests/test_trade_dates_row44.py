@@ -47,23 +47,16 @@ def _run(strategies, frame, options):
     return result, paths
 
 
-def _three_cores(strategies, frame, check, options=None, bar_core=True):
-    """``check`` (the hand-computed RealTest answer) on the Python loop and the Python bar core, then Rust
-    (rust_only); all bar-exact. ``bar_core``: the bar core really compiles the run; else it hands the run to the loop
-    (TradeStat's symbol filter: the bar core refuses it)."""
+def _both_engines(strategies, frame, check, options=None):
+    """``check`` (the hand-computed RealTest answer) on the Python loop, then Rust (rust_only), bar-exact."""
     opts = {**OPTIONS, **(options or {})}
-    loop, loop_paths = _run(strategies, frame, {**opts, "core": "python", "bar_core": "off"})
-    assert loop_paths == [None]
+    loop, _ = _run(strategies, frame, {**opts, "core": "python"})
     check(loop)
-    core, core_paths = _run(strategies, frame, {**opts, "core": "python", "bar_core": "auto"})
-    assert (core_paths == ["core"]) == bar_core, core_paths
-    check(core)
     rust, _ = _run(strategies, frame, {**opts, "core": "rust_only"})
     assert all(row.get("core_path") == "rust" for row in _rows(rust))
     check(rust)
-    for candidate in (core, rust):
-        report = compare_results(loop, candidate, kind="case", exact=True)
-        assert report.passed, report.text()
+    report = compare_results(loop, rust, kind="case", exact=True)
+    assert report.passed, report.text()
     return loop
 
 
@@ -110,7 +103,7 @@ def test_trade_dates_are_yyyymmdd(skip, skipped):
         row = _rows(result)[0]
         assert _day(row, row["trades"][0], "exit_date") == "20240108"
 
-    _three_cores([_strategy(skip)], _bars(), check)
+    _both_engines([_strategy(skip)], _bars(), check)
 
 
 def test_trade_dates_without_a_trade_read_the_default():
@@ -119,7 +112,7 @@ def test_trade_dates_without_a_trade_read_the_default():
     def check(result):
         assert _entries(result) == [("A", "20240103")]
 
-    _three_cores([_strategy("IsNan(T.DateIn) == 0 or IsNan(T.DateOut) == 0")], _bars(), check)
+    _both_engines([_strategy("IsNan(T.DateIn) == 0 or IsNan(T.DateOut) == 0")], _bars(), check)
 
 
 def test_tradestat_symbol_filter_changes_the_answer():
@@ -134,8 +127,8 @@ def test_tradestat_symbol_filter_changes_the_answer():
     def filtered_check(result):
         assert sorted(_entries(result)) == [("A", "20240103"), ("B", "20240110")]
 
-    _three_cores([unfiltered], _bars(("A", "B")), unfiltered_check)
-    _three_cores([filtered], _bars(("A", "B")), filtered_check, bar_core=False)
+    _both_engines([unfiltered], _bars(("A", "B")), unfiltered_check)
+    _both_engines([filtered], _bars(("A", "B")), filtered_check)
 
 
 @pytest.mark.parametrize("symbol, entered", [("1", True), ("0", False), ("1.9", True), ("-0.5", False),
@@ -147,8 +140,7 @@ def test_tradestat_symbol_filter_value(symbol, entered):
     def check(result):
         assert (("B", "20240110") in _entries(result)) == entered
 
-    _three_cores([_strategy(f"TradeStatSum(1, 0, {symbol}) > 0", setup=setup)], _bars(("A", "B")), check,
-                 bar_core=False)
+    _both_engines([_strategy(f"TradeStatSum(1, 0, {symbol}) > 0", setup=setup)], _bars(("A", "B")), check)
 
 
 def test_trade_dates_on_an_hourly_clock():
@@ -169,7 +161,7 @@ def test_trade_dates_on_an_hourly_clock():
 
     options = {"timeframe": "1h", "bar_label": "end"}
     skip = "IsNan(T.DateOut) == 0 and T.DateOut == BarDate or TradeStatMax(T.DateIn, 3) == 20240105"
-    loop = _three_cores([make(skip)], frame,
+    loop = _both_engines([make(skip)], frame,
                         lambda result: None, options)
     assert len(_rows(loop)[0]["trades"]) >= 5
     plain, _ = _run([make(None)], frame, {**OPTIONS, **options, "core": "python", "bar_core": "off"})

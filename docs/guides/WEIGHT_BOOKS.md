@@ -4,6 +4,16 @@ A weights book says **how much** of the account each symbol should hold, instead
 small functions that return weights; PhotonTest blends them, applies your risk overlays and trades the difference at
 each open and each close (or, on minute bars, at the times you name), on one account with your rule strategies.
 
+Two words mean more than one thing here:
+
+| Word | Where | What it means |
+|---|---|---|
+| **weight** | in the table a function returns | the part of the account in one symbol: 0.25 is 25 %, -0.25 is 25 % short |
+| | `weight=0.7` on a part | a factor on everything the part holds when parts are added up; with `t.inverse_vol` its share of the *risk*; with `t.priority` a factor before the budget is shared out |
+| | `pt.weights(..., weight=0.6)` | the part of the account the whole book trades, applied last, after the caps inside the book; a tracker ignores it |
+| **rebalance** | without a `t.rebalance` block | small orders go out every day: the book gives a target for every day, and prices move the holdings away from it |
+| | `t.rebalance("month_end")` | new weights are *chosen* at month ends only and the shares are held in between. Small corrections can still go out on other days, and an order that was missed is put right the next day |
+
 ## Which one do I need?
 
 | You have | Use |
@@ -49,8 +59,8 @@ def strong_close(bars, top=2):
     return (place.rank(axis=1, ascending=False) <= top).astype(float) / top
 ```
 
-**2. Blend them.** A node has a slot (when its weights are held: `close_to_close`, `overnight` or `day`), a weight and
-overlays. `warmup` is the number of bars a function needs first.
+**2. Blend them.** A node has a slot (when its weights are held, [the table below](#which-slot)), a weight and overlays.
+`warmup` is the number of bars a function needs first.
 
 ```python
 book = t.book(
@@ -75,11 +85,16 @@ print(pt.summary(result))
 (`Core_trend`) is that node traded alone, before its weight in the book. Both strategies size from the whole account, their
 profits add up to its own, and what one of them does not use stays in cash.
 
+The book trades once its longest warm-up is over, and the summary says so when that takes a while: `first trade
+2011-05-04: the account waits 336 bars for it`. A Python run's yearly return and Sharpe count those idle bars; a
+script's count from the first trade, so the same book shows a little more there. Trades and profit are the same.
+
 `result` holds the same rows as a list; a book alone without `trackers` gives one dict. A weights book has fills, not
 trades: `result[0]["target"]["metrics"]["fill_count"]`.
 
 **4. See what to hold next**, as fractions of the account, after the last close and after the next open. The same number
-twice means held through the open, 0 means flat, missing means the symbol has no bar that day.
+twice means held through the open, 0 means flat, missing means the symbol has no bar that day. (A `next_open` book has the
+one column `next_open`.)
 
 ```python
 print(pt.latest_weights(core, data))
@@ -88,14 +103,65 @@ print(pt.latest_weights(core, data))
 An account that starts empty trades at the next open only the symbols whose two numbers differ, and buys the others at
 that day's close.
 
+## Which slot?
+
+Every slot reads the close of day t. **New here? Take `next_open`: you decide in the evening and trade the next morning.**
+Take `close_to_close` only with a broker that has an auction at the close.
+
+| Slot | Decided | Traded | Held until | Live |
+|---|---|---|---|---|
+| `next_open` | after the close of t | at the open of t+1 | the open after that, and on | not yet |
+| `close_to_close` | at the close of t | at that same close | the next close, and on | yes |
+| `overnight` | at the close of t | at that same close | the open of t+1 | yes |
+| `day` | after the close of t | at the open of t+1 | the close of t+1 | yes |
+
+`next_open` is the timing of `pt.backtest_weights`. All parts of a book use it or none does; the other three can
+stand side by side. One table of weights gives different results by slot, so `pt.summary` names the slots of a run.
+
+```python
+evening = t.book(t.node("trend", t.leaf(trend, lookback=60, warmup=60), slot="next_open"))
+print(pt.summary(pt.run_backtest_advanced_fast(pt.weights("Evening", evening), data, initial_capital=1_000_000)))
+```
+
+It works on weekly, monthly and hourly bars, for crypto and for futures too, because it needs no auction: each bar decides
+and the next bar's open trades. `examples/weight_books/next_open_book.py` and `next_open_book.rts` are a complete book.
+
 ## Before you trust the result
 
-- **Check for look-ahead once**: `options={"check_columns": True}` on the run. It re-runs the book on cut and changed
-  data, and a book that reads the future stops with the name of the first node that does. It is off by default, and the
-  summary says so.
-- **Add costs**: `options={"fee_model": "commission", "commission_rate": 5.0}` (basis points per side).
-- **Vary a number**: every parameter is `<node>__<name>`, for example
-  `pt.weights("Core", book, trend__lookback=80, trend__vol_target__target=0.12)`.
+- **A backtest decides on the final close.** What the book trades at the close (`close_to_close`, and the buys of
+  `overnight`) fills at that same close; what it trades at the open (the buys of `day`, the sales of `overnight`) fills at
+  the next open. Nobody can do the first exactly: live, the book decides its trades at the close some minutes earlier, on
+  the unfinished bar, so a rule that turns on the last cents trades a little differently. `pt.summary` repeats this. (A
+  `next_open` book and a table in `pt.backtest_weights` trade at the next open only, so they are free of this.)
+- **Leverage: only the longs less the shorts are limited**, to 100 % of the account by default. 150 % long alone is cut
+  to 100 %, but 150 % long with 150 % short runs as asked, at 300 % added up, and `pt.summary` says so. To cap the sum
+  use `event_overlays=[t.interval_cap(overnight=1, day=1)]`: one factor scales the whole book. An account cap
+  (`max_gross_exposure`) fills one symbol after the other instead and can leave one side out
+  ([why](../reference/TARGET_POSITION_MODE.md#policy-and-constraints)).
+- **Check for look-ahead once**: `options={"check_columns": True}` on the run, or `--check-columns` with
+  `photontest -test`. It re-runs the book on cut and changed data. A book that reads the future stops with the name of the
+  first node that does; else the summary says "look-ahead check passed". It is off by default, and the summary says so.
+- **`t.vol_target` counts 252 bars a year**, which is right for daily stocks. On other data say how many rows a year has:
+  `t.vol_target(0.10, 60, bars_per_year=365)` for crypto days, 52 for weeks, 1764 for hourly stock bars. `pt.summary` names
+  the number when yours is missing.
+- **Add costs**: `options={"fee_model": "commission", "commission_rate": 5.0}` (basis points per side). In a
+  script, a line of the strategy: `Commission: 0.0005 * Shares * FillPrice` is the same 5 basis points of each fill.
+- **Vary a number**: every parameter is `<node>__<name>`, and a part's weight is `<node>__weight`, for example
+  `pt.weights("Core", book, trend__lookback=80, trend__vol_target__target=0.12, trend__weight=0.5)`.
+- **Choose numbers on old data, test them on new data** (walk-forward). It takes a book written in Python, not yet a
+  script's `Node:` sections:
+
+  ```python
+  from photontest.research.walk_forward import walk_forward_optimize
+
+  tested = walk_forward_optimize(lambda numbers: (pt.weights("Core", book, **numbers), {}), data,
+                                 {"trend__lookback": [40, 60, 80]}, objective="Sharpe")
+  for window in tested.windows:  # the dates tested, and the numbers chosen on the dates before them
+      print(window.oos_date_range, window.best_config)
+  ```
+
+- **Stocks that join and leave an index**: a book does not read the column `is_in_universe` by itself; its functions
+  must ([recipe](WEIGHT_BOOK_RECIPES.md#only-members-of-an-index)).
 
 ## The same run in a script
 
@@ -202,8 +268,11 @@ forms. Every rule is in the [reference](../reference/WEIGHT_BOOKS_REFERENCE.md#d
 |---|---|
 | parts weighted by risk, not by hand | `t.node("core", a, b, slot=..., combine=t.inverse_vol(60))`; the parts share the node's one slot (an overnight and a close-to-close part get their weights by hand, in `t.book`) |
 | trades at the end of the month or week only | `overlays=[..., t.rebalance("month_end")]`, last in the node, and the run option `calendar="XNYS"`, so that a holiday does not move the date into the next month. Several parts: under one node, with the rebalance on that node ([why](../reference/WEIGHT_BOOKS_REFERENCE.md#node-overlays)) |
+| the whole book at 10 % volatility, whatever slots its parts have | `t.book(..., event_overlays=[t.vol_target(0.10, lookback=60)])` |
 | a cap on gross, a hedge | `t.book(..., event_overlays=[t.hedge("SPY", lookback=60), t.interval_cap(overnight=1, day=1)])` |
 | Kelly sizing, a rolling Sharpe weight, a VaR cap, a beta target | the [recipes](WEIGHT_BOOK_RECIPES.md) |
+| to know what one part adds | run the book with that part at 0, `pt.weights("Core", book, trend__weight=0)`, and compare. `trend` then holds nothing; its share stays in cash, or goes to the others under `t.inverse_vol`. The book still starts only when `trend` would be ready, so both runs cover the same days. A tracker shows a part alone, not what it adds: after caps and other overlays the trackers do not add up to the book |
+| fewer small trades | the run option `target_policy={"drift_band": 0.05}`: a position within 5 % of its target stays as it is |
 | a whole script as one part | `t.script("Swing", "file.rts", weight=0.4)` |
 
 Every block and parameter is in the [reference](../reference/WEIGHT_BOOKS_REFERENCE.md), and what is not supported in
@@ -225,7 +294,8 @@ Every block and parameter is in the [reference](../reference/WEIGHT_BOOKS_REFERE
    ```
 
 2. On the daemon, put the module's folder on `PYTHONPATH` and trust it: `PHOTONTEST_TRUSTED_COLUMN_MODULES=my_book`.
-3. A broker with opening and closing auctions: a PhotonOMS equities account (Alpaca keys for paper).
+3. A broker with opening and closing auctions: a PhotonOMS equities account (Alpaca keys for paper). **Not live or on
+   paper:** a weights book of futures or crypto, on a broker connection without auction orders, or with clock times.
 4. Your own data job: it writes one parquet file with the daily bars of every symbol after each close
    ([what it must look like](../reference/WEIGHT_BOOKS_REFERENCE.md#the-daily-panel-file)).
 5. Copy `examples/weight_books/sample_book_paper.yaml`, set the paths, the account and

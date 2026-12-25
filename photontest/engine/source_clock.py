@@ -1674,18 +1674,10 @@ def drop_whole_day_sessions(strategies: list[Any], options: dict[str, Any], data
             or metadata.bar_label != "start" or metadata.session_boundary_time
             or metadata.source_timeframe not in _INTRADAY_TIMEFRAME_MINUTES):
         return strategies
-    # Keep it when a formula reads a session flag (declared schedule) or, without a coarser strategy clock (whose
-    # scheduled context keeps bar-end calendar values), a calendar value.
-    names = formula_words(strategies, options)
-    if names & {"endofday", "endofweek", "endofmonth", "endofquarter", "endofyear", "barsleft", "datebars",
+    # Keep it when a formula reads a session flag (declared schedule); the date and time words are the same without it.
+    if formula_words(strategies, options) & {"endofday", "endofweek", "endofmonth", "endofquarter", "endofyear", "barsleft", "datebars",
                 "sessionbarnum", "sessionopen", "sessionhigh", "sessionlow", "sessionvwap",
                 "tradingdaysleftinmonth"}:
-        return strategies
-    coarser = any(getattr(st, "decision_timeframe", None)
-                  or str(getattr(st, "bar_size", "") or "").lower() in {"weekly", "1w", "monthly", "1mo"}
-                  for st in strategies)
-    if not coarser and names & {"hour", "minute", "time", "bartime", "date", "bardate", "day", "dayofweek", "month",
-                                "year", "datemonth", "dateyear", "dateday"}:
         return strategies
     out = []
     for strategy in strategies:

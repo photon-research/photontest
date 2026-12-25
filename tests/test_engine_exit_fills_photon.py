@@ -139,7 +139,6 @@ def test_attached_same_bar_limit_uses_entry_order_price_for_fillprice() -> None:
         portfolio,
         selector_mode="sequential",
         options={
-            "rt_same_bar_entry_exit_policy": "realtest_bar_path",
             "exit_order_expr_timing": "prior_bar",
             "liquidate_on_end": False,
         },
@@ -149,7 +148,7 @@ def test_attached_same_bar_limit_uses_entry_order_price_for_fillprice() -> None:
     assert bool(state.active[0, 0])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_attached_same_bar_stop_uses_entry_bar_formula_surface(bar_core) -> None:
     """Attached prior-bar exits use completed history; current-bar timing is refused (Wave Q4)."""
     # b45e5d43 / F2 native crypto book evidence: entry-day history is look-ahead under prior_bar.
@@ -186,7 +185,6 @@ def test_attached_same_bar_stop_uses_entry_bar_formula_surface(bar_core) -> None
             portfolio,
             selector_mode="sequential",
             options={
-                "rt_same_bar_entry_exit_policy": "realtest_bar_path",
                 "exit_order_expr_timing": timing,
                 "bar_core": bar_core,
                 "liquidate_on_end": False,
@@ -199,7 +197,7 @@ def test_attached_same_bar_stop_uses_entry_bar_formula_surface(bar_core) -> None
         assert prior.trades[0][0]["exit_kind"] == "stop"
         assert prior.trades[0][0]["exit_price"] == 95.0
         if bar_core == "auto":
-            assert prior.core_path == "core"
+            assert prior.core_path is None
 
     # current_bar levels read the bar they trade in: refused since Wave Q4 (they made the exit depend on the
     # entry bar's own stop_level row, 80 vs 92).

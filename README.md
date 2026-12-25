@@ -99,8 +99,8 @@ without a screen sets `PHOTONTEST_NO_DESK=1` first. To give an AI agent the MCP
 server afterwards: `claude mcp add photontest -- photontest mcp --profile rts`
 (other MCP clients run the same `photontest mcp --profile rts` command).
 
-To use the Python API in your own project, install into a Python 3.12 or 3.13
-virtual environment instead (no Python 3.12? `uv venv --seed --python 3.12`
+To use the Python API in your own project, install into a Python virtual
+environment (3.10 to 3.13) instead (no Python 3.12? `uv venv --seed --python 3.12`
 makes one):
 
 ```bash
@@ -263,8 +263,7 @@ PhotonTest is not affiliated with RealTest or its maker.
 - Options, FX, bonds and multi-currency portfolios are not covered.
 - Runs on Windows 10/11 (x64; ARM PCs run the x64 build), macOS (Apple
   Silicon and Intel) and Linux x86-64; live trading (PhotonLive Pro) runs on a
-  Linux server. The prebuilt Rust core needs Python 3.12 or newer. On Python 3.10 or 3.11, PhotonTest installs without it and runs on
-  the slower Python engine only; `photontest quickstart` needs the Rust core.
+  Linux server. PhotonTest and its Rust core run on Python 3.10 and newer.
 - You bring the market data: your own files, a supported download, or
   [PhotonData](https://github.com/photon-research/photondata) (`pip install photondata`;
   after the one-command install, `uv tool install --upgrade --python 3.12

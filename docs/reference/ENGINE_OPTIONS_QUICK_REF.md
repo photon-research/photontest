@@ -80,8 +80,8 @@ Design and file map: [Rust core](ENGINE_ARCHITECTURE.md#rust-core).
 - **`price_on_market`**: `"open"` (default) or `"close"`. Price used for market orders.
 - **`gap_aware_exits`**: removed. A stop or limit exit that the open gaps through always fills at the open; `True` is dropped, `False` is an error.
 - **`time_index_guard`**: `"warn"` (default), `"strict"`, or `"off"`. Validates input timestamp shape.
-- **`bar_core`**: `"auto"` (default) or `"off"`. Runs eligible simulations in the compiled bar core; both paths are intended to produce identical results.
-- **`strat_data`**: `dict[name, formula]`, normally populated by RTS import. StratData uses the research loop; with `bar_core="auto"`, the core's existing Unsupported route falls back to that loop. No new execution mode.
+- **`bar_core`**: accepted and without effect since 0.12.0: the Python engine is one loop. The Rust core (`core`) is the fast engine.
+- **`strat_data`**: `dict[name, formula]`, normally populated by RTS import. StratData runs on the Python engine. No new execution mode.
 - **`incremental_preparation`**: `bool` (default `False`). Inside a step session (live cycles, session refresh) prepared formulas that depend only on current and past bars are evaluated on the new rows plus their look-back and spliced onto the stored rows; an overlap check and any input change before the stored rows fall back to full evaluation. Results are identical; outside a session it has no effect.
 - **`session_boundary_time`**: `HH:MM` string. Session rollover for intraday.
 - **`bars_per_session`**: integer. Override for custom calendars.
@@ -90,8 +90,8 @@ Design and file map: [Rust core](ENGINE_ARCHITECTURE.md#rust-core).
   bars by timestamp. RTS `Settings Calendar:` sets it; a different value given both ways is an error.
 - **`entry_order_calendar_days`**: integer. Calendar-days → bar-unit conversion for entry order lifetime.
 
-Both `bar_core` paths retain a Daily position's Combined exposure until its
-intraday price exit fills and expose Daily entries to scoped PositionSum only
+A Daily position keeps its Combined exposure until its
+intraday price exit fills; the engine exposes Daily entries to scoped PositionSum only
 after filling. See [PhotonTest's own rules](../PHOTONTEST_AND_REALTEST.md#3-photontests-own-rules).
 
 ## Intraday / bar grid
@@ -191,7 +191,9 @@ normalize percentage points into these same canonical bounds. The former selecto
 `cap_long`, `cap_short`, `cap_net`, and `cap_gross` options are retired and rejected.
 
 **Group-level caps** (all modes):
-- **`stats_groups`** / **`exposure_groups`**: Group-specific caps and symbol concentration controls.
+- **`stats_groups`** / **`exposure_groups`**: Group-specific caps and symbol concentration controls. A limit of a `stats_groups` row is
+  kept with the default selector and with `selector_mode="realtest"`. The Python engine keeps `max_positions`, the exposure and the
+  invested limits only with `"realtest"`: with another selector it stops and names the limit. An unknown name stops the run too.
 
 ## Constraint & capacity options (Phase B)
 
@@ -252,20 +254,15 @@ These apply when using the Photon engine (default):
   `.pts` `Settings: Ambiguity` and uniform/template `.rts` `Ambiguity` import
   here. Omitted `.rts` `Ambiguity` imports as `"default"`.
 - **`same_bar_entry_exit`**: `bool` (default `True`). Whether a position that a limit or stop order opened inside a bar can leave by its
-  own stop or target later in that bar. A position opened at the bar's open always can. One opened at its close never does, whatever
-  this says: the bar's path came before it, so that bar's high and low reach none of its levels and are no part of its
-  `high_since_entry`, `low_since_entry`, `mae` or `mfe`. For an entry inside the bar the path is taken to go on through the entry's
-  price: a limit entry can be stopped out and a stop entry can reach its target; the two exits that need the price to turn back
-  are taken only when the bar's close or `ambiguity_mode` says it did.
-- **`rt_same_bar_entry_exit_policy`**: `"blocked"` (default) |
-  `"realtest_bar_path"`. Selects the shared entry-kind/exit-kind and
-  Default-ambiguity bar-path contract for same-bar exits after an intrabar
-  entry. A historical
-  compatibility profile selects `"realtest_bar_path"`; general Photon behavior
-  remains `"blocked"`. `"blocked"` disables only this additional compatibility
-  policy; it does not override `same_bar_entry_exit` or suppress base cases
-  whose entry/exit order is already unambiguous. The former
-  `rt_intraday_entry_exit_model_v2` spelling is removed; use this policy key.
+  own stop or target later in that bar. A level counts when the bar reached it after the entry: for certain when the order was
+  moving towards it (a limit entry's stop, a stop entry's target), when it is already due at the entry price or when the bar
+  closes at or beyond it; the other level as
+  `ambiguity_mode` says: `stop` counts the stop, `target` the target, `neither` nothing, `default` follows the bar's shape (a rising
+  bar made its low first, a doji counts the stop only). When both count, `default` takes one that is
+  already due at the entry price (a stop at 101 for a purchase at 100), else the one the order was moving towards.
+  An entry filled at the open holds the whole bar, as a market entry does. One filled at the close holds none of it, whatever this
+  says: that bar's high and low reach none of its levels and are no part of its `high_since_entry`, `low_since_entry`, `mae` or `mfe`.
+  `rt_same_bar_entry_exit_policy`, the switch of the earlier rule, is accepted and dropped.
 - **`block_same_bar_reentry`**: `bool` (default `True`).
 - **`entry_require_flat_prev_close`**: `bool` (default `False`).
 - **`allow_multi_strategy_same_symbol`**: `bool` (default `False`).
@@ -275,7 +272,7 @@ These apply when using the Photon engine (default):
 - **`exit_time`**: `"next_open"` (default), `"this_close"` or `"session_close"`. When exit rules fire.
   `"session_close"` (intraday clocks): an exit decided on a bar fills at the close of the symbol's last regular
   bar of that session (calendar sessions and half days); an earlier stop or limit exit fills first; on a daily
-  clock it is `"this_close"`. Live it is one MOC order (live README, "Intraday equity books"); not in target mode
+  clock it is `"this_close"`. Live it is one MOC order (`docs/live/REFERENCE.md`, "Intraday equity books"); not in target mode
   or RTS `ExitTime`. The
   default changed on 2026-07-30; set `exit_time="this_close"` to
   restore the old behavior.
@@ -319,7 +316,8 @@ byte-identical at any worker count (one worker is the serial order).
 - **`check_columns`**: `bool` (default `False`). `True` runs the look-ahead check of every script column of the run
   (`Column(...)` items, weights books and a script's `Node:` sections) that does not set `causal_check` itself. It is
   the way to check a book written only in a script. A backtest of a weights book that ran without the check says so once
-  in its notes. Live and paper trading always check. See
+  in its notes, and one that passed says that. For a script on the command line: `photontest -test SCRIPT
+  --check-columns`. Live and paper trading always check. See
   `docs/guides/COLUMNS_AND_LEARN.md`, section 6.
 - `parallel_backend` has been removed; do not set it. `max_workers` and
   `parallel_indicators` are the supported setup controls.
@@ -331,7 +329,7 @@ and the orders interface.
 
 ### Live step inputs
 Run options for a live cycle on the backtest engine (`photontest/engine/step_inputs.py`). Each
-acts inside its own bar on the Python loop; the compiled core runs the bars before the first one.
+acts inside its own bar.
 A run without them is unchanged. Every timestamp must be a bar of the data before its last bar.
 - **`seed`**: `{"bar", "positions", "account_value"}`. At the end of `bar` the book of the real
   orders strategies becomes the seed (`owner_key`, `symbol`, signed `quantity`, `entry_ts`,
@@ -466,7 +464,7 @@ signed target-position mode. Engine options:
   > v1 is **trim-only** (de-risk over-weight names via partial exit; reason `rebalance_trim`). Growing
   > under-weight positions on a schedule (deploying idle capital) and the per-position-vs-proportional
   > target split are flagged follow-ons (need a product decision / the blended-add path).
-  Runs on the Python loop, the Numba core and the Rust core (`core="rust"`).
+  Runs on both engines.
 
 **Volume participation + spill** — cap fills by a fraction of bar volume:
 - **`max_volume_participation`**: `float` (default `0.0` = off). Cap each fill at `participation × bar volume`.
@@ -498,7 +496,7 @@ signed target-position mode. Engine options:
   > 4x-day, 2x-overnight model. For overnight, flatten by the close, or cap the whole day with
   > `max_gross_exposure: 2` (the conservative form; `max_leverage: 2` does not cap shorts). Live, the broker
   > and PhotonOMS refuse an order past buying power (no pre-check); a PhotonOMS book needs its own book
-  > `max_leverage: 4` to trade 4x. See photontest_live/README.md, "Intraday equity books".
+  > `max_leverage: 4` to trade 4x. See docs/live/REFERENCE.md, "Intraday equity books".
 
 **Dividend cash (G.2, B15)** — a cash flow on held positions on each ex-date:
 - **`corporate_action_policy`**: `None` (default) / `"none"` / `"separate_actions"` /
@@ -721,20 +719,19 @@ values below are dropped through the same migration rule; other values raise.
 
 | Option | Accepted value | Migration |
 |---|---|---|
-| `sparse_selector_execution`, `sparse_selector_execution_mode` | `False`, `"selected_symbol_days"` | use the ordinary compiled core |
+| `sparse_selector_execution`, `sparse_selector_execution_mode` | `False`, `"selected_symbol_days"` | use the ordinary engine |
 | `realtest_fast_profile`, `realtest_allocator_impl` | `"off"`, `"python"` | use the remaining allocator |
 | `realtest_setupskip_guard_impl`, `realtest_direct_sizing_impl` | `"runtime_fallback"`, `"off"` | use the remaining runtime behavior |
 | `realtest_reentry_precheck` | `False` | remove the key |
 | `realtest_fast_path_trace_policy`, `realtest_fast_path_shadow_sample`, `realtest_fast_path_fail_on_shadow_mismatch` | `"python_oracle"`, `0`, `True` | remove the keys |
 | `prior_materialized_attempt_selector_path`, `identity_materialized_attempt_selector_path`, `evaluated_working_order_selector_path` | `None` or `""` | oracle selector inputs are removed |
 | `setupscore_bottom_for_shorts`, `max_same_symbol_mode` | `False`, `"any"` | remove the keys |
-| `rt_intraday_entry_exit_model_v2` | `False` | use `rt_same_bar_entry_exit_policy` |
+| `rt_intraday_entry_exit_model_v2`, `rt_same_bar_entry_exit_policy` | any | one rule for exits on the entry's bar (`same_bar_entry_exit`) |
 | `defer_intraday_exit_fills` | `True` | use `exit_before_alloc` |
 
 The corresponding five reconciliation environment overrides for the quantity alias,
 SetupSkip guard, fast profile, intraday alias and identity selector are retired
-and raise whenever present. For the same-bar policy override, use
-`PT_PHOTON_RT_SAME_BAR_ENTRY_EXIT_POLICY` (`blocked` or `realtest_bar_path`).
+and raise whenever present.
 `PT_PHOTON_RT_QUANTITY_INDEX_POLICY` went with `rt_quantity_index_policy` on 2026-11-16.
 
 The PhotonDesk schema used to fill in these options although the Photon engine never read
@@ -788,9 +785,7 @@ See [`../data/DATA_SOURCES.md`](../data/DATA_SOURCES.md).
   `rt_library_use_available_bars` from it, so omitted behaves exactly like explicit False. Supplied
   Daily parents expose completed periods only; an
   incomplete terminal session keeps the preceding completed value, and an
-  unlagged imported parent-MA consumer is refused in that case. Dynamic exit
-  expressions containing imported `rt_ma` retain the existing loop fallback when
-  the compiled core cannot handle that expression. `DataValueFile` alignment does not add a Photon option:
+  unlagged imported parent-MA consumer is refused in that case. `DataValueFile` alignment does not add a Photon option:
   imported RTS is limited to supported Daily/intraday cases, while Photon-authored
   Weekly and Monthly value-file alignment retains its existing behavior. See
   [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).

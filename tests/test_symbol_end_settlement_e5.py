@@ -87,7 +87,7 @@ def test_symbol_end_core_matches_loop_exactly(seed):
         warnings.simplefilter("ignore")
         loop = run_simulation(portfolio, options=dict(opts, bar_core="off"))
         core = run_simulation(portfolio, options=dict(opts, bar_core="auto"))
-    assert core.core_path == "core"
+    assert core.core_path is None
     core.core_path = loop.core_path = None
     assert state_digest(core) == state_digest(loop)
     # Q5: was settled at its last bar (end_of_data); now held at its last close
@@ -138,15 +138,3 @@ def test_perpetual_metadata_for_an_unused_symbol_does_not_require_funding():
         warnings.simplefilter("ignore")
         state = run_simulation(portfolio, options=dict(opts, accrue_funding=True, bar_core="off"))
     assert state.active[0, 0]  # Q5: was one end_of_data trade; the unknown ending is now held
-
-
-@pytest.mark.parametrize("family", ["daily", "hourly"])
-@pytest.mark.parametrize("seed", range(11))
-def test_symbol_end_corpus_parity(family, seed):
-    from photontest.engine.core.corpus import symbol_end_case
-    from photontest.engine.core.harness import run_parity
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        report = run_parity(lambda: symbol_end_case(seed, family), rewind_splits=3 if seed in (0, 10) else 0)
-    assert report.ok, report.mismatch
-    assert report.trades >= 3

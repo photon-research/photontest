@@ -1,4 +1,7 @@
 import type { EquitySeries, TradeRecord } from "@/types/run";
+import { day, primaryCurveKey } from "@/utils/resultPeriod";
+import { earned, growth, steps } from "@/utils/returns";
+import { dailyCloses } from "@/utils/rolling";
 
 /** The account's idle cash, interest and costs that no strategy owns: money, not a strategy. */
 export const LEFTOVER_CASH_LABEL = "Cash outside strategies";
@@ -114,4 +117,36 @@ export function correlationMatrix(
     }),
   );
   return { names, matrix };
+}
+
+/** A run to compare with others, and the days its statistics are of. */
+export interface ComparedRun {
+  label: string;
+  series: EquitySeries;
+  start?: string | null;
+  end?: string | null;
+}
+
+export interface SharedReturns {
+  days: string[];
+  returns: Record<string, (number | null)[]>;
+}
+
+/** What each run earned from one shared day to the next. Shared are the days that all runs have, once every run has traded:
+ *  before its first trade a run moves with nothing. */
+export function sharedReturns(runs: ComparedRun[]): SharedReturns {
+  const daily = runs.map(({ label, series, start, end }) => {
+    const key = primaryCurveKey(series.curves);
+    const own = key ? earned(series, key) : { returns: [], added: false };
+    const { days, values } = dailyCloses(series.dates, growth(own), series.session_labels);
+    const traded = day(series.realtest_accounting?.realtest_first_entry_date ?? days[steps(values, own.added).findIndex((r) => !!r)] ?? "9999");
+    const closes = new Map(days.map((d, i) => [d, values[i]] as const)
+      .filter(([d, close]) => close !== null && d >= traded && d >= (start ?? "") && d <= (end ?? "9999")));
+    return { label, added: own.added, closes };
+  });
+  const days = [...(daily[0]?.closes.keys() ?? [])].filter((d) => daily.every((run) => run.closes.has(d)));
+  return {
+    days: days.slice(1), // the first is where the money starts
+    returns: Object.fromEntries(daily.map((run) => [run.label, steps(days.map((d) => run.closes.get(d)!), run.added).slice(1)])),
+  };
 }

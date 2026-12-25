@@ -346,6 +346,8 @@ export interface FlexLayoutHandle {
   addTemplateGalleryTab: () => void;
   /** The RealTest reconciliation / ratchet artifact viewer (a tool, not a run tab). */
   addReconciliationTab: () => void;
+  /** The last page of the evening run. */
+  addEveningTab: () => void;
   addSweepResultsTab: (sessionId: string, sweepId: string) => void;
   addOptimizeTab: (sessionId: string, optimizationId: string) => void;
   saveCurrentLayout: () => void;
@@ -367,6 +369,7 @@ interface Props {
   onReady?: () => void;
   onModelJsonChange?: (modelJson: IJsonModel) => void;
   onSessionFocusChange?: (sessionId: string | null) => void;
+  onLiveFocusChange?: (open: boolean) => void;
 }
 
 function findSelectedSessionIdInLayout(node: unknown): string | null {
@@ -426,6 +429,19 @@ function branchContainsActiveTabset(node: unknown): boolean {
   }
 
   return false;
+}
+
+/** The Live page is the selected tab where the person works (the active tabset, or the only one). */
+function isLiveInFront(layout: unknown): boolean {
+  const anyActive = branchContainsActiveTabset(layout);
+  const inFront = (node: unknown): boolean => {
+    if (!isRecord(node)) return false;
+    const children = Array.isArray(node.children) ? node.children : [];
+    if (node.type !== "tabset") return children.some(inFront);
+    const tab = children[typeof node.selected === "number" ? node.selected : 0];
+    return (node.active === true || !anyActive) && isRecord(tab) && isRecord(tab.config) && tab.config.type === TAB_TYPES.LIVE_DASHBOARD;
+  };
+  return inFront(layout);
 }
 
 function getFocusedSessionId(model: Model): string | null {
@@ -512,6 +528,7 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
   onReady,
   onModelJsonChange,
   onSessionFocusChange,
+  onLiveFocusChange,
 }, ref) => {
   const [model, setModel] = useState<Model>(() => loadModel(workspaceKey, initialModelJson, validSessionIds));
   const [layoutInstanceKey, setLayoutInstanceKey] = useState(0);
@@ -555,9 +572,14 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
     }
   }, [workspaceKey, initialModelJson, validSessionIds]);
 
+  const reportFocus = useCallback((current: Model) => {
+    onSessionFocusChange?.(getFocusedSessionId(current));
+    onLiveFocusChange?.(isLiveInFront(current.toJson().layout));
+  }, [onSessionFocusChange, onLiveFocusChange]);
+
   useEffect(() => {
-    onSessionFocusChange?.(getFocusedSessionId(model));
-  }, [model, onSessionFocusChange]);
+    reportFocus(model);
+  }, [model, reportFocus]);
 
   useEffect(() => {
     if (!isValidLayoutModelJson(initialModelJson)) {
@@ -584,8 +606,8 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
     hasUserChangesRef.current = true;
     saveModel(workspaceKeyRef.current, model);
     onModelJsonChange?.(model.toJson());
-    onSessionFocusChange?.(getFocusedSessionId(model));
-  }, [onModelJsonChange, onSessionFocusChange]);
+    reportFocus(model);
+  }, [onModelJsonChange, reportFocus]);
 
   const commitModelMutation = useCallback((nextJson: IJsonModel) => {
     const nextModel = normalizeModel(createModel(nextJson));
@@ -594,8 +616,8 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
     setModel(nextModel);
     saveModel(workspaceKeyRef.current, nextModel);
     onModelJsonChange?.(nextJson);
-    onSessionFocusChange?.(getFocusedSessionId(nextModel));
-  }, [onModelJsonChange, onSessionFocusChange]);
+    reportFocus(nextModel);
+  }, [onModelJsonChange, reportFocus]);
 
   useEffect(() => {
     if (validSessionIds === undefined) {
@@ -633,8 +655,8 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
     hasUserChangesRef.current = true;
     saveModel(workspaceKeyRef.current, current);
     onModelJsonChange?.(current.toJson());
-    onSessionFocusChange?.(getFocusedSessionId(current));
-  }, [onModelJsonChange, onSessionFocusChange]);
+    reportFocus(current);
+  }, [onModelJsonChange, reportFocus]);
 
   // A tool that opens once: select its tab when open, else add it (replacing a lone Welcome tab).
   const addSingletonTab = useCallback((type: TabType, name: string) => {
@@ -810,6 +832,10 @@ const FlexLayoutContainer = forwardRef<FlexLayoutHandle, Props>(({
 
     addReconciliationTab() {
       addSingletonTab(TAB_TYPES.RECONCILIATION, "Reconciliation");
+    },
+
+    addEveningTab() {
+      addSingletonTab(TAB_TYPES.EVENING, "Evening run");
     },
 
     addSweepResultsTab(sessionId: string, sweepId: string) {

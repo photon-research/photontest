@@ -335,7 +335,7 @@ def test_check_expand_and_mcp_validation_never_import_the_target(tmp_path, monke
     assert not [d for d in check_rts(path) if d.severity == "error"]
     assert main(["-check", str(path)]) == 0
     out = capsys.readouterr().out.strip().splitlines()
-    assert out[-2:] == ["PhotonTest additions (not RealTest): Column()", "check: ok"]
+    assert out[-2:] == ["PhotonTest additions (not RealTest): Column()", "check: ok. Prices and history are checked by the test."]
     expanded = expand_rts(path).splitlines()
     item = expanded.index(f'    MomZ: Column("{module}:momentum", window = 3)')
     assert expanded[item - 1].startswith("    // not RealTest: Column()")
@@ -348,7 +348,7 @@ def test_check_plain_script_output_is_unchanged(tmp_path, capsys):
 
     path = write(tmp_path, HEAD + "\nData:\n    MomZ: MA(C, 3)\n" + STRATEGY)
     assert main(["-check", str(path)]) == 0
-    assert capsys.readouterr().out == "check: ok\n"
+    assert capsys.readouterr().out == "check: ok. Prices and history are checked by the test.\n"
 
 
 # -- runs -----------------------------------------------------------------------------------------------------

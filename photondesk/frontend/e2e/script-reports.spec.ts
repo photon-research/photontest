@@ -55,7 +55,7 @@ test.describe("Script reports", () => {
     await expect.poll(async () => (await (await request.get(`${backend}/api/rts/runs/${run.id}`)).json()).status, { timeout: 60_000 }).toBe("completed");
     await page.goto(`/?session=${run.session_id}&run=${run.id}`);
     const line = page.getByTestId("honesty-line");
-    await expect(line).toContainText("tries of this script: at least", { timeout: 60_000 });
+    await expect(line).toContainText("tries of this script: 1", { timeout: 60_000 });
     await expect(line).toContainText("days set aside: none");
 
     // Robustness: a line and Start, then each answer when it is ready.

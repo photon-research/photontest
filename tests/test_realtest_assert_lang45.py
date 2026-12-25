@@ -72,22 +72,15 @@ def _run(assertion, core, *, library=None):
     return result, paths
 
 
-@pytest.mark.parametrize('core', ['off','auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_runtime_assert_false_stops_with_full_context(core):
     with pytest.raises(ExpressionError, match=r'Assert.*stop me.*formula=.*strategy=AssertProbe.*symbol=AAA.*date/time=2025'):
         _run('Assert(C<0, "stop me")', core)
 
 
-def test_runtime_masked_assert_reaches_actual_core_with_same_results():
-    from photontest.engine.core.exprs import OP_ASSERT, OP_JUMP_FALSE, OP_JUMP, ExprTable, compile_expression, MODE_ENTRY_SKIP
-    formula = _node('If(C>0, 0, Assert(C<0))')
-    table = ExprTable({'C': np.full((6,1), 100.)}, 6, 1, {}, {}, np.empty((0,0), dtype=np.int64), 1)
-    code, _, _ = compile_expression(formula, table, MODE_ENTRY_SKIP)
-    assert OP_ASSERT in code[::2] and OP_JUMP_FALSE in code[::2] and OP_JUMP in code[::2]
-    off = _run('If(C>0, 0, Assert(C<0))', 'off')
-    auto = _run('If(C>0, 0, Assert(C<0))', 'auto')
-    assert auto[1] == ['core']
-    assert auto[0] == off[0]
+def test_runtime_masked_assert_does_not_stop():
+    result, _ = _run('If(C>0, 0, Assert(C<0))', 'off')
+    assert result['trades'] == _run('0', 'off')[0]['trades'] != []
 
 
 def test_vector_success_preserves_nonboolean_values():
@@ -135,7 +128,7 @@ def test_unused_library_assertion_does_not_abort_backtest():
     assert _run('0', 'off', library={'Unused': unused}) == baseline
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_runtime_nan_assertion_stops_instead_of_returning_success(core):
     with pytest.raises(ExpressionError, match='Assert.*strategy=AssertProbe.*date/time=2025'):
         _run('Assert((C-C)/(C-C))', core)

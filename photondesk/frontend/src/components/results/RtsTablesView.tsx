@@ -25,6 +25,7 @@ const TABLE_TITLES: Record<string, string> = {
   scan: "Scan results",
   orders: "Tomorrow's orders",
   undecided_at_close: "Not known before the close",
+  weights_at_last_close: "Weights at the last close",
   stats: "Stats history",
   learn: "Learn skill",
 };
@@ -161,6 +162,19 @@ export function StatsHistory({ run }: { run: RunResult }) {
   );
 }
 
+/** An order sheet as it is, of an Orders run or of the evening run. */
+export function OrderList({ text }: { text: string }) {
+  return (
+    <pre
+      data-testid="rts-orders-text"
+      aria-label="Order list"
+      className="mx-3 my-2 px-3 py-2 rounded border border-slate-800 bg-slate-950/60 font-mono text-mini text-slate-200 whitespace-pre overflow-x-auto"
+    >
+      {text}
+    </pre>
+  );
+}
+
 export default function RtsTablesView({ run }: { run: RunResult }) {
   // G5: an Optimize, Scan or Orders run is the whole results view, so the address bar names it.
   const ownView = run.status === "completed";
@@ -175,15 +189,7 @@ export default function RtsTablesView({ run }: { run: RunResult }) {
       {rts.warnings.map((warning) => (
         <div key={warning} className="px-3 py-1 text-mini text-amber-300 bg-amber-900/20">{warning}</div>
       ))}
-      {rts.orders_text != null && (
-        <pre
-          data-testid="rts-orders-text"
-          aria-label="Order list"
-          className="mx-3 my-2 px-3 py-2 rounded border border-slate-800 bg-slate-950/60 font-mono text-mini text-slate-200 whitespace-pre overflow-x-auto"
-        >
-          {rts.orders_text}
-        </pre>
-      )}
+      {rts.orders_text != null && <OrderList text={rts.orders_text} />}
       {Object.entries(rts.tables).map(([name, table]) => (
         <RtsTableSection key={name} name={name} title={TABLE_TITLES[name] ?? name} table={table}
           note={name === "trials" && rts.optimize?.percentages ? `percentages are ${rts.optimize.percentages}` : undefined} exact={rts.kind === "rts_orders"} />

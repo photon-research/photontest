@@ -73,6 +73,22 @@ def fill_count(row: Mapping[str, Any]) -> int:
     return int(((row.get("target") or {}).get("metrics") or {}).get("fill_count") or 0)
 
 
+def _first_trade_note(account: Mapping[str, Any]) -> list[str]:
+    """The line on a weights book that waited for its first trade at least 2 % of the run: a script's yearly return and
+    Sharpe count from that trade, a Python run's from the first bar."""
+    fills, dates = (account.get("target") or {}).get("fills"), account.get("bar_dates")
+    if not fills or dates is None:
+        return []
+    first = min([int(fills[0]["bar_index"]) - int(account.get("source_bar_offset") or 0),
+                 *(int(trade["entry_date"]) for trade in account.get("trades") or [])])
+    if first * 50 < len(dates):
+        return []
+    counted = ("count those bars too; the same book as a script counts from the first trade"
+               if account.get("realtest_compounded") is None else "count from that trade")
+    return [f"info: first trade {pd.Timestamp(dates[first]).date()}: the account waits {first} bars for it. The yearly "
+            f"return and the Sharpe {counted}"]
+
+
 def summary(result: Mapping[str, Any] | list[Mapping[str, Any]]) -> str:
     """The headline numbers of a run as text.
 
@@ -104,8 +120,9 @@ def summary(result: Mapping[str, Any] | list[Mapping[str, Any]]) -> str:
     guidance = None if fills else zero_trade_guidance(
         trade_count=trades, entry_signal_matches=account.get("entry_signal_matches"))
     notes = dict.fromkeys(f"info: {note['message']}" for row in rows for note in row.get("build_warning_details") or ()
-                          if note.get("handler") in ("causal_check_off", "weights_cut", "weights_split"))
-    return "\n\n".join([rendered, *([guidance] if guidance else []), *notes])
+                          if note.get("handler") in ("causal_check_off", "causal_check_passed", "target_events_final_close")
+                          or str(note.get("handler")).startswith("weights_"))
+    return "\n\n".join([rendered, *([guidance] if guidance else []), *_first_trade_note(account), *notes])
 
 
 def trades_frame(result: Mapping[str, Any] | list[Mapping[str, Any]]) -> pd.DataFrame:

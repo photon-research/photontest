@@ -472,8 +472,7 @@ def build_program(loc: dict[str, Any]) -> Program:
 
     o, h, l, c = (np.asarray(loc[name]) for name in ("o", "h", "l", "c"))
     _require(len({o.dtype, h.dtype, l.dtype, c.dtype}) == 1 and o.dtype.kind == "f", "OHLC dtypes")
-    # Widen once (exact for float32) so the kernel compiles one specialization;
-    # F32 keeps the source dtype for the float32 trigger-equivalence proofs.
+    # Widen once (exact for float32) so the kernel compiles one specialization.
     o, h, l, c = (np.ascontiguousarray(x, dtype=np.float64) for x in (o, h, l, c))
     malformed = loc["malformed_bars"]
 
@@ -1122,7 +1121,7 @@ def build_program(loc: dict[str, Any]) -> Program:
         XSNAP=xsnap, QSNAP=qsnap,
         # the RealTest bar path filters each touched same-bar exit by the entry's kind and the
         # bar's shape before resolving an ambiguity (stop after stop too)
-        RT_SAME_BAR=bool(loc["use_realtest_same_bar_path"]),
+        RT_SAME_BAR=True,
         # scheduled rebalance: trim over-weight positions back to equal weight at the close
         REBAL=bool(loc["has_rebalance"]), REBAL_THR_MODE=loc["rebalance_mode"] == "threshold",
         REBAL_BOUND=(np.ascontiguousarray(loc["rebalance_boundary"], dtype=np.bool_)
@@ -1539,8 +1538,8 @@ def _event_realism(loc: dict[str, Any], side: np.ndarray) -> dict[str, Any]:
 def _rt_price_round(loc: dict[str, Any], strategies: Any, pr_kind: np.ndarray, pr_code: list,
                     steps: Any, d: int, n: int, rows: dict[str, Any]) -> dict[str, Any]:
     """The RealTest PriceRound matrix (rt_price_round_field) for strategies without their own
-    PriceRound: the cell's positive step, else zero. Only
-    a valid cell counts as an explicit tick for the float32 trigger proofs."""
+    PriceRound: the cell's positive step, else zero. (The kernel no longer reads PR_RTX, PR_XCODE, F32 and
+    RT_SAME_BAR; dropping them renumbers the generated ``structs.py``.)"""
     matrix = loc["rt_price_round_matrix"]
     s = len(strategies)
     flags = np.zeros(s, np.bool_)
@@ -2434,7 +2433,7 @@ def warnings(P: Program, St: L.State, loc: dict[str, Any]) -> list[dict[str, Any
                 "strategy": names[si] if 0 <= si < len(names) else None, "symbol": None,
                 "bar": bar, "expression": None, "exception_type": "TargetPlanningError",
                 "fallback_action": "skip_target_boundary",
-                "message": f"{L.TB_NAMES[int(drow[L.TD_BND])]} boundary: " + _TGE_MESSAGES[int(drow[L.TD_ERR])](
+                "message": f"{L.TB_NAMES[int(drow[L.TD_BND])]} boundary: " + L.TGE_MESSAGES[int(drow[L.TD_ERR])](
                     str(strategies[es].name) if es >= 0 else None, list(loc["target_symbol_names"]), ej),
             })
             continue
@@ -2533,22 +2532,6 @@ def _order_record(name: str, symbol: str, boundary: str, bar: int, adjustment_id
     }
 
 
-# planner error code -> message(strategy name, symbol names, symbol or metric index)
-_TGE_MESSAGES = {
-    L.TGE_NET_BOUNDS: lambda name, sym, j: "min_net_exposure cannot exceed max_net_exposure",
-    L.TGE_TARGET: lambda name, sym, j: f"{name}/{sym[j]}: target must be finite, zero, or NaN",
-    L.TGE_PRICE: lambda name, sym, j: f"{sym[j]}: price must be finite and positive",
-    L.TGE_ALLOC: lambda name, sym, j: f"{name}: allocation must be finite and positive",
-    L.TGE_SYMCAP: lambda name, sym, j: "max_symbol_exposure must be finite and nonnegative",
-    L.TGE_CAP: lambda name, sym, j: f"max_{('long', 'short', 'gross')[j]}_exposure must be finite and nonnegative",
-    L.TGE_REDUCTION: lambda name, sym, j: f"{sym[j]}: account cap could not preserve required reduction legs",
-    L.TGE_SNAPSHOT: lambda name, sym, j: f"{sym[j]}: price is required for the account constraint snapshot",
-    L.TGE_EQUITY: lambda name, sym, j: "target planning requires positive finite account equity",
-}
-_BOUND_NAMES = ("max_gross_exposure", "max_long_exposure", "max_short_exposure", "max_net_exposure",
-                "min_net_exposure")
-
-
 def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
     """Rebuild the loop's TargetState (empty when the core began) from the kernel's planes
     and logs: sides, lots, prior targets and working orders in their dict orders, then the
@@ -2612,12 +2595,12 @@ def target_records(P: Program, St: L.State, loc: dict[str, Any]) -> None:
             es, ej = int(row[L.TD_ES]), int(row[L.TD_EJ])
             equity = int(row[L.TD_ERR]) == L.TGE_EQUITY  # TGT-6: the loop's ValueError record
             record.update(status="error", error_type="ValueError" if equity else "TargetPlanningError",
-                          error=_TGE_MESSAGES[int(row[L.TD_ERR])](names[es] if es >= 0 else None, symbols, ej),
+                          error=L.TGE_MESSAGES[int(row[L.TD_ERR])](names[es] if es >= 0 else None, symbols, ej),
                           adjustment_count=0, order_count=0)
         else:
             diagnostics: dict[str, Any] = {"adjustment_count": int(row[L.TD_NADJ]),
                                            "order_count": int(row[L.TD_NORD])}
-            residuals = {_BOUND_NAMES[b]: float(row[L.TD_R0 + b]) for b in range(5)
+            residuals = {L.BOUND_NAMES[b]: float(row[L.TD_R0 + b]) for b in range(5)
                          if row[L.TD_R0 + b] == row[L.TD_R0 + b]}
             if residuals:
                 diagnostics["infeasible_reasons"] = ("infeasible_raw_exposure_bounds",)

@@ -145,7 +145,7 @@ def test_latent_orders_count_against_max_positions():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_this_close_latent_order_waits_n_bars(bar_core):
     # Under RealTest a ThisClose market entry goes to the latent queue in the close
     # phase, after the queue had aged for the bar, so it waited N+1 bars (N under the Python
@@ -165,7 +165,7 @@ def test_this_close_latent_order_waits_n_bars(bar_core):
     assert [int(t["entry_date"]) for t in st.trades[0]] == [2]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_latent_filled_position_keeps_its_category(bar_core):
     # The category reserved at a latent order's signal was released on that bar and
     # never reserved again, so the filled position held category 0 and a second symbol of
@@ -187,7 +187,7 @@ def test_latent_filled_position_keeps_its_category(bar_core):
     assert st.active[0].tolist() == [True, False]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_latent_order_price_reference_is_its_signal_bar_price(bar_core):
     # Under QtyPrice OrderPrice a latent order is sized at its signal bar's order
     # price (100) but its commit had no reference, so the position's order price (here its
@@ -202,7 +202,7 @@ def test_latent_order_price_reference_is_its_signal_bar_price(bar_core):
     assert trade["fraction"] == pytest.approx(100.0 / 1e7, rel=1e-12)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_liquidate_on_end_clears_the_whole_latent_order(bar_core):
     # The end of the run cleared only the latent flag; the order's age, shares,
     # signal bar and price reference stayed in the final state.
@@ -221,7 +221,7 @@ def test_liquidate_on_end_clears_the_whole_latent_order(bar_core):
 
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_leveraged_latent_fill_spends_the_buying_power_at_its_fill_bar_open(bar_core):
     """The book holds 15 A from bar 1; B's market order, decided on bar 3, waits one bar and fills at bar 4's open
     under 2x leverage. A opens bar 4 at 90 (closed at 100), so the buying power there is the open equity 1,350 x 2
@@ -243,11 +243,11 @@ def test_a_leveraged_latent_fill_spends_the_buying_power_at_its_fill_bar_open(ba
             "liquidate_on_end": True, "enable_leverage": True, "max_leverage": 2.0, "fill_latency_bars": 1,
             "qty_round_step": 1.0, "bar_core": bar_core})
     if bar_core == "auto":
-        assert st.core_path == "core"
+        assert st.core_path is None
     assert [(int(t["entry_date"]), float(t["shares"])) for t in st.trades[0]] == [(1, 15.0), (4, 13.0)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_latent_order_price_fill_commits_its_fill_price_to_the_buying_power(bar_core):
     """1,000 at 2x leverage: two QtyPrice: OrderPrice market orders for 10 shares, decided at the close 100, wait one
     bar and both open at 150. The first spends 1,500 of the 2,000 of buying power; the second buys what is left, 500
@@ -270,6 +270,6 @@ def test_a_latent_order_price_fill_commits_its_fill_price_to_the_buying_power(ba
             "liquidate_on_end": False, "enable_leverage": True, "max_leverage": 2.0, "fill_latency_bars": 1,
             "qty_round_step": 1.0, "bar_core": bar_core})
     if bar_core == "auto":
-        assert st.core_path == "core"
+        assert st.core_path is None
     assert st.entry_bar_idx[0].tolist() == [3, 3]
     assert st.shares[0].tolist() == [10.0, 3.0]

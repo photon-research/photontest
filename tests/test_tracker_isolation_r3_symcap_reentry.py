@@ -107,7 +107,7 @@ def test_zero_row_changes_the_pairwise_sum():
     assert float(np.sum(np.array(held))) != float(np.sum(np.array([0.0] + held)))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("tracker_first", [True, False])
 @pytest.mark.parametrize("n_symbols", [1, 2])
 def test_symbol_cap_ignores_idle_tracker_row(bar_core, tracker_first, n_symbols):
@@ -120,7 +120,7 @@ def test_symbol_cap_ignores_idle_tracker_row(bar_core, tracker_first, n_symbols)
         _symcap_matrices(4, n_symbols),
         capital=100_000.0,
         bar_core=bar_core,
-        core_path="core" if bar_core == "auto" else None,
+        core_path=None,
         allow_multi_strategy_same_symbol=True,
         max_symbol_exposure=_cap(),
     )
@@ -128,7 +128,7 @@ def test_symbol_cap_ignores_idle_tracker_row(bar_core, tracker_first, n_symbols)
     assert alone.trades[len(reals) - 1]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_creation_time_symbol_cap_seed_ignores_idle_tracker_row(bar_core):
     reals = [_strategy(f"R{i}", "early", quantity=q, exit_rule="BarsHeld >= 5")
              for i, q in enumerate(_QTYS[:-1])]
@@ -140,7 +140,7 @@ def test_creation_time_symbol_cap_seed_ignores_idle_tracker_row(bar_core):
         capital=100_000.0,
         selector_mode="realtest",
         bar_core=bar_core,
-        core_path="core" if bar_core == "auto" else None,
+        core_path=None,
         working_orders_mode="creation_time",
         allow_multi_strategy_same_symbol=True,
         max_symbol_exposure=_cap(),
@@ -177,7 +177,7 @@ def _resting_limit():
     return _strategy("R2", "entB", quantity=10.0, entry_limit="limB")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["sequential", "turns", "global"])
 def test_tracker_exit_does_not_retry_real_resting_order_after_partial_exit(selector_mode, bar_core):
     """A real partial stop frees cash without marking an exit; the main pass could not
@@ -194,7 +194,7 @@ def test_tracker_exit_does_not_retry_real_resting_order_after_partial_exit(selec
     assert len(both.trades[2]) == 1  # the tracker still exits on its own stop
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_tracker_exit_does_not_retry_real_resting_order_after_ruin_recovery(bar_core):
     """Capital-sizing ruin blocks new exposure at the open valuation and clears at the
     close valuation that governs the re-entry phase (compiled core path)."""
@@ -205,13 +205,13 @@ def test_tracker_exit_does_not_retry_real_resting_order_after_ruin_recovery(bar_
     tracker = _strategy("T", "entC", is_tracker=True, exit_stop="90")
     alone, _ = _assert_real_rows_match(
         [r1, _resting_limit(), tracker], matrices, bar_core=bar_core,
-        core_path="core" if bar_core == "auto" else None,
+        core_path=None,
         capital_factor=4.0, allow_negative_free_cash=True, **_REENTRY,
     )
     assert alone.shares[1][1] == 0.0  # R2 never fills
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_real_exit_still_retries_real_resting_order(bar_core):
     """Control: a real exit makes the pass due in both runs, which must agree. R2's limit,
     touched intrabar, may not fill there: the touch may have preceded the stop (Wave Q1)."""

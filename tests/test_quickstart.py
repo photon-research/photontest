@@ -1,6 +1,7 @@
 """`photontest quickstart`: the first-run book, its data checks, the report and the CLI, offline (no network)."""
 import importlib.util
 import json
+import re
 
 import numpy as np
 import pandas as pd
@@ -154,6 +155,53 @@ def test_leverage_1_writes_its_own_report_and_both_settings_agree(home, capsys):
             assert run["other_leverage"][key] == pytest.approx(twin["book"][key])
     assert plain["leverage"]["gross_max"] < own["leverage"]["gross_max"]
     assert "105% at most" in plain["rules"][0] and "1.5 times as big" in own["rules"][0]
+
+
+@needs_rust
+def test_the_book_in_python_and_its_script_write_the_same_report(home, monkeypatch, capsys):
+    """Table by table. The script keeps the rotation's empty slots in a strategy of its own, Reserve, and counts the year from the
+    first trade day, which ``realtest_compounded`` asks for in Python. Both round their shares, so one share in a trade can differ.
+    The made-up prices grow by a session a day; here they end on a fixed one, because on 2026-12-24 that one share moved the rounded
+    total on the page by 1."""
+    import photontest as pt
+    from examples.quickstart import classic_etf_portfolio as classic
+    from photontest.cli import main
+
+    panel, runs = demo_data.made_up_panel().loc[:"2026-12-23"], []
+
+    def run(strategies, *args, **options):
+        for strategy in strategies:
+            strategy.realtest_compounded = True
+        runs.append(pt.run_backtest(strategies, *args, **options))
+        return runs[-1]
+
+    monkeypatch.setattr(classic, "run_backtest", run)
+    classic.run(panel)
+    (home / demo.DATA_FILE).parent.mkdir(parents=True, exist_ok=True)
+    panel.to_parquet(home / demo.DATA_FILE)
+    (script := home / demo.SCRIPT_NAME).write_text(demo.SCRIPT.read_text())
+    assert main(["-test", str(script), "--core", "rust_only", "--output", str(home / "script")]) == 0
+    capsys.readouterr()
+    report = pt.write_report(runs[0], home / "python", title=script.stem, data=panel)
+
+    names = ["equity.csv", "report.html", "strategy_equity.csv", "summary.csv", "trades.csv"]
+    assert [sorted(path.name for path in (home / side).iterdir()) for side in ("script", "python")] == [names, names]
+    (theirs, ours) = ({name: pd.read_csv(home / side / name) for name in names if name.endswith("csv")} for side in ("script", "python"))
+    for side in (ours, theirs):
+        side["trades.csv"] = side["trades.csv"].replace({"strategy": {"Reserve": "Rotation"}}).sort_values(
+            ["entry_time", "strategy", "symbol"], ignore_index=True)
+        curves = side["strategy_equity.csv"].set_index("time")  # each strategy's curve starts at an equal part of the money
+        curves = (curves - curves.iloc[0]).rename(columns={"Reserve": "Rotation"})
+        side["strategy_equity.csv"] = curves.T.groupby(level=0, sort=False).sum().T
+        side["summary.csv"] = side["summary.csv"].set_index("result").drop(index=["Rotation", "Reserve"], errors="ignore").drop(columns="final_equity")
+    within = {**dict.fromkeys(("drawdown_pct", "growth", "annual_return_pct", "max_drawdown_pct", "sharpe", "sortino"), 0.001),
+              "entry_price": 1e-9, "exit_price": 1e-9, "quantity": 1, "commission": 0.02, "slippage_cost": 0.01}  # else dollars
+    for name, table in ours.items():
+        assert list(table) == list(theirs[name])
+        for column in table:
+            pd.testing.assert_series_equal(table[column], theirs[name][column], rtol=0, atol=within.get(column, 1.5), check_dtype=False)
+    tiles = [re.findall(r'class="value">([^<]+)<', (home / side / "report.html").read_text()) for side in ("script", "python")]
+    assert tiles[0] == tiles[1] and len(tiles[0]) == 4 and report["report"] == str(home / "python" / "report.html")
 
 
 def test_months_held_counts_every_month_between_purchase_and_sale():

@@ -32,7 +32,7 @@ import * as api from "@/api/live";
 
 beforeEach(() => {
   useLiveStore.setState({
-    status: null, deployments: [], selectedDeploymentId: null, loading: false, error: null, linkError: null, killSwitchWarning: null,
+    status: null, answeredAt: null, deployments: [], selectedDeploymentId: null, loading: false, error: null, linkError: null, killSwitchWarning: null,
   });
   vi.clearAllMocks();
   (api.getLiveStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ available: false, kill_switch_active: false, deployment_count: 0, active_deployment_count: 0, alert_count: 0, daemon_url: "http://127.0.0.1:8000" });
@@ -71,6 +71,7 @@ describe("LiveDashboard", () => {
     render(<LiveDashboard />);
     expect(screen.getByRole("alert").textContent).toContain("Could not open the link: The link's date \"2026-02-30\"");
     expect(screen.getByText("Select a deployment")).toBeTruthy();
+    expect(screen.getByText("1 deployment · 0 alerts")).toBeTruthy();
     act(() => { screen.getByText("Dismiss").click(); });
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -104,16 +105,16 @@ describe("LiveDashboard", () => {
     render(<LiveDashboard />);
     expect(screen.getByText("Live Trading")).toBeTruthy();
     expect(screen.getByText("Select a deployment")).toBeTruthy();
+    expect(screen.getByText("1 deployment · 0 alerts")).toBeTruthy();
   });
 
-  it("shows the dedicated-account contract before live controls", () => {
+  it("shows no standing notice above the books", () => {
     useLiveStore.setState({
       status: { available: true, kill_switch_active: false, deployment_count: 1, active_deployment_count: 1, alert_count: 0, daemon_url: "http://127.0.0.1:8000" },
       deployments: [],
     });
     render(<LiveDashboard />);
-    expect(screen.getByText("Dedicated-account scheduled execution")).toBeTruthy();
-    expect(screen.getByText(/sole writer for one broker account/)).toBeTruthy();
+    expect(screen.queryByText(/sole writer|Dedicated-account/)).toBeNull();
   });
 
   it("polls fetchStatus and fetchDeployments at the interval", async () => {
@@ -138,5 +139,24 @@ describe("LiveDashboard", () => {
     });
     expect(fetchStatus).toHaveBeenCalledTimes(2);
     expect(fetchDeployments).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the last data when the connection closes, and says since when it does not know", async () => {
+    const answers = api.getLiveStatus as ReturnType<typeof vi.fn>;
+    const up = { available: true, kill_switch_active: false, deployment_count: 1, active_deployment_count: 1, alert_count: 0, daemon_url: "http://d" };
+    answers.mockResolvedValue(up);
+    useLiveStore.setState({ ...useLiveStore.getInitialState(), selectedDeploymentId: "paper-a" });
+    render(<LiveDashboard />);
+    await act(async () => {});
+    expect(screen.queryByText(/No answer from PhotonLive/)).toBeNull();
+    useLiveStore.setState({ answeredAt: new Date(2026, 11, 23, 14, 32).getTime() });
+    answers.mockResolvedValue({ ...up, available: false, kill_switch_active: true, deployment_count: 0 });
+    await act(async () => { await useLiveStore.getState().fetchStatus(); });
+    expect(screen.getByText("No answer from PhotonLive since 14:32. A book that runs goes on. You cannot stop it from here: use the server.")).toBeTruthy();
+    expect(screen.getByText("Open confirmation")).toBeTruthy(); // the page is still there
+    expect(useLiveStore.getState().status?.kill_switch_active).toBe(false); // the last one known
+    answers.mockResolvedValue({ ...up, active_deployment_count: 0 }); // it answers, and no book runs: that is known
+    await act(async () => { await useLiveStore.getState().fetchStatus(); });
+    expect(screen.queryByText(/No answer from PhotonLive/)).toBeNull();
   });
 });

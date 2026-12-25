@@ -397,7 +397,7 @@ def test_an_exhausted_cell_is_given_up_without_stopping_the_other_cells():
     assert state.active[0, 0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_maintenance_liquidation_takes_the_open_slippage(bar_core) -> None:
     # MM-11: a maintenance liquidation is a market order at the open but took the generic
     # slippage_bps (its fill type matched no fill-type branch), not open_slip_bps.
@@ -436,7 +436,7 @@ def _tracker_wipe_run(bar_core):
         return run_simulation(p, selector_mode="realtest", options=opts)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_maintenance_wipe_leaves_tracker_orders(bar_core) -> None:
     # MM-5: a scheduled maintenance reduction wiped every pending and latent entry,
     # trackers' included, so a tracker curve changed with the real book's margin.
@@ -445,7 +445,7 @@ def test_maintenance_wipe_leaves_tracker_orders(bar_core) -> None:
     assert bool(state.active[1, 0])  # the tracker's latent order from bar 2 filled
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_maintenance_is_not_checked_on_a_held_bad_close(bar_core) -> None:
     # MM-12: on a bar whose held close is missing (warn mode) the account equity falls
     # back to cash, so maintenance saw a spurious breach and queued a liquidation.
@@ -486,11 +486,11 @@ def _queued_ending_run(bar_core, *, append=False, lifecycle=False):
             "maintenance_action_mode": "schedule_conservative", "data_validation_mode": "warn",
             "rt_source_lifecycle": lifecycle, "bar_core": bar_core})
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     return state
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_queued_maintenance_cell_on_an_unknown_ending_stays_queued(bar_core) -> None:
     """Q5: an unknown ending is held at its last close, so the queued maintenance exit has
     no price to fill at and stays queued to the end (was: E5 094ea761 settled the ended
@@ -507,7 +507,7 @@ def test_queued_maintenance_cell_on_an_unknown_ending_stays_queued(bar_core) -> 
     assert not bool(state.active[1, 1])  # X1's entry is blocked while X0's exit is queued
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_queued_maintenance_cell_ending_or_gap_agree_before_the_later_bar(bar_core) -> None:
     # G3 control: before row 5 the engine cannot tell the ending from the gap
     ended = _queued_ending_run(bar_core, lifecycle=True)

@@ -6,11 +6,10 @@ The native authored daily BarDate context remains a separate import refusal.
 import pandas as pd
 import pytest
 
-from photontest.engine.core.corpus import (
+from tests.engine_cases import (
     _missing_weekly_build as _weekly_build, _missing_target_build as _target_build,
     _missing_close_build as _close_build, _missing_target_open_build as _target_open_build,
 )
-from photontest.engine.core.harness import run_parity
 from photontest.engine.run import run_backtest
 
 
@@ -52,9 +51,6 @@ def test_native_weekly_nextopen_uses_first_available_bar(sparse, policy, explici
     assert dates[trade['entry_date']] == expected
     assert dates[trade['exit_date']] == pd.Timestamp('2024-09-16')
     assert (trade['entry_price'], trade['exit_price'], trade['shares']) == (101.,102.,10.)
-    report = run_parity(build, check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
-    assert report.bars == len(dates)
 
 
 def test_carried_weekly_decision_does_not_read_later_quantity_or_score():
@@ -69,16 +65,6 @@ def test_carried_weekly_decision_does_not_read_later_quantity_or_score():
     assert len(result['trades']) == 1
     assert result['trades'][0]['shares'] == 10.
     assert result['trades'][0]['entry_price'] == 117.
-
-    def frozen_build():
-        strategies, frame, options, capital = build()
-        strategies[0].quantity_expr = 'C / 10'
-        strategies[0].setup_score = 'C'
-        strategies[0].qty_round = 'C / 100'
-        frame.loc[(pd.Timestamp('2024-09-10'), 'AAA'), 'C'] = 80.
-        return strategies, frame, options, capital
-    report = run_parity(frozen_build, check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
 
 
 @pytest.mark.parametrize('kind', ['add','trim','flatten','reverse'])
@@ -101,8 +87,6 @@ def test_native_weekly_target_missing_close_reduces_old_leg(kind, sparse):
         assert fill['symbol'] == 'AAA' and fill['execution_price'] == 100.
         assert fill['closed_quantity'] == {'add':0,'trim':13,'flatten':10,'reverse':10}[kind]
         assert fill['opened_quantity'] == (10 if kind == 'add' else 8 if kind == 'reverse' and not sparse else 0)
-    report = run_parity(build, check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
 
 
 def test_missing_weekly_reduction_does_not_use_future_close():
@@ -124,8 +108,6 @@ def test_held_weekly_nextclose_uses_following_week_end(policy, sparse):
     assert dates[trade['entry_date']] == pd.Timestamp('2024-08-30')
     assert dates[trade['exit_date']] == pd.Timestamp('2024-09-13')
     assert trade['entry_price'] == trade['exit_price'] == 100.
-    report = run_parity(build, check_bars=True, rewind_splits=1)
-    assert report.ok and report.loop_error is None, report
 
 
 @pytest.mark.parametrize('kind', ['limit', 'stop'])
@@ -145,8 +127,6 @@ def test_held_weekly_close_levels_use_last_current_week_close(kind, timing, vari
         assert trade['exit_price'] == ((120. if kind == 'limit' else 80.) if touch else 900.)
     else:
         assert result['trades'] == []
-    report = run_parity(build, check_bars=True, rewind_splits=1)
-    assert report.ok and report.loop_error is None, report
 
 
 @pytest.mark.parametrize('kind', ['add', 'trim', 'flatten', 'reverse'])
@@ -165,8 +145,6 @@ def test_held_weekly_nextopen_target_adjustment(kind, sparse):
     assert fill['closed_quantity'] == {'add':0, 'trim':13, 'flatten':10, 'reverse':10}[kind]
     assert fill['opened_quantity'] == {'add':10, 'trim':0, 'flatten':0, 'reverse':8}[kind]
     assert fill['execution_price'] == 101.
-    report = run_parity(build, check_bars=True, rewind_splits=1)
-    assert report.ok and report.loop_error is None, report
 
 
 def test_heterogeneous_held_close_queue_keeps_each_strategy_clock():
@@ -191,8 +169,6 @@ def test_heterogeneous_held_close_queue_keeps_each_strategy_clock():
         'Daily': [(pd.Timestamp('2024-08-30'), pd.Timestamp('2024-09-09'), 100., 100.)],
         'Weekly': [(pd.Timestamp('2024-08-30'), pd.Timestamp('2024-09-13'), 100., 100.)],
     }
-    report = run_parity(build, check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
 
 
 @pytest.mark.parametrize('policy', [False, True])
@@ -245,5 +221,3 @@ def test_sparse_weekly_money_target_holds_the_symbol_that_is_not_due():
     fills = [(str(dates[fill['bar_index']].date()), fill['symbol'], fill['opened_quantity'],
               fill['closed_quantity']) for fill in result['target']['fills']]
     assert fills == [('2024-09-03', 'AAA', 5., 0.), ('2024-09-03', 'BBB', 5., 0.)]
-    report = run_parity(build, check_bars=True, rewind_splits=1)
-    assert report.ok and report.loop_error is None, report

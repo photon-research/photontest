@@ -47,7 +47,7 @@ CASES = [
 
 
 @pytest.mark.parametrize("setup,stop_exit,buys", CASES)
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_next_open_entry_setup_reads_the_scope_account_at_the_decision_close(setup, stop_exit, buys, bar_core):
     rows, _ = _run(setup, {"bar_core": bar_core}, stop_exit=stop_exit)
     assert len(rows["A"]["trades"]) == 1 and rows["A"]["trades"][0]["exit_price"] == (80.0 if stop_exit else 150.0)
@@ -79,7 +79,7 @@ def _score_frame():
     return pd.concat([frame, ccc]).set_index(["date", "symbol"]).sort_index()
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_next_open_setup_score_reads_the_scope_account_at_the_decision_close(bar_core):
     a = AdvancedStrategy(name="A", side="long", qty_type="shares", quantity=10, max_positions=1, symbols=["AAA"],
                          entry_setup="BarNum == 1", exit_rule="BarNum == 3")

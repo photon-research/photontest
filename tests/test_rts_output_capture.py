@@ -7,7 +7,7 @@ from photontest.engine import run as engine
 from photontest.engine.state_digest import state_digest
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 @pytest.mark.parametrize('liquidate', [False, True])
 @pytest.mark.parametrize('tracker', [False, True])
 def test_terminal_capture_does_not_change_results(monkeypatch, core, liquidate, tracker):
@@ -31,8 +31,6 @@ def test_terminal_capture_does_not_change_results(monkeypatch, core, liquidate, 
     capture = {'positions_requested': True}
     actual = engine.run_backtest(strategies, frame, 10000, dict(options, _rts_output_capture=capture))
     assert state_digest(actual) == state_digest(expected)
-    if core == 'auto':
-        assert all(path == 'core' for path in paths), paths
     # Q5: EARLY's data just stops, so it is still held at its last close (was: closed at its last bar)
     assert {p['Symbol']: p['PriceNow'] for p in capture['positions']} == {'AAA': 105.0, 'EARLY': 104.0}
     assert {p['Strategy'] for p in capture['positions']} == ({'Hold', 'Tracker'} if tracker else {'Hold'})

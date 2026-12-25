@@ -1,9 +1,10 @@
-"""Three tiny weights books on the shipped demo data, for the reference pack (``photontest reference check``).
+"""Four tiny weights books on the shipped demo data, for the reference pack (``photontest reference check``).
 
 One symbol. DEMO_BOOK: 50 % held close to close while the close is above its 3-bar average, plus 30 % for the next day
 after a down close. RISK_BOOK: the same average and a 90 % holding share the node by one over their volatility, and
 trade at the end of each week. TIMES_BOOK runs on 5-minute bars: 60 % while the last finished 15-minute bar closed above
-the one before, at 09:35 and from 09:45 to 10:00, flat at 10:15. Teaching examples on made-up data, not recommended strategies.
+the one before, at 09:35 and from 09:45 to 10:00, flat at 10:15. NEXT_OPEN_BOOK: DEMO_BOOK's average, decided at the close and
+traded at the next open, held at 8 % volatility. Teaching examples on made-up data, not recommended strategies.
 """
 from __future__ import annotations
 
@@ -41,4 +42,8 @@ RISK_BOOK = t.book(
 TIMES_BOOK = t.book(
     t.node("opening", t.leaf(rising_quarters, warmup=6, size=0.6),
            slot=t.times("09:35", "every 15m 09:45-10:00", flat="10:15")),
+)
+NEXT_OPEN_BOOK = t.book(
+    t.node("trend", t.leaf(above_average, warmup=3, length=3), slot="next_open",
+           overlays=[t.vol_target(0.08, lookback=5)]),
 )

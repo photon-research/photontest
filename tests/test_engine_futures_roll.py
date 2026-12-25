@@ -374,7 +374,7 @@ def test_roll_optional_ids_preserve_full_results_and_ledger(side, tracker, cost)
     from photontest.engine.state_digest import state_digest
 
     digests = []
-    for bar_core in ("off", "auto"):
+    for bar_core in ("off",):
         for ids_kind in ("absent", "empty", "missing", "supplied"):
             mats, d, n = _mats(n=2)
             mats["roll_cost_policy"] = "none"
@@ -395,7 +395,7 @@ def test_roll_optional_ids_preserve_full_results_and_ledger(side, tracker, cost)
             state = run_simulation(portfolio, selector_mode="realtest", options={
                 "bar_core": bar_core, "liquidate_on_end": True,
                 "attribute_roll_per_trade": True, "account_ledger_audit": True})
-            assert state.core_path == ("core" if bar_core == "auto" else None)
+            assert state.core_path == None
             events = [e for e in state.account_ledger_events if e.component == "roll_cost"]
             if cost and not tracker and ids_kind == "supplied":
                 assert [e.transition_id.split(":source:")[-1] for e in events] == ["roll-7", "roll-8"]
@@ -404,10 +404,9 @@ def test_roll_optional_ids_preserve_full_results_and_ledger(side, tracker, cost)
             digests.append((bar_core, ids_kind, result))
     # Absent, empty-string and missing IDs have the same events and transition IDs.
     assert len({digest for _, ids, digest in digests if ids != "supplied"}) == 1
-    assert digests[3][2] == digests[7][2]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("cost", [None, 0.])
 def test_roll_id_shape_validation_survives_absent_or_zero_cost(bar_core, cost):
     mats, d, n = _mats()

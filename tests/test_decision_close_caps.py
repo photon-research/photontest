@@ -48,7 +48,7 @@ def _buy_trades(result):
 def test_python_loop_and_compiled_core_value_caps_at_the_decision_close():
     loop_result, loop, _ = _simulate(_strategies(), _frame(), {**OPTIONS, "bar_core": "off"})
     core_result, core, _ = _simulate(_strategies(), _frame(), {**OPTIONS, "bar_core": "auto"})
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     assert len(_buy_trades(loop_result)) == 1
 
@@ -87,7 +87,7 @@ def _buy_shares(result):
 def test_buying_power_keeps_the_open_marks_on_every_engine():
     loop_result, loop, _ = _simulate(_leverage_strategies(), _frame(), {**LEVERAGE, "bar_core": "off"})
     _, core, _ = _simulate(_leverage_strategies(), _frame(), {**LEVERAGE, "bar_core": "auto"})
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     reference = run_backtest(_leverage_strategies(), _frame(), 10000.0, {**LEVERAGE, "core": "python", "bar_core": "off"})
     assert [abs(s) for s in _buy_shares(reference)] == [pytest.approx(300.0)]
@@ -121,7 +121,7 @@ def test_a_split_reprices_the_decision_close_in_the_new_share_units():
     """200 AAA at a raw 100 close become 400 at the split open: 20,000 (20 %), not 40,000, so BBB's 10 % fits 32 %."""
     loop_result, loop, _ = _simulate(_strategies(), _split_frame(), {**SPLIT, "bar_core": "off"})
     _, core, _ = _simulate(_strategies(), _split_frame(), {**SPLIT, "bar_core": "auto"})
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     assert len(_buy_trades(loop_result)) == 1
     pytest.importorskip("photon_rust_core")
@@ -159,7 +159,7 @@ def _cash_cap_run(cap, options):
 
 
 @pytest.mark.parametrize("cap", ["max_positions", "max_new_positions"])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_formula_group_cap_reads_the_cash_at_the_decision_close(cap, bar_core):
     result = _cash_cap_run(cap, {"bar_core": bar_core})
     rows = {row["strategy_name"]: row for row in result}

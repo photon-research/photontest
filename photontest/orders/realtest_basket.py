@@ -350,6 +350,22 @@ def undecided_at_close(orders: pd.DataFrame, book: pd.DataFrame, *, strategy_ord
     return pd.DataFrame(rows, columns=["strategy", "decision", "symbol", "side", "held", "at_close"])
 
 
+def weights_at_last_close(strategies: Sequence[Mapping[str, Any]], orders: Any) -> pd.DataFrame:
+    """What each weights book (its ``TargetThisClose`` is a column) decided at the last close, as ``pt.latest_weights``
+    gives it: one row per symbol with a weight, and the shares held since then. ``orders`` is the ``NextBarOrders``."""
+    decided = orders.feature_values or {"symbols": [], "rows": {}}
+    at_close = decided["rows"].get(orders.last_timestamp, {})
+    rows = []
+    for strategy in strategies:
+        weights = at_close.get(str((strategy.get("target_events") or {}).get("this_close")).lower())
+        if weights is not None and strategy.get("qty_type") == "weight":
+            own = orders.targets[orders.targets["owner"] == strategy["name"]]
+            held = dict(zip(own["symbol"], own["held"]))
+            rows += [(strategy["name"], str(symbol), float(weight), float(held.get(symbol, 0.0)))
+                     for symbol, weight in zip(decided["symbols"], weights) if pd.notna(weight) and weight]
+    return pd.DataFrame(rows, columns=["strategy", "symbol", "weight", "shares"])
+
+
 # ---- ExchangeMap and order dates -----------------------------------------------------
 
 
@@ -547,14 +563,15 @@ def render_text(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *,
                 strategy_order: Sequence[str], account: Mapping[str, float],
                 max_entries: Mapping[str, str], notes: Mapping[str, str] | None = None,
                 comment: str = "", undecided: pd.DataFrame | None = None, warnings: Sequence[str] = (),
-                simulated: tuple[float, pd.Timestamp, bool] | None = None) -> str:
+                simulated: tuple[float, pd.Timestamp, bool] | None = None, provisional: pd.DataFrame | None = None) -> str:
     """The native text order list (OrdersMode Text, and alongside every basket) of shaped orders.
 
     ``account`` is the value each strategy's entry percentages are of. OrdersComment follows
     the title; OrderNote follows each entry line (not exits or children). The sheet starts with
     the ``warnings`` lines. With ``undecided`` rows (``undecided_at_close``) a strategy with such
     a decision prints the native cannot-foresee line, and the rows follow the orders. ``simulated``, the account's
-    value and its day, ends the sheet with what its sizes assume."""
+    value and its day, ends the sheet with what its sizes assume. A weights book in ``provisional``
+    (``weights_at_last_close``) shows those numbers in place of the cannot-foresee line."""
     notes = notes or {}
     left = {} if undecided is None else {name: set(own["decision"]) for name, own in undecided.groupby("strategy")}
     lines = ([*warnings, ""] if warnings else []) + [
@@ -569,7 +586,12 @@ def render_text(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *,
         if "entry" in left.get(name, ()):
             entries = ["    (unable to generate entry orders for tomorrow when EntryTime is ThisClose)"]
         if "target" in left.get(name, ()):
-            entries.append("    (unable to generate orders for tomorrow's close when a target is set at ThisClose)")
+            last = () if provisional is None else provisional[provisional["strategy"] == name]
+            entries += [f"    PROVISIONAL, no orders: the close of {title_date(order_date)} decides. "
+                        f"At the close of {title_date(simulated[1])} it decided:",
+                        *(f"    {row.symbol}: {row.weight:.2%} of the account (holds {_num(row.shares)} shares)"
+                          for row in last.itertuples())] if len(last) else [
+                "    (unable to generate orders for tomorrow's close when a target is set at ThisClose)"]
         limit = max_entries.get(name)
         lines += ["", f"{name} exit orders -- change as needed to match actual positions", ""]
         lines += exits or ["    (no exit orders)"]

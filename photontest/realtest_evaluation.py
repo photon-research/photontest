@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from .app_services.services.trade_import import parse_profit, read_columns
 from .metrics.reporting import calculate_stats
 
 
@@ -458,55 +459,31 @@ def normalize_realtest_trades(
     if missing:
         raise ValueError(f"RealTest tradelist is missing required columns: {missing}")
 
-    df["entry_date"] = pd.to_datetime(df["DateIn"], errors="coerce")
-    df["exit_date"] = pd.to_datetime(df["DateOut"], errors="coerce")
-    side_map = {"Long": 1, "Short": -1}
-    df["side_norm"] = df["Side"].map(side_map).fillna(0).astype(int)
+    read = read_columns(df)
+    side = read["side"].map({"long": 1, "short": -1}).fillna(0).astype(int)
+    if unread := int((read["pnl"].isna() & (side != 0)).sum()):
+        raise ValueError(f"{unread} trades of the RealTest tradelist have a Profit that is no number")
 
-    # Profit values may appear as strings like "$123.45" or "($44.80)".
-    # Normalize by stripping "$" and "," and converting parentheses to
-    # a leading minus sign before parsing as float.
-    profit_raw = df["Profit"].astype(str)
-    profit_clean = profit_raw.str.replace(r"[\$,]", "", regex=True)
-    # Replace surrounding parentheses with a minus sign
-    profit_clean = profit_clean.str.replace(
-        r"^\((.*)\)$", r"-\1", regex=True
-    )
-    profit_vals = pd.to_numeric(profit_clean, errors="coerce").fillna(0.0)
-
-    def _parse_number(column: str) -> pd.Series:
-        if column not in df.columns:
-            return pd.Series([np.nan] * len(df), index=df.index, dtype=float)
-        raw = df[column].astype(str).str.strip()
-        clean = raw.str.replace(r"[\$,]", "", regex=True)
-        clean = clean.str.replace(r"^\((.*)\)$", r"-\1", regex=True)
-        clean = clean.replace({"": np.nan, "n/a": np.nan, "nan": np.nan})
-        return pd.to_numeric(clean, errors="coerce")
-
-    def _parse_percent(column: str) -> pd.Series:
-        if column not in df.columns:
-            return pd.Series([np.nan] * len(df), index=df.index, dtype=float)
-        raw = df[column].astype(str).str.strip()
-        clean = raw.str.replace("%", "", regex=False)
-        clean = clean.replace({"": np.nan, "n/a": np.nan, "nan": np.nan})
-        return pd.to_numeric(clean, errors="coerce") / 100.0
+    def number(column: str) -> pd.Series:
+        return (df[column].astype(str).str.replace("%", "", regex=False).map(parse_profit).astype(float) if column in df.columns
+                else pd.Series(np.nan, index=df.index))
 
     norm = pd.DataFrame(
         {
-            "strategy": df["Strategy"].astype(str),
-            "symbol": df["Symbol"].astype(str),
-            "side": df["side_norm"],
-            "entry_date": df["entry_date"],
-            "exit_date": df["exit_date"],
-            "pnl": profit_vals,
-            "trade_num": _parse_number("Trade"),
-            "qty_in": _parse_number("QtyIn"),
-            "qty_out": _parse_number("QtyOut"),
-            "entry_price": _parse_number("PriceIn"),
-            "exit_price": _parse_number("PriceOut"),
-            "fraction": _parse_percent("Fraction"),
-            "size": _parse_number("Size"),
-            "bars": _parse_number("Bars"),
+            "strategy": read["strategy"],
+            "symbol": read["symbol"],
+            "side": side,
+            "entry_date": read["entry_date"],
+            "exit_date": read["exit_date"],
+            "pnl": read["pnl"].fillna(0.0),  # a Skip row, which is no trade
+            "trade_num": number("Trade"),
+            "qty_in": number("QtyIn"),
+            "qty_out": number("QtyOut"),
+            "entry_price": number("PriceIn"),
+            "exit_price": number("PriceOut"),
+            "fraction": number("Fraction") / 100.0,
+            "size": number("Size"),
+            "bars": number("Bars"),
             "reason": df["Reason"].astype(str) if "Reason" in df.columns else "",
         }
     )

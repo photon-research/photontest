@@ -64,7 +64,7 @@ _NON_SEMANTIC_OPTION_KEYS = frozenset(
         "phase_timing_path",
         "phase_timing_bar_interval",
         "simulation_subphase_timing",
-        # the compiled bar core returns the loop's result bit for bit; it changes speed only
+        # without effect (the Numba bar core is off)
         "bar_core",
         "allocator_trace_path",
         "include_allocator_debug",

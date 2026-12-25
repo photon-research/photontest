@@ -215,7 +215,7 @@ def _book(strats, closes, entries, *, vol=None, capital=1e7, **opts):
     return run_simulation(p, selector_mode="realtest", options={"liquidate_on_end": False, **opts})
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_add_sees_the_thisclose_order_queued_before_it(bar_core):
     # PYR-1 under creation time: the ThisClose entry is admitted before the close and holds its
     # reservation from then, so the add decided at the close counts it in the dollar caps and
@@ -231,7 +231,7 @@ def test_add_sees_the_thisclose_order_queued_before_it(bar_core):
     assert float(st.shares[0, 0]) * 120.0 + float(st.shares[1, 1]) * 100.0 <= 25_000.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_add_is_not_refused_by_the_cash_floor_with_negative_free_cash(bar_core):
     # PYR-3: with allow_negative_free_cash the add is sized without a cash limit, but the
     # cash floor (applied even at min_free_cash 0) refused the whole add.
@@ -242,7 +242,7 @@ def test_add_is_not_refused_by_the_cash_floor_with_negative_free_cash(bar_core):
     assert float(st.shares[0, 0]) == 200.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_add_respects_the_symbol_cap(bar_core):
     # PYR-4: adds skipped max_symbol_exposure (1% base position, 2% after the add).
     closes = [[100.0], [100.0], [100.0], [100.0]]
@@ -252,7 +252,7 @@ def test_add_respects_the_symbol_cap(bar_core):
     assert float(st.shares[0, 0]) == 100.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_add_needs_executable_volume(bar_core):
     # PYR-5: with rt_skip_zero_volume_fills an add still filled on a zero-volume bar.
     closes = [[100.0], [100.0], [100.0], [100.0]]
@@ -261,7 +261,7 @@ def test_add_needs_executable_volume(bar_core):
     assert int(st.pyramid_level[0, 0]) == 0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_adds_share_the_spill_volume_budget(bar_core):
     # SPILL-11: under volume spill each add was capped at the full bar budget and consumed
     # none of it, so two same-bar adds on one symbol traded twice MVP x volume.
@@ -275,7 +275,7 @@ def test_adds_share_the_spill_volume_budget(bar_core):
     assert added == 100.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_trailing_stop_takes_the_stop_slippage(bar_core):
     # PYR-10: the pyramid trailing stop priced like a generic fill (global slippage_bps, here
     # 0) and ignored stop_slip_bps.

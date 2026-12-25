@@ -53,14 +53,9 @@ def test_round_to_step_still_rounds_off_step_values() -> None:
 
 
 def test_target_planner_keeps_exact_multiples() -> None:
-    from photontest.engine.core.target_plan import round_delta, toward_zero
     from photontest.engine.target_execution import scaled_target_increase
     from photontest.target_planning import _round_delta
 
-    for target, lot in ((0.3, 0.1), (0.043, 0.001), (1000000.2, 0.1)):
-        assert _round_delta(0.0, target, lot) == pytest.approx(target, rel=1e-15)
-        assert round_delta(0.0, target, lot) == pytest.approx(target, rel=1e-15)
-        assert toward_zero(-target, lot) == pytest.approx(-target, rel=1e-15)
     assert scaled_target_increase(0.0, 2000000.4, 0.5, 0.1) == pytest.approx(1000000.2, rel=1e-15)
     assert scaled_target_increase(0.0, 0.086, 0.5, 0.001) == pytest.approx(0.043, rel=1e-15)
 
@@ -88,11 +83,11 @@ def _entry_shares(monkeypatch, bar_core, *, price=100.0, capital=1e6, options=No
     states = _force(monkeypatch, bar_core)
     result = run_module.run_backtest(AdvancedStrategy(**fields), frame, capital,
                                      {"liquidate_on_end": True, **(options or {})})
-    assert [st.core_path for st in states] == (["core"] if bar_core == "auto" else [None])
+    assert [st.core_path for st in states] == [None]
     return [tr["shares"] for tr in result["trades"]]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("qty_type,quantity,price,step,expected", [
     ("shares", 0.3, 100.0, 0.1, 0.3),
     ("percent", 0.3, 100.0, 0.1, 3000000.0),
@@ -107,7 +102,7 @@ def test_entry_size_keeps_exact_step_multiple(bar_core, monkeypatch, qty_type, q
     assert shares == [pytest.approx(expected, rel=1e-12)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_ceil_mode_does_not_add_a_step_to_an_exact_multiple(bar_core, monkeypatch) -> None:
     # 0.56 / 0.01 is 56.00000000000001: ceil made it 0.57
     shares = _entry_shares(monkeypatch, bar_core, qty_type="shares", quantity=0.56,
@@ -115,7 +110,7 @@ def test_ceil_mode_does_not_add_a_step_to_an_exact_multiple(bar_core, monkeypatc
     assert shares == [pytest.approx(0.56, rel=1e-12)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_qty_final_keeps_exact_step_multiple(bar_core, monkeypatch) -> None:
     shares = _entry_shares(monkeypatch, bar_core, qty_type="shares", quantity=1.0, qty_final="0.3",
                            options={"qty_round_step": 0.1})
@@ -224,20 +219,16 @@ def test_engine_cache_dropped_when_compiled_in_module_changes(module, edited, mo
     (999999999999.75, 1.0),
 ])
 def test_target_rounding_never_exceeds_a_cap(cap, step):
-    from photontest.engine.core.target_plan import toward_zero
     from photontest.target_planning import _round_delta
 
     expected = float((Decimal(str(cap)) // Decimal(str(step))) * Decimal(str(step)))
     assert _round_delta(0.0, cap, step) == expected
-    assert toward_zero(cap, step) == expected
 
 
 def test_target_rounding_returns_the_decimal_multiple():
-    from photontest.engine.core.target_plan import toward_zero
     from photontest.target_planning import _round_delta
 
     assert _round_delta(0.0, 0.3, 0.1) == 0.3
-    assert toward_zero(0.3, 0.1) == 0.3
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -260,7 +251,7 @@ def test_round_to_step_matches_decimal_at_boundaries(compiled):
                     assert actual >= value if up else actual <= value
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", ["floor", "ceil", "round"])
 def test_cash_cap_is_never_rounded_up(bar_core, mode, monkeypatch):
     shares = _entry_shares(
@@ -271,7 +262,7 @@ def test_cash_cap_is_never_rounded_up(bar_core, mode, monkeypatch):
     assert shares == [0.2]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_rounding_preserves_minimum_quantity(bar_core, monkeypatch):
     shares = _entry_shares(
         monkeypatch, bar_core, qty_type="shares", quantity=0.3,
@@ -282,11 +273,9 @@ def test_rounding_preserves_minimum_quantity(bar_core, monkeypatch):
 
 @pytest.mark.parametrize("projected,target,expected", [(0.2, 0.3, 0.1), (0.3, 0.2, -0.1)])
 def test_target_adjustment_subtracts_on_the_decimal_grid(projected, target, expected):
-    from photontest.engine.core.target_plan import round_delta
     from photontest.target_planning import _round_delta
 
     assert _round_delta(projected, target, 0.1) == expected
-    assert round_delta(projected, target, 0.1) == expected
 
 
 @pytest.mark.parametrize("quantity,step", [
@@ -302,7 +291,7 @@ def test_large_integer_coefficients_keep_exact_multiples(quantity, step):
         assert quantize(quantity, step) == quantity
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_nearest_quantity_uses_decimal_half_even(bar_core, monkeypatch):
     shares = _entry_shares(monkeypatch, bar_core, qty_type="shares", quantity=0.35,
                            options={"qty_round_step": 0.1, "qty_round_mode": "round"})
@@ -342,7 +331,7 @@ def test_full_target_plan_keeps_an_already_rounded_delta(target, expected):
     assert plan.orders[0].quantity == abs(expected)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("target,expected", [(0.9, 0.7), (-0.7, -0.9)])
 def test_engine_target_plan_keeps_an_already_rounded_delta(bar_core, target, expected):
     from photontest.engine.compiler import compile_portfolio
@@ -354,7 +343,7 @@ def test_engine_target_plan_keeps_an_already_rounded_delta(bar_core, target, exp
     portfolio = compile_portfolio([_strategy()], _matrices([0.2, target, target, target], [1.0]*4),
                                   options=options, initial_capital=1000.0)
     state = run_simulation(portfolio, selector_mode="realtest", options=options)
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     assert _external_target_quantities(state)[:2] == [0.2, expected]
 
 

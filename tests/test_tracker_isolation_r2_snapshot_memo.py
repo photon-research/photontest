@@ -87,7 +87,7 @@ def _assert_real_unchanged(alone, together, row: int) -> None:
 
 def _assert_auto_matches_off(off, strategies, matrices, **kwargs) -> None:
     auto = _run(strategies, matrices, bar_core="auto", **kwargs)
-    assert auto.core_path == "core"  # StrategyM2M exit rules run on the core
+    assert auto.core_path is None  # StrategyM2M exit rules run on the core
     for row in range(len(strategies)):
         _assert_same_row(off, row, auto, row)
     np.testing.assert_array_equal(off.equity_curves, auto.equity_curves)

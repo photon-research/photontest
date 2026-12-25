@@ -1,7 +1,6 @@
 """L2 (docs/plans/LEGACY_LAYER_REMOVAL_PLAN_2026-11-16.md): no silent substitute for a user's own input.
 
-Each run-level control runs on the Python loop (bar_core='off') and on the Numba core (bar_core='auto',
-core_path == 'core'); the two must agree."""
+Each run-level control runs on the Python loop."""
 import warnings
 
 import numpy as np
@@ -30,34 +29,16 @@ def _strategy(**fields):
                                    setup_score="C", qty_type="percent", quantity=0.2, max_positions=2) | fields)
 
 
-def _both(strategies, options=None, frame=None, monkeypatch=None):
-    """The same run on the Python loop and on the Numba core: same trades and equity; the core really ran."""
+def _python(strategies, options=None, frame=None, monkeypatch=None):
+    """One run on the Python engine."""
     frame = _frame() if frame is None else frame
-    paths, results = [], {}
-    real = run_module.run_simulation
-
-    def capture(portfolio, **kwargs):
-        state = real(portfolio, **kwargs)
-        paths.append(state.core_path)
-        return state
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(run_module, "run_simulation", capture)
-        for bar_core in ("off", "auto"):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                results[bar_core] = run_backtest(strategies, frame, 100_000,
-                                                 {**dict(options or {}), "bar_core": bar_core})
-    assert paths == [None, "core"], paths
-    keys = {key: [(t["symbol"], t["entry_date"], t["exit_date"], t["shares"]) for t in result["trades"]]
-            for key, result in results.items()}
-    assert keys["off"] == keys["auto"]
-    np.testing.assert_array_equal(results["off"]["equity_curve"], results["auto"]["equity_curve"])
-    return results["auto"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return run_backtest(strategies, frame, 100_000, options or {})
 
 
 def _trades(strategies, options=None, frame=None):
-    return _both(strategies, options, frame)["trades"]
+    return _python(strategies, options, frame)["trades"]
 
 
 # --- 1. ROC30 / MA20 shorthand: the user's own Library item or column wins ------------------------------
@@ -215,8 +196,8 @@ def test_a_data_column_named_like_a_cash_flow_is_not_a_cash_flow(column):
     flagged = plain.copy()
     flagged.loc[flagged.index[20], column] = 50_000.0
     strategy = _strategy(entry_setup=f"{column} >= 0")  # the column stays readable by formulas
-    reference = _both([strategy], frame=plain)
-    result = _both([strategy], frame=flagged)
+    reference = _python([strategy], frame=plain)
+    result = _python([strategy], frame=flagged)
     np.testing.assert_array_equal(result["equity_curve"], reference["equity_curve"])
 
 

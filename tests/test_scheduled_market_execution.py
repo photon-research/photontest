@@ -847,7 +847,7 @@ def test_scheduled_percent_next_close_keeps_decision_sizing_until_successor_clos
     assert trade["shares"] == 100.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_scheduled_next_close_sizes_from_the_decision_bar_close_equity(bar_core, monkeypatch) -> None:
     """NC-5 (RealTest jobs 747b3ab3, bf60753c): a scheduled NextClose sizes from its decision
     bar's close equity. HOLD (100 sh from 1/7) closes the 1/8 12:00 bar at 200, so the
@@ -902,7 +902,7 @@ def test_scheduled_next_close_sizes_from_the_decision_bar_close_equity(bar_core,
                  "rt_source_lifecycle": True, "liquidate_on_end": True, "qty_round_step": 1.0},
         initial_capital=100_000.0,
     )
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     shares = {name: _strategy_result(result, name)["trades"][0]["shares"]
               for name in ("daily_pct", "daily_eq", "hourly_pct")}
     assert shares == {"daily_pct": 110.0, "daily_eq": 110.0, "hourly_pct": 110.0}
@@ -1313,7 +1313,7 @@ def test_scheduled_partial_stop_freezes_exit_qty_at_its_creation_decision(is_tra
         assert set(result["portfolio_equity_curve"]) == {100_000.0}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_scheduled_partial_stop_fires_once_per_owner_period(bar_core, monkeypatch) -> None:
     """RealTest job 67ab26ea: a daily partial ExitStop (4 of 10 shares, stop 95) on
     hourly bars fills once per day. Lows of 94 on 1/8 10:00, 1/8 11:00 and 1/9 10:00:
@@ -1345,7 +1345,7 @@ def test_scheduled_partial_stop_fires_once_per_owner_period(bar_core, monkeypatc
         options={"timeframe": "1h", "bars_per_session": 3, "liquidate_on_end": True},
         initial_capital=100_000.0,
     )
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     exits = [(str(trade["exit_timestamp"]), trade["shares"], trade["exit_kind"])
              for trade in result["trades"]]
     assert exits == [("2025-01-08 10:00:00", 4.0, "stop"), ("2025-01-09 10:00:00", 4.0, "stop"),
@@ -2909,7 +2909,7 @@ def test_scheduled_market_entry_omitted_time_matches_explicit_next_open():
     assert len(implicit["trades"]) == 1
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("timing", ["next_open", "next_close"])
 def test_scheduled_exit_stop_reads_the_strategy_clock_not_the_physical_row(timing, bar_core) -> None:
     # On a daily clock over hourly rows a next_open / next_close ExitStop read the
@@ -2940,7 +2940,7 @@ def test_scheduled_exit_stop_reads_the_strategy_clock_not_the_physical_row(timin
         )
     finally:
         run_module.run_simulation = real
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     trade = result["trades"][0]
     # 1/8 holds its two declared bars, so it completes on its own and the NextClose stop
     # checks its close (105 < 110); it used to wait for a later day that never came (Q6).

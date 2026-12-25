@@ -69,12 +69,12 @@ def test_text_output_ends_with_counts(capsys, monkeypatch) -> None:
     assert any("fix: install the Rust core" in line for line in lines)
 
 
-def test_old_python_warns_and_very_old_python_fails(monkeypatch) -> None:
-    monkeypatch.setattr(sys, "version_info", (3, 11, 9, "final", 0))
-    check = doctor._python_check()
-    assert check["status"] == "WARN" and "3.12+" in check["detail"] and check["fix"]
+def test_the_oldest_python_that_runs_is_310(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "version_info", (3, 10, 9, "final", 0))
+    assert doctor._python_check()["status"] == "OK"
     monkeypatch.setattr(sys, "version_info", (3, 9, 18, "final", 0))
-    assert doctor._python_check()["status"] == "FAIL"
+    check = doctor._python_check()
+    assert check["status"] == "FAIL" and check["fix"]
 
 
 def test_recommended_workers_leave_a_core_and_4_gb_each() -> None:
@@ -140,7 +140,7 @@ def test_the_release_names_the_core_it_is_built_with() -> None:
     root = Path(__file__).resolve().parents[1]
     number = tomllib.loads((root / "rust_core" / "pyproject.toml").read_text())["project"]["version"]
     needs = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
-    assert doctor.CORE_VERSION == number and any(need.startswith(f"photon-rust-core=={number};") for need in needs)
+    assert doctor.CORE_VERSION == number and f"photon-rust-core=={number}" in needs
     digest = doctor.rust_source_digest(root / "rust_core")
     assert doctor.CORE_DIGEST == digest, f"rust_core/ changed: set CORE_DIGEST in photontest/doctor.py to {digest}"
     # Cargo writes a readme of such a name into the packaged Cargo.toml: a build from the sdist had another digest.

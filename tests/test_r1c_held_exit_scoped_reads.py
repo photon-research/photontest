@@ -30,7 +30,7 @@ def _a_rows(kind, level, bar_core, low_b, **kw):
     return [r for r in _run([_one_strategy(level, **kw)], bar_core=bar_core, low_b=low_b) if r[1] == 0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("kind,level", _LEVELS)
 def test_held_stop_does_not_read_a_later_intrabar_entry(kind, level, bar_core):
     # with look-ahead A's stop turns to 101 once B fills and A "exits" at its earlier open of 100
@@ -52,7 +52,7 @@ def test_held_exit_qty_does_not_read_a_later_intrabar_entry(kind, qty, bar_core)
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("level", ["if(AccountEquity > 10005, 98.5, 50)", "if(Extern(@b, RTExposure) > 0, 98.5, 50)"])
 def test_attached_stop_of_the_new_entry_reads_the_account_after_it(level, bar_core):
     # B's own stop is attached to its bar-2 limit fill at 99 and sees that position
@@ -129,14 +129,14 @@ def _target_run(level, timing, change, fill, bar_core):
                                   initial_capital=10_000.0, symbols=["AAA", "BBB"])
     state = run_simulation(portfolio, selector_mode="sequential", options={
         "bar_core": bar_core, "fee_bps": 0.0, "slippage_bps": 0.0, "liquidate_on_end": False})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     fills = [(int(f["bar_index"]), float(f["signed_quantity"])) for f in state.target_state.fills
              if f.get("strategy_name") == "b" and f.get("record_type") != "target_external_fill"]
     assert any(bar == 2 for bar, _ in fills) == fill  # the control: B fills on bar 2 only when asked
     return [(t["exit_date"], t["exit_kind"], t["exit_price"]) for t in state.trades[0] if t["exit_date"] <= 2]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("timing,change,level", [
     ("next_close", "resize", "if(AccountEquity > 10002, 101, 50)"),
     ("next_close", "resize", "if(Extern(@b, RTExposure) > 0.15, 101, 50)"),

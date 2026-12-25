@@ -8,7 +8,7 @@ spec is JSON:
 - book: ``{"nodes": [node, ...], "event_overlays": [block, ...]}``, and ``"weight": w``, the part of the account it
   trades unless ``pt.weights(..., weight=...)`` says another (the ``Budget`` of the script it was read from);
 - node: ``{"name", "slot", "weight", "combine": block, "parts": [part, ...], "overlays": [block, ...]}``; ``slot`` is
-  None, a daily slot's name or decision times, ``{"at": ["09:31", "every 5m 09:35-11:15"], "flat": "11:20" or None}``;
+  None, a daily slot's name (``next_open`` too) or decision times, ``{"at": ["09:31", "every 5m 09:35-11:15"], "flat": "11:20" or None}``;
 - part: ``{"leaf": "module:function", "params": {...}, "weight": w}``, ``{"node": node}`` or a script part
   ``{"script": {"path", "files": {path: composed text}, "lists": {path: symbol lists}, "targets": [module:NAME ...],
   "params": {...}}}`` (``photontest.tree._script.embed``), the only part of its node, which then has no slot,
@@ -30,7 +30,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from photontest.tree._book import (KIND_WORDS, Book, Part, _parts, book, leaf, node,
+from photontest.tree._book import (KIND_WORDS, Book, Part, _parts, book, fits, leaf, node,
                                    script_from_spec, weighted_column, weighted_sum)
 from photontest.tree import _library
 from photontest.tree._times import times
@@ -69,7 +69,7 @@ def _block(where: str, item: Mapping[str, Any], kind: str, stand_in: bool) -> Pa
         if name not in BLOCKS:
             raise ValueError(f"{where}: {name!r} is no block")
         make = BLOCKS[name]
-        if make.kind != kind:
+        if not fits(make.kind, kind):
             raise ValueError(f"{where}: {name} is {KIND_WORDS[make.kind]}, not {KIND_WORDS[kind]}")
         try:
             return make(**params)

@@ -323,7 +323,7 @@ def test_fixed_capital_is_split_once_across_nonshared_sleeves() -> None:
     assert state.cash[0] == pytest.approx(-2_000.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_capital_budget_ignores_leverage_that_is_not_applied(bar_core) -> None:
     # QTY-6: enable_leverage scaled the capital budget even when leverage was not applied
     # (max_leverage <= 1 turns leverage off): 0.5 halved the 15,000 budget to 7,500.

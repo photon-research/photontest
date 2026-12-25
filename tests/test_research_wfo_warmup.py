@@ -1,9 +1,7 @@
-"""P2.4: WFO warmup default avoids cold-indicator OOS bias.
+"""P2.4: a walk-forward test window opens with the positions of the default run-in, and scores none of its bars.
 
-A walk-forward OOS window must start with WARM indicator state — otherwise the first OOS bars
-run on cold (NaN / no-history) indicators and the stitched OOS curve is biased low. The fix makes
-the default carry pre-window warmup bars into each OOS forward run (default ``warmup_bars`` > 0,
-clamped to whatever prior history exists), while scoring still only the within-window OOS bars.
+``warmup_bars`` is how long the winner trades before the window (default > 0, clamped to the bars there are).
+What indicators read does not depend on it: ``tests/test_walk_forward_windows.py``.
 
 The PhotonDesk request-model default (``WalkForwardOptimizeRequest.warmup_bars``) is asserted in the
 backend test context (``photondesk/backend/tests/test_wfo_warmup_default.py``), since that package
@@ -47,56 +45,35 @@ _REAL_RUN_BACKTEST = _opt_mod._eng.run_backtest_advanced_fast
 
 
 def test_wfo_default_warmup_bars_is_positive():
-    """The default must carry warmup (warmup_bars default > 0) so OOS starts warm, not cold."""
+    """The default must carry a run-in, so a window opens with the positions the strategy would hold."""
     default = inspect.signature(walk_forward_optimize).parameters["warmup_bars"].default
     assert isinstance(default, int) and default > 0, (
-        f"default warmup_bars should be > 0 to avoid cold-indicator OOS bias, got {default!r}"
+        f"default warmup_bars should be > 0, got {default!r}"
     )
 
 
-def _all_cache_date_counts(df, monkeypatch, **kwargs) -> list[int]:
-    """Run WFO while spying on EVERY cache the engine receives, returning each cache's unique-date
-    count. Spans cover BOTH the IS-optimizer backtests and the OOS forward runs; since the IS caches
-    are identical regardless of ``warmup_bars`` (warmup only ever prepends bars to the OOS forward
-    cache), the cold-vs-warm DIFFERENCE in total span isolates the OOS warmup that was carried.
-
-    Patches from the pristine engine function (saved once at import) and undoes the patch on exit so
-    repeated calls in one test don't chain spies."""
-    from photontest.research import optimizer as _opt
-
-    spans: list[int] = []
+def _first_traded_bars(df, monkeypatch, **kwargs) -> list[int]:
+    """The bar each engine run starts trading on: training, then test, for each window."""
+    dates = [str(date) for date in df.index.get_level_values(0)]
+    starts: list[int] = []
 
     def _spy_run(strategies, cache, initial_capital, options=None):
-        all_dates = getattr(cache, "all_dates", None)
-        if all_dates is not None:
-            spans.append(len(all_dates))
+        start = (options or {}).get("analysis_start")
+        starts.append(dates.index(start) if start else 0)
         return _REAL_RUN_BACKTEST(strategies, cache, initial_capital, options=options)
 
-    monkeypatch.setattr(_opt._eng, "run_backtest_advanced_fast", staticmethod(_spy_run))
-    try:
+    with monkeypatch.context() as patch:
+        patch.setattr(_opt_mod._eng, "run_backtest_advanced_fast", staticmethod(_spy_run))
         walk_forward_optimize(_build_q, df, {"q": [0.5]}, objective=_FINAL_EQ, **kwargs)
-    finally:
-        monkeypatch.undo()
-    return spans
+    return starts
 
 
-def test_wfo_default_run_carries_prewindow_bars_into_oos(monkeypatch):
-    """The DEFAULT call must run at least one OOS window on a cache spanning MORE dates than the
-    same window with warmup_bars=0 (cold) — proving pre-window warmup bars are carried into OOS."""
-    df = _df([100.0 + i for i in range(60)])  # enough history for a real warmup to bite
-
-    cold = _all_cache_date_counts(df, monkeypatch, n_windows=3, anchored=True, warmup_bars=0)
-    warm = _all_cache_date_counts(df, monkeypatch, n_windows=3, anchored=True)  # default warmup
-
-    # Same single-config search => same number of OOS forward runs in both.
-    assert len(cold) == len(warm) and cold, "expected matching OOS forward runs in both runs"
-    # The warm (default) run must touch strictly more bars in aggregate, and every OOS cache must be
-    # at least as large as the cold one (warmup only ADDS leading bars, never drops OOS bars).
-    assert sum(warm) > sum(cold), (
-        f"default warmup did not enlarge any OOS cache: cold={sorted(cold)}, warm={sorted(warm)}"
-    )
-    for c, w in zip(sorted(cold), sorted(warm)):
-        assert w >= c
+def test_wfo_run_in_moves_only_the_first_traded_bar_of_the_test_windows(monkeypatch):
+    df = _df([100.0 + i for i in range(60)])  # four segments of 15 bars
+    assert _first_traded_bars(df, monkeypatch, n_windows=3, warmup_bars=0) == [0, 15, 0, 30, 0, 45]
+    assert _first_traded_bars(df, monkeypatch, n_windows=3, warmup_bars=5) == [0, 10, 0, 25, 0, 40]
+    assert _first_traded_bars(df, monkeypatch, n_windows=3, warmup_bars=5, anchored=False) == [0, 10, 15, 25, 30, 40]
+    assert _first_traded_bars(df, monkeypatch, n_windows=3) == [0] * 6  # the default 60 reaches the first bar
 
 
 def test_wfo_default_warmup_does_not_score_warmup_bars(monkeypatch):

@@ -198,7 +198,7 @@ def test_rust_values_equal_python_prepared_matrices(formulas, strict):
 
 @pytest.mark.parametrize("formula", [
     "MACD(12, 26, 9)", "MACDS(12, 26, 9, 4)", "MACDH(12, 26, 9, 4)", "PDI(C, 14)", "MDI(C, 14)",
-    "Correl(C, V)", "StdErr(C, V, 20)", "Slope(C, 20, 1)", "LinReg(C, 20, 1)", "RSquared(C, 20, 1)",
+    "Correl(C, V)", "Slope(C, 20, 1)", "LinReg(C, 20, 1)", "RSquared(C, 20, 1)",
     "Median(H, 20, 3)", "HVOL(20, 252)", "NATR(C, 14, 1)", "DCTop(C, 20, 1)", "DCBot(L, 20)",
     "SinceHigh(L, 20)", "SinceLow(H, 20)", "SinceHigh(H, 20, 1)", "Slope(20.5)", "MACD(12, X)",
 ])
@@ -209,6 +209,14 @@ def test_other_argument_counts_and_forms_are_refused_before_the_run(formula):
     strategy = _strategy("forms", f"{formula} > 0", "C", "0")
     program = lower([strategy], {"X": "C"}, base_timeframe="1d", options=OPTIONS)
     assert any(key.startswith("series:") for key in program.refusals), dict(program.refusals)
+
+
+def test_stderr_of_two_series_in_an_entry_rule_is_refused_with_a_reason():
+    """The Rust core has it in a Library or Data item only. In a rule the default core uses Python and says so."""
+    from photontest.engine.rust.dispatch import RustFallbackRefused
+    strategy = _strategy("stderr2", "StdErr(C, V, 20) > 0", "C", "0")
+    with pytest.raises(RustFallbackRefused, match="StdErr is not in the fast engine yet"):
+        _run([strategy], "rust_only")
 
 
 def test_macd_with_three_lengths_raises_on_both_cores():

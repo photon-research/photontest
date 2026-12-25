@@ -180,10 +180,10 @@ def test_photondesk_wf_metrics_keeps_units_and_adds_sample_size(monkeypatch) -> 
     )
     _compute_wf_metrics = walk_forward._compute_wf_metrics
 
-    payload = _compute_wf_metrics([100000.0 + 400 * i for i in range(40)], n_bars=40)
+    payload = _compute_wf_metrics([100000.0 + 400 * i for i in range(40)], opening=100000.0)
     assert {"sharpe", "cagr", "max_dd", "total_return"} <= set(payload)
     assert payload["max_dd"] <= 0
-    assert payload["n_observations"] == 39
+    assert payload["n_observations"] == 40
     assert payload["insufficient_sample"] is False
     assert payload["sharpe"] == round(payload["sharpe"], 4)
 
@@ -252,8 +252,8 @@ def test_photondesk_wf_metrics_accepts_a_basis(monkeypatch) -> None:
         "photondesk.services.walk_forward", reason="PhotonDesk backend not importable here"
     )
     curve = [100000.0 + 400 * i for i in range(40)]
-    daily = walk_forward._compute_wf_metrics(curve, n_bars=40, equity_series={"trading_days_per_year": 252})
-    crypto = walk_forward._compute_wf_metrics(curve, n_bars=40, equity_series={"trading_days_per_year": 365})
+    daily = walk_forward._compute_wf_metrics(curve, opening=100000.0, equity_series={"trading_days_per_year": 252})
+    crypto = walk_forward._compute_wf_metrics(curve, opening=100000.0, equity_series={"trading_days_per_year": 365})
     assert daily["sharpe"] != crypto["sharpe"]
 
 
@@ -308,6 +308,20 @@ def test_app_services_counts_trades_by_their_entry_bar_index() -> None:
     out = run_walk_forward_analysis(replace(_result_model(equity), trades=trades), n_windows=4)
     assert [w.n_trades for w in out.windows] == [1, 0, 0, 1]
     assert [w.win_rate for w in out.windows] == [1.0, 0, 0, 0.0]
+
+
+def test_app_services_first_window_counts_the_first_day() -> None:
+    """Opens with 100, closes its first day at 110 and stays there: 10%, in the first window and in the whole run."""
+    from dataclasses import replace
+
+    from photontest.app_services.services.walk_forward import run_walk_forward_analysis
+
+    run = replace(_result_model([110.0] * 60), portfolio_metrics={"Initial Capital": 100.0})
+    out = run_walk_forward_analysis(run, n_windows=4)
+    assert [w.return_pct for w in out.windows] == pytest.approx([10.0, 0.0, 0.0, 0.0])
+    assert [w.pnl for w in out.windows] == pytest.approx([10.0, 0.0, 0.0, 0.0])
+    assert out.windows[0].n_observations == 15
+    assert out.full_period_return == pytest.approx(10.0)
 
 
 def test_app_services_windows_start_from_the_previous_window_close() -> None:

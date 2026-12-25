@@ -16,14 +16,14 @@ const COPY: Record<OperatorAction, { title: string; label: string; message: stri
     title: "Halt deployment",
     label: "Halt",
     message:
-      "Scheduled model execution stops. Required reduce-only stops stay working; flatten stays available. Resume with Enable.",
+      "The book stops: no new orders and no planned exits. Its stops at the broker stay, and a position that cannot have one is closed. Enable starts it again.",
     danger: true,
   },
   enable: {
     title: "Enable deployment",
     label: "Enable",
     message:
-      "The daemon runs its full safety check first, then scheduled orders go to the dedicated account. Enabling after a loss-limit halt acknowledges the current equity.",
+      "This book trades this account alone. PhotonLive checks everything first, then sends its orders on schedule. After a stop at the loss limit, it goes on from the equity of now.",
     danger: false,
   },
   disable: {

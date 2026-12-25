@@ -8,7 +8,7 @@ import pytest
 from tests.rust_core_reference import python_carry_reference  # noqa: F401
 
 from photontest import AdvancedStrategy
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 
@@ -296,19 +296,6 @@ def test_sequential_caps_bind():
     capped, _ = _parity(strategy, frame, options={"selector_mode": "sequential", "exposure_mode": "weight",
                                                   "max_gross_exposure": 0.65})
     assert len(_rows(capped)[0]["trades"]) < len(_rows(free)[0]["trades"])
-
-
-@pytest.mark.parametrize("options, match", [
-    ({"stats_groups": [{"name": "g", "strategies": ["L"], "max_positions": 1}]},
-     "sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat"),
-])
-def test_sequential_selector_keeps_named_refusals(options, match):
-    from photontest.engine.rust.dispatch import RustFallbackRefused
-    strategy = AdvancedStrategy(name="L", side="long", entry_setup="1", exit_rule="BarsHeld >= 2",
-                                qty_type="percent", quantity=0.3, max_positions=3)
-    with pytest.raises(RustFallbackRefused, match=match):
-        run_backtest(strategy, _frame(), 100_000.0, {"timeframe": "1d", "selector_mode": "sequential",
-                                                     "core": "rust_only", **options})
 
 
 # C26: EntrySkip reading Equity and AccountEquity (StarterBook's stock sleeve gate)

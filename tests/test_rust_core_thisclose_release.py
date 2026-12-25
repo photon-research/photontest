@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core.corpus import data_input_close_case
+from tests.engine_cases import data_input_close_case
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.dispatch import RustFallbackRefused
@@ -87,7 +87,7 @@ def test_statsgroup_caps_turn_the_release_on_like_python(group, released):
 @pytest.mark.parametrize("seed", [0, 3])
 def test_scheduled_clock_static_thisclose_exit_stays_on_rust(seed):
     # a Daily strategy on hourly bars runs on scheduled rows ([PY] execution_source_rows): no release there
-    from photontest.engine.core import corpus
+    from tests import engine_cases as corpus
 
     strategies, frame, options, capital = corpus.coarse_case(seed, "windows")
     strategies[0].exit_rule = "1"

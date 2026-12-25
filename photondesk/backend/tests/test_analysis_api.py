@@ -100,6 +100,23 @@ async def test_start_mc_trade_shuffle(client, completed_run):
 
 
 @pytest.mark.asyncio
+async def test_a_tracker_s_trades_are_not_shuffled(client, completed_run, stores):
+    session_id, run_id = completed_run
+    run_store, mc_service = stores[1], stores[3]
+    run = run_store.get(run_id)
+    beside = {**run.trades[0], "pnl": 9000, "is_tracker": True, "account_participating": False}
+    run_id = run_store.create_run(session_id, {}, "demo_etf").id
+    run_store.complete_run(run_id, metrics=run.metrics, equity_series=run.equity_series, trades=[*run.trades, beside],
+                           duration_ms=1)
+    with patch.object(mc_service, "start_trade_shuffle") as shuffle:
+        resp = await client.post(f"/api/sessions/{session_id}/runs/{run_id}/monte-carlo",
+                                 json={"method": "trade_shuffle", "n_simulations": 50, "seed": 42})
+        assert resp.status_code == 202
+        await main_module._task_supervisor.shutdown()
+    assert [trade["pnl"] for trade in shuffle.call_args.args[1]] == [1000, -500]
+
+
+@pytest.mark.asyncio
 async def test_start_mc_returns_bootstrap(client, completed_run):
     session_id, run_id = completed_run
     resp = await client.post(

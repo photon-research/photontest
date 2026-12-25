@@ -73,17 +73,17 @@ def log_tries(path: Path | None, family: str, tried: Iterable[str] = (), finishe
     return counts, note
 
 
-def tries_words(counts: Mapping[str, Any]) -> tuple[str | None, str | None]:
+def tries_words(counts: Mapping[str, Any], what: str = "tries of this script") -> tuple[str | None, str | None]:
     """What a run or a report says about its tries: the sentence to show, with a warning when something was not counted;
     and how the count works, said once per file, for a tooltip or a line of its own."""
     from photontest.research.trial_registry import COUNT_NOTE
 
     note = counts.get("count_note")
     about = note if note and note.startswith(COUNT_NOTE.split("{")[0]) else None
-    line = tries_line(counts) + "." if counts.get("n_trials") is not None else None
+    line = tries_line(counts, what) + "." if counts.get("n_trials") is not None else None
     return " ".join(filter(None, (line, None if about else note))) or None, about
 
 
-def tries_line(info: Mapping[str, Any]) -> str:
+def tries_line(info: Mapping[str, Any], what: str = "tries of this script") -> str:
     """What a run says about the search behind it."""
-    return f"tries of this script: {info['n_trials']:,}"
+    return f"{what}: {info['n_trials']:,}"

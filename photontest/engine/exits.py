@@ -7,13 +7,8 @@ Invariants:
   - stop: always choose stop
   - target: always choose limit/target
   - neither: choose no exit
-- Same-bar intrabar entry->exit compatibility follows the RealTest-style matrix:
-  - limit->stop allowed; stop->limit allowed
-  - limit->limit allowed when ambiguity_mode="target", or under "default" when
-    bar path order puts the entry-side limit before the target-side limit
-  - stop->stop allowed when ambiguity_mode="stop"; under "default", the
-    native-proven bar-shape rule is available only through an explicit
-    experimental gate
+- On the bar of a limit or stop entry an exit counts only when the bar reached it after the entry
+  (`reached_after_entry`); an entry filled at the open holds the whole bar, as a market entry does.
 - Logical operators preserve missing values with RealTest left-to-right short-circuit
   values; division, comparisons and If follow the shared RealTest primitives in
   ``expr_eval`` (x/0 is 0, a missing comparison side or If condition is missing).
@@ -30,6 +25,7 @@ from typing import Literal
 
 import numpy as np
 from numba import njit
+from photontest.engine.driver_fill_math import price_qualifies_limit, price_qualifies_stop
 from photontest.expr_eval import compare_values, divide_values, if_value, logical_and, logical_or, logical_not, remainder_values
 from photontest.own_bars import own_lag_row
 
@@ -52,7 +48,12 @@ def resolve_ambiguity(
     stop_px: float | None,
     limit_px: float | None,
     mode: str | AmbiguityMode,
+    entry_kind: str | None = None,
+    entry_price: float | None = None,
 ) -> tuple[float | None, str | None]:
+    """The exit of a bar that reaches both levels. ``entry_kind`` and ``entry_price``: a limit or stop entry that filled
+    inside this bar; the bar went on from there, so its open and its shape before the entry say nothing. A level the
+    position starts at or beyond is due at once."""
     m = str(mode or "default").lower()
     if stop_px is None and limit_px is None:
         return None, None
@@ -66,69 +67,34 @@ def resolve_ambiguity(
         return float(limit_px), "limit"
     if m == "neither":
         return None, None
-    if np.isfinite(o):
-        if (side > 0 and o <= stop_px) or (side < 0 and o >= stop_px):
-            return float(stop_px), "stop"
-        if (side > 0 and o >= limit_px) or (side < 0 and o <= limit_px):
-            return float(limit_px), "limit"
+    start = o if entry_price is None else float(entry_price)
+    if price_qualifies_stop(-side, start, stop_px):
+        return float(stop_px), "stop"
+    if price_qualifies_limit(-side, start, limit_px):
+        return float(limit_px), "limit"
     # A doji (or a missing open/close) gives no order of the two touches: the stop is taken
     # (Wave Q8; RealTest keeps the position open, so a breached stop never exits).
     if not (np.isfinite(o) and np.isfinite(c)) or c == o:
         return float(stop_px), "stop"
-    first_is_low = c > o
-    if first_is_low:
-        return (float(stop_px), "stop") if side > 0 else (float(limit_px), "limit")
-    return (float(limit_px), "limit") if side > 0 else (float(stop_px), "stop")
+    stop_first = (c > o) == (side > 0) if entry_kind is None else entry_kind == "limit"
+    return (float(stop_px), "stop") if stop_first else (float(limit_px), "limit")
 
 
-def can_same_bar_exit_after_intrabar_entry(
-    entry_kind: str,
-    exit_kind: str,
-    ambiguity_mode: str,
-    *,
-    side: int | None = None,
-    open_price: float | None = None,
-    close_price: float | None = None,
-    stop_stop_default_bar_shape: bool = False,
-) -> bool:
-    ek = str(entry_kind or "").lower()
-    xk = str(exit_kind or "").lower()
-    am = str(ambiguity_mode or "default").lower()
-    if ek == "limit" and xk == "stop":
+def reached_after_entry(entry_kind: str, exit_kind: str, level: float, ambiguity_mode: str, *, side: int,
+                        entry_price: float, open_price: float, close_price: float) -> bool:
+    """Whether a level the bar of a limit or stop entry touches was reached after that entry (engine.rs, kernel
+    ``_reached_after_entry``). For certain: the level the order was moving towards (a limit entry's stop, a stop
+    entry's target), one already due at the entry price and one the bar closes at or beyond. The other may have come before the entry, so Ambiguity
+    decides: Stop counts the stop, Target the target, Neither nothing, Default follows the bar's shape (a rising bar
+    made its low first; a doji counts the stop only)."""
+    qualifies = price_qualifies_stop if exit_kind == "stop" else price_qualifies_limit
+    if entry_kind != exit_kind or qualifies(-side, entry_price, level) or qualifies(-side, close_price, level):
         return True
-    if ek == "stop" and xk == "limit":
-        return True
-    if ek == "limit" and xk == "limit":
-        if am == "target":
-            return True
-        if am != "default" or side is None or open_price is None or close_price is None:
-            return False
-        if not (np.isfinite(open_price) and np.isfinite(close_price)) or float(open_price) == float(close_price):
-            return False
-        if side > 0:
-            return float(close_price) > float(open_price)
-        if side < 0:
-            return float(close_price) < float(open_price)
-        return False
-    if ek == "stop" and xk == "stop":
-        if am == "stop":
-            return True
-        if (
-            not stop_stop_default_bar_shape
-            or am != "default"
-            or side is None
-            or open_price is None
-            or close_price is None
-        ):
-            return False
-        if not (np.isfinite(open_price) and np.isfinite(close_price)) or float(open_price) == float(close_price):
-            return False
-        if side > 0:
-            return float(close_price) < float(open_price)
-        if side < 0:
-            return float(close_price) > float(open_price)
-        return False
-    return False
+    mode = str(ambiguity_mode or "default").lower()
+    if mode in {"stop", "target"}:
+        return (mode == "stop") == (exit_kind == "stop")
+    rise = side * (close_price - open_price)
+    return mode != "neither" and (rise <= 0.0 if exit_kind == "stop" else rise > 0.0)
 
 
 @njit(cache=True)
@@ -555,7 +521,7 @@ def eval_flatexpr_batch_symbols(
 __all__ = [
     "truthy",
     "resolve_ambiguity",
-    "can_same_bar_exit_after_intrabar_entry",
+    "reached_after_entry",
     "eval_flatexpr_batch_symbols",
     "eval_flatexpr_scalar",
 ]

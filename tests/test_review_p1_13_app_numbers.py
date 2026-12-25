@@ -112,6 +112,22 @@ def test_intraday_monthly_returns_present() -> None:
     assert set(monthly["2024"]) == {"Jan"}
 
 
+def test_on_pure_chance_no_regime_earns_anything() -> None:
+    """The account is the market itself, without any drift. A label that saw the day's own move would find losses in every bear day."""
+    from photontest.app_services.services.regime_analysis import analyze_regime_performance, detect_volatility_regimes
+
+    dates, earned = pd.bdate_range("2020-01-01", periods=500), {}
+    for seed in range(150):
+        moves = 0.01 * (1 - np.random.default_rng(seed).exponential(size=500))  # rare large falls, so a stormy day is a bad one
+        prices, result = 100 * np.cumprod(1 + moves), _result(dates, 1e6 + 1e5 * np.cumsum(moves))
+        stormy = analyze_regime_performance(result, detect_volatility_regimes(result.equity_dates, list(prices)))
+        for row in [*run_regime_analysis(result, benchmark_prices=list(prices)).performance, *stormy]:
+            earned.setdefault(row.regime.value, []).append(row.pnl)
+    assert set(earned) == {"bull", "bear", "sideways", "high_vol", "low_vol"}
+    for regime, values in earned.items():
+        assert abs(np.mean(values)) < 3 * np.std(values, ddof=1) / len(values) ** 0.5, regime
+
+
 def test_regime_without_benchmark_unavailable() -> None:
     # APP-05: the strategy's own equity cannot label market regimes.
     dates = pd.bdate_range("2024-01-01", periods=120).strftime("%Y-%m-%d")

@@ -28,6 +28,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from photontest.orders.evening import main as evening_main
 
         return evening_main(args[1:])
+    if args and args[0] == "follow":
+        from photontest.research.follow import main as follow_main
+
+        return follow_main(args[1:])
     if args and args[0] in {"-test", "-scan", "-optimize", "-orders"}:
         return _rts_workflow_main(args[0][1:], args[1:])
     if args and args[0] == "expand":
@@ -49,9 +53,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return support_main(args[1:])
     if args and args[0] == "warmup":
-        from photontest.engine.core.warmup import main as warmup_main
-
-        return warmup_main(args[1:])
+        print("Nothing to prepare: PhotonTest runs at once after an install.")
+        return 0
     if args and args[0] == "doctor":
         from photontest.doctor import main as doctor_main
 
@@ -96,7 +99,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         epilog=(
             "RealTest workflows: photontest -test SCRIPT, -scan SCRIPT, "
             "-optimize SCRIPT, or -orders SCRIPT; photontest -check SCRIPT checks a script "
-            "without running it. photontest evening SCRIPT makes tomorrow's order sheet from what you really hold."
+            "without running it. photontest evening SCRIPT makes tomorrow's order sheet from what you really hold. "
+            "photontest follow SCRIPT freezes a script and shows how it does on every new day."
         ),
     )
     subparsers = parser.add_subparsers(dest="command")
@@ -133,7 +137,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     subparsers.add_parser(
         "import-trades",
-        help="import an external RealTest/PhotonTest trade-list CSV and report its metrics",
+        help="import a RealTest/PhotonTest trade-list CSV and report its metrics; --against SCRIPT says since when a list "
+             "of trades or orders differs from the script's own run, and why",
     )
     subparsers.add_parser(
         "support",
@@ -141,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     subparsers.add_parser(
         "warmup",
-        help="compile the backtest core once after install or deploy (respects NUMBA_CACHE_DIR)",
+        help="nothing to do since 0.12.0; kept for older install scripts",
     )
     subparsers.add_parser(
         "doctor",
@@ -209,7 +214,13 @@ def _rts_check_main(argv: Sequence[str]) -> int:
     parser.add_argument("--realtest", action="store_true",
                         help="also report each PhotonTest addition the script uses as an error (known additions "
                              "only; it does not certify that native RealTest runs the script)")
+    parser.add_argument("--live", action="store_true",
+                        help="say whether live can read the script: what live refuses, and what to write instead")
     parsed = parser.parse_args(list(argv))
+    if parsed.live:
+        if parsed.mode != "test" or parsed.bind or parsed.data or parsed.realtest:
+            parser.error("--live reads the script as it is: leave out --mode, --bind, --data and --realtest")
+        return _live_check(parsed.script, parsed.json)
     try:
         file_bindings = _parse_bindings(parsed.bind)
     except ValueError as exc:
@@ -245,8 +256,26 @@ def _rts_check_main(argv: Sequence[str]) -> int:
         for line in ensemble_lines(ensembles):
             print(line)
         print(f"check: {errors} error{'s' * (errors != 1)}, {warnings} warning{'s' * (warnings != 1)}"
-              if errors or warnings else "check: ok")
+              if errors or warnings else "check: ok. Prices and history are checked by the test.")
     return 2 if errors else 0
+
+
+def _live_check(script: str, as_json: bool) -> int:
+    from photontest.live_check import CAN_READ, can_go_live, problem_lines, script_lines
+    from photontest.rts_variants import outgoing
+
+    try:
+        sent, _, here = outgoing(script)
+    except (OSError, ValueError) as exc:
+        return _print_refusal(exc, as_json)
+    answer = here(can_go_live(**sent))
+    if as_json:
+        print(json.dumps({"status": "refused" if answer["problems"] else "ok", **answer}, indent=2, sort_keys=True))
+    else:
+        print(*([problem_lines(answer)] if answer["problems"] else [*script_lines(answer["script"]), CAN_READ]),
+              "To trade it you need PhotonLive Pro, sold separately, and an Alpaca paper account: "
+              "https://github.com/photon-research/photontest#free-and-paid", sep="\n")
+    return 2 if answer["problems"] else 0
 
 
 def _rts_expand_main(argv: Sequence[str]) -> int:
@@ -524,6 +553,9 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
                         help="RTS backtest core (default: rust for Test, Optimize and Orders; Scan uses python); "
                              "rust_only stops with an error instead of falling back to python")
     if mode == "test":
+        parser.add_argument("--check-columns", action="store_true",
+                            help="look-ahead check: run the script's columns and weights books again on cut and changed "
+                                 "data; one that reads the future stops the run (PhotonTest)")
         parser.add_argument("--offset", metavar="mNN",
                             help="run one offset alone: the script on bars that close NN minutes before the round "
                                  "hour or day, with that offset's values from its Offsets section (PhotonTest)")
@@ -585,7 +617,8 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
                 file_bindings=file_bindings or None,
                 output_dir=parsed.output,
                 data=parsed.data,
-                engine_options={"core": parsed.core} if parsed.core else None,
+                engine_options={**({"core": parsed.core} if parsed.core else {}),
+                                **({"check_columns": True} if getattr(parsed, "check_columns", False) else {})} or None,
                 **trial_options,
             )
     except Exception as exc:
@@ -621,7 +654,7 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
                 result_files = write_result_files(
                     report, result.results, parsed.output, kept,
                     page={"title": Path(parsed.script).stem, "script": str(parsed.script),
-                          "core": result.core_path, "data": used, "spy": result.spy})
+                          "core": result.core_path, "data": used, "held": result.spy})
                 result_files.update(write_offset_result_files(result.results, parsed.output, kept))
             except OSError as exc:
                 print(f"error: could not write results to {parsed.output}: {exc}", file=sys.stderr)
@@ -659,6 +692,8 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
             for name in ("orders", "undecided_at_close"):
                 table = result.tables.get(name)
                 summary[name] = [] if table is None else table.to_dict("records")
+            if "weights_at_last_close" in result.tables:
+                summary["weights_at_last_close"] = result.tables["weights_at_last_close"].to_dict("records")
         if notes:
             summary["notes"] = list(notes)
         funding = _funding_total(result.results)
@@ -897,6 +932,21 @@ def _rt_reconcile_main(argv: Sequence[str]) -> int:
     return {"matched": 0, "mismatched": 2, "not_comparable": 3}.get(result.status, 4)
 
 
+def _compare_trades_main(ns: argparse.Namespace) -> int:
+    from photontest.realtest_execution import run_rts
+    from photontest.research.book_stream import script_prices
+    from photontest.research.compare_trades import compare_trades
+
+    try:
+        inputs = {"data": ns.data, "file_bindings": _parse_bindings(ns.bind) or None}
+        _, prices = script_prices(ns.against, **inputs)
+        answer = compare_trades(run_rts(ns.against, trial_log=False, _loaded_data=prices, **inputs), ns.path, data=prices)
+    except Exception as exc:
+        return _print_refusal(exc, ns.json)
+    print(json.dumps(answer.to_dict(), indent=2) if ns.json else answer)
+    return 0
+
+
 def _import_trades_main(argv: Sequence[str]) -> int:
     """Import an external trade list and report its metrics.
 
@@ -928,7 +978,14 @@ def _import_trades_main(argv: Sequence[str]) -> int:
         "--no-save", action="store_true",
         help="analyse without persisting the import to the local import store",
     )
+    parser.add_argument("--against", metavar="SCRIPT", help="run this .rts script and say since when the file's trades differ from it, and why. "
+                        "Reads a RealTest or PhotonTest trade list, Alpaca's account activities, or any table with a day, a symbol, buy or "
+                        "sell, shares and a price. Nothing is saved")
+    parser.add_argument("--data", help=f"with --against: {_DATA_HELP}")
+    parser.add_argument("--bind", action="append", default=[], metavar="SOURCE=LOCAL", help="with --against: bind an RTS source path to a local file")
     ns = parser.parse_args(list(argv))
+    if ns.against:
+        return _compare_trades_main(ns)
 
     # Imported lazily: the service pulls in pandas, which dominates startup.
     from dataclasses import asdict
@@ -988,6 +1045,10 @@ def _import_trades_main(argv: Sequence[str]) -> int:
     start, end = imported.date_range
     print(f"{imported.name}  [{imported.format_detected}]")
     print(f"  trades      : {imported.trade_count}")
+    if imported.unread:
+        print(f"  left out    : {sum(imported.unread.values())} rows ({', '.join(f'{why}: {rows}' for why, rows in imported.unread.items())})")
+    if sideless := sum(not trade["side"] for trade in imported.trades):
+        print(f"  no side     : {sideless} trades do not say long or short")
     print(f"  strategies  : {len(imported.strategies)} ({', '.join(imported.strategies)})")
     print(f"  symbols     : {len(imported.symbols)}")
     print(f"  date range  : {start} to {end}")

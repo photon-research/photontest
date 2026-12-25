@@ -8,8 +8,7 @@ from photontest.engine.run import run_backtest
 from tests.test_step_inputs import _simulate
 
 
-@pytest.fixture(params=[("python", "off", None), ("python", "auto", "core"),
-                        ("rust_only", "off", "rust")], ids=["loop", "numba", "rust"])
+@pytest.fixture(params=[("python", "off", None), ("rust_only", "off", "rust")], ids=["loop", "rust"])
 def run(request):
     core, bar_core, expected_core = request.param
 

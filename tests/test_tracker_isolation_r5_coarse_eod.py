@@ -107,7 +107,7 @@ def _assert_real_isolated(reals, frame, bar_core, extra=None):
     return alone, with_tracker
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(
     "updates",
     [
@@ -122,7 +122,7 @@ def test_trailing_tracker_event_row_keeps_real_eod_flatten(bar_core, updates) ->
     assert kinds and kinds[-1] == "eod"
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_two_reals_two_fine_symbols(bar_core) -> None:
     _assert_real_isolated(
         [_real("RealA", ("FA",)), _real("RealB", ("FB",), exit_rule="BarsHeld >= 1")],
@@ -131,7 +131,7 @@ def test_two_reals_two_fine_symbols(bar_core) -> None:
     )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_symbol_end_liquidation_ignores_trailing_tracker_event_rows(bar_core) -> None:
     _assert_real_isolated(
         [_real(exit_rule="BarsHeld >= 2")],
@@ -150,7 +150,7 @@ def test_tracker_is_still_flattened_on_the_final_row() -> None:
     assert trades[-1]["exit_timestamp"] == pd.Timestamp("2025-01-08 10:00Z")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("drop_hours", [(), (10,), (8, 10)])
 @pytest.mark.parametrize(
     "updates",
@@ -176,8 +176,7 @@ def test_orders_mode_unchanged_by_tracker_event_rows(bar_core, drop_hours, updat
         assert len(alone.orders) > 0
 
 
-
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("analysis_start", [None, "2025-01-07"])
 def test_tracker_event_row_does_not_move_calendar_interest(bar_core, analysis_start) -> None:
     """An idle Daily tracker's 08:00 open event row precedes the real first bar (09:00).
@@ -196,17 +195,3 @@ def test_tracker_event_row_does_not_move_calendar_interest(bar_core, analysis_st
     )
     trades = _by_name(alone, "Real")["trades"]
     assert [trade["entry_timestamp"].hour for trade in trades] == [9] * (2 if analysis_start else 3)
-
-
-def test_tracker_event_row_calendar_interest_core_parity() -> None:
-    from photontest.engine.core.harness import run_parity
-
-    def build():
-        real = _real(entry_setup="BarTime == 900", entry_time="this_close",
-                     exit_rule="BarsHeld >= 1", qty_type="percent", quantity=0.5)
-        options = {**_options(), "account_interest_model": "balances_v1",
-                   "cash_interest_rate_annual": 3.65}
-        return [_tracker(), real], _fine_frame(drop_hours=(8,)), options, 100_000.0
-
-    report = run_parity(build, check_bars=True, rewind_splits=1)
-    assert report.ok and report.loop_error is None, report

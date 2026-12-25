@@ -1,5 +1,5 @@
 //! RealTest formula snapshots: closed pieces by period and completed equity statistics.
-//! References: driver_runtime.py:26-57, driver.py:3946-4000, core/numerics.py:26-45.
+//! References: driver_runtime.py:26-57, driver.py:3946-4000, driver_accounting.py.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(usize)]
@@ -46,7 +46,7 @@ struct Period {
     roll_costs: f64,
 }
 
-/// A statistic period's profit once a cash flow (an owner CashList amount) came out of it ([PY] core/numerics.py
+/// A statistic period's profit once a cash flow (an owner CashList amount) came out of it ([PY] driver_accounting.py
 /// flow_free_profit): taking the flow back out of the curve can leave a rounding residual of a few ulps of the curve
 /// (1000.01 deposited on 100000: -5.2e-12), which S.DDBars would count; that residual is zero.
 pub fn flow_free_profit(profit: f64, current: f64, previous: f64) -> f64 {
@@ -55,7 +55,7 @@ pub fn flow_free_profit(profit: f64, current: f64, previous: f64) -> f64 {
 }
 
 /// Imported RealTest compounding metadata ([PY] driver.py rt_compounded.size): per strategy then the account, the
-/// compounding and drawdown-compounding flags and the statistics start (core/numerics.py native_start).
+/// compounding and drawdown-compounding flags and the statistics start (driver_accounting.py native_start).
 #[derive(Clone)]
 pub struct Native {
     pub compounded: Vec<bool>,
@@ -199,7 +199,7 @@ impl Statistics {
         (first..row).map(|r| Ok(self.scoped(self.settled_at(r, start_row)?, scope, 1))).collect()
     }
 
-    /// core/numerics.py advance_realtest_statistics (native_start finite under imported metadata).
+    /// driver_accounting.py advance_realtest_statistics (native_start finite under imported metadata).
     /// `profits`/`allocations`: the strategies then the account. Each group advances on its members' summed profit
     /// (Python's float sum in member order) with the account's allocation and flags ([PY] driver.py rt_group_members).
     pub fn advance(&mut self, profits: &[f64], allocations: &[f64]) {

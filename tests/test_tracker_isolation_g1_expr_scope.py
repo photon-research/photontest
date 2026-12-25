@@ -76,26 +76,12 @@ def _assert_same_result(core, loop) -> None:
     np.testing.assert_array_equal(core.equity_curves, loop.equity_curves)
 
 
-def _check_isolation(real_factories, tracker_factory, matrices, *, core: bool, **run_kwargs):
-    """The real rows match the run without the tracker; with ``core``, on both paths
-    (the compiled core runs both and equals the loop). Returns the loop's (alone, together)."""
-    results = {}
-    for bar_core in ("off", "auto") if core else ("off",):
-        alone = _run([f() for f in real_factories], matrices, bar_core=bar_core, **run_kwargs)
-        together = _run(
-            [tracker_factory()] + [f() for f in real_factories],
-            matrices,
-            bar_core=bar_core,
-            **run_kwargs,
-        )
-        if bar_core == "auto":
-            assert (alone.core_path, together.core_path) == ("core", "core")
-        _assert_real_rows_equal(alone, together, offset=1)
-        results[bar_core] = (alone, together)
-    if core:
-        for loop, auto in zip(results["off"], results["auto"]):
-            _assert_same_result(auto, loop)
-    return results["off"]
+def _check_isolation(real_factories, tracker_factory, matrices, **run_kwargs):
+    """The real rows match the run without the tracker. Returns (alone, together)."""
+    alone = _run([f() for f in real_factories], matrices, **run_kwargs)
+    together = _run([tracker_factory()] + [f() for f in real_factories], matrices, **run_kwargs)
+    _assert_real_rows_equal(alone, together, offset=1)
+    return alone, together
 
 
 # -- Combined scope ------------------------------------------------------------
@@ -123,7 +109,6 @@ def test_real_combined_setupskip_ignores_tracker_positions(selector_mode: str, s
         [lambda: _strategy("Long", "long_entry", setup_skip=setup_skip)],
         lambda: _strategy("Short", "short_entry", side="short", is_tracker=True),
         _short_tracker_long_real_matrices(),
-        core=True,
         selector_mode=selector_mode,
         allow_opposite_same_sym=True,
     )
@@ -132,7 +117,7 @@ def test_real_combined_setupskip_ignores_tracker_positions(selector_mode: str, s
 
 @pytest.mark.parametrize("short_is_tracker", [False, True])
 @pytest.mark.parametrize("selector_mode", ["sequential", "realtest"])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_tracker_combined_setupskip_still_sees_every_row(
     selector_mode: str, bar_core: str, short_is_tracker: bool
 ) -> None:
@@ -157,7 +142,7 @@ def test_tracker_combined_setupskip_still_sees_every_row(
     assert not state.active[1].any()
     assert state.trades[1] == []
     if bar_core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None
 
 
 def test_real_combined_ordersum_ignores_tracker_scheduled_orders() -> None:
@@ -179,7 +164,6 @@ def test_real_combined_ordersum_ignores_tracker_scheduled_orders() -> None:
             "Shadow", "tracker_entry", side="short", is_tracker=True, setup_score="2"
         ),
         _matrices(3, 2, tracker_entry=tracker_entry, real_entry=real_entry),
-        core=True,
         selector_mode="realtest",
     )
     assert bool(alone.active[0, 1]) is True
@@ -202,7 +186,6 @@ def test_real_extern_combined_shares_ignores_tracker_shares(selector_mode: str) 
         [lambda: _strategy("Real", "real_entry", entry_skip="Extern(@combined, Shares) > 0")],
         tracker,
         matrices,
-        core=True,
         selector_mode=selector_mode,
     )
     assert bool(alone.active[0, 0]) is True
@@ -215,7 +198,6 @@ def test_real_extern_combined_shares_ignores_tracker_shares(selector_mode: str) 
         ],
         tracker,
         matrices,
-        core=True,
         selector_mode=selector_mode,
     )
     assert alone.active[:, 0].any()
@@ -234,7 +216,6 @@ def test_real_combined_scope_sizing_ignores_tracker_positions(quantity_expr: str
         [lambda: _strategy("Real", "real_entry", quantity_expr=quantity_expr)],
         lambda: _strategy("Shadow", "tracker_entry", is_tracker=True),
         _matrices(3, 2, tracker_entry=tracker_entry, real_entry=real_entry),
-        core=True,
     )
     np.testing.assert_array_equal(alone.shares[0], [0.0, 1.0])
     assert bool(together.active[0, 0]) is True
@@ -250,7 +231,6 @@ def test_real_combined_entry_gate_ignores_tracker_shares() -> None:
         [lambda: _strategy("Real", "real_entry and Extern(@Combined, Shares == 0)")],
         lambda: _strategy("Shadow", "tracker_entry", is_tracker=True),
         _matrices(3, 1, tracker_entry=tracker_entry, real_entry=real_entry),
-        core=True,
     )
     assert bool(alone.active[0, 0]) is True
 
@@ -276,7 +256,6 @@ def test_real_combined_scoped_values_ignore_tracker_rows(entry_setup: str, entry
         [lambda: _strategy("Real", entry_setup, max_positions=1, entry_skip=entry_skip)],
         lambda: _strategy("Shadow", "tracker_entry", is_tracker=True),
         _matrices(3, 2, tracker_entry=tracker_entry, real_entry=real_entry),
-        core=True,
     )
     assert alone.active[0].any()
 
@@ -350,4 +329,4 @@ def test_tracker_setupskip_exposure_still_counts_every_working_order(
     assert bool(state.pend_entry[0, 0]) is True
     assert not state.active[1].any()
     if bar_core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None

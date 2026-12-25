@@ -157,7 +157,7 @@ def test_constant_or_composition_is_independent_of_normalization_count(formula):
 
 
 @pytest.mark.parametrize("formula", ["(5 or 7) or 9", "(0/0) or (5 or 7)"])
-@pytest.mark.parametrize("engine", ["off", "auto"])
+@pytest.mark.parametrize("engine", ["off"])
 def test_imported_constant_or_quantity_is_independent_of_full_rt_preparation(tmp_path, monkeypatch, formula, engine):
     import pandas as pd
     import photontest.engine.run as run_module
@@ -332,7 +332,7 @@ Strategy: Probe
     strategies = build_advanced_strategies_from_config(PortfolioConfig.from_dict(config))
     loop = run_module.run_backtest(strategies, panel, 10000., {**config["engine_options"], "bar_core": "off"})
     core = run_module.run_backtest(strategies, panel, 10000., {**config["engine_options"], "bar_core": "auto"})
-    assert paths == [None, "core"]
+    assert paths == [None, None]
     assert state_digest(loop) == state_digest(core)
     rows = core if isinstance(core, list) else [core]
     trades = [trade for row in rows if row.get("strategy_name") != "PORTFOLIO" for trade in row["trades"]]

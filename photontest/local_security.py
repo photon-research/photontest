@@ -11,6 +11,8 @@ import socket
 from typing import Iterable
 from urllib.parse import urlsplit
 
+import platformdirs
+
 _warned_addresses: set[str] = set()
 
 
@@ -108,6 +110,21 @@ def check_token_route(url: str, token: str) -> bool:
     return True
 
 
+def live_settings_path() -> Path:
+    return Path(platformdirs.user_config_dir("photontest", appauthor=False)) / "live.env"
+
+
+def live_settings() -> dict[str, str]:
+    """What ``photontest-live setup`` saved: ``NAME='value'`` lines. They stand in for variables that are not set, never
+    for a set one. No file, or a home folder a service may not read: nothing saved."""
+    try:
+        lines = live_settings_path().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    pairs = (line.partition("=") for line in lines if "=" in line and not line.startswith("#"))
+    return {name.strip(): value.strip().strip("'\"") for name, _, value in pairs}
+
+
 def resolve_within_roots(path: str | Path, roots: Iterable[str | Path]) -> Path:
     """Resolve ``path`` and refuse traversal or symlink escape from configured roots."""
 
@@ -121,4 +138,5 @@ def resolve_within_roots(path: str | Path, roots: Iterable[str | Path]) -> Path:
     return resolved
 
 
-__all__ = ["LocalCapabilityPolicy", "check_token_route", "is_this_computer", "resolve_within_roots"]
+__all__ = ["LocalCapabilityPolicy", "check_token_route", "is_this_computer", "live_settings", "live_settings_path",
+           "resolve_within_roots"]

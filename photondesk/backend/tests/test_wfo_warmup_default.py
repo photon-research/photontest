@@ -1,10 +1,9 @@
-"""P2.4: the WFO request-model default carries warmup so OOS starts WARM, not cold.
+"""P2.4: the WFO request-model default carries a run-in, so an OOS window opens with its positions.
 
 ``WalkForwardOptimizeRequest.warmup_bars`` is what the optimize route passes to the research core
-when a client omits it (routes/optimize.py: ``warmup_bars=body.warmup_bars``). A default of 0 would
-run each OOS window on cold indicators (no history -> NaN / no signal), biasing the OOS curve. The
-default must be > 0; it mirrors the research core default and the core
-clamps it to whatever pre-window history exists, so it never starves short series.
+when a client omits it (routes/optimize.py: ``warmup_bars=body.warmup_bars``). With 0 each
+OOS window opens flat; indicators read all earlier bars either way. The default must be > 0; it mirrors
+the research core default, and the core clamps it to the bars there are.
 """
 
 import pytest
@@ -16,19 +15,19 @@ from photondesk.models import WalkForwardOptimizeRequest
 def test_wfo_request_default_warmup_bars_is_positive():
     default = WalkForwardOptimizeRequest.model_fields["warmup_bars"].default
     assert isinstance(default, int) and default > 0, (
-        f"WalkForwardOptimizeRequest.warmup_bars default should be > 0 to avoid cold-indicator "
-        f"OOS bias, got {default!r}"
+        f"WalkForwardOptimizeRequest.warmup_bars default should be > 0, "
+        f"got {default!r}"
     )
 
 
-def test_wfo_request_omitted_warmup_bars_defaults_warm():
-    # A client that omits warmup_bars still gets the warm default the route forwards to the core.
+def test_wfo_request_omitted_warmup_bars_uses_the_default():
+    # A client that omits warmup_bars still gets the default the route forwards to the core.
     req = WalkForwardOptimizeRequest(params=[])
     assert req.warmup_bars > 0
 
 
 def test_wfo_request_explicit_warmup_bars_preserved():
-    # An explicit value (incl. 0 for a deliberate cold run) is still honored, not overridden.
+    # An explicit value (incl. 0 for a window that opens flat) is still honored, not overridden.
     assert WalkForwardOptimizeRequest(params=[], warmup_bars=0).warmup_bars == 0
     assert WalkForwardOptimizeRequest(params=[], warmup_bars=120).warmup_bars == 120
 

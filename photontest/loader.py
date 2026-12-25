@@ -64,10 +64,11 @@ def load_raw(path: str | Path, strict: bool = False, *, file_bindings: dict[str,
         all_notes.extend(pts_notes)
     elif ext == ".rts":
         fmt = "rts"
+        from photontest.rts_check import script_notes
         from photontest.rts_import import import_rts
 
         data, rts_notes = import_rts(p, file_bindings=file_bindings)
-        all_notes.extend(rts_notes)
+        all_notes.extend([*rts_notes, *script_notes(data)])
     else:
         raise ValueError("Unsupported file extension: %s. Use .json, .pts, or .rts" % ext)
     effective_strict = strict or data.get("schema_version") is not None

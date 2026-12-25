@@ -2,7 +2,8 @@
 // drill-down. One component for runs and strategies, three chart types:
 // - period returns: non-cumulative Month / Quarter / Year bars;
 // - metric bars: one bar per row for any engine metric;
-// - scatter: X, Y and point-size metrics from the engine registry.
+// - scatter: X, Y and point-size metrics from the engine registry;
+// and for runs a table of how alike they are.
 // Every item keeps its fixed colour; clicking a bar or point focuses that row.
 // The panel can be closed (the equity chart then takes the full width).
 
@@ -16,7 +17,10 @@ import { metricMeta, type MetricColumnMeta, type ResolvedRegistry } from "@/util
 import type { SidePanelKind, SidePanelState } from "@/stores/compareStore";
 import type { PeriodFreq } from "@/types/compare";
 import { wideTable, type ChartTable } from "@/utils/chartData";
-import { Panel, Segmented, type ChartHandle } from "./WorkbenchCharts";
+import { correlationMatrix, type SharedReturns } from "@/utils/strategyStats";
+import StrategyCorrelationMatrix from "@/components/results/StrategyCorrelationMatrix";
+import ChartPanel from "@/components/common/ChartPanel";
+import { Segmented, type ChartHandle } from "./WorkbenchCharts";
 
 type GraphDiv = Parameters<typeof Plotly.downloadImage>[0];
 
@@ -41,7 +45,7 @@ export interface PeriodSeries {
   values: (number | null)[];
 }
 
-const KIND_LABEL: Record<SidePanelKind, string> = { periods: "Period returns", metric: "Metric bars", scatter: "Scatter" };
+const KIND_LABEL: Record<SidePanelKind, string> = { periods: "Period returns", metric: "Metric bars", scatter: "Scatter", correlation: "Correlation" };
 const FREQ_LABEL: Record<PeriodFreq, string> = { M: "Month", Q: "Quarter", Y: "Year" };
 // Export goes through the panel's menu, so no Plotly modebar.
 const PLOT_CONFIG = { responsive: true, displayModeBar: false };
@@ -113,6 +117,30 @@ function MetricSelect({
   );
 }
 
+const GUIDE = "https://github.com/photon-research/photontest/blob/main/docs/guides/PORTFOLIO_BOOKS.md#how-much-of-each-finished-run";
+
+/** How alike the runs are, on the days all of them trade, and the closest pair. */
+function RunCorrelation({ days, returns }: SharedReturns) {
+  const { names, matrix } = correlationMatrix(returns);
+  const every = names.length === 2 ? "both runs" : `all ${names.length} runs`;
+  if (names.length < 2 || days.length < 20) {
+    return (
+      <p className="h-full flex items-center justify-center px-6 text-center text-tiny text-slate-500">
+        {names.length < 2 ? "Select a second run to see how alike they are." : `Too few days to compare: ${every} trade on ${days.length} of them in this period.`}
+      </p>
+    );
+  }
+  const closest = names.flatMap((a, i) => names.slice(i + 1).map((b, k) => ({ a, b, r: matrix[i][i + 1 + k] }))).sort((x, y) => y.r - x.r)[0];
+  return (
+    <div className="h-full overflow-auto p-3 text-tiny text-slate-400 space-y-2">
+      <StrategyCorrelationMatrix returnsByName={returns} label="Run correlation matrix" />
+      {closest.r > 0.7 && <p className="text-slate-200">{closest.a} and {closest.b} are nearly the same bet: {closest.r.toFixed(2)}.</p>}
+      <p>Daily returns on the {days.length.toLocaleString("en-US")} days that {every} trade, {days[0]} to {days[days.length - 1]}. Near 1: the same bet twice.</p>
+      <p><a href={GUIDE} target="_blank" rel="noopener noreferrer" className="text-indigo-300 underline">How much money to each run</a></p>
+    </div>
+  );
+}
+
 interface Props {
   state: SidePanelState;
   onChange: (patch: Partial<SidePanelState>) => void;
@@ -125,6 +153,8 @@ interface Props {
   chartRef: React.MutableRefObject<ChartHandle | null>;
   /** "runs" or "strategies", for empty-state text. */
   noun: string;
+  /** The runs' returns on the days they share; without it there is no Correlation to choose. */
+  correlation?: SharedReturns;
 }
 
 /** "strategies" -> "strategy", "runs" -> "run". */
@@ -133,7 +163,7 @@ function singular(noun: string): string {
 }
 
 export default function AnalysisPanel({
-  state,
+  state: chosen,
   onChange,
   registry,
   items,
@@ -143,7 +173,11 @@ export default function AnalysisPanel({
   onFocusItem,
   chartRef,
   noun,
+  correlation,
 }: Props) {
+  // The choice is shared with the strategies' view, which has no Correlation.
+  const state: SidePanelState = chosen.kind === "correlation" && !correlation ? { ...chosen, kind: "periods" } : chosen;
+  const alike = state.kind === "correlation" ? correlation : undefined;
   const theme = useThemeStore((s) => s.theme);
   const [sortByValue, setSortByValue] = useState(false);
   const graphRef = useRef<GraphDiv | null>(null);
@@ -260,6 +294,10 @@ export default function AnalysisPanel({
   }, [state, items, periodSeries, registry, theme, freq, sortByValue, anyFocused]);
 
   const tableData = (): ChartTable => {
+    if (alike) {
+      const { names, matrix } = correlationMatrix(alike.returns);
+      return { headers: ["run", ...names], rows: names.map((name, i) => [name, ...matrix[i]]) };
+    }
     if (state.kind === "periods") {
       return wideTable("period", periodSeries.map((s) => ({ name: s.label, x: s.periods, y: s.values })));
     }
@@ -280,7 +318,7 @@ export default function AnalysisPanel({
     <>
       <Segmented
         ariaLabel="Panel chart type"
-        options={["periods", "metric", "scatter"] as SidePanelKind[]}
+        options={["periods", "metric", "scatter", ...(correlation ? ["correlation"] : [])] as SidePanelKind[]}
         value={state.kind}
         onChange={(kind) => onChange({ kind })}
         label={(k) => KIND_LABEL[k]}
@@ -339,16 +377,18 @@ export default function AnalysisPanel({
   );
 
   return (
-    <Panel
-      title={KIND_LABEL[state.kind]}
+    <ChartPanel
+      // Four buttons leave no room for a title that repeats the pressed one.
+      title={correlation ? <span className="sr-only">{KIND_LABEL[state.kind]}</span> : KIND_LABEL[state.kind]}
       tools={tools}
-      filename={state.kind === "periods" ? `period-returns-${freq}` : state.kind === "metric" ? `metric-${state.metric}` : "scatter"}
+      filename={state.kind === "periods" ? `period-returns-${freq}` : state.kind === "metric" ? `metric-${state.metric}` : state.kind}
       data={tableData}
+      picture={!alike}
     >
       <div className="h-full flex flex-col min-h-0">
-        {subTools}
+        {!alike && subTools}
         <div className="flex-1 min-h-0" data-testid="analysis-panel" data-kind={state.kind} data-freq={freq} data-count={traces.length}>
-          {empty ? (
+          {alike ? <RunCorrelation {...alike} /> : empty ? (
             <div className="h-full flex items-center justify-center text-tiny text-slate-500">
               {items.length === 0 && periodSeries.length === 0 ? `Select ${noun} to chart them` : state.kind === "periods" ? "Loading period returns…" : "No values for this metric"}
             </div>
@@ -371,11 +411,11 @@ export default function AnalysisPanel({
         </div>
       </div>
       <p className="sr-only">
-        {state.kind === "periods"
+        {alike ? "" : state.kind === "periods"
           ? `Bars are non-cumulative period returns, one colour per ${singular(noun)}.`
           : state.kind === "metric" ? `One bar per ${singular(noun)}.` : "Click a point to focus its row."}
       </p>
-    </Panel>
+    </ChartPanel>
   );
 }
 
@@ -385,7 +425,7 @@ export function ShowPanelButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      title="Show the chart panel (period returns, metric bars, scatter)"
+      title="Show the panel (period returns, metric bars, scatter and, for runs, correlation)"
       className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-mini text-slate-400 hover:text-slate-200 cursor-pointer"
     >
       Panel ▸

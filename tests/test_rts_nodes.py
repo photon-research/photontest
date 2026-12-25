@@ -102,13 +102,13 @@ def test_a_node_book_gives_the_same_fills_as_its_python_twin(tmp_path, nodes, tw
     assert {boundary for _, boundary, *_ in scripted} == {"next_open", "this_close"}
 
 
-def test_a_node_book_takes_no_turn_limit_unless_max_per_turn_is_written(tmp_path):
-    # RealTest's default MaxPerTurn 1 counts every trade: AAA entering and BBB's raise on one event would wait in turn
+def test_a_node_book_takes_no_turn_limit(tmp_path):
+    # RealTest's MaxPerTurn limits no day of a DynamicSizing strategy: AAA enters and BBB is raised on one event
     nodes = f'Node: Root\n    Slot: CloseToClose\n    Parts: Leaf("{F}:resize_and_enter")\n\n'
     first = lambda rows: sorted((symbol, shares > 0) for bar, _, symbol, shares, *_ in _fills(rows)  # noqa: E731
                                 if bar == 10)
-    assert first(_run_script(tmp_path, "", nodes + READ_ROOT)) == [("AAA", True), ("BBB", True)]
-    assert len(first(_run_script(tmp_path, "", nodes + READ_ROOT + "    MaxPerTurn: 1\n"))) == 1
+    for line in ("", "    MaxPerTurn: 1\n"):
+        assert first(_run_script(tmp_path, "", nodes + READ_ROOT + line)) == [("AAA", True), ("BBB", True)]
 
 
 def _records(tree) -> str:
@@ -266,9 +266,32 @@ def test_a_leak_in_a_node_leaf_stops_the_run(tmp_path):
     strategies, specs = pt.weights("Book", spec, causal_check="on")
     with pytest.raises(CausalCheckError, match="cut test"):
         run_backtest(strategies, _frame(), CAPITAL, {"core": "rust_only", "feature_providers": specs})
-    run_rts(str(path), engine_options={"core": "rust_only"})  # off by default
-    with pytest.raises(CausalCheckError, match="cut test"):
-        run_rts(str(path), engine_options={"core": "rust_only", "check_columns": True})
+    run_rts(str(path), options={"core": "rust_only"})  # off by default; ``options`` as in pt.run_backtest
+    for name in ("engine_options", "options"):
+        with pytest.raises(CausalCheckError, match="cut test"):
+            run_rts(str(path), **{name: {"core": "rust_only", "check_columns": True}})
+
+
+@pytest.mark.parametrize("leaf, leaks", [("peek", True), ("fixed", False)])
+def test_the_command_line_and_an_agent_can_run_the_look_ahead_check(tmp_path, monkeypatch, capsys, leaf, leaks):
+    from photontest.app_services.services.data_catalog import DataCatalog
+    from photontest.cli import main
+    from photontest_mcp.desk_bridge import DeskBridge
+    from photontest_mcp.server import PhotonTestMCPServer
+
+    _bars(tmp_path)
+    path = tmp_path / "book.rts"
+    path.write_text("Settings:\n    DataFile: bars.csv\n\n"
+                    f'Node: Root\n    Slot: CloseToClose\n    Parts: Leaf("{F}:{leaf}")\n\n' + READ_ROOT)
+    passed = "look-ahead check passed: 'Root_open', 'Root_close'"
+    assert main(["-test", str(path), "--check-columns", "--no-trial-log"]) == (2 if leaks else 0)
+    shown = capsys.readouterr()
+    assert "cut test" in shown.err if leaks else f"info: {passed}" in shown.out.splitlines(), shown
+    monkeypatch.setattr(DeskBridge, "discover", lambda: None)
+    server = PhotonTestMCPServer()
+    server.session._data_catalog = DataCatalog([str(tmp_path)])
+    answer = server.handle_tool_call("run_rts_script", {"path": str(path), "engine_options": {"check_columns": True}})
+    assert answer["success"] is not leaks and ("cut test" if leaks else passed) in str(answer), answer
 
 
 def test_a_leaf_must_be_a_column_with_one_output(tmp_path):
@@ -640,3 +663,33 @@ def test_a_budget_is_a_parameter_and_scales_a_formula_target_too(tmp_path):
     text = "Parameters:\n    Part: 45\n\n" + formula + BUDGET.format("Part")
     hand = formula.replace("0.3", "0.3 * 0.45").replace("0.6", "0.6 * 0.45")
     assert _fills(_run_script(tmp_path, "", text)) == _fills(_run_script(tmp_path, "", hand))
+
+
+# --- the order sheet -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("part", [1.0, 0.45])
+def test_the_order_sheet_shows_the_last_close_s_weights_as_provisional(tmp_path, capsys, part):
+    import json
+
+    import pandas as pd
+
+    from photontest.cli import main
+    from tests.rts_node_fixtures import SLOTS
+
+    _bars(tmp_path)
+    path = tmp_path / "book.rts"
+    path.write_text("Settings:\n    DataFile: bars.csv\n    AccountSize: 100000\n\n" + SLOT_NODES
+                    + "Strategy: Book\n    Weights: Root\n" + (BUDGET.format(45) if part != 1 else ""))
+    assert main(["-orders", str(path), "--output", str(tmp_path / "out"), "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    shown = {row["symbol"]: row for row in answer["weights_at_last_close"]}
+    latest = pt.latest_weights(pt.weights("Book", SLOTS, weight=part), _frame())["this_close"]
+    assert {symbol: row["weight"] for symbol, row in shown.items()} == pytest.approx(latest[latest != 0].to_dict())
+    held = {row["symbol"]: row["held"] for row in answer["undecided_at_close"]}
+    assert shown and all(row["shares"] == held[symbol] > 0 for symbol, row in shown.items())
+    text = Path(answer["artifacts"]["OrdersText"]).read_text()
+    last = pd.Timestamp(_frame().index[-1][0])
+    assert f"At the close of {last.month}/{last.day}/{last:%y} it decided:" in text and "unable to generate" not in text
+    assert f"    AAA: {latest['AAA']:.2%} of the account (holds {held['AAA']:g} shares)" in text
+    assert "PROVISIONAL, no orders: the close of" in text

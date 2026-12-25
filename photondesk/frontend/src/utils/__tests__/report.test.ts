@@ -24,6 +24,7 @@ const REGISTRY_PAYLOAD: MetricRegistry = {
     { key: "PctWins", label: "Win Rate", group: "Trades", unit: "pct", good_direction: "higher", description: "", order: 7 },
     { key: "ProfitFactor", label: "Profit Factor", group: "Trades", unit: "ratio", good_direction: "higher", description: "", order: 8 },
     { key: "AvgExposure", label: "Avg Exposure", group: "Trades", unit: "pct", good_direction: "neutral", description: "", order: 9 },
+    { key: "Final Equity", label: "Account", group: "Returns", unit: "money", good_direction: "higher", description: "", order: 10 },
   ],
 };
 const REGISTRY = resolveRegistry(REGISTRY_PAYLOAD);
@@ -146,6 +147,18 @@ describe("generateReport", () => {
     // Unknown engine keys land in an "Other" group under their own name.
     expect(html).toContain("<h3>Other</h3>");
     expect(html).toContain("Initial Capital");
+  });
+
+  it.each([
+    [{ "Final Equity": 81581, ProfitFactor: 0.9 }, "neg", "neg"],
+    [{ "Final Equity": 118419, ProfitFactor: 1.1 }, "pos", "pos"],
+  ])("a loss is red and a gain green, also where the number is above zero: %o", (numbers, account, factor) => {
+    const page = new DOMParser().parseFromString(
+      generateReport({ ...RUN, metrics: { ...RUN.metrics, ...numbers } as Record<string, number> }, NAME, DATA), "text/html");
+    const colour = (label: string) => [...page.querySelectorAll(".kv tr")].find((row) => row.querySelector(".lbl")!.textContent === label)!
+      .querySelector(".val")!.className.replace("val", "").trim();
+    expect([colour("Account"), colour("Profit Factor")]).toEqual([account, factor]);
+    expect(colour("Win Rate")).toBe(""); // the share of winners alone is neither
   });
 
   it("renders ∞ for a positive-infinity state and — for a missing value", () => {

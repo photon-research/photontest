@@ -35,9 +35,15 @@ export interface RunSummary {
   optimization_id?: string | null;
   /** "agent" for a run an external agent submitted. */
   source_kind?: string | null;
+  /** A script's operation; null for a backtest of a portfolio. */
+  kind?: RtsRunKind | null;
   /** The run shows days its script has set aside. */
   shows_days_set_aside?: boolean;
 }
+
+/** A finished run that can be compared: Optimize, Scan and Orders leave no equity curve. */
+export const hasCurve = (run: Pick<RunSummary, "status" | "kind">): boolean =>
+  run.status === "completed" && (!run.kind || run.kind === "rts_test");
 
 export interface RunListItem {
   id: string;
@@ -330,6 +336,8 @@ export interface RtsRunData {
   has_costs?: boolean | null;
   /** How often this script was tried, as one sentence. */
   tries?: { text: string; about?: string | null } | null;
+  /** A frozen script's run: its first unseen day, and what to say above its curve. */
+  follow?: { unseen: string; lines: string[] } | null;
   /** Paths the script wrote outside the run (listed, not stored). */
   external_paths?: string[];
   /** Optimize: the ranked tests; `percentages` says what they are of when that is not the account. */

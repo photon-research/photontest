@@ -141,26 +141,6 @@ def test_a_close_timed_member_formula_is_refused():
         _run(_strategies(b_entry_time="this_close"), _frame(), _options(_exactly("NetExp", 0.05)))
 
 
-@pytest.mark.parametrize("formula", ["IIF(NetExp > 0, 1, 0)", "IIF(PendingCount == 0, 1, 0)",
-                                     "IIF(S.GrossExp > 0, 1, 0)"])
-def test_the_numba_core_keeps_falling_back(formula, monkeypatch):
-    import photontest.engine.core.bridge as bridge
-    from photontest.engine.core import program as prog
-    seen = []
-    real = bridge.run_core
-
-    def recorded(loc, begin, stop):
-        seen.append(prog.census(loc))
-        return real(loc, begin, stop)
-
-    monkeypatch.setattr(bridge, "run_core", recorded)
-    loop = _run(_strategies(), _frame(), _options(formula))
-    core = _run(_strategies(), _frame(), _options(formula, bar_core="auto"))
-    assert seen and all(any("MaxNewPos formulas are evaluated by the loop" in reason for reason in census)
-                        for census in seen)
-    assert [_trades(core, name) for name in ("L", "Sh", "B")] == [_trades(loop, name) for name in ("L", "Sh", "B")]
-
-
 @pytest.mark.parametrize("name", ["NetExp", "LongExp", "ShortExp", "GrossExp", "PendingCount", "S.NetExp",
                                   "S.Pending"])
 def test_the_rust_core_keeps_refusing(name):

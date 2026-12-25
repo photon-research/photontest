@@ -20,6 +20,12 @@ def _frame(n: int = 40) -> pd.DataFrame:
     ).set_index(["date", "symbol"])
 
 
+def _traded(cache, options) -> list:
+    """The dates a run trades: the ones before ``analysis_start`` are only read."""
+    start = (options or {}).get("analysis_start")
+    return [date for date in cache.all_dates if start is None or date >= pd.Timestamp(start)]
+
+
 def _build(config):
     return [{"q": config["q"]}], {}
 
@@ -29,7 +35,7 @@ def test_cv_selects_on_training_and_reports_validation_separately(monkeypatch):
 
     def fake(strategies, cache, _capital, options=None):
         q = float(strategies[0]["q"])
-        n_dates = len(cache.all_dates)
+        n_dates = len(_traded(cache, options))
         calls.append((n_dates, q))
         # Training folds have 30 dates; validation folds have 10. Candidate 0
         # wins training, while candidate 1 looks better only on validation.
@@ -39,7 +45,7 @@ def test_cv_selects_on_training_and_reports_validation_separately(monkeypatch):
         equity = [100.0 + (score - 100.0) * i / max(1, n_dates - 1) for i in range(n_dates)]
         return {
             "equity_curve": equity,
-            "bar_dates": list(cache.all_dates),
+            "bar_dates": _traded(cache, options),
             "initial_capital": 100.0,
             "final_equity": score,
             "trades": [],
@@ -73,13 +79,13 @@ def test_cv_warmup_is_loaded_but_excluded_from_validation_returns(monkeypatch):
     validation_lengths: list[int] = []
 
     def fake(strategies, cache, _capital, options=None):
-        n = len(cache.all_dates)
+        n = len(_traded(cache, options))
         # An equity point per loaded date makes scored return length observable.
         equity = [100.0 + i for i in range(n)]
         validation_lengths.append(n)
         return {
             "equity_curve": equity,
-            "bar_dates": list(cache.all_dates),
+            "bar_dates": _traded(cache, options),
             "initial_capital": equity[0],
             "final_equity": equity[-1],
             "trades": [],
@@ -106,10 +112,10 @@ def test_cv_metrics_use_each_result_annualization_basis(monkeypatch):
     observed: list[tuple[float, float]] = []
 
     def fake(strategies, cache, _capital, options=None):
-        equity = [100.0 + i for i in range(len(cache.all_dates))]
+        equity = [100.0 + i for i in range(len(_traded(cache, options)))]
         return {
             "equity_curve": equity,
-            "bar_dates": list(cache.all_dates),
+            "bar_dates": _traded(cache, options),
             "initial_capital": equity[0],
             "final_equity": equity[-1],
             "trading_days_per_year": 365,
@@ -171,10 +177,10 @@ def test_cv_candidate_fold_failure_is_explicit_and_ineligible(monkeypatch):
     def fake(strategies, cache, _capital, options=None):
         if float(strategies[0]["q"]) == 1.0:
             raise RuntimeError("broken candidate")
-        equity = [100.0 + i for i in range(len(cache.all_dates))]
+        equity = [100.0 + i for i in range(len(_traded(cache, options)))]
         return {
             "equity_curve": equity,
-            "bar_dates": list(cache.all_dates),
+            "bar_dates": _traded(cache, options),
             "initial_capital": 100.0,
             "final_equity": 101.0,
             "trades": [],
@@ -227,10 +233,10 @@ def test_wfo_changing_candidate_sets_are_unioned_not_silently_dropped(monkeypatc
 
     def fake_engine(strategies, cache, _capital, options=None):
         q = float(strategies[0]["q"])
-        equity = [100.0 + q + index for index in range(len(cache.all_dates))]
+        equity = [100.0 + q + index for index in range(len(_traded(cache, options)))]
         return {
             "equity_curve": equity,
-            "bar_dates": list(cache.all_dates),
+            "bar_dates": _traded(cache, options),
             "initial_capital": equity[0],
             "final_equity": equity[-1],
             "trades": [],

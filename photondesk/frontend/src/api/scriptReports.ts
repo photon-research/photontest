@@ -13,13 +13,21 @@ export interface ReportAnswer {
   numbers: Record<string, unknown> | null;
 }
 
+/** The answer to one question in one line. */
+export interface ReportLine {
+  id: string;
+  question: string;
+  answer: "fine" | "look closer" | "no answer";
+  line: string;
+}
+
 export interface ScriptReportJob {
   id: string;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   request: Record<string, unknown>;
   /** The time left, in words. */
   message: string | null;
-  report: { answers: ReportAnswer[]; tries?: string | null; tries_note?: string | null; holdout_note?: string | null; item?: string; formula?: string; outcome?: string } | null;
+  report: { answers: ReportAnswer[]; conclusion?: ReportLine[]; tries?: string | null; tries_note?: string | null; holdout_note?: string | null; item?: string; formula?: string; outcome?: string } | null;
   /** Sentences to show above the report. */
   differs: string[];
   error: string | null;
@@ -49,6 +57,24 @@ export const startReport = (sessionId: string, runId: string, kind: ReportKind, 
   apiPost<ScriptReportJob>(path(sessionId, runId, kind), body);
 
 export const cancelReport = (sessionId: string, runId: string, kind: ReportKind) => apiDelete(path(sessionId, runId, kind));
+
+/** The runs of a session that a later version corrected: by run id, the version that made it and what concerns it. */
+export type Corrections = Record<string, { made_with: string | null; said: string[] }>;
+export const getCorrections = (sessionId: string) => apiGet<Corrections>(`/sessions/${sessionId}/corrections`);
+
+/** The newest follow of a script: its text, settings and data frozen on a day. */
+export interface Follow {
+  name: string;
+  frozen: string;
+  /** The unseen days in words. */
+  unseen: string;
+  /** The script is another one now. */
+  changed: boolean;
+}
+
+export const getFollow = (sessionId: string) => apiGet<Follow | null>(`/sessions/${sessionId}/follow`);
+
+export const startFollow = (sessionId: string, runId: string) => apiPost<Follow>(`/sessions/${sessionId}/runs/${runId}/follow`);
 
 export const getDaysAside = (sessionId: string) => apiGet<DaysAside>(`/sessions/${sessionId}/holdout`);
 

@@ -29,7 +29,6 @@ CASES = [
     ("evaluated_working_order_selector_path", "native.csv"),
     ("setupscore_bottom_for_shorts", True),
     ("max_same_symbol_mode", "same_side"),
-    ("rt_intraday_entry_exit_model_v2", True),
     ("defer_intraday_exit_fills", False),
 ]
 

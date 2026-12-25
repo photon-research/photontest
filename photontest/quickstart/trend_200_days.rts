@@ -1,0 +1,30 @@
+// The 200-day line with a band: hold SPY from 2% above its 200-day average until it closes 2% below it.
+// The band keeps it from trading in and out while the price moves along the line. Decided at the close, traded at the next open.
+
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY
+    StartDate: 1993-01-29
+    EndDate: Latest
+
+Settings:
+    AccountSize: 100000
+    AccountType: Cash
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    Line: MA(C, 200)
+
+Strategy: Trend
+    Side: Long
+    EntrySetup: C > Line * 1.02
+    ExitRule: C < Line * 0.98
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    Quantity: 98
+    MaxPositions: 1
+    Slippage: 0.0001 * FillPrice

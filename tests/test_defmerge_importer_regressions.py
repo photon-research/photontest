@@ -47,7 +47,7 @@ def test_scoped_previous_statistics_reach_supported_exit_fallback(stat):
     assert special_form_issues(expression, "exit_rule") == []
 
 
-@pytest.mark.parametrize("core", ["off", "auto"])
+@pytest.mark.parametrize("core", ["off"])
 def test_scoped_previous_exits_execute_like_same_strategy_previous_exits(core):
     import numpy as np
     import pandas as pd
@@ -100,7 +100,7 @@ def test_digit_leading_symbol_literal_still_imports(tmp_path):
 @pytest.mark.parametrize("expression", ["2 or 3", "IF(MA(C,3),1,0)", "MA(C,3) & true"])
 @pytest.mark.parametrize("location", ["strategy", "library"])
 @pytest.mark.parametrize("library_data_block", [False, True])
-@pytest.mark.parametrize("core", ["off", "auto"])
+@pytest.mark.parametrize("core", ["off"])
 def test_legacy_helper_preparation_preserves_photon_boolean_quantity(
     expression, location, library_data_block, core,
 ):

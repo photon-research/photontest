@@ -1128,12 +1128,12 @@ def evaluate_tf_expressions(tf_df: pd.DataFrame, expressions: dict[str, Expr],
         isinstance(node, Variable) and node.name.lower() == "rtweek"
         for expression in expressions.values() for node in walk(expression)
     )) if bar_context is None else bar_context
-    from .bar_context import refuse_unplaceable_calendar_reads
+    from .bar_context import formula_names, refuse_unplaceable_calendar_reads
     refuse_unplaceable_calendar_reads(calendar, {
         node.name for expression in expressions.values() for node in walk(expression)
         if isinstance(node, Variable)
     })
-    for k, v in calendar.items():
+    for k, v in formula_names(calendar, a2d).items():
         vector = np.asarray(v, dtype=np_dtype)
         if vector.ndim == 1:
             vector = vector[:, None]
@@ -1694,12 +1694,12 @@ def evaluate_tf_lag0(
     needs_week = any(isinstance(node, Variable) and node.name.lower() == "rtweek"
                      for expression in expressions.values() for node in walk(expression))
     calendar = build_bar_context_vectors(orig_cache.all_dates, include_week=needs_week) if bar_context is None else bar_context
-    from .bar_context import refuse_unplaceable_calendar_reads
+    from .bar_context import formula_names, refuse_unplaceable_calendar_reads
     refuse_unplaceable_calendar_reads(calendar, {
         node.name for expression in expressions.values() for node in walk(expression)
         if isinstance(node, Variable)
     })
-    for k, v in calendar.items():
+    for k, v in formula_names(calendar, orig_cache.extra_matrices or ()).items():
         bar_ctx_2d[k] = np.broadcast_to(
             np.asarray(v).astype(np_dtype).reshape(-1, 1), (D_htf, N)
         ).copy()
@@ -1723,7 +1723,8 @@ def evaluate_tf_lag0(
             window = htf_dates[start:p].append(current[r:r + 1])
             return {
                 k: float(v[-1])
-                for k, v in build_bar_context_vectors(window, include_week=needs_week).items() if k != "BarNum"
+                for k, v in formula_names(build_bar_context_vectors(window, include_week=needs_week)).items()
+                if k != "BarNum" and k in bar_ctx_2d
             }
 
     if needs_indicators:

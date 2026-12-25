@@ -615,7 +615,7 @@ class SimulationState:
     # in order, so a resumed run can re-emit those of the bars it skips.
     runtime_warnings: list[dict[str, Any]] | None = None
     symbol_data_endings: list[dict[str, Any]] | None = None
-    core_path: str | None = None  # "core" when the compiled core ran the bars, else why not
+    core_path: str | None = None  # None on the Python loop
     # A3c: (bar, strategy, symbol) of each entry refused for a NaN or infinite Quantity
     nonfinite_quantity_events: list[tuple[int, int, int]] | None = None
 

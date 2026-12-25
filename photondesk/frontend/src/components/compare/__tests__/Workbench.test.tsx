@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 const { postStats, getRunPeriods, getRunExposure, getStrategyExposure, patchRunLabel, getRunCached } = vi.hoisted(() => ({
   postStats: vi.fn(),
@@ -31,8 +31,8 @@ vi.mock("../WorkbenchCharts", async (importOriginal) => {
   };
 });
 vi.mock("../AnalysisPanel", () => ({
-  default: (p: { items: { key: string; label: string }[]; periodSeries: unknown[]; onFocusItem: (k: string) => void; onChange: (patch: object) => void }) => (
-    <div data-testid="analysis" data-items={p.items.map((i) => i.label).join(",")} data-periods={p.periodSeries.length}>
+  default: (p: { items: { key: string; label: string }[]; periodSeries: unknown[]; onFocusItem: (k: string) => void; onChange: (patch: object) => void; correlation?: { returns: object } }) => (
+    <div data-testid="analysis" data-correlation={Object.keys(p.correlation?.returns ?? {}).join(",")} data-items={p.items.map((i) => i.label).join(",")} data-periods={p.periodSeries.length}>
       <button type="button" onClick={() => p.onFocusItem(p.items[1].key)}>focus second</button>
       <button type="button" onClick={() => p.onChange({ open: false })}>close panel</button>
     </div>
@@ -162,6 +162,24 @@ describe("Workbench", () => {
     expect(within(grid).getByText("Multi-ETF")).toBeTruthy();
     expect(within(grid).getByText("Momentum")).toBeTruthy();
     expect(postStats).toHaveBeenCalledWith(expect.objectContaining({ run_ids: ["r1", "r2"], period: "full" }));
+  });
+
+  it("leaves out a ticked run without a curve and says so", async () => {
+    setup();
+    getRunCached.mockImplementation((_s: string, id: string) => Promise.resolve(
+      id === "r1" ? result("r1", 7) : { ...result("r2", 3), kind: "rts_optimize", equity_series: null }));
+    act(() => useCompareStore.getState().setRuns("g", [{ sessionId: "s1", runId: "r2" }, { sessionId: "s1", runId: "r1" }]));
+    expect(await screen.findByText("Left out, no curve: #3 Optimize")).toBeTruthy();
+    await waitFor(() => expect(postStats).toHaveBeenLastCalledWith(expect.objectContaining({ run_ids: ["r1"] })));
+  });
+
+  it("compares the shown runs in the order they were ticked, each under its own name", async () => {
+    setup();
+    act(() => useCompareStore.getState().setSidePanel({ kind: "correlation" }));
+    const alike = () => screen.getByTestId("analysis").getAttribute("data-correlation");
+    await waitFor(() => expect(alike()).toBe("Multi-ETF #7,Momentum #3"));
+    act(() => useCompareStore.getState().toggleHidden("g", "r1"));
+    expect(alike()).toBe("Momentum #3");
   });
 
   it("B sets the baseline: the Changed column and Δ view use it", async () => {

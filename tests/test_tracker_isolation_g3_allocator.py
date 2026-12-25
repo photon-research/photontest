@@ -147,7 +147,7 @@ def _global_run(strategies, matrices, *, bar_core: str):
     )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("tracker_first", [True, False])
 @pytest.mark.parametrize("seed", [0, 1])
 def test_global_selector_tie_order_ignores_tracker_rows(bar_core, tracker_first, seed) -> None:

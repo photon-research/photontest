@@ -11,7 +11,8 @@ is older and used an equal share of the account). Window rules match ``run_stats
 opens it, and a trade belongs to the window it exits in.
 
 Two columns are derived here rather than by the engine:
-- ``contribution``: the strategy's NetProfit as a percent of the portfolio's;
+- ``contribution``: the strategy's NetProfit as a percent of the portfolio's, None for a
+  tracker, which trades beside the account;
 - ``corr_to_book``: correlation of the strategy's bar returns with the
   portfolio's over the window.
 
@@ -65,6 +66,12 @@ def strategy_names(run: Any, data: dict) -> list[str]:
         for key in curves
         if key.startswith(STRATEGY_PREFIX) and key.endswith(STRATEGY_SUFFIX)
     ]
+
+
+def tracker_names(run: Any, data: dict) -> set[str]:
+    """The run's trackers. A run stored before its metrics named them tells by their trades."""
+    return ({str(m.get("name")) for m in data.get("strategy_metrics") or [] if m.get("is_tracker")}
+            | {str(_trade_strategy(t)) for t in run.trades or [] if t.get("is_tracker")})
 
 
 def strategies_saved(data: dict) -> bool:
@@ -177,8 +184,8 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
     """Portfolio and per-strategy metrics for one window of one run.
 
     Returns ``{start, end, bars, saved, portfolio, strategies}``; each strategy
-    item is ``{strategy, metrics, metric_states, source, contribution,
-    corr_to_book}``. ``source`` is ``"engine"`` for the saved full-run values
+    item is ``{strategy, is_tracker, metrics, metric_states, source,
+    contribution, corr_to_book}``. ``source`` is ``"engine"`` for the saved full-run values
     and ``"window"`` for a recomputed window. An account that held money no strategy
     owns ends with one item for it: ``strategy`` None and only its NetProfit.
     """
@@ -208,11 +215,12 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
     book_curve = _window_slice(curves[book_key], i0, i1)
     book_profit = (portfolio.get("metrics") or {}).get("NetProfit")
     placed = 0.0  # deposits that went into a strategy
+    trackers = tracker_names(run, data)
     for name in strategy_names(run, data):
         curve = curves.get(strategy_curve_key(name))
         percent = (series.get("strategy_percent") or {}).get(strategy_curve_key(name)) or {}
         if full:
-            metrics = {k: v for k, v in (saved_metrics.get(name) or {}).items() if k != "name"}
+            metrics = {k: v for k, v in (saved_metrics.get(name) or {}).items() if k not in ("name", "is_tracker")}
             states = dict((saved_states.get(name) or {}).get("states") or {})
             source = "engine"
         elif curve:
@@ -231,7 +239,8 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
             source = "window"
         else:
             metrics, states, source = None, {}, "missing"
-        profit = (metrics or {}).get("NetProfit")
+        tracker = name in trackers
+        profit = None if tracker else (metrics or {}).get("NetProfit")
         if isinstance(profit, (int, float)) and metrics.get("Final Equity") is not None:
             placed += metrics["Final Equity"] - metrics["Initial Capital"] - profit
         contribution = None
@@ -239,6 +248,7 @@ def strategy_window(run: Any, data: dict, start: str | None = None, end: str | N
             contribution = round(float(profit) / float(book_profit) * 100.0, 6)
         out["strategies"].append({
             "strategy": name,
+            "is_tracker": tracker,
             "metrics": metrics,
             "metric_states": states,
             "source": source,

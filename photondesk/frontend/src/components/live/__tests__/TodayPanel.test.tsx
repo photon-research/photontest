@@ -14,6 +14,7 @@ vi.mock("../LiveVsBacktestChart", () => ({
 }));
 vi.mock("../PaperResultsPanel", () => ({ default: () => <div data-testid="reports" /> }));
 vi.mock("../SleevePnlPanel", () => ({ default: () => <div data-testid="by-strategy" /> }));
+vi.mock("../ReconciliationPanel", () => ({ default: () => <div data-testid="full-report" /> }));
 vi.mock("@/api/live", () => ({ getDays: vi.fn(), getDay: vi.fn() }));
 import * as api from "@/api/live";
 
@@ -22,9 +23,11 @@ const DAYS = saved.days as unknown as Record<string, DayReport>;
 const RAN = { last_cycle_completed_at: "2026-12-07T14:15:00+00:00", next_cycle_due_at: "2026-12-08T14:15:00+00:00" } as LiveState;
 const show = (props: Partial<Parameters<typeof TodayPanel>[0]> = {}) =>
   render(<TodayPanel deploymentId="dep-demo" active liveState={null} {...props} />);
+/** The sentence without its day, which stands in the badge with the word. */
+const said = (sentence: string) => sentence.replace(/^\w{3} \d+ \w{3}\. /, "");
 const open = async (day: string) => {
   fireEvent.change(await screen.findByLabelText("Day"), { target: { value: day } });
-  await screen.findByText(DAYS[day].sentence);
+  await screen.findByText(said(DAYS[day].sentence));
 };
 const amounts = () => within(screen.getByLabelText("What made the gap")).getAllByRole("definition").map((cell) => cell.textContent);
 
@@ -40,8 +43,8 @@ beforeEach(() => {
 describe("TodayPanel", () => {
   it("opens the newest day with its sentence, word and the parts of the gap", async () => {
     show();
-    expect(await screen.findByText(DAYS["2026-12-16"].sentence)).toBeTruthy();
-    expect(screen.getByText("OK").className).toContain("green");
+    expect(await screen.findByText(said(DAYS["2026-12-16"].sentence))).toBeTruthy();
+    expect(screen.getByText(/^\w{3} \d+ \w{3}: OK$/).className).toContain("green");
     expect((screen.getByLabelText("Day") as HTMLSelectElement).value).toBe("2026-12-16");
     expect(amounts()).toEqual(["0.00", "+0.22", "0.00", "0.00", "+1.00", "0.00"]);
     expect(screen.queryByLabelText("Reasons and notes")).toBeNull();
@@ -51,11 +54,11 @@ describe("TodayPanel", () => {
   it("shows a Look day with its reason and the owner's note, and an Act day in red", async () => {
     show();
     await open("2026-12-09");
-    expect(screen.getByText("Look").className).toContain("amber");
+    expect(screen.getByText(/^\w{3} \d+ \w{3}: Look$/).className).toContain("amber");
     expect(await screen.findByText("Note: you traded DDD outside this book")).toBeTruthy();
     expect(screen.getByText(/0\.44% of the account/)).toBeTruthy();
     await open("2026-12-14");
-    expect(screen.getByText("Act").className).toContain("red");
+    expect(screen.getByText(/^\w{3} \d+ \w{3}: Act$/).className).toContain("red");
     expect(screen.getByText("AAA: the account holds 223 shares and live wanted 0")).toBeTruthy();
   });
 
@@ -104,7 +107,7 @@ describe("TodayPanel", () => {
     expect(chart.dataset.skipped).toBe("2026-12-15");
     expect(chart.textContent).toBe("8 days, 2026-12-16");
     fireEvent.click(chart);
-    expect(await screen.findByText(DAYS["2026-12-09"].sentence)).toBeTruthy();
+    expect(await screen.findByText(said(DAYS["2026-12-09"].sentence))).toBeTruthy();
   });
 
   it("opens the day a link names, and shows the server's own sentence for a day without a result", async () => {
@@ -149,5 +152,6 @@ describe("TodayPanel", () => {
     fireEvent(details, new Event("toggle"));
     expect(screen.getByTestId("reports")).toBeTruthy();
     expect(screen.getByTestId("by-strategy")).toBeTruthy();
+    expect(screen.getByTestId("full-report")).toBeTruthy();
   });
 });

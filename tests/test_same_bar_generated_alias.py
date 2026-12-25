@@ -47,11 +47,11 @@ def _entries(setup: str, use_prev: bool, bar_core: str):
     overrides = {} if use_prev else {"entry_time": None}
     result, paths, _ = _run([_strategy(entry_setup=setup, **overrides)], _frame(FRAME_CLOSES),
                             {"liquidate_on_end": True, "use_prev_bar_for_entries": use_prev}, bar_core=bar_core)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     return _trades(result)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_unshifted_rank_of_completed_closes_runs_and_matches_the_shifted_rank(bar_core: str) -> None:
     unshifted = _entries("#rank(C[1]) <= 1", use_prev=False, bar_core=bar_core)
     shifted = _entries("#rank(C) <= 1", use_prev=True, bar_core=bar_core)
@@ -59,7 +59,7 @@ def test_unshifted_rank_of_completed_closes_runs_and_matches_the_shifted_rank(ba
     assert [(t.symbol, t.bar, t.shares) for t in unshifted] == [(t.symbol, t.bar, t.shares) for t in shifted]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_unshifted_rank_of_the_current_close_is_still_refused(bar_core: str) -> None:
     with pytest.raises(ValueError, match="use_prev_bar_for_entries=False without an explicit entry_time"):
         _entries("#rank(C) <= 1", use_prev=False, bar_core=bar_core)

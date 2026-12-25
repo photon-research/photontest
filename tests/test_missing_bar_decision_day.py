@@ -77,7 +77,7 @@ def _run(strategies, frame, timeframe, bar_core, monkeypatch):
                  "rt_source_lifecycle": True, "liquidate_on_end": True, "qty_round_step": 1.0},
         initial_capital=10_000_000.0,
     )
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     trades = {}
     for item in result:
         if item["strategy_name"] == "PORTFOLIO":
@@ -97,7 +97,7 @@ def _strategy(name, symbols, setup, entry_time, quantity=10, *, bar="1d", **kwar
     )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_partial_day_is_a_daily_bar_built_from_the_bars_the_symbol_has(bar_core, monkeypatch) -> None:
     """Job 4d94b0d5: Q* size by the 1/8 Daily bar, Y* by the same bar a day later ([1]);
     SET reads the partial close; TC fills only with the day's last bar; NC and NextOpen fill
@@ -169,7 +169,7 @@ ENTRY_FILLS = {  # symbol: (NextOpen, NextClose or None for "no data") decided o
 }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_daily_exits_fill_at_the_symbol_close_of_the_day_it_trades(bar_core, monkeypatch) -> None:
     """Jobs a222bfd8 and 1cd7de82: positions from 1/6 exit on the 1/8 decision. ThisClose and
     NextClose exits fill at the day's end at the symbol's last close of the day (a NextClose
@@ -213,7 +213,7 @@ WEEK = {13: (101, 150, 60, 105, 1000), 14: (106, 140, 50, 107, 2000), 15: (108, 
 WEEK_GAPS = {"W": set(), "WFRI": {17}, "WMON": {13}, "WMID": {15}, "WMF": {13, 17}}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_partial_week_is_a_weekly_bar_built_from_the_days_the_symbol_has(bar_core, monkeypatch) -> None:
     """Job 2ca04cb7: Weekly strategies on daily bars read the week built from the days the
     symbol has; a ThisClose entry needs the week's last day ("no data" otherwise)."""
@@ -248,7 +248,7 @@ def test_a_partial_week_is_a_weekly_bar_built_from_the_days_the_symbol_has(bar_c
             assert trades[("WTC", symbol)]["entry_price"] == 113.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_weekly_exits_fill_at_the_symbol_close_of_the_week(bar_core, monkeypatch) -> None:
     """Job e4c462a0: positions from the week of 1/6 exit on the week of 1/13; a ThisClose exit
     fills at the week's last date at the symbol's last close of the week (WFRI 111, WFTH 109),

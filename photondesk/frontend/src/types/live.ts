@@ -229,7 +229,13 @@ export interface LiveState {
   faults: string[];
   last_cycle_completed_at: string | null;
   next_cycle_due_at: string | null;
+  /** The time of the last run, when it decided nothing. An older server does not send it. */
+  undecided?: string | null;
+  /** What the person does about it, in the server's words: a close whose sales may not have gone out. null: nothing. */
+  undecided_todo?: string | null;
   kill_switch_active: boolean;
+  /** What to do about a symbol held as model_broker_drift, in the server's words. An older server does not send it. */
+  differences?: { symbol: string; say: string[] }[];
   identity: DeploymentIdentityPin | null;
   identity_count: number;
   loss_limit: LossLimitState;
@@ -308,6 +314,20 @@ export interface DayReport extends DaySummary {
 export interface LiveDays {
   days: DaySummary[];
   since_start: { date: string; live: number; backtest: number; compared: boolean }[];
+}
+
+export interface NextOrders {
+  /** "Thu 24 Dec, 09:30 New York"; null when no event is planned. */
+  when: string | null; due: string | null;
+  /** The orders can be worked out now; else `say` tells why not. */
+  can_ask: boolean; say: string;
+  /** The last asked orders, while no event, fill or new version came since. */
+  answer: {
+    read_at: string; prices_to: string; say: string; stops: number; notes: string[];
+    /** `why`: the rule with its numbers; empty when it is not known. */
+    orders: { text: string; strategy: string; symbol: string; action: string; why: string }[];
+    why_not: { symbol: string; lines: { strategy: string; text: string }[] } | null;
+  } | null;
 }
 
 export interface ReportCost { currency: string; amount: number | null }
@@ -694,11 +714,22 @@ export interface HeldOrderList {
 export interface DeploymentCheck {
   problems: { where: string; problem: string; fix: string }[];
   warnings: string[];
-  script: { fingerprint: string; trades?: Record<string, string[]>; notes?: string[] } | null;
+  script: { fingerprint: string; trades?: Record<string, string[]>; changes?: string[]; notes?: string[] } | null;
 }
 
 /** A script checked for the paper account; `deployment_id` once it has a deployment. */
 export interface PaperAnswer extends DeploymentCheck {
   account?: { account_id: string } | null;
   deployment_id: string | null;
+  /** The script runs already and this text is another: sent back, it becomes the running version. */
+  digest?: string;
+  /** PhotonLive does not answer: this is about the script alone. */
+  alone?: boolean;
+}
+
+/** A live book's trades, one per round trip; what the server does not know is null in the row and named in `notes`. */
+export interface LiveTrades {
+  columns: string[];
+  rows: Record<string, string | number | null>[];
+  notes: string[];
 }

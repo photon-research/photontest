@@ -16,7 +16,8 @@ class WeightsSleeve(NamedTuple):
 
     #: the owner, a target strategy, then with ``trackers=True`` one tracker per node and script part
     strategies: list[Any]
-    #: the column specs the strategies read, two (open and close) per strategy; with decision times one
+    #: the column specs the strategies read, two (open and close) per strategy; one for a book of one event (the slot
+    #: ``next_open``, or decision times)
     columns: list[Any]
 
     def __repr__(self) -> str:
@@ -34,12 +35,12 @@ def weights(name: str, column: Any, *, trackers: bool = False, causal_check: str
     (``t.from_rts(path, node)``: a script's Nodes).
 
     The sleeve holds the owner, a target strategy (``qty_type="weight"``) whose ``target_events`` read
-    ``<name>_book_open`` at the next open and ``<name>_book_close`` at this close (a book with decision times,
-    ``t.times``: a target strategy that reads ``<name>_book_open`` for the next bar's open alone); with ``trackers=True`` one tracker
-    per node and script part (``<name>_<node>``, reading ``<name>_<node>_open`` and ``_close``); and the columns they
-    read. Pass it to a run as it is. ``causal_check`` (``"on"`` or ``"off"``; omitted: off in backtests, on in live and
-    paper) sets the columns' look-ahead check. ``params`` are the book's parameters: ``<node>__<param>``, and
-    ``weight``, the part of the account the sleeve trades (0.45: every target times 0.45).
+    ``<name>_book_open`` at the next open and ``<name>_book_close`` at this close (a book of the slot ``next_open`` or
+    of decision times, ``t.times``: a target strategy that reads ``<name>_book_open`` for the next bar's open alone);
+    with ``trackers=True`` one tracker per node and script part (``<name>_<node>``, reading ``<name>_<node>_open`` and
+    ``_close``); and the columns they read. Pass it to a run as it is. ``causal_check`` (``"on"`` or ``"off"``; omitted: off in backtests, on in live and
+    paper) sets the columns' look-ahead check. ``params`` are the book's parameters: ``<node>__<param>``,
+    ``<node>__weight`` (0: that part holds nothing), and ``weight``, the part of the account the sleeve trades (0.45: every target times 0.45).
     """
     from photontest.advanced_strategy import AdvancedStrategy
     from photontest.columns import Column, _resolve, tree_column_spec
@@ -70,7 +71,7 @@ def weights(name: str, column: Any, *, trackers: bool = False, causal_check: str
                    else tree_column_spec(reads[event], column, out, params, causal_check=causal_check))
                   for event, out in outs.items()]
         form = ({"quantity_expr": reads["next_open"], "entry_time": "next_open", "exit_time": "next_open"}
-                if tree.times else {"target_events": reads})
+                if len(tree.events) == 1 else {"target_events": reads})
         strategies.append(AdvancedStrategy(name=strategy_name, side="long", entry_setup="", exit_rule="",
                                            position_mode="target", qty_type="weight", is_tracker=tracker, **form))
     return WeightsSleeve(strategies, specs)
@@ -79,8 +80,13 @@ def weights(name: str, column: Any, *, trackers: bool = False, causal_check: str
 def sleeve_columns(strategies: Any, options: Mapping[str, Any] | None) -> tuple[Any, Any]:
     """``(strategies, options)`` with each ``pt.weights`` sleeve replaced by its strategies and its columns added to
     ``options["feature_providers"]``; both as given when there is no sleeve. A column named in both is refused."""
+    from photontest.tree._book import Book
+
     if isinstance(strategies, WeightsSleeve):
         strategies = [strategies]
+    for item in strategies if isinstance(strategies, (list, tuple)) else [strategies]:
+        if isinstance(getattr(item, "__photontest_tree__", item), Book):
+            raise TypeError('a weights book is not a strategy yet: give it a name with pt.weights("Core", book) and run that')
     if not isinstance(strategies, (list, tuple)) or not any(isinstance(item, WeightsSleeve) for item in strategies):
         return strategies, options
     from photontest.columns import script_column_aliases
@@ -107,7 +113,8 @@ def latest_weights(sleeve: WeightsSleeve, data: pd.DataFrame, options: Mapping[s
 
     ``this_close`` is what it holds after the close of that bar, ``next_open`` what it holds after the next open
     (their header names the bar's date). Equal and not zero: held through the open, no order. 0: flat. Missing: the
-    symbol has no bar on that date, so there is no decision and a position stays as it is. The numbers come from the
+    symbol has no bar on that date, so there is no decision and a position stays as it is. A book of the slot
+    ``next_open`` has the one column ``next_open``. The numbers come from the
     same computation as a run on this data with these ``options`` (needed for what the book reads, such as ``series``,
     and for the ``calendar``, which leaves out a row dated on a market holiday)."""
     from photontest.engine.orders_mode import next_bar_orders
@@ -116,16 +123,22 @@ def latest_weights(sleeve: WeightsSleeve, data: pd.DataFrame, options: Mapping[s
 
     if not isinstance(sleeve, WeightsSleeve):
         raise TypeError(f"latest_weights needs the sleeve pt.weights(...) returns, not a {type(sleeve).__name__}")
-    owner, reads = sleeve.strategies[:1], sleeve.strategies[0].target_events
-    if reads is None:
+    from photontest.columns import resolve_column_spec
+
+    owner, book = sleeve.strategies[:1], resolve_column_spec("", sleeve.columns[0]["config"])[0].__photontest_tree__
+    if book.times:
         raise ValueError("latest_weights reads a book of daily slots; this one has decision times (t.times)")
-    specs = [spec for spec in sleeve.columns if spec["config"]["alias"] in reads.values()]
+    specs = sleeve.columns[:len(book.events)]  # the owner's
+    reads = {event.key: spec["config"]["alias"] for event, spec in zip(book.events, specs)}
     if (options or {}).get("calendar"):  # as a run does
         data = _drop_off_calendar_rows(data, options["calendar"], options)
     with next_bar_orders() as capture:  # the next bar, so an input known before the next open is read as of it
         frame, options = capture.prepare(owner, data, {**(options or {}), "feature_providers": specs})
         made = _feature_provider_outputs(frame, owner, options)
-    close, open_ = (np.asarray(made["outputs"][reads[event]][-2], dtype=float) for event in ("this_close", "next_open"))
-    return pd.DataFrame({"this_close": close, "next_open": np.where(np.isnan(open_), close, open_)},
+    last = {event: np.asarray(made["outputs"][alias][-2], dtype=float) for event, alias in reads.items()}
+    if "this_close" in last:
+        close, open_ = last["this_close"], last["next_open"]
+        last = {"this_close": close, "next_open": np.where(np.isnan(open_), close, open_)}
+    return pd.DataFrame(last,
                         index=pd.Index(made["symbols"], name="symbol"),
                         ).rename_axis(columns=str(capture.last_timestamp.date()))

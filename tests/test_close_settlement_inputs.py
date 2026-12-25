@@ -188,7 +188,7 @@ def _identity_book():
     return [_tc(), _hold()], frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_settlement_equal_to_the_native_decisions_changes_nothing(bar_core) -> None:
     strategies, frame = _identity_book()
     plain, plain_state = _run(strategies, frame, 23, bar_core=bar_core)
@@ -400,28 +400,8 @@ def test_a_missed_open_keeps_the_market_exit_pending_for_the_next_open(exit_fami
 
 
 # ---------------------------------------------------------------------------
-# Absent options, the core handoff and the Rust refusal
+# The Rust refusal and the loop features the inputs cannot see
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("name", ["close_decision_bar", "close_settlements", "missed_open_rows"])
-def test_inputs_on_the_last_real_row_leave_earlier_rows_on_the_core(name) -> None:
-    strategies, frame = _identity_book()
-    plain_stops = []
-    _run(strategies, frame, 23, bar_core="auto",
-         _phase_timing_checkpoint=lambda phase, **meta: plain_stops.append((phase, meta)))
-    assert [meta["stop_bar"] for phase, meta in plain_stops if phase == "run_simulation_core"][-1] == 24
-    value = {"close_decision_bar": INDEX[23], "missed_open_rows": [INDEX[23]],
-             "close_settlements": {INDEX[23]: [_leg(23, "tc", "CCC", "entry", 10)]}}[name]
-    stops = []
-    looped, loop_state = _run(strategies, frame, 23, bar_core="off", **{name: value})
-    cored, core_state = _run(strategies, frame, 23, bar_core="auto", **{name: value},
-                             _phase_timing_checkpoint=lambda phase, **meta: stops.append((phase, meta)))
-    core_runs = [meta for phase, meta in stops if phase == "run_simulation_core"]
-    assert core_runs and all(meta["stop_bar"] <= 23 for meta in core_runs)
-    assert core_runs[-1]["stop_bar"] == 23
-    assert _digest(core_state) == _digest(loop_state)
-    pd.testing.assert_frame_equal(cored.close_decisions, looped.close_decisions)
 
 
 @pytest.mark.parametrize("name, value", [

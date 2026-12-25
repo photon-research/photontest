@@ -70,13 +70,9 @@ PYTEST_BY_SHARD: dict[str, tuple[str, ...]] = {
         "tests/test_intraday_metrics.py",
         "tests/test_no_lookahead_property.py",
     ),
-    # Loop-versus-compiled-core equality on one seed per grid (tests/depth.py); the deep lane runs every seed.
+    # The loop's own grids on one seed (tests/depth.py); the deep lane runs every seed.
     "core": (
-        "tests/test_core_parity.py",
-        "tests/test_core_results.py",
-        "tests/test_core_handoff.py",
         "tests/test_core_materialization.py",
-        "tests/test_core_formula_features.py",
         "tests/test_step_inputs.py",
         "tests/test_target_step_inputs.py",
     ),
@@ -695,6 +691,12 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_realtest_import_r3_cB2.py",
         ),
     ),
+    "tests/fixtures/realtest_dynamic_sizing_turns.json": (
+        (),
+        (
+            "tests/test_target_mode_realtest_import.py",
+        ),
+    ),
     "tests/fixtures/realtest_ma_warmup_uab.json": (
         (),
         (
@@ -710,7 +712,7 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 
 }
 # A carried loop value the core does not model shows up as a core-handoff snapshot difference; this small handoff test
-# finds one before landing (test_core_handoff.py is nightly-only). 0.10.4 shipped one: daily_loss_limit's reference.
+# finds one before landing (test_step_inputs.py is nightly-only). 0.10.4 shipped one: daily_loss_limit's reference.
 DEPENDENTS_BY_PATH["photontest/engine/driver.py"] = ((), ("tests/test_owner_fee_runtime_equity.py",))
 # The guide runs its own blocks; a guide edit that breaks one showed up only nightly (12-18).
 DEPENDENTS_BY_PATH["docs/guides/PORTFOLIO_BOOKS.md"] = ((), ("tests/test_portfolio_books_guide.py",))
@@ -793,6 +795,9 @@ DEPENDENTS_BY_PATH["photontest/support_bundle.py"] = (
     ("tests/test_diagnostics_support_bundle.py",),
 )
 DEPENDENTS_BY_PATH["photontest/doctor.py"] = ((), ("tests/test_doctor_cli.py",))
+DEPENDENTS_BY_PATH["photontest/corrections.py"] = ((), ("tests/test_corrections.py", "photondesk/backend/tests/test_old_results.py"))
+DEPENDENTS_BY_PATH["photontest/live_check.py"] = ((), ("tests/test_live_check.py", "tests/test_live_script_portfolio.py",
+                                                       "tests/test_live_script_runtime.py", "tests/test_live_census.py"))
 DEPENDENTS_BY_PATH["photontest/cli_results.py"] = ((), ("tests/test_cli_results.py", "tests/test_rts_workflows_cli.py"))
 # The share Worker (Cloudflare) has Node tests; test_share_service.py runs them and checks the client's page data.
 for _share_file in ("share_service/worker.js", "share_service/schema.sql", "share_service/README.md",
@@ -820,10 +825,9 @@ QUICK_BY_SHARD: dict[str, tuple[str, ...]] = {
 
 # The `changed` lane's part of the two slowest shards; the nightly `full` lane runs them whole (owner, 2026-11-26: a
 # landing check targets 10 minutes). Measured 11-26 for an engine-file change at load 30, in worker-seconds: of 11,300,
-# the loop-versus-kernel grids test_core_parity (3,300) and test_step_inputs (2,000) and the generated Rust-versus-
-# Python books test_rust_core_e2c (1,550) and e2b (1,200) took 70%. A Rust source change still runs its shard whole.
-_NIGHTLY_ONLY_TESTS = ("tests/test_core_parity.py", "tests/test_step_inputs.py", "tests/test_core_handoff.py",
-                       "tests/test_core_results.py", "tests/test_core_formula_features.py",
+# the grids test_core_parity (3,300, since deleted) and test_step_inputs (2,000) and the generated Rust-versus-Python
+# books test_rust_core_e2c (1,550) and e2b (1,200) took 70%. A Rust source change still runs its shard whole.
+_NIGHTLY_ONLY_TESTS = ("tests/test_step_inputs.py",
                        "tests/test_target_step_inputs.py", "tests/test_rust_core_e2b.py", "tests/test_rust_core_e2c.py")
 LANDING_BY_SHARD: dict[str, tuple[str, ...]] = {
     shard: tuple(test for test in PYTEST_BY_SHARD[shard] if test not in _NIGHTLY_ONLY_TESTS)

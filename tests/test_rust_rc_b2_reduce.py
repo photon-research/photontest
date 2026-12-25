@@ -303,12 +303,13 @@ def test_reduce_keeps_its_python_refusals():
         run_backtest(strategies, _frame(0), 100_000., {**RT, "core": "rust_only"})
 
 
-def test_percent_group_caps_on_a_strategy_allocation_stay_refused_off_the_realtest_selector():
-    # the sequential selector refuses StatsGroup aggregate caps before the sizing basis is read (spec.py
-    # portfolio_spec; MaxSameSym and MaxSameCat run there, row 17 c)
+def test_a_group_cap_on_a_strategy_allocation_holds_with_the_default_selector():
+    """The group may hold 0.2 of the 60,000 allocated. Which orders fill differs from the RealTest selector, with a cap or without."""
     build = [_strategy("A", "long", entry_setup="C > 0", allocation_basis="combined", allocation_scale=0.6,
                        qty_price=None)]
-    options = {**SEQUENTIAL, "stats_groups": {"Book": {"strategies": "ALL", "max_gross_exposure": 0.3}},
-               "core": "rust_only"}
-    with pytest.raises(RustFallbackRefused, match="sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat"):
-        run_backtest(build, _frame(0), 100_000., options)
+    held = []
+    for groups in ({"Book": {"strategies": "ALL", "max_gross_exposure": 0.2}}, {}):
+        trades = run_backtest(build, _frame(0), 100_000., {**SEQUENTIAL, "stats_groups": groups, "core": "rust_only"})["trades"]
+        held.append(max(sum(t["shares"] * t["entry_price"] for t in trades if t["entry_date"] <= day <= t["exit_date"] - 1)
+                        for day in {t["entry_date"] for t in trades}))
+    assert 0 < held[0] <= 0.2 * 60_000 < held[1]

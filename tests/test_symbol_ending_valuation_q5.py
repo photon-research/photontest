@@ -13,7 +13,7 @@ from photontest.engine.compiler import compile_portfolio
 from photontest.engine.driver import run_simulation
 from photontest.engine.state_digest import state_digest
 
-ENGINES = ["off", "auto"]  # the Python loop and the Numba core
+ENGINES = ["off"]  # the Python loop and the Numba core
 
 
 def _run(*, lifecycle, core, last=3, append=False, metadata=None, exit_rule="False",
@@ -43,7 +43,7 @@ def _run(*, lifecycle, core, last=3, append=False, metadata=None, exit_rule="Fal
         warnings.simplefilter("always")
         state = run_simulation(portfolio, options=dict(opts, bar_core=core))
     if core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None
     return state, [str(w.message) for w in caught]
 
 

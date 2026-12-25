@@ -190,7 +190,7 @@ _ALLOWED_OPTIONS: dict[str, Any] = {
     "rt_group_caps": None, "rt_source_lifecycle": None, "rt_library_nan_if_condition": None, "rt_execution_warmup": None, "rt_max_per_turn": None,
     "rt_library_use_available_bars": None, "rt_use_available_bars": None, "use_available_bars": None,
     "rt_adx_use_available_bars": None, "rt_adx_seed_mode": None, "ambiguity_mode": None, "same_bar_entry_exit": None,
-    "rt_same_bar_entry_exit_policy": None, "exit_time": None, "max_symbol_exposure": None, "stats_groups": None,
+    "exit_time": None, "max_symbol_exposure": None, "stats_groups": None,
     "allow_unresolved_group_members": None,  # _stats_groups skips the names as compiler.py does, with its warning
     "timeframe": None, "core": None, "bar_core": None, "engine": None, "shared_cash": None, "accrue_funding": None,
     "attribute_funding_per_trade": None,
@@ -335,7 +335,11 @@ def _check_options(options: Mapping[str, Any]) -> None:
         raise RustUnsupported("allocator traces (trace_strategies) run on the Python engine")
     defaults = validate_photon_options({"timeframe": resolved.get("timeframe", "1d")})
     for key, value in resolved.items():
-        if key.startswith(_IGNORED_OPTION_PREFIXES) or key == "risk_free_rate_series" or value == defaults.get(key):
+        if key.startswith(_IGNORED_OPTION_PREFIXES) or key == "risk_free_rate_series":
+            continue
+        if np.ndim(value) and hasattr(value, "__array__"):  # its comparison with the default is no yes or no
+            raise RustUnsupported(f"option {key} given as a table is not supported yet")
+        if value == defaults.get(key):
             continue
         if key == "max_net_exposure" and value == float("inf"):
             continue  # driver.py's default for an absent account net cap
@@ -987,7 +991,7 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
         for si, st in enumerate(strategies))
     if close_targets and intrabar_exits:
         raise RustUnsupported(f"{close_targets[0]}: a close-time target sleeve beside an ordinary sleeve's intrabar "
-                              "stop/limit exits is not supported yet (KNOWN_BUGS Target-Close-Order-1)")
+                              "stop/limit exits is not supported yet")
     for si, st in enumerate(strategies):
         row = spec_obj["strategies"][si]
         table = row["fields"]
@@ -1154,8 +1158,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
         return None
     import hashlib
 
-    from photontest.engine.core import layout as L
-    from photontest.engine.core.program import _BOUND_NAMES, _TGE_MESSAGES
+    from photontest.engine import record_layout as L
     from photontest.engine.options import resolve_backtest_point_value
     from photontest.engine.types import RT_GROUP_CAP_FIELDS
     from photontest.numeric_validation import require_finite_number
@@ -1331,13 +1334,13 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
             es, ej = int(row[L.TD_ES]), int(row[L.TD_EJ])
             equity = int(row[L.TD_ERR]) == L.TGE_EQUITY  # TGT-6: the loop's ValueError record
             record.update(status="error", error_type="ValueError" if equity else "TargetPlanningError",
-                          error=_TGE_MESSAGES[int(row[L.TD_ERR])](names[es] if es >= 0 else None, symbols, ej),
+                          error=L.TGE_MESSAGES[int(row[L.TD_ERR])](names[es] if es >= 0 else None, symbols, ej),
                           adjustment_count=0, order_count=0)
             decisions_meta.append((record, None, -1))
         else:
             nadj, nord = int(row[L.TD_NADJ]), int(row[L.TD_NORD])
             diagnostics: dict[str, Any] = {"adjustment_count": nadj, "order_count": nord}
-            residuals = {_BOUND_NAMES[b]: float(row[L.TD_R0 + b]) for b in range(5)
+            residuals = {L.BOUND_NAMES[b]: float(row[L.TD_R0 + b]) for b in range(5)
                          if row[L.TD_R0 + b] == row[L.TD_R0 + b]}
             if residuals:
                 diagnostics["infeasible_reasons"] = ("infeasible_raw_exposure_bounds",)
@@ -1582,42 +1585,132 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
     }
 
 
-def _cut_weights_notes(strategies: list[Any], raw: Mapping[str, Any], data: Mapping[str, Any],
-                       options: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The info line on event owners sized by weight that asked for more than the account may hold, when the cash or
-    the leverage limit cut their buys. The cash limit bounds longs less shorts, ``max_leverage`` the longs."""
-    from photontest.engine.core import layout as L
+def _asked_weights_notes(strategies: list[Any], raw: Mapping[str, Any], data: Mapping[str, Any],
+                         options: Mapping[str, Any], specs: Any = ()) -> list[dict[str, Any]]:
+    """The info lines on event owners sized by weight and the owners of books of one event (whose column is among
+    ``specs``) whose account held something else than they asked for, or more than its own money: buys cut by the cash
+    or the leverage limit, else longs and shorts (each symbol net over all books) that add up to more than that limit;
+    and weights in symbols that were no members of the universe on that day."""
+    from photontest.columns import is_weights_column
+    from photontest.engine import record_layout as L
 
     records, events = raw.get("target_records"), ("this_close", "next_open")
     owners = {si: [data[st.target_events[event]] for event in events] for si, st in enumerate(strategies)
               if getattr(st, "target_events", None) is not None and st.qty_type == "weight"
               and not getattr(st, "is_tracker", False) and all(st.target_events[event] in data for event in events)}
+    one_event = [str(spec.config.get("alias")) for spec in specs if is_weights_column(spec.config)]
+    owners.update({si: [np.zeros(len(data["rows"])), data[st.quantity_expr]] for si, st in enumerate(strategies)
+                   if si not in owners and st.qty_type == "weight" and not getattr(st, "is_tracker", False)
+                   and str(getattr(st, "quantity_expr", None)) in one_event and st.quantity_expr in data})
     if not owners or records is None or not len(records["ta"]):
         return []
+    # the cash limit bounds longs less shorts, ``max_leverage`` the longs
     leverage = float(options.get("max_leverage") or 1.0) if options.get("enable_leverage") else 1.0
-    rows = np.asarray(data["rows"])
-    asked = {event: np.zeros(len(data["grid"])) for event in events}
+    rows, days = np.asarray(data["rows"]), len(data["grid"])
+    asked, net = {event: np.zeros(days) for event in events}, {event: np.zeros(len(rows)) for event in events}
+    wanted = np.zeros(len(rows), dtype=bool)
     for close, open_ in owners.values():
         for event, weights in zip(events, (close, np.where(np.isnan(open_), close, open_))):  # missing: held through
-            counted = np.nan_to_num(weights) if leverage <= 1 else np.nan_to_num(weights).clip(min=0.0)
-            asked[event] += np.bincount(rows, weights=counted, minlength=len(data["grid"]))
-    legs = records["ta"][records["ta"][:, L.TA_XR] == L.XR_NAMES.index("cash_at_fill")]
+            weights = np.nan_to_num(weights)
+            counted = weights if leverage <= 1 else weights.clip(min=0.0)
+            asked[event] += np.bincount(rows, weights=counted, minlength=days)
+            if event == "next_open":  # the run ends before the open its last day decides for
+                weights = np.where(rows == days - 1, 0.0, weights)
+            net[event] += weights
+            wanted |= weights != 0
+    gross = np.maximum(*(np.bincount(rows, weights=np.abs(held), minlength=days) for held in net.values()))
+    legs = np.flatnonzero(records["ta"][:, L.TA_XR] == L.XR_NAMES.index("cash_at_fill"))
+    legs = legs[np.isin(records["ta"][legs, L.TA_SI], list(owners))]
     cut = []
-    for decision in np.unique(legs[np.isin(legs[:, L.TA_SI], list(owners)), L.TA_DEC]).astype(int):
+    for decision in np.unique(records["ta"][legs, L.TA_DEC]).astype(int):
         event = L.TB_NAMES[int(records["td"][decision, L.TD_BND])]
         row = int(records["td"][decision, L.TD_BAR]) - (event == "next_open")
         if asked[event][row] > leverage * 1.01:  # a cut of a full account's rounding and costs is no news
             cut.append((asked[event][row], row))
-    if not cut:
-        return []
-    most, row = max(cut, key=lambda item: item[0])
     names = ", ".join(f"'{strategies[si].name}'" for si in owners)
-    day = pd.DatetimeIndex(data.get("dates", pd.DatetimeIndex(data["grid"])))[row].date()
-    return [{"stage": "info", "handler": "weights_cut", "exception_type": "Info", "fallback_action": "cut_to_limit",
-             "message": (f"{names} asked for up to {most:.0%} of the account ({day}); it may hold at most {leverage:.0%}"
-                         f"{' in longs' if leverage > 1 else ', longs less shorts'}, so buys were cut at {len(cut)} "
-                         "opens and closes. Lower the weights, or raise the limit with the options enable_leverage=True "
-                         "and max_leverage").replace("%", " %")}]
+    dates, notes = pd.DatetimeIndex(data.get("dates", pd.DatetimeIndex(data["grid"]))), []
+
+    def note(handler: str, action: str, message: str) -> None:
+        notes.append({"stage": "info", "handler": handler, "exception_type": "Info", "fallback_action": action,
+                      "message": message.replace("%", " %")})
+
+    if cut:
+        most, row = max(cut, key=lambda item: item[0])
+        note("weights_cut", "cut_to_limit",
+             f"{names} asked for up to {most:.0%} of the account ({dates[row].date()}); it may hold at most {leverage:.0%}"
+             f"{' in longs' if leverage > 1 else ', longs less shorts'}, so buys were cut at {len(cut)} "
+             f"opens{' and closes' if net['this_close'].any() else ''}. Lower the weights, or raise the limit with the "
+             "options enable_leverage=True and max_leverage")
+    elif gross.max() > leverage * 1.01 and options.get("max_gross_exposure") is None:
+        row = int(gross.argmax())
+        note("weights_gross", "none",
+             f"{names} asked for up to {gross[row]:.0%} of the account, longs and shorts added up ({dates[row].date()}): "
+             "the account limits only the longs less the shorts. To cap the sum, give the book the event overlay "
+             "t.interval_cap(overnight=1, day=1), in a script IntervalCap(overnight = 1, day = 1)")
+    if "is_in_universe" in data:
+        outside = np.flatnonzero(wanted & (np.nan_to_num(data["is_in_universe"]) == 0))
+        if outside.size:
+            at = int(outside[rows[outside].argmin()])  # the rows go symbol by symbol: the first day
+            symbol = data["symbols"][int(np.searchsorted(data["offsets"], at, side="right")) - 1]
+            note("weights_outside", "no_buys",
+                 f"{names} asked for symbols on days when they are not in the universe (is_in_universe), first {symbol} "
+                 f"on {dates[int(rows[at])].date()}: they are not bought then, and one already held is not increased. Read the "
+                 'column in the leaf, t.leaf(..., inputs=("is_in_universe",)), and give such symbols the weight 0')
+    return notes
+
+
+def _dollar_cap_notes(strategies: list[Any], capital: float, options: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The info line on an account cap below 1 % of the account beside targets sized by weight: such a number was meant
+    as a part of the account, and the caps are money unless ``exposure_mode`` is ``"weight"``."""
+    small = [f"{key}={float(options[key]):g}" for key in ("max_gross_exposure", "max_net_exposure", "max_long_net_exposure",
+                                                          "max_short_net_exposure")
+             if options.get(key) is not None and 0 < float(options[key]) < 0.01 * float(capital)]
+    if not small or str(options.get("exposure_mode") or "").lower() == "weight" or not any(
+            _is_target(st) and st.qty_type in ("weight", "percent", "fraction") for st in strategies):
+        return []
+    return [{"stage": "info", "handler": "weights_cap", "exception_type": "Info", "fallback_action": "none",
+             "message": (f"the account cap {', '.join(small)} is an amount of money, not a part of the account. For a part "
+                         'of the account add the option exposure_mode="weight" (1.0 is then 100 %)')}]
+
+
+def _vol_target_notes(specs: Any, data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The info line on a ``t.vol_target`` that states no ``bars_per_year`` in a run whose bars are not stock days: it
+    counts 252 a year. The number of bars a year here is read from the run's dates, for this text alone."""
+    from photontest.columns import is_weights_column, resolve_column_spec
+    from photontest.metrics.calculator import calendar_periods_per_year
+    from photontest.tree._book import _parts
+    from photontest.tree._library import YEAR, _vol_target
+
+    dates = pd.DatetimeIndex(data.get("dates", pd.DatetimeIndex(data["grid"])))
+    a_day = np.unique(dates.normalize(), return_counts=True)[1]
+    year = calendar_periods_per_year(dates) * int(np.median(a_day)) if len(a_day) else YEAR
+    if year == YEAR or not any(
+            part.fn is _vol_target and "bars_per_year" not in dict(part.params) for spec in specs if is_weights_column(spec.config)
+            for part in _parts(resolve_column_spec("", spec.config)[0].__photontest_tree__)):
+        return []
+    times = (year / YEAR) ** 0.5
+    return [{"stage": "info", "handler": "weights_vol_target", "exception_type": "Info", "fallback_action": "none",
+             "message": (f"the volatility target of the weights book counts {YEAR} bars a year, and this data has about {year}: "
+                         f"where it scales the book, the real yearly volatility is about {times:.2g} times the target. "
+                         f"Write bars_per_year={year} in t.vol_target (VolTarget in a script)")}]
+
+
+def _slot_notes(specs: Any) -> list[dict[str, Any]]:
+    """The info line on each weights book of a backtest: when its parts trade. One table of weights gives other results
+    at another timing."""
+    from photontest.columns import is_weights_column, resolve_column_spec
+    from photontest.tree._book import SLOT_WORDS, event_outputs
+
+    books: dict[int, tuple[str, Any]] = {}
+    for spec in specs:
+        if str(spec.config.get("out")) in event_outputs("book") and is_weights_column(spec.config):
+            name = str(spec.config["alias"]).removesuffix("_open").removesuffix("_close").removesuffix("_book")
+            found = resolve_column_spec("", spec.config)[0].__photontest_tree__
+            books.setdefault(id(found), (name, found))  # the open and the close column read one book
+    return [{"stage": "info", "handler": "weights_slots", "exception_type": "Info", "fallback_action": "none",
+             "message": f"the weights book '{name}' trades by slot: " + "; ".join(
+                 f"{slot} ({SLOT_WORDS[slot]})" if slot in SLOT_WORDS else f"at {slot}" for slot in book.slots)}
+            for name, book in books.values() if book.slots]
 
 
 def _split_weights_notes(specs: Any, data: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2601,13 +2694,6 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
     groups = _stats_groups(strategies, options)
     if not order_selector and any(group.get("max_same_category") is not None for group in groups):
         raise RustUnsupported("StatsGroup MaxSameCat with the RealTest selector or target sleeves is not supported yet")
-    if order_selector and any(value is not None and not key.startswith("_") and key not in
-                              {"name", "members", "max_same_symbol", "max_same_category"}
-                              for group in groups for key, value in group.items()):
-        # Row 17 (c): [PY] allocator.try_schedule counts the group's symbols and categories at the allocation; the
-        # rest (aggregate caps, MaxEntries, MinFreeCash, formulas) stays with Python
-        raise RustUnsupported("sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat is not "
-                              "supported yet")
     daily_stats = any(node.op in _DAILY_STATISTICS - {"portfolio:rtwinamt"} for node in program.nodes)
     # [PY] driver.py's intraday set: the trade-count statistics keep RealTest's daily period (unsettled intraday)
     intraday_ok = ({"portfolio:rtwinamt", "portfolio:rtnetpctstddev", "portfolio:rtnumber", "portfolio:rtstartequity",
@@ -3277,7 +3363,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             raise RustUnsupported(f"{strategy.name}: weekly clocks currently support market entries and full NextOpen rule exits")
         if clock not in ("", base) and not daily and not weekly and not getattr(strategy, "session", None) and not native_clock:
             raise RustUnsupported(f"{strategy.name}: strategy clock {clock} on a {base} test is not supported yet")
-        if daily_setup and (base not in INTRADAY or clock not in ("", base) or getattr(strategy, "session", None)):
+        if daily_setup and (base not in INTRADAY or weekly or getattr(strategy, "session", None)):
             # The gate is the previous UTC day's value ([PY] expression_preparation.py:2150-2177), exact without a
             # named Session (a whole-day one is dropped in normalization).
             raise RustUnsupported(f"{strategy.name}: DailySetup is supported for intraday strategies without a "
@@ -3575,7 +3661,6 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         "levels_read_book": levels_read_book,
         "ambiguity_mode": str(resolved.get("ambiguity_mode") or "default").lower(),
         "same_bar_entry_exit": resolved.get("same_bar_entry_exit") is not False,
-        "same_bar_policy": str(resolved.get("rt_same_bar_entry_exit_policy") or "blocked").lower(),
         "round_commission_cents": _truthy(options.get("realtest_cost_semantics")),
         "commission_fees": resolved.get("fee_model") == "commission",
         "commission_fixed": float(resolved.get("commission_fixed", 0.0) or 0.0),
@@ -4561,8 +4646,7 @@ def _result_warnings(raw: Mapping[str, Any], strategies: list[Any], data: Mappin
                 collector.emit(payload)
             continue
         if kind in (20, 21, 22):  # E7: the kernel's target_plan and target_reference_price warnings
-            from photontest.engine.core import layout as L
-            from photontest.engine.core.program import _TGE_MESSAGES
+            from photontest.engine import record_layout as L
             drow = raw["target_records"]["td"][int(value)]
             if kind == 21:
                 first, count = int(drow[L.TD_H0]), int(drow[L.TD_HN])
@@ -4578,7 +4662,7 @@ def _result_warnings(raw: Mapping[str, Any], strategies: list[Any], data: Mappin
                                 "symbol": None, "bar": bar, "expression": None, "exception_type": "TargetPlanningError",
                                 "fallback_action": "skip_target_boundary",
                                 "message": f"{L.TB_NAMES[int(drow[L.TD_BND])]} boundary: "
-                                + _TGE_MESSAGES[int(drow[L.TD_ERR])](str(strategies[es].name) if es >= 0 else None,
+                                + L.TGE_MESSAGES[int(drow[L.TD_ERR])](str(strategies[es].name) if es >= 0 else None,
                                                                      [str(x) for x in data["symbols"]], ej)},
                                fatal=kind != 22)
             continue
@@ -6830,6 +6914,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                 + (_causal_check_off_notes(normalize_feature_provider_specs(options), live=live_step) if has_provider
                    else [])
                 + (full_history_notes(normalize_feature_provider_specs(options)) if has_provider else [])
+                + (_slot_notes(normalize_feature_provider_specs(options)) if has_provider and not live_step else [])
                 + (_split_weights_notes(normalize_feature_provider_specs(options), data)
                    if has_provider and action_nodes["split_node"] is not None else [])
                 + learned_notes + group_notes  # compiler.py's, then driver.py's rebalance parse, before the endings
@@ -6837,13 +6922,21 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     events = [str(st.name) for st in norm.strategies if getattr(st, "target_events", None) is not None]
     if events:
         # W6: a backtest's close event decides on the bar's final close, a research approximation of the forming bar
+        events = [str(st.name) for st in norm.strategies
+                  if str(st.name) in events and not getattr(st, "is_tracker", False)] or events
         warnings.append({"stage": "info", "handler": "target_events_final_close", "exception_type": "Info",
                          "fallback_action": "approximation",
-                         "message": ("the this_close event of " + ", ".join(f"'{name}'" for name in events)
-                                     + " decides on each bar's final close (a backtest approximation; a live close "
-                                     "decision sees the forming bar)")})
-        if orders_capture is None and not event_holdings:
-            warnings += _cut_weights_notes(norm.strategies, raw, data, resolved)
+                         "message": (", ".join(f"'{name}'" for name in events) + ": this backtest decides on each bar's "
+                                     "final close. What it trades at the close fills at that same close, what it trades at "
+                                     "the open at the next open. Live decides its trades at the close a little earlier, on "
+                                     "the unfinished bar")})
+    if orders_capture is None and not event_holdings:
+        if events or has_provider:
+            warnings += _asked_weights_notes(norm.strategies, raw, data, resolved,
+                                             normalize_feature_provider_specs(options) if has_provider else ())
+        warnings += _dollar_cap_notes(norm.strategies, initial_capital, resolved)
+        if has_provider:
+            warnings += _vol_target_notes(normalize_feature_provider_specs(options), data)
     is_multi = isinstance(strategies, (list, tuple)) and len(strategies) > 1
     if event_holdings:
         # A model run (a script part): no trades, curves or statistics are built. Rows: the grid, without the
@@ -6862,6 +6955,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         portfolio = is_multi or bool(norm.options.get("return_portfolio"))
         row = _slim_step_result(raw, norm.strategies, data, norm.options, warnings, source_warnings.details,
                                 symbol_endings, portfolio)
+        if norm.options.get("include_refused_entries"):  # a live preview asks; an event never does
+            _attach_refused_entries([row], raw["refused_entries"], raw["refused_entries_omitted"], norm.strategies, data,
+                                    norm.options)
         return [row] if portfolio else row
     # The result records are millions of small dicts on a long run: the cyclic collector would rescan the growing
     # heap many times while they are built, and none of them form cycles. Paused for the assembly only.

@@ -45,13 +45,14 @@ def test_shipped_pack_has_a_python_api_case_and_an_rts_case() -> None:
     assert (PACK_DIR / kinds["rts"]["script"]).is_file()
     assert [case["name"] for case in pack["cases"] if case["kind"] == "builtin"] == [
         "python_api_daily", "target_events_daily", "weight_book_daily", "weight_book_risk_weekly",
-        "weight_book_times", "target_futures_daily", "script_part_twin_daily", "script_part_blend_daily"]
+        "weight_book_times", "weight_book_next_open", "target_futures_daily", "script_part_twin_daily",
+        "script_part_blend_daily"]
     for case in pack["cases"]:
         assert case["options"]["core"] == "rust_only" and case["expected"]["core_path"] == ["rust"]
         # a target owner's fills are episodes, not trades: its case is pinned by its equity and metrics
         assert case["expected"]["trade_count"] > 0 or case["name"] in {
             "target_events_daily", "weight_book_daily", "weight_book_risk_weekly", "weight_book_times",
-            "target_futures_daily", "script_part_twin_daily", "script_part_blend_daily"}
+            "weight_book_next_open", "target_futures_daily", "script_part_twin_daily", "script_part_blend_daily"}
 
 
 @needs_rust
@@ -67,7 +68,7 @@ def test_shipped_pack_passes_on_the_rust_core(capsys) -> None:
 def test_text_check_prints_pass_per_case(capsys) -> None:
     assert main(["reference", "check"]) == 0
     out = capsys.readouterr().out
-    assert out.count("PASS ") == 9 and "reference: 9 PASS, 0 FAIL" in out
+    assert out.count("PASS ") == 10 and "reference: 10 PASS, 0 FAIL" in out
 
 
 @needs_rust

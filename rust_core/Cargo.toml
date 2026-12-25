@@ -1,6 +1,6 @@
 [package]
 name = "photon_rust_core"
-version = "0.1.4"
+version = "0.1.6"
 edition = "2021"
 license = "MIT"
 description = "Optional Rust backtest core for PhotonTest"
@@ -10,7 +10,7 @@ name = "photon_rust_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.27", features = ["extension-module", "abi3-py312"] }
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py310"] }
 numpy = "0.27"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }

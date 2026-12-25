@@ -45,7 +45,7 @@ EXITS = [
 
 
 @pytest.mark.parametrize("fields", EXITS, ids=lambda f: " ".join(f"{k}={v}" for k, v in f.items()))
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_decision_before_a_split_reads_its_own_close_units(fields, bar_core):
     fields = dict(fields)
     expected_exit = fields.pop("_exit", 6)  # 6: held to the end of data
@@ -109,7 +109,7 @@ def test_rust_refuses_a_quantity_reading_its_own_shares_across_a_split():
     assert port["core_path"] == "python" and "across a split" in port["core_fallback"]["reason"]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_quantity_reads_its_own_position_in_the_formula_bar_units(bar_core):
     # a pyramid add decided at the bar-2 close (before the 2:1 split) sized at the held Shares: 10 there (20 after the
     # split), so the position ends at 20 + 10 = 30; the post-split 20 read against the bar-2 decision made it 40
@@ -122,7 +122,7 @@ def test_a_quantity_reads_its_own_position_in_the_formula_bar_units(bar_core):
     assert [(t["entry_date"], t["exit_date"], t["shares"]) for t in port["trades"]] == [(1, 6, 30.0)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_an_entry_limit_extra_set_before_a_split_is_in_the_fill_bar_units(bar_core):
     # decided at the bar-2 close: a buy limit at C - 1 = 99 needing 0.4 more (49.5 and 0.2 on the split bar). The
     # split bar's low of 49.25 trades through 49.5 by 0.25: it fills (with the unconverted 0.4 it did not)

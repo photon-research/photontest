@@ -44,6 +44,14 @@ def test_normalize_realtest_trades_preserves_price_quantity_and_fraction() -> No
     assert row["reason"] == "exit rule"
 
 
+def test_a_realtest_profit_that_is_no_number_is_refused_not_counted_as_zero() -> None:
+    trade = {"Strategy": "Probe", "Symbol": "AAA", "Side": "Long", "DateIn": "1/2/24", "DateOut": "1/3/24", "Profit": "1.2.3"}
+    with pytest.raises(ValueError, match="1 trades of the RealTest tradelist have a Profit that is no number"):
+        normalize_realtest_trades(pd.DataFrame([trade, {**trade, "Profit": "($5.00)"}]))
+    skip = {**trade, "Side": "Skip Long", "DateOut": "n/a", "Profit": ""}
+    assert normalize_realtest_trades(pd.DataFrame([{**trade, "Profit": "($5.00)"}, skip]))["pnl"].tolist() == [-5.0]
+
+
 def test_normalize_photontest_trades_preserves_sizing_diagnostics() -> None:
     results = [
         {

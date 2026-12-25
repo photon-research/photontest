@@ -16,7 +16,7 @@ from photontest.engine.numba_cache import drop_stale_cache
 _CORE_SOURCES = (
     "kernel.py", "target_plan.py", "exprs.py", "layout.py", "numerics.py", "structs.py",
     "../allocator.py", "../exits.py", "../target_execution.py", "../driver_fill_math.py",
-    "../codes.py", "../types.py", "../../realtest_trade_aliases.py", "../../step_rounding.py",
+    "../codes.py", "../types.py", "../driver_accounting.py", "../record_layout.py", "../../realtest_trade_aliases.py", "../../step_rounding.py",
     "../../expr_eval.py", "../../realtest_math.py", "../../realtest_indicators.py",
     "../../expr_constants.py", "../../own_bars.py",
 )

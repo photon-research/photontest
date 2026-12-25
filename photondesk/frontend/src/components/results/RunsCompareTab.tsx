@@ -10,9 +10,10 @@ import SavedComparisons from "../compare/SavedComparisons";
 import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { deleteRun, promoteRun } from "@/api/runs";
 import { getScope, sessionScope, useCompareStore } from "@/stores/compareStore";
+import { useCorrections } from "@/hooks/useCorrections";
 import { restoreVersion, useRunHistoryStore } from "@/stores/runHistoryStore";
 import { baselineRunId, useResultsViewStore } from "@/stores/resultsViewStore";
-import type { RunSummary } from "@/types/run";
+import { hasCurve, type RunSummary } from "@/types/run";
 
 interface Props {
   sessionId: string;
@@ -35,6 +36,7 @@ export default function RunsCompareTab({ sessionId, sessionName = "Run", runs, o
   const [restoreTarget, setRestoreTarget] = useState<RunListEntry | null>(null);
   const [error, setError] = useState<string | null>(null);
   const baselineId = useResultsViewStore((s) => baselineRunId(s, sessionId, runs));
+  const corrections = useCorrections(sessionId, runs.length);
   // The workbench shows the pinned baseline (its own saved selection may name another run).
   useEffect(() => {
     if (!baselineId) return;
@@ -48,7 +50,7 @@ export default function RunsCompareTab({ sessionId, sessionName = "Run", runs, o
   useEffect(() => {
     if (getScope(useCompareStore.getState(), scope).runs.length > 0) return;
     const latest = runs
-      .filter((r) => r.status === "completed")
+      .filter(hasCurve)
       .sort((a, b) => b.run_number - a.run_number)
       .slice(0, DEFAULT_SELECTED);
     if (latest.length > 0) setRuns(scope, latest.map((r) => ({ sessionId, runId: r.id })));
@@ -69,6 +71,7 @@ export default function RunsCompareTab({ sessionId, sessionName = "Run", runs, o
     isBaseline: r.id === baselineId,
     fromAgent: r.source_kind === "agent",
     daysAside: r.shows_days_set_aside,
+    corrected: corrections[r.id]?.said.join(" "),
     favorite: favorites[r.id] ?? r.favorite ?? false,
     batch: runBatch(r),
   }));

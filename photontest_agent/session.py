@@ -1232,7 +1232,8 @@ class AgentSession:
             return {"error": f"Trade contribution failed: {e}"}
 
     def run_regime_analysis(self, run_id: str, benchmark: Optional[str] = None) -> Dict[str, Any]:
-        """How the strategy did while a benchmark was rising (bull), falling (bear) or flat (sideways).
+        """How the strategy did while a benchmark was rising (bull), falling (bear) or flat (sideways), each day by the benchmark's
+        close of the day before.
 
         ``benchmark`` is a Yahoo symbol such as ``SPY``. Without it the run's own benchmark curve is used.
         """
@@ -1277,6 +1278,7 @@ class AgentSession:
             ]
             return {
                 "benchmark": label,
+                "label_of_a_day": "the benchmark's close of the day before against its 50-day average: 3% above bull, 3% below bear",
                 "total_pnl": ra.total_pnl,
                 "n_periods": len(ra.periods),
                 "performance_by_regime": perf_summary,
@@ -1844,7 +1846,7 @@ class AgentSession:
         direction: Optional[str] = None,
         n_windows: int = 3,
         anchored: bool = True,
-        warmup_bars: int = 60,  # P2.4: warm OOS by default (mirrors research DEFAULT_WFO_WARMUP_BARS)
+        warmup_bars: int = 60,  # bars traded before each OOS window (mirrors research DEFAULT_WFO_WARMUP_BARS)
         data_source: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
@@ -1858,7 +1860,8 @@ class AgentSession:
         """Research-grade in-process TRUE walk-forward optimization (P3-D2).
 
         For each OOS window: optimize param_space on the in-sample history, freeze the winner, run it
-        forward on the out-of-sample window (with warmup), and score only the within-window OOS bars.
+        forward on the out-of-sample window (trading from ``warmup_bars`` before it), and score only the
+        within-window OOS bars. Indicators read all earlier bars.
         Windows are independent diagnostics: holdings, cash, orders and switching costs do not
         carry between winners. Non-overlapping windows return a hypothetical independent-window
         index; overlapping windows retain all per-window evidence without an aggregate curve.

@@ -63,7 +63,7 @@ def _run(strategies, frame, bar_core, monkeypatch, *, options=None):
 
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest(strategies, frame, 1_000_000.0, {**RT_OPTIONS, **(options or {})})
-    assert paths == (["core"] if bar_core == "auto" else [None]), paths
+    assert paths == [None], paths
     days = [str(day)[:10] for day in frame.index.get_level_values(0).unique()]
     out: dict[tuple[str, str], list[tuple]] = {}
     for item in (result if isinstance(result, list) else [result]):
@@ -82,7 +82,7 @@ def _seeded(name, code, seed, probe, qty, **kwargs):
                      quantity_expr=f"if(V == {code[seed]}, 1000, {qty})", **kwargs)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_own_equity_is_the_strategy_equity_at_the_decision_close(bar_core, monkeypatch) -> None:
     """Job e94d4e63 (SEQ_own_daily): each strategy's own seed makes 50,000 by the 1/8 close.
     S.Equity / 1000 sizes 1050 for ThisClose, NextOpen and NextClose probes decided on 1/8
@@ -107,7 +107,7 @@ def test_own_equity_is_the_strategy_equity_at_the_decision_close(bar_core, monke
     assert trades[("EXR", "PXR")] == [("2025-01-07", 10.0, "2025-01-09")]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_account_equity_is_the_account_at_the_decision_close(bar_core, monkeypatch) -> None:
     """Job c78fd4d3 (SEQ_comb_daily): Acct's HOLD makes the account 1,200,000 at the 1/8 close
     (1,300,000 at the 1/9 open, 1,400,000 at its close). Combined(S.Equity) / 1000 sizes 1200
@@ -133,7 +133,7 @@ def test_account_equity_is_the_account_at_the_decision_close(bar_core, monkeypat
     }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_own_equity_beside_allocations_and_a_same_open_exit(bar_core, monkeypatch) -> None:
     """Job 5fe2ac74 (SEQ_more_daily): each seed makes 50,000 by the 1/8 close. K (Compounded:
     False, the start basis) and L (Allocation Combined(S.Equity) * 0.5) pay 10,000 per trade:
@@ -178,7 +178,7 @@ def test_own_equity_beside_allocations_and_a_same_open_exit(bar_core, monkeypatc
     assert shares[("X", "CX")] == [2800.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_own_equity_is_the_sleeve_with_start_percent(bar_core, monkeypatch) -> None:
     """Job c2a4b571 (SEQ_sleeves): StartPercent 30 each, 10,000 commission per trade; each
     sleeve is 340,000 net at the 1/8 close (290,000 at the 1/7 close). S.Equity / 1000: 340 for
@@ -222,55 +222,6 @@ def _random_frame(n_days: int = 60, symbols=("A", "B", "C"), seed: int = 7) -> p
     frame = pd.DataFrame(rows).set_index(["date", "symbol"]).sort_index()
     frame.attrs.update(timeframe="1d")
     return frame
-
-
-@pytest.mark.parametrize("variant", ["scores", "qty_final"])
-def test_own_and_account_equity_loop_equals_core_in_every_formula_field(variant, monkeypatch) -> None:
-    """OwnEquity and AccountEquity in Quantity, the exit rule, both exit levels and
-    StrategyScore (under a Combined position cap), or in QtyFinal (the core runs QtyFinal
-    without StatsGroup caps), long and short, with commission: the core equals the loop."""
-    from photontest.engine.state_digest import state_digest
-    import photontest.engine.run as run_module
-
-    frame = _random_frame()
-    scores = variant == "scores"
-    strategies = [
-        AdvancedStrategy(name="L1", symbols=["A", "B", "C"], side="long", entry_setup="C > O",
-                         entry_time="next_open", qty_type="shares", max_positions=2,
-                         quantity_expr="OwnEquity / C / 20",
-                         exit_stop="FillPrice * if(OwnEquity > 1000000, 0.97, 0.94)",
-                         exit_limit="FillPrice * if(AccountEquity > 1000000, 1.05, 1.08)",
-                         exit_rule="BarsHeld >= 6", commission_fixed=7.0,
-                         strategy_score="OwnEquity - AccountEquity / 2" if scores else None),
-        AdvancedStrategy(name="S2", symbols=["A", "B", "C"], side="short", entry_setup="C < O",
-                         entry_time="this_close", qty_type="shares", max_positions=2,
-                         quantity_expr="AccountEquity / C / 50",
-                         exit_rule="OwnEquity < 999000 or BarsHeld >= 3", commission_fixed=5.0,
-                         strategy_score="AccountEquity - OwnEquity" if scores else None),
-        AdvancedStrategy(name="N3", symbols=["A", "B", "C"], side="long", entry_setup="C > C[1]",
-                         entry_time="next_close", qty_type="shares", quantity=100.0,
-                         max_positions=2, qty_final=None if scores else "OwnEquity / C / 40",
-                         exit_rule="AccountEquity > 1003000 or BarsHeld >= 4",
-                         strategy_score="OwnEquity" if scores else None),
-    ]
-    options = dict(RT_OPTIONS)
-    if scores:
-        options["stats_groups"] = {"Combined": {"strategies": ["ALL"], "max_positions": 3.0}}
-    real = run_module.run_simulation
-    states = {}
-    for bar_core in ("off", "auto"):
-        def forced(portfolio, _bar_core=bar_core, **kwargs):
-            kwargs["options"] = {**dict(kwargs.get("options") or {}), "bar_core": _bar_core}
-            states[_bar_core] = real(portfolio, **kwargs)
-            return states[_bar_core]
-
-        monkeypatch.setattr(run_module, "run_simulation", forced)
-        run_backtest(strategies, frame, 1_000_000.0, options)
-    loop, core = states["off"], states["auto"]
-    assert core.core_path == "core"
-    assert sum(len(t) for t in loop.trades) > 20
-    loop.core_path = core.core_path
-    assert state_digest(loop) == state_digest(core)
 
 
 def test_own_and_account_equity_on_the_ast_route(monkeypatch) -> None:

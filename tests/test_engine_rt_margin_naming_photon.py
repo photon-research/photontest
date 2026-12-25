@@ -205,7 +205,7 @@ def test_balance_model_refuses_any_financing_divisor(strict, value):
         validate_photon_options({"CashIntPct": 5., "financing_periods_per_year": value}, strict=strict)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_direct_simulation_refuses_balance_financing_divisor(bar_core):
     with pytest.raises(ValueError, match="financing_periods_per_year.*calendar"):
         _run({"CashIntPct": 5., "financing_periods_per_year": 252., "bar_core": bar_core})

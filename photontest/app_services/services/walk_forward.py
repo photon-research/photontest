@@ -104,10 +104,15 @@ def run_walk_forward_analysis(
     if len(equity) < 50 or len(dates) < 50:
         return _empty_wf_result(n_windows)
     
+    # The money before the first bar opens the first window and the whole run, when the run kept it.
+    saved = (result.portfolio_metrics or {}).get("Initial Capital")
+    opening = [] if saved is None else [float(saved)]
+    dollar_marks, marks = [*opening, *dollars], [*opening, *equity]
+    
     # Calculate full period metrics
-    full_return = (equity[-1] / equity[0] - 1) if equity[0] > 0 else 0
+    full_return = (marks[-1] / marks[0] - 1) if marks[0] > 0 else 0
     basis = _resolve_periods_per_year(result, periods_per_year, dates)
-    full_sharpe = curve_metrics(equity, periods_per_year=basis).sharpe
+    full_sharpe = curve_metrics(marks, periods_per_year=basis).sharpe
     
     # Split into windows
     window_size = len(dates) // n_windows
@@ -137,8 +142,9 @@ def run_walk_forward_analysis(
         
         # Calculate window metrics from the previous window's last mark, so the move
         # between two windows counts once and window P&L sums to the full P&L.
-        metric_equity = equity[start_idx - 1:end_idx] if start_idx else window_equity
-        window_pnl = dollars[end_idx - 1] - dollars[max(start_idx - 1, 0)]
+        first_mark, end_mark = max(start_idx + len(opening) - 1, 0), end_idx + len(opening)
+        metric_equity = marks[first_mark:end_mark]
+        window_pnl = dollar_marks[end_mark - 1] - dollar_marks[first_mark]
         window_return = (metric_equity[-1] / metric_equity[0] - 1) if metric_equity[0] > 0 else 0
         window_metrics = curve_metrics(metric_equity, periods_per_year=basis)
         window_sharpe = window_metrics.sharpe

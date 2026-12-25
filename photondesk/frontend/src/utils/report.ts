@@ -92,9 +92,13 @@ function metricText(meta: MetricColumnMeta, value: number | null | undefined, st
   return states[meta.key]?.status === "positive_infinity" ? "∞" : "—";
 }
 
-function signClass(meta: MetricColumnMeta, value: number | null | undefined): string {
-  if (meta.polarity !== "higher" || !isNum(value) || value === 0) return "";
-  return value > 0 ? "pos" : "neg";
+/** Green above break even, red below it: 1 for a profit factor, the starting money for the account, else zero. The share of
+ *  winners and the average win have no such line. */
+function signClass(meta: MetricColumnMeta, metrics: Record<string, number | null>): string {
+  const value = metrics[meta.key];
+  const even = meta.key === "ProfitFactor" ? 1 : meta.key === "Final Equity" ? metrics["Initial Capital"] : 0;
+  if (meta.polarity !== "higher" || meta.key === "PctWins" || meta.key === "AvgWin" || !isNum(value) || !isNum(even) || value === even) return "";
+  return value > even ? "pos" : "neg";
 }
 
 // ---- equity chart --------------------------------------------------------
@@ -193,7 +197,7 @@ function renderStatsGroups(run: RunResult, registry: ResolvedRegistry, states: S
         .filter((meta) => !notRecorded(meta.key, display[meta.key]))
         .map((meta) => {
           const v = display[meta.key];
-          return `<tr><td class="lbl" title="${escapeHtml(meta.description)}">${escapeHtml(meta.label)}</td><td class="val ${signClass(meta, v)}">${metricText(meta, v, states)}</td></tr>`;
+          return `<tr><td class="lbl" title="${escapeHtml(meta.description)}">${escapeHtml(meta.label)}</td><td class="val ${signClass(meta, display)}">${metricText(meta, v, states)}</td></tr>`;
         })
         .join("");
       return `<section class="card group"><h3>${escapeHtml(group)}</h3><table class="kv">${rows}</table></section>`;
@@ -265,7 +269,7 @@ function renderStrategies(rows: StatsRow[] | null, run: RunResult, registry: Res
     const metrics = r.metrics ?? {};
     const states = r.metric_states ?? {};
     const cells = metas
-      .map((m) => `<td class="num ${signClass(m, metrics[m.key])}">${metricText(m, metrics[m.key], states)}</td>`)
+      .map((m) => `<td class="num ${signClass(m, metrics)}">${metricText(m, metrics[m.key], states)}</td>`)
       .join("");
     const contrib = isNum(r.contribution) ? `${fixed(r.contribution, 1)}%` : "—";
     const corr = isNum(r.corr_to_book) ? fixed(r.corr_to_book, 2) : "—";

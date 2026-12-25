@@ -16,7 +16,7 @@ from photontest import tree as t
 from photontest.columns import TRUSTED_COLUMN_MODULES_ENV
 from photontest.engine.run import run_backtest
 from tests import weight_sleeve_fixtures as fixtures
-from tests.test_weight_sleeve import CAPITAL, FIXTURES, _curve, _fills, _frame
+from tests.test_weight_sleeve import CAPITAL, FIXTURES, _curve, _fills, _frame, _run_script
 
 pytest.importorskip("photon_rust_core")
 
@@ -196,4 +196,168 @@ def test_a_book_that_ran_unchecked_says_so_once():
 def test_the_summary_shows_the_look_ahead_note():
     core = pt.weights("Core", _book())
     assert "info: look-ahead was not checked" in pt.summary(run_backtest(core, _frame(), CAPITAL))
-    assert "look-ahead" not in pt.summary(run_backtest(core, _frame(), CAPITAL, {"check_columns": True}))
+    assert "info: look-ahead check passed: 'Core_book_open', 'Core_book_close'" in pt.summary(
+        run_backtest(core, _frame(), CAPITAL, {"check_columns": True}))
+
+
+# --- the first trade ---------------------------------------------------------------------------------------------------
+
+
+def _first_trade(rows):
+    return [line for line in pt.summary(rows).splitlines() if line.startswith("info: first trade")]
+
+
+def test_the_summary_says_how_long_a_book_waits_and_from_where_its_numbers_count(tmp_path, monkeypatch):
+    waits = t.book(t.node("hold", t.leaf(fixtures.fixed, size=0.5, warmup=10), slot="close_to_close"))
+    days = _frame().index.get_level_values(0).unique()
+    (line,) = _first_trade(_run(pt.weights("Core", waits)))
+    assert line == (f"info: first trade {days[10].date()}: the account waits 10 bars for it. The yearly return and the Sharpe count "
+                    "those bars too; the same book as a script counts from the first trade")
+    assert _first_trade(_run(pt.weights("Core", _book()))) == []  # it trades at once
+    # The bars of the run, not of the data; a rule beside the book that trades earlier is the account's first trade.
+    (line,) = _first_trade(_run(pt.weights("Core", waits), analysis_start=str(days[4].date())))
+    assert line.startswith(f"info: first trade {days[10].date()}: the account waits 6 bars for it.")
+    early = pt.AdvancedStrategy(name="Early", side="long", entry_setup="C > 0", exit_rule="bars_held >= 1",
+                                max_positions=1, qty_type="percent", quantity=0.1)
+    assert _first_trade(_run([pt.weights("Core", waits), early], analysis_start=str(days[4].date()))) == []
+
+    leaves = "tests.rts_node_fixtures"
+    monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, leaves)
+    script = _run_script(tmp_path, "", f'Node: Hold\n    Slot: CloseToClose\n    Parts: Leaf("{leaves}:momentum", lookback = 10)\n\n'
+                                       "Strategy: Core\n    Weights: Hold\n")
+    (line,) = _first_trade(script)
+    assert line == (f"info: first trade {days[10].date()}: the account waits 10 bars for it. The yearly return and the Sharpe count "
+                    "from that trade")
+
+
+# --- messages --------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_an_error_inside_a_leaf_names_the_leaf_and_its_node(workers):
+    def sectors(bars):
+        return bars.C["XLF"]
+
+    book = t.book(t.node("hold", t.leaf(fixtures.fixed), slot="close_to_close"),
+                  t.node("rotate", t.leaf(sectors), slot="close_to_close"))
+    with pytest.raises(ValueError, match="'Core_book_open'.* leaf 'sectors' of node 'rotate': KeyError: 'XLF'"):
+        _run(pt.weights("Core", book), fold_workers=workers)
+
+
+@pytest.mark.parametrize("given", [lambda: _book(), lambda: [_book()], lambda: t.column(_book())])
+def test_a_book_run_as_a_strategy_says_what_to_write(given):
+    with pytest.raises(TypeError, match=r'pt\.weights\("Core", book\)'):
+        run_backtest(given(), _frame(), CAPITAL)
+
+
+def test_what_one_part_adds_is_the_book_without_it():
+    """The guide's recipe: the part's weight 0."""
+    def book(*names):
+        parts = {"hold": t.leaf(fixtures.fixed, size=0.5), "gap": t.leaf(fixtures.fixed, symbol="BBB", size=0.2)}
+        return t.book(*(t.node(name, parts[name], slot="close_to_close") for name in names))
+
+    without = _run(pt.weights("Core", book("hold", "gap"), gap__weight=0))
+    assert _fills(without) == _fills(_run(pt.weights("Core", book("hold")))) != _fills(_run(pt.weights("Core", book("hold", "gap"))))
+
+
+def test_a_parts_weight_is_a_parameter_of_the_book(tmp_path):
+    """``<node>__weight`` gives the book that was written with that weight: nested, rebalanced, tracked, a script part."""
+    path = tmp_path / "model.rts"
+    path.write_text("Strategy: Hold\n    Side: Long\n    EntrySetup: C > 0\n    ExitRule: BarsHeld >= 3\n    QtyType: Percent\n"
+                    "    Quantity: 30\n")
+
+    def book(inner, gap, model):
+        return t.book(
+            t.node("outer", t.node("inner", t.leaf(fixtures.fixed, size=0.5), weight=inner), t.leaf(fixtures.everywhere, size=0.1),
+                   slot="close_to_close", overlays=[t.rebalance("week_end")]),
+            t.node("gap", t.leaf(fixtures.fixed, symbol="BBB", size=0.4), slot="day", weight=gap),
+            t.script("model", str(path), weight=model))
+
+    given = _run(pt.weights("Core", book(1.0, 1.0, 1.0), trackers=True, inner__weight=0.6, gap__weight=0.5, model__weight=0.3))
+    written = _run(pt.weights("Core", book(0.6, 0.5, 0.3), trackers=True))
+    assert _fills(given) == _fills(written) != _fills(_run(pt.weights("Core", book(1.0, 1.0, 1.0))))
+    assert [_curve([row]).tolist() for row in given[1:]] == [_curve([row]).tolist() for row in written[1:]]
+    for wrong in (None, True, "0.5", float("nan")):
+        with pytest.raises(columns.FeatureProviderError, match="gap__weight.*must be a number"):
+            _run(pt.weights("Core", book(1.0, 1.0, 1.0), gap__weight=wrong))
+
+
+def test_optimize_sizes_a_part():
+    from photontest.research.optimizer import optimize
+    from photontest.shared_cache import SharedDataCache
+
+    def build(config):
+        strategies, specs = pt.weights("Core", _book(), **config)
+        return strategies, {"feature_providers": specs}
+
+    found = optimize(build, SharedDataCache.from_df(_frame(), dtype="float64"), {"hold__weight": [0, 0.5, 1.0]}, objective="Sharpe")
+    assert [trial.status for trial in found.trials] == ["ok"] * 3 and len({trial.objective for trial in found.trials}) == 3
+
+
+def test_a_blocks_own_parameter_named_weight_stays_its_own():
+    def lean(children, weights, weight):
+        return children[0] * weight
+
+    book = t.book(t.node("hold", t.leaf(fixtures.fixed, size=0.5), slot="close_to_close", weight=0.5,
+                         combine=t.overlay(lean, weight=0.8)))
+    assert _fills(_run(pt.weights("Core", book, hold__weight=0.4)))[0][3] == 1000 * 0.5 * 0.5 * 0.4
+
+
+def test_the_live_log_key_names_a_nodes_weight_only_when_it_is_changed():
+    """A log written before node weights were parameters still fits its book."""
+    def key(**params):
+        return columns.weights_column_key(pt.weights("Core", _book(), **params).columns[0]["config"])
+
+    before = {"gap__size": 0.2, "gap__symbol": "BBB", "hold__size": 0.5, "night__size": 0.3}
+    assert key() == key(hold__weight=1.0) == "t.book(...)|" + json.dumps(before, sort_keys=True)
+    assert "hold__weight" in key(hold__weight=0.5)
+
+
+def test_vol_target_over_the_book_in_a_run_with_dates_trackers_and_a_sweep(tmp_path, monkeypatch):
+    """The whole book at one volatility: checked for look-ahead, beside a rebalance, the same in a script, swept."""
+    from photontest.research.optimizer import optimize
+    from photontest.shared_cache import SharedDataCache
+    from tests import rts_node_fixtures as nodes
+    from tests.test_weight_next_open import _walk
+
+    book = t.book(t.node("Hold", t.leaf(nodes.everywhere, size=0.3), slot="close_to_close", overlays=[t.rebalance("week_end")]),
+                  t.node("Night", t.leaf(nodes.everywhere, size=0.2), slot="overnight"),
+                  event_overlays=[t.vol_target(0.03, lookback=10), t.interval_cap(overnight=1.0, day=1.0)])
+    plain = t.book(*book.nodes)
+    rows = _run(pt.weights("Core", book, trackers=True), _walk(), check_columns=True)
+    unsized = _run(pt.weights("Core", plain, trackers=True), _walk())
+
+    def wobble(row):
+        return np.std(np.diff(_curve([row])[20:]) / _curve([row])[20:-1]) * 252 ** 0.5
+
+    account, before = (next(row for row in found if row["strategy_name"] == "Core") for found in (rows, unsized))
+    assert wobble(before) > 0.05 and wobble(account) == pytest.approx(0.03, rel=0.25)
+    tracked, alone = (next(row for row in found if row["strategy_name"] == "Core_Night") for found in (rows, unsized))
+    assert _curve([tracked]).tolist() == _curve([alone]).tolist()  # a part alone is not sized
+
+    monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, "tests.rts_node_fixtures")
+    leaf = 'Leaf("tests.rts_node_fixtures:everywhere", size = {})'
+    scripted = _fills(_run_script(tmp_path, "", f"""Node: Hold
+    Slot: CloseToClose
+    Parts: {leaf.format(0.3)}
+    Overlays: Rebalance(when = "week_end")
+Node: Night
+    Slot: Overnight
+    Parts: {leaf.format(0.2)}
+Node: Root
+    Parts: Hold, Night
+    EventOverlays: VolTarget(target = 0.03, lookback = 10, bars_per_year = 252), IntervalCap(overnight = 1.0, day = 1.0)
+
+Strategy: Core
+    Weights: Root
+"""))
+    python = _fills(_run(pt.weights("Core", book)))
+    assert len(scripted) == len(python) and all(a[:3] == b[:3] and abs(a[3] - b[3]) <= 1 for a, b in zip(scripted, python))
+
+    def build(config):
+        strategies, specs = pt.weights("Core", book, **config)
+        return strategies, {"feature_providers": specs}
+
+    found = optimize(build, SharedDataCache.from_df(_frame(), dtype="float64"), {"vol_target__target": [0.02, 0.05]},
+                     objective="NetProfit")
+    assert [trial.status for trial in found.trials] == ["ok"] * 2 and found.trials[0].objective != found.trials[1].objective

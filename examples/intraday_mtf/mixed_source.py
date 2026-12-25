@@ -104,6 +104,8 @@ def _options(daily: pd.DataFrame) -> dict[str, Any]:
         "bars_per_session": 4,
         "sessions": {"short": "08:00 - 10:00"},
         "tf_data": {"1d": daily},
+        "allocator_mode": "realtest",
+        "selector_mode": "realtest",  # the Python engine keeps max_positions of a group only with it
         "stats_groups": [
             {
                 "name": "Combined",

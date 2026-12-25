@@ -66,14 +66,16 @@ def detect_trend_regimes(
     trend_threshold: float = 0.02,
 ) -> List[RegimePeriod]:
     """Detect bull/bear/sideways regimes based on price vs moving average.
-    
+
+    A day's label comes from the close of the day before: with its own close, a fall would make the day it happens on a bear day.
+
     Args:
         dates: List of date strings
         prices: List of close prices (benchmark/index)
         ma_period: Moving average period for trend detection
         trend_threshold: % above/below MA to classify as trending
     """
-    if len(prices) < ma_period:
+    if len(prices) <= ma_period:
         return []
     
     prices_arr = np.array(prices, dtype=float)
@@ -81,13 +83,13 @@ def detect_trend_regimes(
     
     periods = []
     current_regime = None
-    period_start_idx = ma_period - 1
+    period_start_idx = ma_period
     
-    for i in range(ma_period - 1, len(prices)):
-        if np.isnan(ma[i]) or ma[i] == 0:
+    for i in range(ma_period, len(prices)):
+        if np.isnan(ma[i - 1]) or ma[i - 1] == 0:
             continue
         
-        pct_from_ma = (prices_arr[i] - ma[i]) / ma[i]
+        pct_from_ma = (prices_arr[i - 1] - ma[i - 1]) / ma[i - 1]
         
         # Classify regime
         if pct_from_ma > trend_threshold:
@@ -131,8 +133,8 @@ def detect_volatility_regimes(
     vol_lookback: int = 21,
     vol_ma_period: int = 63,
 ) -> List[RegimePeriod]:
-    """Detect high/low volatility regimes.
-    
+    """Detect high/low volatility regimes. A day's label comes from the days before it, as in ``detect_trend_regimes``.
+
     Args:
         dates: List of date strings
         prices: List of close prices
@@ -152,11 +154,11 @@ def detect_volatility_regimes(
     
     periods = []
     current_regime = None
-    start_idx = vol_ma_period + vol_lookback
+    start_idx = vol_ma_period + vol_lookback + 1
     period_start_idx = start_idx
     
     for i in range(start_idx, len(prices)):
-        vol_idx = i - 1  # Returns are offset by 1
+        vol_idx = i - 2  # Returns are offset by 1: the last one known when day i begins
         if vol_idx >= len(vol_series) or np.isnan(vol_ma[vol_idx]) or vol_ma[vol_idx] == 0:
             continue
         
@@ -324,8 +326,8 @@ def run_regime_analysis(
     ma_period: int = 50,
     trend_threshold: float = 0.03,
 ) -> RegimeAnalysis:
-    """Run complete regime analysis on backtest results.
-    
+    """Run complete regime analysis on backtest results. Each day belongs to the regime of the benchmark's close the day before.
+
     Args:
         result: Backtest result model
         benchmark_prices: Benchmark prices aligned with the result's dates (required)

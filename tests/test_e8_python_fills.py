@@ -26,7 +26,7 @@ def _strategy(**kwargs):
     return AdvancedStrategy(**{**spec, **kwargs})
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_cancelled_spill_does_not_age_the_replacement_order(bar_core):
     close = [10.0, 10.2, 10.1, 10.2, 10.19, 10.15, 10.1, 10.1, 10.1, 10.1]
     open_ = [10.0, 10.0, 10.1, 10.15, 10.25, 10.19, 10.15, 10.1, 10.1, 10.1]
@@ -42,7 +42,7 @@ def test_cancelled_spill_does_not_age_the_replacement_order(bar_core):
     assert trades[1]["entry_price"] == pytest.approx(10.1648, abs=0.0001)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("model, coefficient, fill", [
     ("impact_model", 0.1, 100.1),
     ("slippage_model", 0.1, 101.0),
@@ -55,7 +55,7 @@ def test_impact_prices_the_quantity_that_fills(bar_core, model, coefficient, fil
     assert result["trades"][0]["entry_price"] == pytest.approx(fill, abs=0.0001)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_impact_that_prices_a_short_entry_below_zero_leaves_no_position(bar_core):
     result = _run(_strategy(side="short"), _frame(*([[100.0] * 6] * 4)), bar_core,
                   slippage_model="sqrt_impact", slippage_model_coef=2.0)
@@ -63,7 +63,7 @@ def test_impact_that_prices_a_short_entry_below_zero_leaves_no_position(bar_core
     assert any(warning["handler"] == "nonpositive_fill_price" for warning in result["engine_warning_details"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_library_extern_reads_the_strategy_at_runtime(bar_core):
     frame = _frame(*([[100.0] * 6] * 4))
     book = [_strategy(name="Signal", entry_setup="0"),

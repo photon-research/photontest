@@ -8,7 +8,7 @@ from photontest.engine.run import run_backtest
 from tests.test_step_inputs import _simulate
 
 
-@pytest.fixture(params=["loop", "numba", "rust"])
+@pytest.fixture(params=["loop", "rust"])
 def run(request):
     def backtest(strategy, capital=10_000., prices=(100.,) * 6, trace=None, **options):
         dates = pd.bdate_range("2024-01-02", periods=len(prices))
@@ -21,7 +21,6 @@ def run(request):
             "liquidate_on_end": True,
             "qty_round_step": 1.,
             "core": "rust_only" if request.param == "rust" else "python",
-            "bar_core": "auto" if request.param == "numba" else "off",
         } | options
         if trace is not None:
             settings["trace_strategies"] = [strategy.name]
@@ -30,7 +29,7 @@ def run(request):
             assert result["core_path"] == "rust"
             return result["trades"]
         _, state, _ = _simulate([strategy], frame, settings, capital)
-        assert state.core_path == ("core" if request.param == "numba" else None)
+        assert state.core_path == None
         if trace is not None:
             trace.extend(state.allocator_trace)
         return state.trades[0]
@@ -104,7 +103,7 @@ def test_fill_trace_reports_the_cash_affordable_quantity(run):
     assert filled["filled_shares"] == trade["shares"] == 99.
 
 
-@pytest.mark.parametrize("run", ["loop", "numba"], indirect=True)
+@pytest.mark.parametrize("run", ["loop"], indirect=True)
 @pytest.mark.parametrize("quantity,shares,commission", [(10., 10., 12.), (100., 99., 3.1)])
 def test_frozen_entry_fee_sees_cash_and_positions_after_principal(run, quantity, shares, commission):
     strategy = AdvancedStrategy(

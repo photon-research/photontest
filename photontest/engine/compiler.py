@@ -62,6 +62,7 @@ from photontest.order_timing import (
 from photontest.realtest_trade_aliases import FORMULA_TRADE_ALIASES
 from photontest.vars_substitute import apply_strategy_vars
 from photontest.engine import codes
+from photontest.engine.group_limits import CAP_ALIASES, CATEGORY_ALIASES
 from photontest.engine.indicator_registry import INDICATOR_REGISTRY, ast_to_indicator_name
 from photontest.engine.options import realtest_allocator_enforces_setup_skip_exposure_guards, realtest_bundle_active
 from photontest.engine.session_risk import exits_at_an_open
@@ -4687,35 +4688,6 @@ def _compile_portfolio(
             normalized_cfg[str(group_name)] = group_cfg
     cfg = normalized_cfg
 
-    cap_aliases = {
-        "maxpositions": "max_positions",
-        "maxnewpos": "max_new_positions",
-        "maxnewpositions": "max_new_positions",
-        "maxinvested": "max_invested",
-        "maxlonginv": "max_long_invested",
-        "maxlonginvested": "max_long_invested",
-        "maxshortinv": "max_short_invested",
-        "maxshortinvested": "max_short_invested",
-        "maxlongexp": "max_long_exposure",
-        "maxlongexposure": "max_long_exposure",
-        "maxshortexp": "max_short_exposure",
-        "maxshortexposure": "max_short_exposure",
-        "minnetexp": "min_net_exposure",
-        "minnetexposure": "min_net_exposure",
-        "maxnetexp": "max_net_exposure",
-        "maxnetexposure": "max_net_exposure",
-        "maxexposure": "max_gross_exposure",
-        "maxgrossexp": "max_gross_exposure",
-        "maxgrossexposure": "max_gross_exposure",
-    }
-    cap_aliases.update({key.replace("_", ""): key for key in RT_BOUNDED_GROUP_CAP_FIELDS})
-    cap_aliases.update({
-        "maxnetinv": "max_net_invested", "minnetinv": "min_net_invested",
-        "maxnewexp": "max_new_exposure", "maxnewinv": "max_new_invested",
-        "maxsymexp": "max_symbol_exposure", "maxcatexp": "max_category_exposure",
-        "maxcatinv": "max_category_invested",
-    })
-    category_cap_aliases = {"maxsamecat", "maxsamecategory"}
     group_rows: list[tuple[str, Any, int, dict[str, Any]]] = []
     if isinstance(cfg, dict) and compiled_strats:
         for group_name, group_cfg in cfg.items():
@@ -4727,10 +4699,10 @@ def _compile_portfolio(
                     # checked at each entry fill by the Rust core only (engine.rs commit_entry)
                     raise ValueError(f"stats group {group_name!r}: MaxFillExp and FillShrink run on the Rust core only "
                                      "(core='rust'); the Python engine, live and paper trading refuse them")
-                canonical_key = cap_aliases.get(normalized_key)
+                canonical_key = CAP_ALIASES.get(normalized_key)
                 if canonical_key is not None:
                     canonical_caps[canonical_key] = raw_value
-                if normalized_key in category_cap_aliases:
+                if normalized_key in CATEGORY_ALIASES:
                     try:
                         max_same_category = int(raw_value)
                     except (TypeError, ValueError, OverflowError) as exc:

@@ -49,7 +49,7 @@ def _same_as_python(strategies, frame, capital, options):
     """Rust (rust_only) equals the Python loop and the Python bar core on trades, curves and the target records."""
     rust = _run(strategies, frame, capital, options, "rust_only")
     assert all(row.get("core_path") == "rust" for row in _rows(rust))
-    for bar_core in ("off", "auto"):
+    for bar_core in ("off",):
         python = _run(strategies, frame, capital, options, "python", bar_core)
         report = compare_results(python, rust, kind="case")
         assert report.passed, report.text() + " | " + "; ".join(report.accounting_errors)

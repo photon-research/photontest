@@ -225,51 +225,32 @@ def _validate_inner(inner: Expr) -> None:
 
 
 def _expand_library_aliases(
-    node: Expr, library_asts: Mapping[str, Expr], seen: frozenset[str] = frozenset()
+    node: Expr, library_asts: Mapping[str, Expr], seen: frozenset[str] = frozenset(), *, keep_cycles: bool = False,
 ) -> Expr:
-    """Inline pure library aliases so direct and aliased foreign requests deduplicate."""
+    """Inline pure library aliases so direct and aliased foreign requests deduplicate. An item that reads its own earlier value
+    cannot be inlined: it is refused, or with ``keep_cycles`` its name stays."""
+
+    def expand(item: Expr, seen: frozenset[str] = seen) -> Expr:
+        return _expand_library_aliases(item, library_asts, seen, keep_cycles=keep_cycles)
 
     by_lower = {name.lower(): (name, ast) for name, ast in library_asts.items()}
     if isinstance(node, Variable) and node.name.lower() in by_lower:
         name, replacement = by_lower[node.name.lower()]
-        if name.lower() in seen:
-            raise ValueError(f"cyclic library alias {name!r} inside Extern")
-        return _expand_library_aliases(replacement, library_asts, seen | {name.lower()})
-    if isinstance(node, BinOp):
-        return BinOp(
-            node.op,
-            _expand_library_aliases(node.left, library_asts, seen),
-            _expand_library_aliases(node.right, library_asts, seen),
-        )
-    if isinstance(node, Compare):
-        return Compare(
-            node.op,
-            _expand_library_aliases(node.left, library_asts, seen),
-            _expand_library_aliases(node.right, library_asts, seen),
-        )
+        if name.lower() not in seen:
+            return expand(replacement, seen | {name.lower()})
+        if keep_cycles:
+            return node
+        raise ValueError(f"cyclic library alias {name!r} inside Extern")
+    if isinstance(node, (BinOp, Compare)):
+        return type(node)(node.op, expand(node.left), expand(node.right))
     if isinstance(node, UnaryOp):
-        return UnaryOp(
-            node.op, _expand_library_aliases(node.operand, library_asts, seen)
-        )
+        return UnaryOp(node.op, expand(node.operand))
     if isinstance(node, Offset):
-        return Offset(
-            _expand_library_aliases(node.expr, library_asts, seen),
-            _expand_library_aliases(node.n, library_asts, seen),
-        )
+        return Offset(expand(node.expr), expand(node.n))
     if isinstance(node, FuncCall):
-        return FuncCall(
-            node.name,
-            tuple(
-                _expand_library_aliases(arg, library_asts, seen) for arg in node.args
-            ),
-        )
+        return FuncCall(node.name, tuple(expand(arg) for arg in node.args))
     if isinstance(node, CrossAgg):
-        return CrossAgg(
-            node.func,
-            tuple(
-                _expand_library_aliases(arg, library_asts, seen) for arg in node.args
-            ),
-        )
+        return CrossAgg(node.func, tuple(expand(arg) for arg in node.args))
     return node
 
 
@@ -317,8 +298,10 @@ def _rewrite_ast(
             _validate_inner(inner)
             canonical_symbol = symbols_by_upper.get(symbol.upper())
             if canonical_symbol is None:
+                held = sorted(symbols_by_upper.values())
                 raise ValueError(
-                    f"symbol {symbol!r} is absent from the declared data snapshot"
+                    f"{symbol} is not in the data, which holds {', '.join(held[:10])}"
+                    + (f" and {len(held) - 10} more" if len(held) > 10 else "")
                 )
         except ValueError as exc:
             raise ValueError(

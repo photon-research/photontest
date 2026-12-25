@@ -125,8 +125,128 @@ def test_zero_net_turnover_at_the_open_sends_no_open_orders():
     assert fills and {boundary for _, boundary, *_ in fills} == {"this_close"}
 
 
-def _cut_notes(rows):
-    return [item["message"] for item in rows[0].get("build_warning_details") or () if item["handler"] == "weights_cut"]
+def _cut_notes(rows, handler="weights_cut"):
+    return [item["message"] for item in rows[0].get("build_warning_details") or () if item["handler"] == handler]
+
+
+def _long_short(long, short, event_overlays=(), frame=None, **options):
+    from photontest import tree as t
+    from tests.weight_sleeve_fixtures import fixed
+
+    book = t.book(t.node("long", t.leaf(fixed, size=long), slot="close_to_close"),
+                  t.node("short", t.leaf(fixed, symbol="BBB", size=short), slot="close_to_close"), event_overlays=event_overlays)
+    return [run_backtest([pt.weights("Core", book)], _frame() if frame is None else frame, CAPITAL,
+                         {"core": "rust_only", **options})]
+
+
+def test_longs_and_shorts_above_the_account_are_named_once():
+    """150 % long and 150 % short runs as asked, at 300 %: the account limits only their difference."""
+    from photontest import tree as t
+
+    rows = _long_short(1.5, -1.5)
+    (note,) = _cut_notes(rows, "weights_gross")
+    assert max(rows[0]["gross_exposure_frac"]) > 2.9 and note in pt.summary(rows)
+    assert "'Core' asked for up to 300 % of the account, longs and shorts added up" in note
+    # nothing to say: inside the account, inside the leverage asked for, capped in the book (what the note tells to do)
+    for quiet in (_long_short(0.5, -0.5), _long_short(1.5, -1.5, enable_leverage=True, max_leverage=3.0),
+                  _long_short(1.5, -1.5, [t.interval_cap(overnight=1, day=1)])):
+        assert not _cut_notes(quiet, "weights_gross") and _fills(quiet)
+    assert not _cut_notes(_run("LEVERED"), "weights_gross")  # cut to 100 %, which has its own line
+
+
+def test_an_account_cap_in_money_that_stops_everything_is_named_once():
+    """``max_gross_exposure: 1.0`` is one dollar unless ``exposure_mode`` is ``weight``."""
+    rows = _long_short(0.6, -0.4, max_gross_exposure=1.0)
+    (note,) = _cut_notes(rows, "weights_cap")
+    assert not _fills(rows) and "max_gross_exposure=1 is an amount of money" in note and 'exposure_mode="weight"' in note
+    assert note in pt.summary(rows)
+    for quiet in (_long_short(0.6, -0.4, max_gross_exposure=1.0, exposure_mode="weight"),
+                  _long_short(0.6, -0.4, max_gross_exposure=50_000.0)):
+        assert not _cut_notes(quiet, "weights_cap") and _fills(quiet)
+
+
+def test_the_example_of_the_target_page_trades_and_its_caps_in_money_are_named():
+    """Without ``exposure_mode`` its caps are one dollar each."""
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[1] / "docs" / "reference" / "TARGET_POSITION_MODE.md"
+    names = {"AdvancedStrategy": pt.AdvancedStrategy}
+    exec(page.read_text(encoding="utf-8").split("```python\n")[1].split("```")[0], names)
+
+    def run(options):
+        return [run_backtest([names["strategy"]], _frame(), CAPITAL, {"core": "rust_only", **options})]
+
+    rows = run(names["options"])
+    assert _fills(rows) and not _cut_notes(rows, "weights_cap")
+    rows = run({key: value for key, value in names["options"].items() if key != "exposure_mode"})
+    assert not _fills(rows) and len(_cut_notes(rows, "weights_cap")) == 1
+
+
+def test_two_books_that_offset_each_other_are_not_above_the_account():
+    """+60 % and -60 % of one stock are nothing held, not 120 %."""
+    from photontest import tree as t
+    from tests.weight_sleeve_fixtures import fixed
+
+    books = [pt.weights(name, t.book(t.node("n", t.leaf(fixed, size=size), slot="close_to_close")))
+             for name, size in (("Up", 0.6), ("Down", -0.6))]
+    rows = run_backtest(books, _frame(), CAPITAL, {"core": "rust_only"})
+    assert not _cut_notes(rows, "weights_gross")
+
+
+@pytest.mark.parametrize("dates, move, year, options", [
+    (pd.bdate_range("2020-01-01", periods=800), 0.03, 252, {}),
+    (pd.date_range("2020-01-01", periods=1000), 0.03, 365, {}),
+    (pd.date_range("2005-01-07", periods=900, freq="W-FRI"), 0.05, 52, {}),
+    (pd.DatetimeIndex([day + pd.Timedelta(hours=hour) for day in pd.bdate_range("2022-01-03", periods=150)
+                       for hour in range(10, 17)]), 0.01, 252 * 7, {"timeframe": "1h"}),
+], ids=["stock days", "every day", "weeks", "hours"])
+def test_a_volatility_target_on_other_bars_than_stock_days_names_its_setting(dates, move, year, options):
+    """The block counts 252 bars a year unless the book says another number: a line names it, and with it the account
+    has the volatility wanted. A run option changes nothing."""
+    from photontest import tree as t
+    from tests.weight_sleeve_fixtures import everywhere
+
+    rng, parts = np.random.default_rng(1), []
+    for symbol in ("AAA", "BBB", "CCC"):
+        close = 100.0 * np.exp(np.cumsum(rng.normal(0, move, len(dates))))
+        open_ = np.r_[100.0, close[:-1]]
+        parts.append(pd.DataFrame({"O": open_, "H": np.maximum(open_, close), "L": np.minimum(open_, close), "C": close,
+                                   "V": 1e9}, index=pd.MultiIndex.from_product([dates, [symbol]], names=["date", "symbol"])))
+    frame = pd.concat(parts).sort_index()
+
+    def run(*overlays, **more):
+        book = t.book(t.node("all", t.leaf(everywhere, size=1 / 3), slot="close_to_close", overlays=overlays))
+        return [run_backtest([pt.weights("Core", book)], frame, 1e6, {"core": "rust_only", **options, **more})]
+
+    unsaid = run(t.vol_target(0.10, lookback=60))
+    notes = _cut_notes(unsaid, "weights_vol_target")
+    assert [f"bars_per_year={year} in t.vol_target" in note and note in pt.summary(unsaid) for note in notes] == [True] * (year != 252)
+    rows = run(t.vol_target(0.10, lookback=60, bars_per_year=year))
+    assert not _cut_notes(rows, "weights_vol_target") and (_fills(rows) == _fills(unsaid)) == (year == 252)
+    assert _fills(run(t.vol_target(0.10, lookback=60), trading_days_per_year=365)) == _fills(unsaid)
+    assert pd.Series(_curve(rows)).pct_change().iloc[100:].std() * year ** 0.5 == pytest.approx(0.10, rel=0.08)
+    assert not _cut_notes(run(), "weights_vol_target")  # a book without the block
+
+
+def test_a_symbol_asked_for_outside_the_universe_is_named_once():
+    from photontest import tree as t
+
+    frame = _frame().assign(is_in_universe=1.0)
+    days = frame.index.get_level_values(0)
+    frame.loc[(days >= days.unique()[20]) & (frame.index.get_level_values(1) == "BBB"), "is_in_universe"] = 0.0
+    rows = _long_short(0.4, 0.4, frame=frame)
+    (note,) = _cut_notes(rows, "weights_outside")
+    assert f"first BBB on {days.unique()[20].date()}" in note and "is_in_universe" in note and note in pt.summary(rows)
+    late = frame.copy()  # the first day, not the first symbol
+    late.loc[(days >= days.unique()[30]) & (frame.index.get_level_values(1) == "AAA"), "is_in_universe"] = 0.0
+    assert _cut_notes(_long_short(0.4, 0.4, frame=late), "weights_outside") == [note]
+
+    def members(bars):  # as the note says
+        return (bars["is_in_universe"] > 0) * 0.4
+
+    book = t.book(t.node("all", t.leaf(members, inputs=("is_in_universe",)), slot="close_to_close"))
+    rows = [run_backtest([pt.weights("Core", book)], frame, CAPITAL, {"core": "rust_only"})]
+    assert not _cut_notes(rows, "weights_outside") and _fills(rows, "BBB")[-1][0] == 20  # sold on its first day outside
 
 
 def test_a_split_on_raw_prices_is_named_once():
@@ -221,9 +341,41 @@ def test_summary_has_one_row_per_strategy_and_node_with_fills_and_trades():
 def test_summary_of_one_book_counts_its_fills():
     (row,) = _run("SLOTS")
     table, *notes = pt.summary(row).split("\n\n")
-    assert all(note.startswith("info: look-ahead was not checked") for note in notes)  # no "no entry signals" hint
+    checks, slots, close = notes  # no "no entry signals" hint
+    assert checks.startswith("info: look-ahead was not checked")
+    assert slots.startswith("info: the weights book 'Book' trades by slot: close_to_close (decided and traded at the close); overn")
+    assert close.startswith("info: 'Book': this backtest decides on each bar's final close. What it trades at the close "
+                            "fills at that same close, what it trades at the open at the next open.")
     printed = dict(line.split() for line in table.splitlines()[2:])
     assert float(printed["Fills"]) == row["target"]["metrics"]["fill_count"] > 0 and "Trades" not in printed
+
+
+def test_a_book_held_by_day_fills_as_the_close_line_says_and_its_last_day_asks_for_nothing():
+    """It buys at the next open and sells at that day's close. What it wants after the last day has no open to trade at."""
+    from photontest import tree as t
+
+    frame = _frame().assign(is_in_universe=1.0)
+    days = frame.index.get_level_values(0).unique()
+    frame.loc[(days[-1], "BBB"), "is_in_universe"] = 0.0
+
+    def by_day(bars):
+        out = pd.DataFrame({"AAA": 0.4, "BBB": 0.4}, index=bars.C.index)
+        out.loc[days[-1]] = [1.5, -1.5]
+        return out
+
+    def run(slot):
+        book = t.book(t.node("n", t.leaf(by_day), slot=slot))
+        return [run_backtest([pt.weights("Core", book)], frame, CAPITAL, {"core": "rust_only"})]
+
+    rows = run("day")
+    fills = _fills(rows, "AAA")
+    assert fills[0][:2] == (1, "next_open") and {(boundary, shares > 0) for _, boundary, _, shares, *_ in fills} == {
+        ("next_open", True), ("this_close", False)}
+    assert "what it trades at the open at the next open" in pt.summary(rows)
+    assert not _cut_notes(rows, "weights_gross") and not _cut_notes(rows, "weights_outside")
+    # at the last close there is a trade, and the lines count it
+    rows = run("overnight")
+    assert "300 %" in _cut_notes(rows, "weights_gross")[0] and "first BBB" in _cut_notes(rows, "weights_outside")[0]
 
 
 def test_summary_prints_that_a_book_was_cut():
@@ -261,11 +413,11 @@ def test_a_parameter_the_book_does_not_have_is_refused_with_the_ones_it_has():
         return str(caught.value)
 
     book = t.book(t.node("hold", t.leaf(fixed, size=0.5), slot="close_to_close", overlays=[t.vol_target(0.1, 5)]))
-    assert ("does not take hold__sise; it takes hold__size, hold__vol_target__lookback, hold__vol_target__max_scale, "
-            "hold__vol_target__target, weight") in refused(book, hold__sise=0.4)
+    assert ("does not take hold__sise; it takes hold__size, hold__weight, hold__vol_target__lookback, "
+            "hold__vol_target__max_scale, hold__vol_target__target, weight") in refused(book, hold__sise=0.4)
     big = t.book(*(t.node(f"n{i}", t.leaf(fixed, size=0.01), slot="close_to_close") for i in range(40)))
     text = refused(big, n33_size=0.4)  # a long list starts with the names nearest to the wrong one
-    assert "it takes n33__size, " in text and text.endswith("and 21 more")
+    assert "it takes n33__size, " in text and text.endswith("and 61 more")
 
 
 def test_a_failed_check_names_the_first_part_that_reads_ahead():
@@ -367,11 +519,13 @@ def test_the_rts_target_fields_are_checked(fields, message, tmp_path):
 
 
 def _import_errors(tmp_path, strategy: str) -> list[str]:
+    from photontest.rts_check import script_notes
     from photontest.rts_import import import_rts
 
     script = tmp_path / "case.rts"
     script.write_text("Settings:\n    DataFile: bars.csv\n\n" + strategy)
-    return [note.message for note in import_rts(script, read_bars=False)[1] if note.level == "error"]
+    config, notes = import_rts(script, read_bars=False)
+    return [note.message for note in [*notes, *script_notes(config)] if note.level == "error"]
 
 
 def test_rts_checks_read_the_event_formulas(tmp_path):
@@ -400,8 +554,10 @@ def test_the_examples_run(tmp_path, monkeypatch, capsys, real_engine_default):
     folder = Path(__file__).resolve().parents[1] / "examples" / "weight_books"
     monkeypatch.syspath_prepend(str(folder))
     monkeypatch.setenv(TRUSTED_COLUMN_MODULES_ENV, "sample_book")
+    monkeypatch.chdir(tmp_path)
     runpy.run_path(str(folder / "run_sample_book.py"), run_name="__main__")
     assert "Core   fills" in capsys.readouterr().out
+    assert "IDX, bought and held" in (tmp_path / "sample_book_report" / "report.html").read_text()
     for name in ("make_sample_data.py", "sample_book.rts", "sample_book_parts.rts"):
         shutil.copy(folder / name, tmp_path / name)
     runpy.run_path(str(tmp_path / "make_sample_data.py"), run_name="__main__")

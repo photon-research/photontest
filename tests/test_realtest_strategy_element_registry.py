@@ -98,11 +98,12 @@ def test_omitted_realtest_sizing_defaults_are_explicit(tmp_path: Path) -> None:
     assert strategy["max_positions"] == REALTEST_UNLIMITED_POSITIONS
 
 
-def test_omitted_quantity_invests_the_full_current_allocation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("extra", ["", "QtyType: Shares", "QtyType: Percent", "QtyType: Value"])
+def test_omitted_quantity_invests_the_full_current_allocation(tmp_path: Path, extra: str) -> None:
     from photontest.engine.run import run_backtest
     from photontest.realtest_execution import _strategy_from_dict
 
-    cfg, _notes = import_rts(_write(tmp_path))
+    cfg, _notes = import_rts(_write(tmp_path, extra))
     strategy = _strategy_from_dict(cfg["strategies"][0], parameters={})
     data = pd.DataFrame(
         {

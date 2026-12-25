@@ -12,7 +12,7 @@ from photontest.rts_import import import_rts
 
 
 @pytest.mark.parametrize("path", ["direct", "managed"])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("authored, cap", [("12", 12), ("round(10 * max_positions_multiplier, 0)", 8)])
 def test_flat_native_controls_use_the_authored_cap(tmp_path, monkeypatch, path, bar_core, authored, cap):
     script = tmp_path / "cap.rts"
@@ -63,7 +63,7 @@ Strategy: Probe
         spec = RunSpec("Probe", "synthetic", str(dates[0].date()), str(dates[-1].date()),
                        engine_options=dict(options, use_portfolio_config=True))
         trades = managed_run(spec, frame, portfolio_config=portfolio)["trades"]
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     assert len(trades) == 2 * cap
     assert all(float(trade["shares"]) == 1.0 for trade in trades)
 

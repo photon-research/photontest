@@ -67,3 +67,23 @@ def test_environment_override_is_reported(http, settings_file, tmp_path, monkeyp
     body = http.get("/api/settings/default-data").json()
     assert body["default_data"] is None
     assert body["effective"]["origin"] == "PHOTONTEST_DEFAULT_DATA"
+
+
+def test_the_evening_run_is_switched_and_its_address_never_shown(http, tmp_path, monkeypatch):
+    from photontest.orders import evening, evening_alone
+
+    folder, entries = tmp_path / "evening", []
+    monkeypatch.setattr(evening, "default_folder", lambda: folder)
+    monkeypatch.setattr(evening_alone, "send", lambda address, text: None)
+    monkeypatch.setattr(evening_alone, "schedule", lambda on, folder: entries.append(on))  # no real entry on this computer
+    assert http.get("/api/settings/evening").json() == {
+        "on": False, "next": None, "host": None, "unsent": False, "ready": False, "page": None}
+    folder.mkdir()
+    evening.write(folder, {"scripts": {"/x/dip.rts": {"last": None}}, "yours": {}})
+    (folder / "today.txt").write_text("NOTHING DUE\n")
+    said = http.put("/api/settings/evening", json={"on": True, "address": "https://ntfy.sh/quiet-otter-41"})
+    assert said.status_code == 200 and "quiet-otter" not in said.text
+    state = said.json()
+    assert state["on"] and state["ready"] and state["host"] == "ntfy.sh" and state["next"].endswith(":45") and state["page"] == "NOTHING DUE\n"
+    assert http.put("/api/settings/evening", json={"on": True, "address": "ntfy"}).status_code == 422
+    assert http.put("/api/settings/evening", json={"on": False}).json()["on"] is False and entries == [True, False]

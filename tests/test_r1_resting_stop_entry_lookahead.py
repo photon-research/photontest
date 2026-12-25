@@ -32,7 +32,7 @@ def _run(strategies, *, bar_core: str, low_b: float, **opts):
                                   initial_capital=10_000.0, symbols=["AAA", "BBB"])
     state = run_simulation(portfolio, selector_mode="sequential",
                            options={"bar_core": bar_core, "fee_bps": 0.0, "slippage_bps": 0.0, **opts})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     return [(si, t["symbol_idx"], t["entry_date"], t["exit_date"], t["exit_kind"], t["exit_price"],
              abs(float(t["shares"]))) for si, rows in enumerate(state.trades) for t in rows if t["exit_date"] <= 2]
 
@@ -52,7 +52,7 @@ def _buyer(**kw):
 
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_held_stop_does_not_read_cash_of_a_later_intrabar_entry(bar_core):
     # cash 9,000 after A; B's limit fill for ~990 leaves ~8,010 < 8,500: with look-ahead A's stop
     # becomes 101 and A "exits" at its earlier open of 100
@@ -63,7 +63,7 @@ def test_held_stop_does_not_read_cash_of_a_later_intrabar_entry(bar_core):
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_held_stop_does_not_read_poscount_of_a_later_intrabar_entry(bar_core):
     # one strategy: A held, B's limit order fills later in bar 2 (PosCount 1 -> 2)
     s = AdvancedStrategy(name="a", side="long", entry_setup="entry_a or entry_b", setup_score="1",
@@ -77,7 +77,7 @@ def test_held_stop_does_not_read_poscount_of_a_later_intrabar_entry(bar_core):
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_held_exit_qty_does_not_read_cash_of_a_later_intrabar_entry(bar_core):
     # A's stop at 100 trades on bar 2 either way; its ExitQty must stay the opening one (all)
     strategies = [_holder("if(BarsHeld >= 2, 100, 50)", exit_qty="if(Cash < 8500, 0.5, 1)"), _buyer()]
@@ -87,7 +87,7 @@ def test_held_exit_qty_does_not_read_cash_of_a_later_intrabar_entry(bar_core):
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_attached_stop_of_the_new_entry_still_works_the_same_bar(bar_core):
     # B's own stop is attached to its bar-2 limit fill at 99 and reads the cash after that fill
     strategies = [_holder("50"), _buyer(exit_stop="if(Cash < 8500, 98.5, 50)")]
@@ -103,7 +103,7 @@ def _one_strategy(exit_stop: str, **kw):
                             max_positions=2, qty_type="shares", quantity=10.0, **kw)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("field", ["S.Entries", "StrategyEntries", "RTEntries"])
 def test_held_stop_does_not_read_period_entries_of_a_later_intrabar_entry(field, bar_core):
     # R1b: with look-ahead A's stop turns to 101 once B fills and A "exits" at its earlier open of 100
@@ -114,7 +114,7 @@ def test_held_stop_does_not_read_period_entries_of_a_later_intrabar_entry(field,
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_held_exit_qty_does_not_read_period_entries_of_a_later_intrabar_entry(bar_core):
     # R1b: A's stop at 100 trades on bar 2 either way; its ExitQty must stay the opening one (all)
     s = _one_strategy("if(BarsHeld >= 2, 100, 50)", exit_qty="if(S.Entries > 0, 0.5, 1)")
@@ -124,7 +124,7 @@ def test_held_exit_qty_does_not_read_period_entries_of_a_later_intrabar_entry(ba
     assert fill == calm
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_attached_stop_of_the_new_entry_reads_period_entries_after_it(bar_core):
     # R1b: B's own stop is attached to its bar-2 fill at 99 and counts that entry
     s = _one_strategy("if(S.Entries > 0 and BarsHeld == 0, 98.5, 50)")

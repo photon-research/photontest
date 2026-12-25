@@ -383,7 +383,7 @@ def walk_forward_optimize_portfolio(
     direction: Optional[str] = None,
     n_windows: int = 3,
     anchored: bool = True,
-    warmup_bars: int = DEFAULT_WFO_WARMUP_BARS,  # P2.4: warm OOS by default (see walk_forward.py)
+    warmup_bars: int = DEFAULT_WFO_WARMUP_BARS,  # bars traded before each OOS window (see walk_forward.py)
     n_iter: int = 50,
     seed: int = 0,
     max_trials: int = 5000,

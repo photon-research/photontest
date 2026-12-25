@@ -8,7 +8,7 @@ from photontest.engine.compiler import compile_portfolio
 from photontest.engine.driver import run_simulation
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_a_filled_intraday_stop_does_not_warn_its_exit_qty_twice(bar_core):
     # An unscheduled stop re-evaluated its non-finite ExitQty at the fill, so the fill
     # bar warned twice (once when the order was placed, once when it filled).

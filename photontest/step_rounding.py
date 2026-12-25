@@ -109,5 +109,5 @@ def round_approved_delta(projected, delta, step):
     """
     if projected * delta < 0.0 and abs(delta) >= abs(projected):
         opening = round_to_step(delta, step, 0, -projected)
-        return round_to_step(opening, 0.0, 0, projected)
-    return round_to_step(delta, step)
+        return float(round_to_step(opening, 0.0, 0, projected))
+    return float(round_to_step(delta, step))

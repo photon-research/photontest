@@ -4,7 +4,7 @@ A session repeats one full run as the data grows, but shortens its simulation:
 before simulating it compares the new compiled program with the previous one
 (``program_diff``), and when its stored loop snapshot lies before the earliest
 row the simulation could see change, the simulation resumes from that snapshot
-instead of bar 0, on the compiled core when the program allows. The internal
+instead of bar 0. The internal
 live preparation opt-in also reuses causal expression prefixes whose exact
 prepared input rows are unchanged. Loading, indicators, compilation and results
 keep the full-run path. Nothing is written to disk.

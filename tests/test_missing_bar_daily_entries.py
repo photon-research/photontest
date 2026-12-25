@@ -63,7 +63,7 @@ def _frame() -> pd.DataFrame:
     return frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("allow_missing_bar", [None, True, False])
 def test_daily_entries_fill_where_realtest_fills_a_symbol_missing_bars(allow_missing_bar, bar_core,
                                                                        monkeypatch) -> None:
@@ -95,7 +95,7 @@ def test_daily_entries_fill_where_realtest_fills_a_symbol_missing_bars(allow_mis
                  "rt_source_lifecycle": True, "liquidate_on_end": True, "qty_round_step": 1.0},
         initial_capital=100_000.0,
     )
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     fills = {}
     for item in result:
         if item["strategy_name"] == "PORTFOLIO":

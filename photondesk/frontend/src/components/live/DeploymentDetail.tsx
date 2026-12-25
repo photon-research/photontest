@@ -1,13 +1,14 @@
 // frontend/src/components/live/DeploymentDetail.tsx
 import { useEffect, useState, useRef } from "react";
 import * as api from "@/api/live";
-import { useLiveStore } from "@/stores/liveStore";
+import { lostSince, useLiveStore } from "@/stores/liveStore";
 import type {
   DeploymentDetail as DeploymentDetailType,
   LiveRunSummary,
   OperatorWorkspace,
-  LiveState,
 } from "@/types/live";
+import { useLiveNow } from "@/hooks/useLiveNow";
+import { NowLine, ProblemsLabel, ProblemsNow } from "./ProblemsNow";
 import AlertsPanel from "./AlertsPanel";
 import PositionTable from "./PositionTable";
 import EquityChart from "./EquityChart";
@@ -17,15 +18,15 @@ import TabBar, { tabPanelId } from "../common/TabBar";
 import OperatorActionDialog, { type OperatorAction } from "./OperatorActionDialog";
 import LiveStatusPanel from "./LiveStatusPanel";
 import FaultTablePanel from "./FaultTablePanel";
-import ReconciliationPanel from "./ReconciliationPanel";
+import NextOrdersPanel from "./NextOrdersPanel";
 import TodayPanel from "./TodayPanel";
+import TradesDownload from "./TradesDownload";
 import AuditLogPanel from "./AuditLogPanel";
 import AccountStatePanel from "./AccountStatePanel";
 import HeldOrdersPanel from "./HeldOrdersPanel";
 import { LevelBadge, errorText, fmtTime, isBusy } from "./liveFormat";
-import { AlertTriangle } from "lucide-react";
 
-const TABS = ["Today", "Status", "Faults", "Reconciliation", "Account", "Audit log"] as const;
+const TABS = ["Today", "Positions", "Problems", "Log"] as const;
 type Tab = (typeof TABS)[number];
 
 interface Props {
@@ -52,8 +53,9 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   const [action, setAction] = useState<OperatorAction | null>(null);
   const [operator, setOperator] = useState<OperatorWorkspace | null>(null);
   const [operatorError, setOperatorError] = useState<string | null>(null);
-  const [liveState, setLiveState] = useState<LiveState | null>(null);
-  const [liveStateError, setLiveStateError] = useState<string | null>(null);
+  const now = useLiveNow(deploymentId, pollIntervalMs);
+  const { liveState } = now;
+  const lost = useLiveStore(lostSince) !== null; // nobody knows what the book does now; the page above says so
   const requestedTab = useLiveStore((s) => s.requestedTab);
   const clearRequestedTab = useLiveStore((s) => s.clearRequestedTab);
   const linkedTab = (TABS as readonly string[]).includes(requestedTab ?? "") ? (requestedTab as Tab) : null;
@@ -67,7 +69,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   const accountStateDate = useLiveStore((s) => s.accountStateDate);
   const setAccountStateDate = useLiveStore((s) => s.setAccountStateDate);
 
-  // A digest link asks for a view (normally Account); the user's own choice wins.
+  // A digest link asks for a view (normally Positions); the user's own choice wins.
   useEffect(() => {
     if (linkedTab) setTabState(linkedTab);
   }, [linkedTab]);
@@ -99,14 +101,6 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         })
         .catch((reason: unknown) => {
           if (!isBusy(reason)) setOperatorError(errorText(reason));
-        });
-      api.getLiveState(deploymentId)
-        .then((state) => {
-          setLiveState(state);
-          setLiveStateError(null);
-        })
-        .catch((reason: unknown) => {
-          setLiveStateError(errorText(reason));
         });
     };
 
@@ -141,7 +135,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   return (
     <div className="h-full overflow-y-auto p-3 space-y-4">
       {busy && !error && <div role="status" className="text-mini text-slate-300">{busy} You see the last data.</div>}
-      {error && (
+      {error && !lost && (
         <div role="status" className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-mini text-amber-200">
           Live view refresh failed; showing the last good data: {error}
         </div>
@@ -156,7 +150,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         <div className="flex items-center gap-2">
           <h2 className="text-snug font-semibold text-slate-200">{detail.name}</h2>
           <span className={`text-mini font-medium ${STATE_COLORS[detail.state] ?? "text-slate-500"}`}>
-            {detail.state.toUpperCase()}
+            {lost && "LAST KNOWN: "}{detail.state.toUpperCase()}
           </span>
           {liveState?.level && <LevelBadge level={liveState.level} />}
           <span className="text-mini px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
@@ -181,39 +175,31 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           <button onClick={() => setShowEdit(true)} className="text-mini text-indigo-400 hover:text-indigo-300 cursor-pointer">Edit</button>
           <button onClick={() => setShowDelete(true)} className="text-mini text-red-400 hover:text-red-300 cursor-pointer">Delete</button>
         </div>
-        <div className="text-mini text-slate-500 mt-0.5">
-          {detail.portfolio_ref} · {detail.broker_ref} · {detail.account_ref}
+        <div className="text-mini text-slate-500 mt-0.5" title={detail.portfolio_ref}>
+          {isScript ? detail.portfolio_ref.split(/[\\/]/).pop() : detail.portfolio_ref} · {detail.broker_ref} · {detail.account_ref}
         </div>
+        <TradesDownload key={deploymentId} deploymentId={deploymentId} name={detail.name} />
         {isScript && detail.state === "disabled" && (
           <div className="mt-1 text-mini text-slate-200">Nothing trades until you start it with Enable.</div>
         )}
-        <div className="mt-2 flex items-start gap-2 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-mini text-amber-100">
-          <AlertTriangle size={13} className="mt-0.5 flex-shrink-0 text-amber-300" aria-hidden="true" />
-          <div>
-            <span className="font-semibold">Dedicated account</span>
-            <span className="text-amber-200/80"> · This deployment is the sole writer for the entire broker account. Halt, enable and disable act through the live daemon and go into its audit log.</span>
-          </div>
-        </div>
       </div>
 
       {/* Confirm before send: a held list waits here for the operator's yes (only when one exists) */}
       <HeldOrdersPanel deploymentId={deploymentId} pollIntervalMs={pollIntervalMs} live={isLive}
-        onChanged={() => { setAuditKey((k) => k + 1); fetchAll.current(); }} />
+        onChanged={() => { setAuditKey((k) => k + 1); fetchAll.current(); now.refresh(); }} />
 
-      <TabBar tabs={TABS} value={tab} onChange={setTab} ariaLabel="Deployment views" idPrefix="live-deployment" className="border-b border-slate-800" />
+      <TabBar tabs={TABS} value={tab} onChange={setTab} ariaLabel="Deployment views"
+        label={(name) => name === "Problems" ? <ProblemsLabel problems={now.problems} /> : name} idPrefix="live-deployment" className="border-b border-slate-800" />
       <div id={tabPanelId("live-deployment")} role="tabpanel" className="space-y-4">
-        {tab === "Today" && <TodayPanel deploymentId={deploymentId} active={detail.state === "active"} liveState={liveState}
-          linkedDay={linkedTab === "Today" ? accountStateDate : null} />}
-        {(tab === "Status" || tab === "Faults") && liveStateError && (
-          <div className="rounded border border-red-500/30 bg-red-500/10 p-2 text-mini text-red-200">
-            Live state unavailable: {liveStateError}
-          </div>
+        {tab === "Today" && (
+          <>
+            <NowLine now={now} onOpen={() => setTab("Problems")} />
+            <NextOrdersPanel deploymentId={deploymentId} />
+            <TodayPanel deploymentId={deploymentId} active={lost || detail.state === "active"} liveState={liveState}
+              linkedDay={linkedTab === "Today" ? accountStateDate : null} />
+          </>
         )}
-        {tab === "Status" && (liveState ? <LiveStatusPanel state={liveState} /> : !liveStateError && <div className="text-mini text-slate-500">Loading live state...</div>)}
-        {tab === "Faults" && <FaultTablePanel activeFaults={liveState?.faults ?? []} />}
-        {tab === "Reconciliation" && <ReconciliationPanel deploymentId={deploymentId} />}
-        {tab === "Audit log" && <AuditLogPanel deploymentId={deploymentId} refreshKey={auditKey} />}
-        {tab === "Account" && (
+        {tab === "Positions" && (
           <>
         {/* The shared account-state snapshot (same object as the daily digest) */}
         <AccountStatePanel
@@ -223,6 +209,12 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           pollIntervalMs={pollIntervalMs}
         />
 
+        {/* Recent Trades */}
+        <section>
+          <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Recent Trades</h3>
+          <PositionTable deploymentId={deploymentId} />
+        </section>
+
         {/* Equity Chart */}
         <section>
           <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Equity</h3>
@@ -230,8 +222,8 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         </section>
 
         {/* Broker-truth operator view: a separate fresh read, not part of the snapshot */}
-        <section>
-          <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Operator Evidence</h3>
+        <details>
+          <summary className="cursor-pointer text-mini font-semibold text-slate-400 mb-1">What the broker says right now</summary>
           {operatorError ? (
             <div className="rounded border border-red-500/30 bg-red-500/10 p-2 text-mini text-red-200">
               Operator evidence unavailable: {operatorError}
@@ -254,14 +246,23 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           ) : (
             <div className="text-mini text-slate-500">Loading operator evidence...</div>
           )}
-        </section>
-
-        {/* Recent Trades */}
+        </details>
+          </>
+        )}
+        {tab === "Problems" && (
+          <>
+            <ProblemsNow now={now} />
+        {/* Alerts */}
         <section>
-          <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Recent Trades</h3>
-          <PositionTable deploymentId={deploymentId} />
+          <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Alerts</h3>
+          <AlertsPanel deploymentId={deploymentId} />
         </section>
-
+            {liveState && <LiveStatusPanel state={liveState} />}
+            <FaultTablePanel deploymentId={deploymentId} activeFaults={liveState?.faults ?? []} />
+          </>
+        )}
+        {tab === "Log" && (
+          <>
         {/* Run History */}
         <section>
           <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Runs</h3>
@@ -286,12 +287,10 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
             </div>
           )}
         </section>
-
-        {/* Alerts */}
-        <section>
-          <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Alerts</h3>
-          <AlertsPanel deploymentId={deploymentId} />
-        </section>
+            <section>
+              <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">What people did</h3>
+              <AuditLogPanel deploymentId={deploymentId} refreshKey={auditKey} />
+            </section>
           </>
         )}
       </div>
@@ -308,6 +307,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           else await { halt: haltDeployment, disable: disableDeployment }[chosen](deploymentId, reason || undefined);
           setAuditKey((k) => k + 1);
           fetchAll.current();
+          now.refresh();
         }}
         onClose={() => setAction(null)}
       />

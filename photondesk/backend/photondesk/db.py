@@ -276,9 +276,13 @@ _MIGRATIONS = [
 # The last day a script run's data reach, read from its saved result. SQLite keeps an index of it up to date by itself, so
 # a question about many runs does not read their results. No schema version: an earlier PhotonDesk opens the file too.
 RUN_LAST_DAY = "CASE WHEN json_valid(result_data) THEN substr(json_extract(result_data, '$.rts.data_used.last_bar'), 1, 10) END"
+# The version that made a run, found the same way: a script's in its result, another run's in its receipt. None before 0.10.5.
+RUN_VERSION = ("COALESCE(CASE WHEN json_valid(result_data) THEN json_extract(result_data, '$.rts.photontest_version') END, "
+               "CASE WHEN json_valid(receipt) THEN json_extract(receipt, '$.software.photontest_version') END)")
 SCRIPT_RUN = "kind IN ('rts_test', 'rts_optimize')"
 
 _MAINTENANCE = (
+    f"CREATE INDEX IF NOT EXISTS idx_runs_version ON runs(session_id, {RUN_VERSION})",
     f"CREATE INDEX IF NOT EXISTS idx_runs_last_day ON runs(session_id, {RUN_LAST_DAY}) WHERE {SCRIPT_RUN}",
     """UPDATE runs SET
            metric_sharpe = CAST(json_extract(metrics, '$.Sharpe') AS REAL),

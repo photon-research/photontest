@@ -2071,7 +2071,7 @@ class TestC2_StrategyScore:
         assert len(b_bar3) == 1, "B should win at bar 3 (higher dynamic score)"
         assert len(a_bar3) == 0, "A should not fill at bar 3"
 
-    @pytest.mark.parametrize("bar_core", ["off", "auto"])
+    @pytest.mark.parametrize("bar_core", ["off"])
     def test_nan_dynamic_strategy_score_counts_as_zero(self, bar_core):
         """SSS-2 (RealTest job 05668ecf): a nan StrategyScore is treated like 0, not "keep the
         previous score". A scores -5, nan, 2, nan; B -1, -1, 1, 1 on the four setup bars;
@@ -2101,7 +2101,7 @@ class TestC2_StrategyScore:
         winners = sorted([(t["entry_date"], "A") for t in st.trades[0]]
                          + [(t["entry_date"], "B") for t in st.trades[1]])
         assert [w for _, w in winners] == ["B", "A", "A", "B"]
-        assert st.core_path == ("core" if bar_core == "auto" else None) or bar_core == "off"
+        assert st.core_path == None or bar_core == "off"
 
 
 # ===========================================================================
@@ -2790,7 +2790,7 @@ def test_t_bars_held_keeps_its_trade_prefix():
     # last trade's bars held, like its t_bars_held alias.
     import pandas as pd
     from photontest import AdvancedStrategy
-    from photontest.engine.core.corpus import _frame
+    from tests.engine_cases import _frame
     from photontest.engine.run import run_backtest
 
     frame = _frame(np.random.default_rng(1), pd.bdate_range("2022-01-03", periods=40), 2,
@@ -2814,7 +2814,7 @@ def test_realtest_flat_setup_skip_reads_the_previous_period_statistics():
     mats["entry"] = np.ones((d, 1), dtype=bool)
     entries = {}
     for selector in ("sequential", "realtest"):
-        for core in ("off", "auto"):
+        for core in ("off",):
             s = _simple_strategy(max_pos=1, exit_rule="bars_held >= 1", setup_skip="StrategyEntries >= 1")
             p = compile_portfolio([s], mats, options={"use_prev_bar_for_entries": False},
                                   initial_capital=100_000.0)
@@ -2835,7 +2835,7 @@ def test_negative_symbol_category_is_rejected():
         run_simulation(p, options={"max_same_cat": 1, "symbol_categories": np.array([-1, 0, 1])})
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_nan_static_entry_gate_cell_is_false(bar_core):
     # RES-11: a runtime entry setup keeps its most selective data conjunct as a static
     # gate; a NaN gate cell counted as true (and the runtime AST then read NaN as truthy),
@@ -2909,7 +2909,7 @@ def test_non_finite_cash_flow_is_rejected(key):
         run_simulation(p)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_cost_formulas_read_the_strategy_cash_bucket_with_separate_accounts(bar_core):
     # CASH-4: with separate accounts every formula reads the strategy's cash bucket, but
     # the commission and slippage formulas read the whole account's cash.
@@ -2929,7 +2929,7 @@ def test_cost_formulas_read_the_strategy_cash_bucket_with_separate_accounts(bar_
     assert st.trades[1][0]["entry_price"] == pytest.approx(100.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_exposure_group_book_skips_an_unvalued_position(bar_core):
     # CAT-5: a held position whose open is missing (data_validation_mode warn) put NaN into
     # the exposure group's short bucket, so every net/gross comparison was False and those
@@ -2971,7 +2971,7 @@ def test_closed_trade_names_run_on_a_strategy_clock(field, expr):
     # same formulas run on an unclocked strategy. They stay runtime names on a clock.
     import pandas as pd
     from photontest import AdvancedStrategy
-    from photontest.engine.core.corpus import _frame
+    from tests.engine_cases import _frame
     from photontest.engine.run import run_backtest
 
     frame = _frame(np.random.default_rng(1), pd.bdate_range("2022-01-03", periods=80), 2,
@@ -2993,7 +2993,7 @@ def test_dynamic_window_runs_in_entry_skip_and_qty_final(field, expr):
     # Quantity fall back to the AST evaluator. Both now fall back too.
     import pandas as pd
     from photontest import AdvancedStrategy
-    from photontest.engine.core.corpus import _frame
+    from tests.engine_cases import _frame
     from photontest.engine.run import run_backtest
 
     frame = _frame(np.random.default_rng(1), pd.bdate_range("2022-01-03", periods=40), 2,

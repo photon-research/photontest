@@ -156,7 +156,7 @@ def page() -> None:
                 if has_live:
                     button.click()
                     tab.get_by_text("Smoke book").first.click()
-                    expect(tab.get_by_text("/books/smoke.rts")).to_be_visible()
+                    expect(tab.get_by_text("smoke.rts")).to_be_visible()
                     print("Live shows the server's book")
                 else:
                     expect(button).to_have_count(0)
@@ -229,8 +229,32 @@ def icon() -> None:
     assert "nothing to remove" not in removed.stdout
 
 
+def evening() -> None:
+    """The computer's scheduler takes the evening run, starts it, and lets go of it."""
+    folder = Path.home() / "PhotonTest" / "evening"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "book.json").write_text('{"scripts": {"dip.rts": {"last": null}}, "yours": {}}')
+    print(subprocess.run([command("photontest"), "evening", "--auto"], capture_output=True, text=True, check=True).stdout.strip())
+    shell = ["powershell", "-NoProfile", "-Command"]
+    there, start = ([*shell, "Get-ScheduledTask photontest-evening | Format-List *"], [*shell, "Start-ScheduledTask photontest-evening"]
+                    ) if sys.platform == "win32" else (["launchctl", "print", f"gui/{os.getuid()}/photontest-evening"],
+                                                       ["launchctl", "kickstart", f"gui/{os.getuid()}/photontest-evening"])
+    print(subprocess.run(there, capture_output=True, text=True, check=True).stdout[:1500])
+    before = (folder / "alone.json").stat().st_mtime_ns
+    subprocess.run(start, check=True)
+    for _ in range(120):
+        if (folder / "alone.json").stat().st_mtime_ns != before:
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit("the scheduler did not start the evening run")
+    print("the scheduler started the evening run:", (folder / "alone.json").read_text().replace("\n", ""))
+    print(subprocess.run([command("photontest"), "evening", "--stop"], capture_output=True, text=True, check=True).stdout.strip())
+    assert subprocess.run(there, capture_output=True, text=True).returncode != 0, "the entry is still there"
+
+
 if __name__ == "__main__":
     from photontest.utils.stdio import utf8_pipes
 
     utf8_pipes()  # the paths printed here have non-ASCII letters
-    {"desk": desk, "page": page, "mcp": mcp, "icon": icon}[sys.argv[1]]()
+    {"desk": desk, "page": page, "mcp": mcp, "icon": icon, "evening": evening}[sys.argv[1]]()

@@ -13,8 +13,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import photontest.engine.core.bridge as bridge
-from photontest.engine.core import program as prog
 from photontest.engine.rust.dispatch import RustFallbackRefused
 from photontest.realtest_execution import run_rts
 
@@ -87,25 +85,8 @@ def _script(tmp_path, commission=CODED, slippage="0"):
     return script
 
 
-@pytest.fixture
-def core_runs(monkeypatch):
-    """(path, census) of every Numba core call, the census taken before the core runs."""
-    seen: list[tuple[str, list[str]]] = []
-    real = bridge.run_core
-
-    def recorded(loc, begin, stop):
-        reasons = prog.census(loc)
-        out = real(loc, begin, stop)
-        seen.append((out[1], reasons))
-        return out
-
-    monkeypatch.setattr(bridge, "run_core", recorded)
-    return seen
-
-
 def _run(script, core, **options):
-    engine = {"loop": {"core": "python", "bar_core": "off"}, "numba": {"core": "python", "bar_core": "auto"}}[core]
-    return run_rts(script, engine_options={**engine, "realtest_cost_semantics": False, **options})
+    return run_rts(script, engine_options={"core": "python", "realtest_cost_semantics": False, **options})
 
 
 def _fills(result) -> pd.DataFrame:
@@ -128,16 +109,7 @@ def _decode(fills: pd.DataFrame) -> pd.DataFrame:
                         row=(fee % 1000) - 1)
 
 
-def test_numba_equals_loop_exactly(tmp_path, core_runs):
-    script = _script(tmp_path, slippage="IsStopLimitFill * 0.05 + IsExit * 0.01")
-    loop = _fills(_run(script, "loop"))
-    numba = _fills(_run(script, "numba"))
-    assert core_runs and all(path == "core" and not reasons for path, reasons in core_runs), core_runs
-    pd.testing.assert_frame_equal(loop, numba, check_exact=True)
-    assert {"market", "stop", "limit"} <= set(loop.kind)
-
-
-@pytest.mark.parametrize("core", ["loop", "numba"])
+@pytest.mark.parametrize("core", ["loop"])
 def test_value_and_row_per_fill_kind(tmp_path, core):
     """Commission reads each fill's order kind and the market data available at its fill."""
     fills = _decode(_fills(_run(_script(tmp_path), core)))
@@ -159,7 +131,7 @@ def test_value_and_row_per_fill_kind(tmp_path, core):
     assert (forced_close.row == forced_close.bar).all()
 
 
-@pytest.mark.parametrize("core", ["loop", "numba"])
+@pytest.mark.parametrize("core", ["loop"])
 def test_slippage_reads_fill_kind(tmp_path, core):
     """A Slippage formula reading IsStopLimitFill moves only the stop and limit fills."""
     base = _fills(_run(_script(tmp_path, commission="0"), core))
@@ -187,7 +159,7 @@ def test_other_fields_refuse_the_name(tmp_path):
         _run(script, "loop")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_refused_with_min_free_cash_cap(bar_core):
     """A StatsGroup MinFreeCash cap prices orders before they fill, without a fill kind."""
     from photontest import AdvancedStrategy

@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core.corpus import _frame
+from tests.engine_cases import _frame
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.engine.rust.dispatch import RustFallbackRefused

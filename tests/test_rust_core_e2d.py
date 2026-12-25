@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from photontest.advanced_strategy import AdvancedStrategy
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from tests.depth import DEEP
@@ -281,8 +281,6 @@ def test_generated_sequential_books():
      "a QtyRound formula with AllowMissingBar"),
     ({"setup_skip": "NetExp > 0.5"}, {}, "a SetupSkip reading the book with the sequential selector"),
     ({"qty_type": "fraction", "quantity": 0.1}, {}, "QtyType fraction with the sequential selector"),
-    ({}, {"stats_groups": [{"name": "g", "strategies": ["a"], "max_positions": 1}]},
-     "sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat"),
 ])
 def test_forms_left_out_keep_a_named_refusal(updates, options, message):
     st = AdvancedStrategy(**{**LONG, "name": "a", **updates})

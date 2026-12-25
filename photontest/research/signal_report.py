@@ -17,6 +17,7 @@ from photontest.research.robust import _answer, answer_lines, script_arguments, 
 MIN_DATES = 20
 MIN_STRETCHES = 5
 PATH = (-5, -3, -1, 1, 2, 3, 5, 10, 15, 20)
+MARGIN = 5  # bars: a price also moves on the days before an event and after it
 _METHOD = "Error: one standard error; days whose outcomes overlap are counted once."
 
 
@@ -110,8 +111,9 @@ def _compares(item: str, config) -> bool:
             and node.op == "~" or isinstance(node, Variable) and node.name.casefold().startswith("endof"))
 
 
-def _prepared(config, frame, expression, engine_options) -> dict[str, Any]:
-    """The formula's values, prices and membership, from the preparation every run of this script makes."""
+def _prepared(config, frame, expression, engine_options, events=()) -> dict[str, Any]:
+    """The formula's values, prices and membership, from the preparation every run of this script makes, and whether a bar has one
+    of ``events`` (columns of ``_dated_events``)."""
     from photontest.engine.run import _run_backtest_scheduled
     from photontest.learn.prepass import _key
     from photontest.realtest_execution import _photon_options, _strategy_from_dict
@@ -123,12 +125,13 @@ def _prepared(config, frame, expression, engine_options) -> dict[str, Any]:
     strategies = [_strategy_from_dict(s, parameters=config.get("parameters") or {}) for s in config["strategies"]]
     try:
         made = _run_backtest_scheduled(strategies, frame, 100000.0, {**options, "learn": [
-            *learn, {"alias": alias, "target": "FwdRet(1)", "features": [expression]}]}, learn_only="signal")
+            *learn, {"alias": alias, "target": "FwdRet(1)", "features": [expression, *events]}]}, learn_only="signal")
     except ValueError as exc:
         raise ValueError(str(exc).replace(f"Learn '{alias}' feature 1", "The formula").replace(
             "a Learn feature", "a signal")) from exc
-    x = np.broadcast_to(made["features"][_key(len(learn), 0)], np.shape(made["C"]))
-    return {**made, "x": np.array(x, dtype=float), "options": options}
+    x, *values = (np.broadcast_to(made["features"][_key(len(learn), i)], np.shape(made["C"])) for i in range(1 + len(events)))
+    dated = np.any([np.nan_to_num(value) != 0 for value in values], axis=0) if values else None
+    return {**made, "x": np.array(x, dtype=float), "dated": dated, "options": options}
 
 
 def _refuse_peeking(made, config, frame, expression, engine_options) -> None:
@@ -146,20 +149,40 @@ def _refuse_peeking(made, config, frame, expression, engine_options) -> None:
                              f"changes when the bars after {pd.Timestamp(made['dates'][row]).date()} are taken away")
 
 
+def _reads(config, expression) -> set[str]:
+    """The names a formula reads, through every item it names, in lower case."""
+    from photontest.learn.prepass import _names, _parsed, feature_closure
+
+    asts = _parsed(config.get("library") or {}, config.get("data_definitions") or {}, {"__formula": expression})
+    return {name for key in feature_closure(["__formula"], asts) for name in _names(asts[key])}
+
+
+_EVENT = re.compile(r"_rt_event_(m?)(\d+)_[01]")
+
+
+def _dated_events(config, frame, expression) -> list[str]:
+    """The columns of the ``Event(type)`` a formula reads: dates somebody else set, each on the first bar that could know it."""
+    bound = ((config.get("engine_options") or {}).get("realtest_data_bindings") or {}).get("events") or ()
+    return sorted({item["column"] for item in bound if not item["latest"]} & set(frame.columns) & _reads(config, expression))
+
+
+def _near(dated: np.ndarray, first: int, last: int) -> np.ndarray:
+    """Whether a symbol has a dated event in the bars ``first`` to ``last`` from each bar, or in the ``MARGIN`` bars on either side."""
+    seen, at = np.vstack([np.zeros(dated.shape[1], dtype=int), dated.cumsum(axis=0)]), np.arange(len(dated))
+    return seen[np.minimum(at + last + MARGIN + 1, len(dated))] > seen[np.maximum(at + first - MARGIN, 0)]
+
+
 def _unverified(config, frame, expression) -> list[str]:
     """What the formula reads besides prices and volume, through every item it names, whose release time nobody has checked: extra
     columns of the data, a DataValueFile, events without a Time on each of them, and Python columns."""
     from photontest.columns import script_column_aliases
-    from photontest.learn.prepass import _parsed, feature_closure, _names
 
-    options = config.get("engine_options") or {}
-    asts = _parsed(config.get("library") or {}, config.get("data_definitions") or {}, {"__formula": expression})
-    read = {name for key in feature_closure(["__formula"], asts) for name in _names(asts[key])}
+    options, read = config.get("engine_options") or {}, _reads(config, expression)
     outside = {str(column).casefold(): str(column) for column in frame.columns if column not in {"O", "H", "L", "C", "V", "is_in_universe"}}
     outside.update({alias.casefold(): f"the Python column {alias}" for alias in script_column_aliases(options.get("feature_providers"))})
     outside.update({name.casefold(): name for name, item in (config.get("data_definitions") or {}).items()
                     if isinstance(item, Mapping) and item.get("value_file")})
-    event = {name: re.fullmatch(r"_rt_event_(m?)(\d+)_\d", name) for name in outside}
+    event = {name: _EVENT.fullmatch(name) for name in outside}
     return sorted(f"Event({'-' if event[name][1] else ''}{event[name][2]})" if event.get(name) else outside[name] for name in read & outside.keys()
                   if not (event.get(name) and frame.attrs.get("events_timed")))
 
@@ -347,52 +370,68 @@ def _ranked(x, usable, outcomes, dates, twice) -> list[dict[str, Any]]:
             _year_answer(years, money, "Highest minus lowest")]
 
 
-def _event(x, usable, outcomes, dates, C, ends, side, twice) -> list[dict[str, Any]]:
+def _event(x, usable, outcomes, dates, C, ends, side, twice, wait, dated=None) -> list[dict[str, Any]]:
     event = usable & (x != 0)
     alone = usable.any(axis=0).sum() == 1
+    # Events come in seasons: a symbol with an event of its own close by is no ordinary one. Only dates that somebody else set may
+    # say so. Leaving out the symbols that meet a price rule soon would leave out the ones whose price is about to move that way.
+    clean = dated is not None and not (event & ~dated).any()
+    ordinary = lambda first, last: usable & ~event & ~_near(dated, first, last) if clean else usable & ~event
     if alone:
         column = int(usable.any(axis=0).argmax())
-        against = "its own other days"
-        compare = lambda y: _own_other_days(y[:, column], event[:, column], usable[:, column])
+        against = "its own other days" + (" without an event nearby" if clean else "")
+        compare = lambda y, *held: _own_other_days(y[:, column], event[:, column], (event | ordinary(*held))[:, column])
     else:
-        against = "the other symbols on the same bars"
-        compare = lambda y: (_date_mean(y, event) - _date_mean(y, usable & ~event), None)
+        against = "other symbols on the day without an event nearby" if clean else "the other symbols on the same bars"
+        compare = lambda y, *held: (_date_mean(y, event) - _date_mean(y, ordinary(*held)), None)
     after = {h: _mean(_date_mean(y, event)) for h, (y, _) in outcomes.items()}
-    series = {h: compare(y) for h, (y, _) in outcomes.items()}
+    series = {h: compare(y, 0, wait + h) for h, (y, _) in outcomes.items()}
     money = {h: _measured(series[h][0], outcomes[h][1], series[h][1]) for h in outcomes}
     priced = twice is not None and side in {"long", "short"}
     left = {h: (money[h]["value"] * (1 if side == "long" else -1) - 2 * twice) if priced and money[h]["value"] is not None else None
             for h in outcomes}
-    path = {}
-    for step in PATH:
+    path, path_dates = {}, {}
+    for step in sorted({*PATH, *([0] if clean else [])}):
         if step > 0:
             moved = _outcomes(C, usable, 0, step, *ends)[0]
-        else:  # what it had already gained by the signal's close
-            moved = np.full(C.shape, np.nan)
+        else:  # what it had already gained by the signal's close; by the close before a dated event, and on its day
+            moved, late = np.full(C.shape, np.nan), int(clean and step < 0)
+            first = max(-step, 1) + late
             with np.errstate(invalid="ignore", divide="ignore"):
-                moved[-step:] = C[-step:] / C[:step] - 1
-        path[step] = _mean(compare(moved)[0])
+                moved[first:] = C[first - late:len(C) - late] / C[:-first] - 1
+        differs, at = compare(moved, min(step, 0), max(step, 0))
+        path[step], path_dates[step] = _mean(differs), int((np.isfinite(differs) & (True if at is None else at)).sum())
     dear = [h for h in outcomes if left[h] is not None and left[h] <= 0]
     few = [h for h in outcomes if money[h]["error"] is None or money[h]["stretches"] < MIN_DATES]
     row = lambda label, make: (label, *(make(h) for h in outcomes))
-    met = event.any(axis=1) & (usable & ~event).any(axis=1)
+    met = event.any(axis=1) & ordinary(0, wait + min(outcomes)).any(axis=1)
     numbers = {"events": int(event.sum()), "event_dates": int(event.any(axis=1).sum()), "against": against,
                "compared_dates": None if alone else int(met.sum()),
                "bars": {str(h): {"after": after[h], "difference": money[h], "after_twice_the_cost": left[h]} for h in outcomes},
-               "path": {str(step): value for step, value in path.items()}}
+               "path": {str(step): value for step, value in path.items()},
+               **({"path_dates": {str(step): count for step, count in path_dates.items()}} if clean else {})}
+    named = lambda step: f"{'before' if step < 0 else 'after'} {abs(step)}" if step else "day 0"
     return [_answer("events", "Event return comparison", f"Bars on which the condition is true, averaged by date first, against {against}.",
                     numbers, ("", *map(_bars, outcomes)), [
                         row("after the event", lambda h: _pct(after[h])), row(f"minus {against}", lambda h: _pct(money[h]["value"])),
                         row("  error", lambda h: _pct(money[h]["error"])),
                         row("  errors from zero", lambda h: _plain(money[h]["errors_from_zero"])),
+                        *([row("  days compared", lambda h: f"{money[h]['dates']:,}")] if clean else []),
                         *([row(f"as a {side} trade against them, after 2x costs", lambda h: _pct(left[h]))] if priced else [])],
                     [f"{numbers['events']:,} events on {numbers['event_dates']:,} dates"
-                     + ("." if alone else f"; {met.sum():,} of them have another symbol to compare with."), *_common_notes(money),
+                     + ("." if alone or clean else f"; {met.sum():,} of them have another symbol to compare with."),
+                     f"Nearby: in the bars of a column, the wait for the entry included, or the {MARGIN} on either side. A day without such a "
+                     "symbol is left out."
+                     if clean else "The condition is also true on bars without an Event, so symbols with an event of their own stay in the "
+                     "comparison. Name the Event itself to leave them out." if dated is not None else None, *_common_notes(money),
                      "The error is on the strict side when events come at regular intervals, such as month ends." if alone else None],
                     [f"few separate dates at {', '.join(map(_bars, few))}" if few else None,
                      f"it earns less than twice the cost at {', '.join(map(_bars, dear))}" if dear else None]),
-            _answer("path", "Around the event", f"Close to close, minus {against}. Before: up to the event's close.", numbers["path"], tuple(f"{'before' if step < 0 else 'after'} {abs(step)}" for step in PATH),
-                    [tuple(_pct(value) for value in path.values())]),
+            _answer("path", "Around the event", f"Close to close, minus {against}. " + (
+                "Before: up to the close before the event. Day 0: the first bar that could know it." if clean else
+                "Before: up to the event's close."), numbers["path"], (*([""] if clean else []), *map(named, path)),
+                    [(*(["difference"] if clean else []), *map(_pct, path.values())),
+                     *([("days compared", *(f"{count:,}" for count in path_dates.values()))] if clean else [])]),
             *([] if alone else [_year_answer({h: _by_year(series[h][0], dates) for h in outcomes}, money,
                                              f"After the event minus {against}")])]
 
@@ -431,11 +470,9 @@ def signal(script, item: str | None = None, bars: Sequence[int] = (1, 5, 20), *,
     ``pt.robust`` gives them). ``bars`` are the outcome lengths. Looks at a formula are not counted as tries."""
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.bar_context import build_period_selected_mask
-    from photontest.realtest_execution import (_raise_rts_refusal, _rts_data_spec, _rts_data_used, _rts_default_data_used,
-                                                  _rts_input_bindings, _rts_trial_start)
+    from photontest.realtest_execution import _rts_data_spec, _rts_data_used, _rts_default_data_used, _rts_trial_start, prepare
     from photontest.research.holdout import project_holdout
     from photontest.rts_check import script_default_data
-    from photontest.rts_import import import_rts
     from photontest.rts_variants import _snapshot
 
     bars = sorted(dict.fromkeys(bars))
@@ -446,13 +483,13 @@ def signal(script, item: str | None = None, bars: Sequence[int] = (1, 5, 20), *,
         raise ValueError("signal does not read a script with an Offsets: section yet")
     default = script_default_data(parsed, data)
     aside = project_holdout(_rts_trial_start(index, parsed, path, False, data=default)["keys"], keep=False)
-    config, notes = import_rts(path, _script=parsed, file_bindings=_rts_input_bindings(parsed, file_bindings), default_data=default,
+    config, notes, _ = prepare(path, parsed, index, data=default, bindings=file_bindings, engine_options=engine_options,
                                holdout_start=aside["start"])
-    _raise_rts_refusal(index, notes, config, default, engine_options=engine_options)
     formula = _formula(index, config, item)
     wait, column, price = _TIMINGS[formula["timing"]]
     frame = load_data(_rts_data_spec(config, engine_options), holdout_start=aside["start"])
-    made = _prepared(config, frame, formula["expression"], engine_options)
+    made = _prepared(config, frame, formula["expression"], engine_options,
+                     _dated_events(config, frame, formula["expression"]) if formula["condition"] else ())
     _refuse_peeking(made, config, frame, formula["expression"], engine_options)
     dates, options = pd.DatetimeIndex(made["dates"]), made["options"]
     window = {key: options.get(key) for key in ("analysis_start", "analysis_end", "start_date", "end_date")}
@@ -469,7 +506,8 @@ def signal(script, item: str | None = None, bars: Sequence[int] = (1, 5, 20), *,
     outcomes, counts = {h: (y, h) for h, (y, _) in made_outcomes.items()}, {h: found for h, (_, found) in made_outcomes.items()}
     cost, twice, words = _fill_costs({"path": str(path), "execution_text": source_text or files[str(path)], "data": data,
                                       "file_bindings": file_bindings, "engine_options": engine_options}, frame, config)
-    answers = (_event(x, usable, outcomes, dates, C, ends, formula["side"], twice) if formula["condition"] else
+    dated = None if made["dated"] is None else made["dated"][:stop]
+    answers = (_event(x, usable, outcomes, dates, C, ends, formula["side"], twice, wait, dated) if formula["condition"] else
                _ranked(x, usable, outcomes, dates, twice))
     if outside := _unverified(config, frame, formula["expression"]):
         said = f"timing not verified: {', '.join(outside)} comes from outside the prices, and is taken as known at the close of its bar"

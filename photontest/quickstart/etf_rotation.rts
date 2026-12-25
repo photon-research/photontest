@@ -1,0 +1,32 @@
+// Monthly ETF rotation: hold the three strongest of eight funds, only while their score is above zero.
+// Decided at the last close of the month, traded at the next open. Your own funds: change IncludeList.
+
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, EFA, EEM, TLT, IEF, GLD, DBC
+    StartDate: 2006-02-06
+    EndDate: Latest
+
+Settings:
+    AccountSize: 100000
+    AccountType: Cash
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Data:
+    Score: (ROC(C, 21) + ROC(C, 63) + ROC(C, 126) + ROC(C, 252)) / 4
+    Strong: Score > 0 and #Rank Score <= 3
+
+Strategy: Rotation
+    Side: Long
+    EntrySetup: EndOfMonth and Strong
+    SetupScore: Score
+    ExitRule: EndOfMonth and not Strong
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    Quantity: 32
+    MaxPositions: 3
+    Slippage: 0.0001 * FillPrice

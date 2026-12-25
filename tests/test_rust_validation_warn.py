@@ -37,8 +37,7 @@ def _strategy(**fields):
         "entry_time": "next_open", "qty_type": "shares", "quantity": 10.} | fields))
 
 
-@pytest.fixture(params=[("python", "off", None), ("python", "auto", "core"),
-                        ("rust_only", "off", "rust")], ids=["loop", "numba", "rust"])
+@pytest.fixture(params=[("python", "off", None), ("rust_only", "off", "rust")], ids=["loop", "rust"])
 def backtest(request, monkeypatch):
     core, bar_core, expected = request.param
     paths = []

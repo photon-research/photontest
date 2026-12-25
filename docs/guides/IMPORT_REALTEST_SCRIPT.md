@@ -291,20 +291,22 @@ tries of this script: 55
 ### Questions about one result (PhotonTest extension)
 
 `photontest robust SCRIPT` (`pt.robust(script, ...)` in Python, the same answers as plain data) runs the script as `-test` does,
-with the same data, bindings and core, and days set aside left out. It then prints its answers, each when it is ready, and
-says first how long the rest takes. Ctrl+C keeps the answers so far. Each has its numbers, how they were made and at most
-one line "look closer" with the reason. There is no overall grade.
+with the same data, bindings and core, and days set aside left out. It says first how long it takes, then prints one line per
+question: "fine" or "look closer", and the number that says why. "No answer" gives the reason. There is no overall grade.
+`--tables` also prints the table and the notes behind each line, `--output DIR` writes them all as one page. Ctrl+C keeps the
+answers so far.
 
 | Answer | What it does | "Look closer" when |
 |---|---|---|
-| Sensitivity to these settings | Up to 50 distinct nearby settings, drawn before any result is seen. Each number moves within 20%, whole numbers by at least 1; they stay whole and never reach 1 or 0 | the script's own setting is among the best 5%, or 1 in 10 nearby ones loses money; or the settings that led in the first half lost money in the second while the middle one did not |
-| Another day of the month or week | Only for a script whose rules use `EndOfMonth` or `EndOfWeek`: the run again with that day 5, 10 and 15 sessions before the month's last, or on Monday to Thursday. Every rule that names the word moves, entries and exits alike, and still acts at the last bar of its day. Left out when the script or its data have a name of their own such as `DayOfWeek` | never |
+| Sensitivity to these settings | Up to 50 distinct nearby settings, drawn before any result is seen. Each number moves within 20%, whole numbers by at least 1; they stay whole and never reach 1 or 0. One that never trades is counted on its own | the script's own setting is among the best 5%, or 1 in 10 nearby ones never trades; or 1 in 10 of those that trade loses money; or the middle one makes less than half |
+| Its numbers, chosen by the past | One more run. Its numbers change each January to those of the nearby settings, or its own, that had the best Sharpe until then; older years weigh less. It keeps what it holds over the change. The first choice comes after three years of trades. Not asked when there is no number to move | since the first choice it made less than half of the script as written, or nothing |
+| Another day of the month or week | Only for a script whose rules use `EndOfMonth` or `EndOfWeek`: the run again with that day 5, 10 and 15 sessions before the month's last, or on Monday to Thursday. Every rule that names the word moves, entries and exits alike, and still acts at the last bar of its day. Left out when the script or its data have a name of their own such as `DayOfWeek` | the middle one of the other days makes less than half |
 | Higher costs | The run again with every execution cost (Commission, Slippage, OpenSlip, CloseSlip, LimitSlip, StopSlip) at 2, 3 and 5 times. It shows the costs paid, so you see that they rose. A script without costs gets 5, 10 and 20 basis points a side | the script has no costs, or no profit is left |
 | Without the best five trades | The closed trades' profit without the best five, and their share of all winning trades' profit; the same for the five largest by share of the start-of-day balance (deposits of that day included); the profit without the best symbol; and the yearly return with the five best days, or the best year, at zero | they made more than half of the winners' profit, or nothing is left |
-| The same holdings, later | Each day's closing holdings meet the prices of 1, 5, 21 and 63 days later: the same sizes and mix, reckoned from close to close without costs. Then the range of 22 to 126 days later. No run is made for it. Daily bars only | one day later earns less than half (not said when the answer stops before the run does) |
+| The same holdings, later | Each day's closing holdings meet the prices of 1, 5, 21 and 63 days later: the same sizes and mix, reckoned from close to close without costs. Then the range of 22 to 126 days later. No run is made for it. Daily bars only. A table without a line: for a script that enters at a limit or holds for days, a day later is another strategy | never |
 | Resamples of this run | 1,000 histories of days drawn in blocks from this run. A block can repeat or be left out. Days add up as the script's own returns do. Return, worst fall, Sharpe and the longest wait for a new high. It says nothing about new markets | more than 1 in 20 lose money |
-| Market exposure | Yearly return and worst fall beside one benchmark and beside that benchmark held every day at the script's average net exposure (`SPY at 89%`); what each made in the benchmark's five deepest falls; beta and correlation. Each return runs from one shared day to the next: SPY when the data hold it, else the script's own `Benchmark:`, or `--benchmark SYMBOL` | never |
-| How much money fits? | From which account size on half of a symbol's orders are more than 1% of what that symbol usually trades in a day (the median of the 20 days before the order), about four minutes of trading: for the symbol that is full first and the next four. Then the size at which one in twenty of all orders of the script is, with a table by account size. It reads the orders of the last five years, or the last 100. No run is made for it | the run's own account grew beyond the smaller of these sizes |
+| Market exposure | Yearly return and worst fall beside one benchmark and beside that benchmark held every day at the script's average net exposure (`SPY at 89%`); what each made in the benchmark's five deepest falls; beta and correlation. Each return runs from one shared day to the next: the script's own `Benchmark:`, else SPY when the data hold it, or `--benchmark SYMBOL` | neither its yearly return nor its Sharpe is above that of the benchmark held as much |
+| How much money fits? | From which account size on half of a symbol's orders are more than 1% of what that symbol usually trades in a day (the median of the 20 days before the order), about four minutes of trading: for the symbol that is full first and the next four. Then the size at which one in twenty of all orders of the script is, with a table by account size. It reads the orders of the last five years, or the last 100. No run is made for it | the run's own account grew beyond the smaller of these sizes, or the orders are that large at any account |
 
 - **How much money fits** counts everything the script buys, or sells, of one symbol in one day as one order, at the share of the
   account it had that day. Orders of a fixed size (`QtyType: Shares` or `Value` with a number, an `Allocation` in dollars) do not grow
@@ -316,10 +318,6 @@ one line "look closer" with the reason. There is no overall grade.
   there; the 20 of `MA20` counts too. It never picks 0, 1, sizes, costs, list numbers or Settings. The list an `Ensemble` runs
   stays as written; of any other Parameters list the value in use moves. `--vary NAME` (repeat it) names others: a Parameter, or a name from
   `photontest.rts_variants.list_numbers(script)`. The answer says what it moved, and the command prints the names for `--vary`.
-- **The two halves.** The nearby settings are also read before and from the middle day of the script's run, on the same days for all.
-  The answer shows what the best fifth of the first half made in the second, beside the middle of all: that is what choosing by the
-  past gave. Nearby settings move together, so it is about choosing between them, not about the idea. It needs two years, ten trades in each half,
-  23 nearby settings and ten that differ.
 - **The same holdings, later** says how much the day of a decision matters to what the closing holdings earn. Holdings are only moved
   later: moved earlier they would sit on the prices they were chosen by. The entry, the size and the exit move together. It stops at the first day on
   which the closed trades do not add up to the engine's own exposure (a position still open at the end, for one), and gives no answer when the daily returns of the closing holdings correlate less than 0.8
@@ -367,6 +365,84 @@ prints the data.
 - "Look closer" names a reason: money and rank correlation disagree, one year makes more than half of it, few separate dates,
   or it earns less than twice the cost. A formula on another bar size, one that
   reads a `Learn`, and a script with `Offsets:` are refused.
+- **Dated events** (`Event(...)` from an event file) have a comparison of their own, described below.
+
+### The days around earnings, news or any dated event (PhotonTest extension)
+
+You have a list of dates by symbol and want to know what the price does before them, on the day and after. Put the dates in a
+file and ask `photontest signal`. This makes a small example, 30 made-up stocks that all report in the same weeks. Each opens 3%
+higher on its day and gains another 0.1% on each of the next five days:
+
+```python
+import numpy as np
+import pandas as pd
+import pandas_market_calendars as mcal
+
+rng, stocks = np.random.default_rng(8), [f"STK{i}" for i in range(30)]
+days = mcal.get_calendar("NYSE").valid_days("2021-01-04", "2023-12-29").tz_localize(None)
+report = np.zeros((len(days), 30))
+for quarter in range(20, len(days) - 40, 61):
+    report[quarter + rng.integers(0, 12, 30), np.arange(30)] = 1
+moves = rng.normal(0, 0.003, report.shape) + rng.normal(0, 0.008, (len(days), 1))  # each stock, and the market
+for later in range(1, 6):
+    moves[later:] += 0.001 * report[:-later]
+close = 50 * np.cumprod((1 + moves) * (1 + 0.03 * report), axis=0)
+opens = np.vstack([close[:1], close[:-1]]) * (1 + 0.03 * report)
+at = pd.MultiIndex.from_product([days.strftime("%Y-%m-%d"), stocks], names=["Date", "Symbol"])
+bars = pd.DataFrame({"Open": opens.ravel(), "Close": close.ravel(), "Volume": 1_000_000}, index=at)
+bars["High"], bars["Low"] = bars[["Open", "Close"]].max(axis=1), bars[["Open", "Close"]].min(axis=1)
+bars.to_csv("bars.csv")
+dates = at[report.ravel() == 1].to_frame(index=False)
+dates.assign(Type=7, Value=1, Time="before_open").to_csv("earnings.csv", index=False)
+```
+
+`earnings.csv` has a line for each date: `Date,Symbol,Type,Value,Time`. `Type` is a number you choose, `Value` anything but 0, `Time`
+is `before_open`, `after_close` or a clock time such as `16:30`. The script names both files and the event:
+
+```rts
+// earnings.rts
+Import:
+    DataSource: CSV
+    CSVFile: bars.csv
+    CSVFields: Date, Symbol, Open, Close, Volume, High, Low
+    EventListFile: earnings.csv
+Data:
+    Earnings: Event(7) > 0
+Strategy: AfterEarnings
+    Side: Long
+    QtyType: Percent
+    Quantity: 5
+    EntrySetup: Earnings
+    ExitRule: BarsHeld >= 5
+```
+
+```bash
+photontest signal earnings.rts --item Earnings --output earnings_report
+```
+
+What you see:
+
+```text
+                                                          1 bar  5 bars  20 bars
+  minus other symbols on the day without an event nearby  0.09%   0.52%    0.57%
+    days compared                                           105      61       61
+
+                 before 5  before 3  before 1  day 0  after 1  after 2  after 3  after 5  after 10  after 15  after 20
+  difference        0.11%     0.06%     0.03%  3.03%    0.08%    0.21%    0.32%    0.54%     0.54%     0.60%     0.57%
+```
+
+- **Day 0** is the first day the price could react. An event `after_close` counts on the next trading day. Without a `Time` the
+  date counts as written, and the report says "timing not verified".
+- **The comparison** is with other stocks on the same day that have no event of their own nearby: in the days of a column, the
+  wait for the entry included, or the 5 on either side. In an earnings season most of the others report too, and their own jumps
+  would turn your rise into a fall.
+- **Days compared:** a day on which every other stock has an event nearby is left out. The longer the column, the fewer days
+  remain. More stocks help, best some that report in other weeks. With one stock, its own days far from an event are used.
+- **Many events on one day** are averaged and count as one day. Later days that overlap widen the error.
+- **The table** starts at the price your strategy would get, the next open here. Day 0 is over by then: the 3% is what you missed.
+- **A date from the prices themselves,** such as a gap or a new low, belongs in the formula, not in the file:
+  `EntrySetup: O > 1.03 * C[1]`. Every other stock then stays in the comparison, as for any price rule.
+- **An event with a price rule,** such as `Earnings and C > MA(C, 50)`, is compared in the same way as the event alone.
 
 ## What the import does not do
 

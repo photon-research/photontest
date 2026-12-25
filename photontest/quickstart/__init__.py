@@ -27,6 +27,9 @@ from photontest.quickstart.data import MADE_UP_SOURCE, SOURCE, SYMBOLS, Quicksta
 BOOK_NAME = "Classic ETF Portfolio"
 SCRIPT = Path(__file__).with_name("classic_etf_portfolio.rts")
 SCRIPT_NAME = "classic_etf_portfolio.rts"
+# Short scripts to start from. They read Yahoo's prices by themselves and can trade on paper as they are. PhotonDesk's New script
+# and the guides show the same files; the first line of each is its title and what it does.
+READY = ("trend_200_days.rts", "buy_the_dip.rts", "etf_rotation.rts")
 DATA_FILE = "data/quickstart_etfs.parquet"  # the script's DataFile, relative to the script
 MADE_UP_FILE = "data/quickstart_made_up.parquet"
 REPORT_FOLDER = "classic_etf_portfolio"
@@ -95,13 +98,13 @@ def data_path() -> Path:
     return scripts_dir() / DATA_FILE
 
 
-def install_user_copy(folder: Path | None = None) -> Path:
-    """Write the user's editable copy of the script into the scripts folder; an existing copy is never replaced."""
-    copy = (folder or scripts_dir()) / SCRIPT_NAME
+def install_user_copy(folder: Path | None = None, name: str = SCRIPT_NAME) -> Path:
+    """Write the user's editable copy of a script into the scripts folder; an existing copy is never replaced."""
+    copy = (folder or scripts_dir()) / name
     copy.parent.mkdir(parents=True, exist_ok=True)
     try:
         with copy.open("x", encoding="utf-8") as handle:  # "x": never replace a copy another process just wrote
-            handle.write(SCRIPT.read_text(encoding="utf-8"))
+            handle.write(SCRIPT.with_name(name).read_text(encoding="utf-8"))
     except FileExistsError:
         pass
     return copy
@@ -332,6 +335,7 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
     prices.require_parquet()
     folder = Path(folder).expanduser() if folder else scripts_dir()
     copy = install_user_copy(folder)
+    ready = [install_user_copy(folder, name) for name in READY]
     if offline:
         path = folder / MADE_UP_FILE
         panel = prices.made_up_panel()
@@ -402,6 +406,8 @@ def run_quickstart(*, offline: bool = False, refresh: bool = False, output: str 
                   "leverage": "setting: the script's Leverage; gross exposure as a multiple of the account; "
                               "interest_per_year as a fraction of it"},
         "script": str(SCRIPT), "script_copy": str(copy),
+        "ready_scripts": {str(path): SCRIPT.with_name(path.name).read_text(encoding="utf-8").partition(":")[0].lstrip("/ ")
+                          for path in ready},
         "photontest_version": __version__, "created": f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
     }
     summary["caveats"] = _caveats(summary)
@@ -454,8 +460,11 @@ def _terminal(summary: dict[str, Any]) -> str:
         f"  Report   {summary['files']['report']}",
         *([] if summary["made_up"] else [f"  Share    photontest share {Path(summary['files']['report']).parent}"
                                          " (shows what goes out and asks first)"]),
-        f"  Script   {summary['script_copy']} (your copy: edit it, open it in PhotonDesk)",
+        f"  Script   {summary['script_copy']} (your copy: change it, then run: photontest -test {summary['script_copy']})",
         "  Next     " + _desk_hint() + "; photontest quickstart --help lists the options",
+        "", "  Start your own from a short script that works (photontest -test FILE runs it):",
+        *(f"    {path}  {title}" for path, title in summary["ready_scripts"].items()),
+        "  Can live read your script? photontest -check FILE --live says it, and what to change.",
         *(["", "MADE-UP PRICES: not market data."] if summary["made_up"] else []),
     ]
     return "\n".join(lines)

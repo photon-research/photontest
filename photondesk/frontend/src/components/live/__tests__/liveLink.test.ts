@@ -17,14 +17,16 @@ describe("parseLiveLink (daily digest GUI link)", () => {
 
   it("reads deployment, tab and date", () => {
     expect(parseLiveLink("?view=live&deployment=dep-demo&tab=account&date=2026-10-06")).toEqual({
-      deploymentId: "dep-demo", tab: "Account", date: "2026-10-06",
+      deploymentId: "dep-demo", tab: "Positions", date: "2026-10-06",
     });
-    expect(parseLiveLink("?view=live&deployment=dep1&tab=reconciliation")).toEqual({ deploymentId: "dep1", tab: "Reconciliation", date: null });
     expect(parseLiveLink("?view=live&deployment=dep1&tab=today&date=2026-12-14")).toEqual({ deploymentId: "dep1", tab: "Today", date: "2026-12-14" });
-    // Older links to the views that are in Today's Details now.
-    for (const tab of ["paper-results", "sleeves"]) expect(parseLiveLink(`?view=live&deployment=dep1&tab=${tab}`)).toHaveProperty("tab", "Today");
-    // A dated link without a tab opens the Account view.
-    expect(parseLiveLink("?view=live&deployment=dep1&date=2026-10-06")).toEqual({ deploymentId: "dep1", tab: "Account", date: "2026-10-06" });
+    // Links of older messages open the tab that shows the same now.
+    for (const [old, tab] of Object.entries({
+      today: "Today", reconciliation: "Today", "paper-results": "Today", sleeves: "Today", account: "Positions",
+      status: "Problems", faults: "Problems", "audit-log": "Log", positions: "Positions", problems: "Problems", log: "Log",
+    })) expect(parseLiveLink(`?view=live&deployment=dep1&tab=${old}`)).toEqual({ deploymentId: "dep1", tab, date: null });
+    // A dated link without a tab opens Positions.
+    expect(parseLiveLink("?view=live&deployment=dep1&date=2026-10-06")).toEqual({ deploymentId: "dep1", tab: "Positions", date: "2026-10-06" });
     expect(parseLiveLink("?view=live&deployment=dep1")).toEqual({ deploymentId: "dep1", tab: null, date: null });
   });
 
@@ -45,12 +47,12 @@ describe("liveStore link selection", () => {
   });
 
   it("selects the deployment, view and day; picking another deployment returns to latest", async () => {
-    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Account", date: "2026-10-06" });
+    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Positions", date: "2026-10-06" });
     const state = useLiveStore.getState();
-    expect([state.selectedDeploymentId, state.accountStateDate, state.requestedTab, state.linkError]).toEqual(["dep1", "2026-10-06", "Account", null]);
+    expect([state.selectedDeploymentId, state.accountStateDate, state.requestedTab, state.linkError]).toEqual(["dep1", "2026-10-06", "Positions", null]);
     useLiveStore.getState().clearRequestedTab();
     expect(useLiveStore.getState().requestedTab).toBeNull();
-    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Account", date: "2026-10-06" });
+    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Positions", date: "2026-10-06" });
     useLiveStore.getState().selectDeployment("dep2");
     expect(useLiveStore.getState().accountStateDate).toBeNull();
     expect(useLiveStore.getState().requestedTab).toBeNull();
@@ -66,9 +68,9 @@ describe("liveStore link selection", () => {
       { name: "crypto", url: "a", available: true, error: null, kill_switch_active: false, deployments: [] },
       { name: "dip", url: "b", available: true, error: null, kill_switch_active: false, deployments: [deployment] }] };
     vi.mocked(api.getLiveOverview).mockResolvedValue(overview);
-    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Account", date: null });
+    await useLiveStore.getState().openLink({ deploymentId: "dep1", tab: "Positions", date: null });
     const state = useLiveStore.getState();
-    expect([state.selectedDaemon, state.selectedDeploymentId, state.requestedTab, state.view]).toEqual(["dip", "dep1", "Account", "daemon"]);
+    expect([state.selectedDaemon, state.selectedDeploymentId, state.requestedTab, state.view]).toEqual(["dip", "dep1", "Positions", "daemon"]);
     await useLiveStore.getState().openLink({ deploymentId: "gone", tab: null, date: null });
     expect(useLiveStore.getState().linkError).toContain("none of the configured live daemons");
   });

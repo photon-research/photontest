@@ -1,4 +1,5 @@
-"""Run the sample weights book beside a sleeve of limit orders on one account, on made-up data, and print the results.
+"""Run the sample weights book beside a sleeve of limit orders on one account, on made-up data, print the results and
+write the report page.
 
     python examples/weight_books/run_sample_book.py
 
@@ -42,6 +43,8 @@ def main() -> None:
             print(f"{name:6s} trades {len(item.get('trades') or []):5d}")
     print("\nThe book's weights after the last close and after the next open:")
     print(pt.latest_weights(core, data).round(3))
+    report = pt.write_report(result, "sample_book_report", data=data, benchmark="IDX")  # beside the index, bought and held
+    print(f"\nOpen in your browser: {report}")
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def _scope_portfolio(expression, *, start_reader=False):
     return strategies, frame
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_multi_member_stats_group_is_refused_before_runtime_fallback(core):
     from photontest.engine.run import run_backtest
     # The equity statistics of a multi-strategy group are its own since gap batch D
@@ -99,16 +99,6 @@ def test_multi_member_stats_group_is_refused_before_runtime_fallback(core):
                      'stats_groups': [{'name': 'Pair', 'strategies': ['Main', 'Fixed']}]})
 
 
-@pytest.mark.parametrize('expr', ['1+S.TWEQ', '1+Extern(@Main,S.DDPct)'])
-def test_unrelated_start_allocation_does_not_block_settled_scope(expr):
-    from photontest.engine.core.harness import run_parity
-    def build():
-        strategies, frame = _scope_portfolio(expr)
-        return strategies, frame, {'bar_core': 'off'}, 10000.
-    report = run_parity(build)
-    assert report.ok, report.mismatch
-
-
 @pytest.mark.parametrize('expr', ['1+S.DDPct', '1+Extern(@Fixed,S.DDPct)', '1+Combined(S.DDPct)'])
 def test_referenced_start_allocation_remains_refused(expr):
     from photontest.engine.run import run_backtest
@@ -117,7 +107,7 @@ def test_referenced_start_allocation_remains_refused(expr):
         run_backtest(strategies, frame, 10000., {'bar_core': 'off'})
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_declared_hourly_statistics_refused_even_with_one_bar_per_day(core):
     import pandas as pd
     from photontest.engine.run import run_backtest

@@ -23,6 +23,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { metricColumn } from "@/utils/metricColumn";
 import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
 import { primaryCurveKey } from "@/utils/resultPeriod";
+import { sharedReturns } from "@/utils/strategyStats";
 import { earned } from "@/utils/returns";
 import { downloadCsv } from "@/utils/csv";
 import { downloadXlsx } from "@/utils/xlsx";
@@ -131,7 +132,13 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
     return () => { cancelled = true; };
   }, [runKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const completedIds = useMemo(() => runs.map((r) => r.runId).filter((id) => results.has(id)), [runs, results]);
+  // Optimize, Scan and Orders leave no equity curve: ticked, they are named and left out.
+  const [completedIds, leftOut] = useMemo(() => {
+    const loaded = runs.flatMap((r) => results.get(r.runId) ?? []);
+    const without = loaded.filter((r) => !r.equity_series?.dates?.length);
+    const words = (r: RunResult) => `#${r.run_number} ${(r.kind ?? "").replace(/^rts_(.)/, (_, c: string) => c.toUpperCase())}`;
+    return [loaded.filter((r) => !without.includes(r)).map((r) => r.id), without.map(words).join(", ")];
+  }, [runs, results]);
   const splitDate = scopeState.splitDate ?? defaultSplitDate([...results.values()]);
   const win = periodWindow(period, splitDate, scopeState.customStart ?? null, scopeState.customEnd ?? null);
 
@@ -442,6 +449,17 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
     [runs, results, hidden, runName, colorOf, focusedRunId],
   );
 
+  // On the days of the statistics above, in the order the runs were ticked.
+  const correlation = useMemo(
+    () => sharedReturns(sidePanel.kind !== "correlation" ? [] : chartRuns.flatMap(({ runId, label }, i) => {
+      const series = results.get(runId)?.equity_series;
+      const own = stats.filter((row) => row.run_id === runId);
+      const taken = chartRuns.findIndex((run) => run.label === label) < i;
+      return series ? [{ label: taken ? `${label} (${i + 1})` : label, series, start: own[0]?.start, end: own[own.length - 1]?.end }] : [];
+    })),
+    [chartRuns, results, stats, sidePanel.kind],
+  );
+
   const benchmarks: BenchmarkCurve[] = useMemo(() => {
     const seen = new Set<string>();
     const out: BenchmarkCurve[] = [];
@@ -547,7 +565,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
       {rowMode === "strategies" ? (
         <StrategyView
           runs={runs
-            .filter((ref) => results.has(ref.runId))
+            .filter((ref) => completedIds.includes(ref.runId))
             .map((ref) => {
               const info = runName(ref.runId);
               return {
@@ -599,7 +617,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
                 <button role="menuitem" type="button" onClick={handleCsv} className="block w-full px-3 py-1 text-left text-mini text-slate-300 hover:bg-slate-800">Table (CSV)</button>
                 <button role="menuitem" type="button" onClick={handleXlsx} className="block w-full px-3 py-1 text-left text-mini text-slate-300 hover:bg-slate-800">Table (XLSX)</button>
                 <button role="menuitem" type="button" onClick={() => { equityChartRef.current?.downloadPng(`equity-${equityMode}`); setExportOpen(false); }} className="block w-full px-3 py-1 text-left text-mini text-slate-300 hover:bg-slate-800">Equity chart (PNG)</button>
-                {sidePanel.open && (
+                {sidePanel.open && sidePanel.kind !== "correlation" && (
                   <button role="menuitem" type="button" onClick={() => { sideChartRef.current?.downloadPng(sidePanel.kind === "periods" ? `period-returns-${periodFreq}` : sidePanel.kind); setExportOpen(false); }} className="block w-full px-3 py-1 text-left text-mini text-slate-300 hover:bg-slate-800">Panel chart (PNG)</button>
                 )}
               </div>
@@ -620,6 +638,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
             <span className="ml-auto text-mini text-slate-500">↑↓ focus · Space hide · B baseline · F2 rename · ←→ chart</span>
           </header>
           {statsError && <div className="px-3 py-1.5 text-mini text-red-400">{statsError}</div>}
+          {leftOut && <div className="px-3 py-1.5 text-mini text-slate-400">Left out, no curve: {leftOut}</div>}
           <DataTable
             columns={tableColumns}
             rows={rows}
@@ -662,6 +681,7 @@ export default function Workbench({ scope, sessionName, notice, emptyHint, focus
                 onFocusItem={focusItem}
                 chartRef={sideChartRef}
                 noun="runs"
+                correlation={correlation}
               />
             </div>
           )}

@@ -235,8 +235,15 @@ class LibraryService:
 
     # --- Load ---
 
-    def load(self, root_id: str, rel_path: str) -> dict:
-        root_path = self._get_root_path(root_id)
+    def load(self, root_id: str | None, rel_path: str) -> dict:
+        """A file of a library folder, or without ``root_id`` the file of that whole path."""
+        if root_id is None:
+            whole = Path(os.path.expanduser(rel_path))
+            if not whole.is_absolute() or whole.suffix not in self._ALLOWED_EXTS:
+                raise ValueError("Give the whole path of an .rts, .pts or .py file")
+            root_path, rel_path = whole.resolve().parent, whole.resolve().name
+        else:
+            root_path = self._get_root_path(root_id)
         if root_id == self._builtin_rts_id and rel_path in self._quickstart_scripts():
             return self._open_example_copy(self._quickstart_scripts()[rel_path])
         file_path = (root_path / rel_path).resolve()
@@ -562,6 +569,19 @@ def save_rts_file(path: Path, text: str, stamp: dict | None, *, base_sha: str | 
     finally:
         tmp.unlink(missing_ok=True)
     return _stamp(data, path.stat(), encoding)
+
+
+def copy_rts_file(path: Path, text: str, stamp: dict | None) -> tuple[Path, dict]:
+    """Write ``text`` to a new file beside ``path``, "name (copy).rts", as ``path`` is written; the file and its stamp."""
+    number = 1
+    while (copy := path.with_name(f"{path.stem} (copy{f' {number}' if number > 1 else ''}){path.suffix}")).exists():
+        number += 1
+    if not stamp and path.exists():
+        stamp = read_rts_file(path)[1]
+    try:
+        return copy, save_rts_file(copy, text, stamp, force=True)
+    except RtsNeedsUtf8:
+        return copy, save_rts_file(copy, text, stamp, force=True, to_utf8=True)
 
 
 def _encodes(ch: str, encoding: str) -> bool:

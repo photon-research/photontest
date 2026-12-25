@@ -8,7 +8,7 @@ from typing import Optional
 from photontest.metrics.calculator import MetricsCalculator, stored_row
 
 from ..domain.models import ResultModel, RunRecord
-from .analytics import result_series
+from .analytics import account_trades, result_series
 
 
 def export_metrics_csv(result: ResultModel) -> bytes:
@@ -33,11 +33,12 @@ def export_trades_csv(result: ResultModel) -> bytes:
     return output.getvalue().encode('utf-8')
 
 def _stored_results(result: ResultModel) -> list[dict]:
-    """A stored run as the engine's result rows: the account with every trade, then each strategy."""
+    """A stored run as the engine's result rows: the account with its own trades, then each strategy and tracker."""
     series, first = result_series(result), result.portfolio_metrics.get("Initial Capital")
     if not {"Combined", "Portfolio"} & set(result.equity_curves):
         return []
-    rows = [{**stored_row(series, start=first), "strategy_name": "PORTFOLIO", "trades": result.trades}]
+    rows = [{**stored_row(series, start=first), "strategy_name": "PORTFOLIO",
+             "trades": account_trades(result.trades)}]
     for row in result.strategy_metrics:
         name, key = row.get("name"), f"Strategy: {row.get('name')} [alloc]"
         if key in result.equity_curves:

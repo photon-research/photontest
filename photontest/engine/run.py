@@ -71,6 +71,7 @@ from photontest.engine.session import simulate as session_simulate
 from photontest.engine import orders_mode
 from photontest.engine.driver import run_simulation
 from photontest.engine.types import CoarseExecutionBindings
+from photontest.engine.group_limits import unkept_group_limits
 from photontest.engine.fallbacks import ADVISORY_STAGES, exec_ignored_notes, fallback_summary, money_path_fallbacks
 from photontest.engine.indicators import build_in_column_blocks, compute_indicators, indicator_footprint
 from photontest.engine.indicator_registry import ast_to_indicator_name, indicator_name_to_request
@@ -229,9 +230,9 @@ class _BuildWarningCollector:
 
 
 def _causal_check_off_notes(specs: Any, *, live: bool = False) -> list[dict[str, Any]]:
-    """The info lines on script columns that ran without the look-ahead check: one naming those set to
-    ``causal_check = off``, one naming the weights books that left the opt-in check of a backtest off (not in a live
-    step, which checks by default).
+    """The info lines on the look-ahead check of script columns: one naming those set to ``causal_check = off``, one
+    naming the weights books that left the opt-in check of a backtest off (not in a live step, which checks by
+    default), one naming those that passed (a column that fails stops the run before this).
 
     Both cores emit them: run.py after the feature providers run, the Rust glue next to its clock warnings."""
     from photontest.columns import is_weights_column
@@ -240,6 +241,7 @@ def _causal_check_off_notes(specs: Any, *, live: bool = False) -> list[dict[str,
     off = [f"'{spec.config.get('alias')}'" for spec in specs if spec.config.get("causal_check") == "off"]
     books = [f"'{spec.config.get('alias')}'" for spec in specs
              if not live and spec.config.get("causal_check") is None and is_weights_column(spec.config)]
+    passed = [f"'{spec.config.get('alias')}'" for spec in specs if not live and spec.config.get("causal_check") == "on"]
     messages = []
     if off:
         messages.append("look-ahead checks are off for script columns " + ", ".join(off) + ' (causal_check = "off")')
@@ -247,8 +249,13 @@ def _causal_check_off_notes(specs: Any, *, live: bool = False) -> list[dict[str,
         more = f" and {len(books) - 2} more" if len(books) > 2 else ""
         messages.append(f"look-ahead was not checked in the weights book columns {', '.join(books[:2])}{more}: the "
                         "check is opt-in in backtests; run once with the option check_columns=True")
-    return [{"stage": "info", "handler": "causal_check_off", "exception_type": "Info", "fallback_action": "not_checked",
-             "message": message} for message in messages]
+    notes = [{"stage": "info", "handler": "causal_check_off", "exception_type": "Info",
+              "fallback_action": "not_checked", "message": message} for message in messages]
+    if passed:
+        more = f" and {len(passed) - 2} more" if len(passed) > 2 else ""
+        notes.append({"stage": "info", "handler": "causal_check_passed", "exception_type": "Info",
+                      "fallback_action": "none", "message": f"look-ahead check passed: {', '.join(passed[:2])}{more}"})
+    return notes
 
 
 def _emit_build_warning(
@@ -2411,12 +2418,21 @@ def run_backtest(
         options = {**(options or {}), "track_excursions": True}  # without it they read 0
     options = rust_dispatch.with_engine_default(options)
     if rust_dispatch.requested(options):
-        return _say_data_notices(rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _run_backtest_scheduled), options)
+        return _say_data_notices(rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _test_on_python), options)
     if (options or {}).get("_event_holdings"):
         raise ValueError("event holdings run on the Rust core only (core='rust' or 'rust_only')")
     if (options or {}).get("shrink_to_fit") is not None:
         raise ValueError("Settings ShrinkToFit runs on the Rust core only (core='rust')")
-    return _say_data_notices(_run_backtest_scheduled(strategies, df_or_cache, initial_capital, options), options)
+    return _say_data_notices(_test_on_python(strategies, df_or_cache, initial_capital, options), options)
+
+
+def _test_on_python(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapping[str, Any] | None) -> Any:
+    """A test on the Python engine stops at a StatsGroup limit that this engine would leave out (``group_limits``). Next-bar orders
+    and the preparation of a live stop also come here and are no tests: every live path is one of the two."""
+    if orders_mode._ACTIVE.get() is None and not (options or {}).get("_setup_locals_sink"):
+        if unkept := unkept_group_limits(coerce_strategies(strategies)[0], options):
+            raise ValueError("; ".join(unkept))
+    return _run_backtest_scheduled(strategies, df_or_cache, initial_capital, options)
 
 
 def _check_bar_times(strategies: Any, df_or_cache: Any, options: Mapping[str, Any] | None) -> None:

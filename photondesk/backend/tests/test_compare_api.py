@@ -154,6 +154,21 @@ async def test_changed_vs_baseline_lists_config_differences(client, stores):
 
 
 @pytest.mark.asyncio
+async def test_changed_vs_baseline_counts_the_lines_of_a_script(client, stores):
+    """A script's run has no settings of its own to compare: its text says what changed."""
+    text = "Settings:\n    AccountSize: 1\nStrategy: A\n    Side: Long\n"
+    texts = [text, text.replace(": 1", ": 2").replace("Long", "Short"), text + "// a note\n", text]
+    runs = []
+    for source in texts:
+        run, _, _ = _completed_run(*stores)
+        stores[1]._conn.execute("UPDATE runs SET source_text = ?, source_format = 'rts' WHERE id = ?", (source, run.id))
+        runs.append(run.id)
+    resp = await client.post("/api/stats", json={"run_ids": runs, "period": "full", "baseline_run_id": runs[0]})
+    rows = {r["run_id"]: [change["to"] for change in r["changed"]] for r in resp.json()["rows"]}
+    assert [rows[run] for run in runs] == [[], ["2 lines differ"], ["1 line differs"], []]
+
+
+@pytest.mark.asyncio
 async def test_periods_endpoint_returns_non_cumulative_returns(client, stores):
     run, _, equity = _completed_run(*stores)
     resp = await client.get(f"/api/runs/{run.id}/periods?freq=Y")

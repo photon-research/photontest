@@ -3,7 +3,7 @@
 PhotonTest - High-performance backtesting framework with declarative strategies
 """
 
-__version__ = "0.11.0.post1"
+__version__ = "0.12.0"
 
 # Import available modules
 from . import data
@@ -71,6 +71,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "weights": "tree",
     "write_series_value": "series",
     "write_report": "cli_results",
+    "compare_trades": "research.compare_trades",
 }
 
 #: Submodules reachable as attributes without being imported eagerly.
@@ -133,6 +134,7 @@ __all__ = [
     "summary",
     "trades_frame",
     "write_report",
+    "compare_trades",
     "metrics",
     "calculate_metrics",
     "calculate_stats",

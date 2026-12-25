@@ -52,6 +52,17 @@ def _config_changes(baseline_config: dict | None, config: dict | None) -> list[d
     ]
 
 
+def _script_changes(baseline: dict, run: dict) -> list[dict]:
+    """How many lines of the script differ: what is left to say when no setting does."""
+    from photondesk.services.run_source import diff_lines
+
+    if not baseline["source_text"] or not run["source_text"]:
+        return []
+    _, added, removed = diff_lines(baseline["source_text"], run["source_text"])
+    lines = max(added, removed)
+    return [{"key": "script", "from": None, "to": f"{lines} line{' differs' if lines == 1 else 's differ'}"}] if lines else []
+
+
 @router.get("/metrics/registry")
 def get_metric_registry():
     """Ordered metric list with labels, groups, units and polarity."""
@@ -79,6 +90,7 @@ def post_stats(body: StatsRequest):
             )
             changed = (
                 _config_changes(baseline.portfolio_config, run.portfolio_config)
+                or _script_changes(store.get_source(baseline.id), store.get_source(run.id))
                 if baseline is not None and baseline.id != run.id
                 else []
             )

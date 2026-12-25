@@ -29,6 +29,8 @@ import type {
   DeploymentCheck,
   PaperAnswer,
   LiveDays,
+  NextOrders,
+  LiveTrades,
   DayReport,
 } from "@/types/live";
 
@@ -145,8 +147,13 @@ export async function updateDeployment(
 
 // Operator actions: the reason goes into the daemon's operator audit log.
 /** The session's script on the paper account: only checked, or with `create` its deployment, not started. */
-export async function preparePaper(sessionId: string, create: boolean): Promise<PaperAnswer> {
-  return apiPost<PaperAnswer>(d("/live/paper"), { session_id: sessionId, create }, LIVE_CHECK);
+export async function preparePaper(sessionId: string, create: boolean, digest = ""): Promise<PaperAnswer> {
+  return apiPost<PaperAnswer>(d("/live/paper"), { session_id: sessionId, create, digest }, LIVE_CHECK);
+}
+
+/** What `photontest -check SCRIPT --live` says of the session's script. It needs no PhotonLive. */
+export async function checkForLive(sessionId: string): Promise<Pick<DeploymentCheck, "problems" | "script">> {
+  return apiGet(`/sessions/${encodeURIComponent(sessionId)}/live-check`, LIVE_CHECK);
 }
 
 export async function validateDeployment(id: string): Promise<DeploymentCheck> {
@@ -198,8 +205,8 @@ export async function getLiveState(id: string): Promise<LiveState> {
   return apiGet<LiveState>(d(`/live/deployments/${id}/live-state`));
 }
 
-export async function getFaultTable(): Promise<FaultRuleRow[]> {
-  return apiGet<FaultRuleRow[]>(d("/live/faults"));
+export async function getFaultTable(deploymentId: string): Promise<FaultRuleRow[]> {
+  return apiGet<FaultRuleRow[]>(d(`/live/faults?deployment_id=${encodeURIComponent(deploymentId)}`));
 }
 
 export async function listAuditEvents(deploymentId?: string, limit = 100): Promise<AuditEvent[]> {
@@ -223,6 +230,17 @@ export async function getDays(id: string): Promise<LiveDays> {
 
 export async function getDay(id: string, date: string): Promise<DayReport> {
   return apiGet<DayReport>(d(`/live/deployments/${encodeURIComponent(id)}/days/${encodeURIComponent(date)}`));
+}
+
+/** The next event and the last asked orders; `ask` works them out now, and why `symbol` is not bought (it sends nothing). */
+export async function getNextOrders(id: string, ask = false, symbol = ""): Promise<NextOrders> {
+  const url = d(`/live/deployments/${encodeURIComponent(id)}/next${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`);
+  return ask ? apiPost<NextOrders>(url, {}, LIVE_CHECK) : apiGet<NextOrders>(url);
+}
+
+/** Round trips and what is still open, from the server's stored fills. */
+export async function getLiveTrades(id: string): Promise<LiveTrades> {
+  return apiGet<LiveTrades>(d(`/live/deployments/${encodeURIComponent(id)}/trades`));
 }
 
 export async function getPaperResults(id: string): Promise<PaperResults> {

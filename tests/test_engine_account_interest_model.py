@@ -268,7 +268,7 @@ def test_active_short_with_invalid_mark_still_fails_valuation() -> None:
         )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_active_short_with_invalid_mark_charges_entry_basis_in_warn_mode(bar_core) -> None:
     # The native entry-price interest basis remains known even when a later mark is missing.
     prices = np.asarray([[100.0], [float("nan")], [100.0]], dtype=np.float64)

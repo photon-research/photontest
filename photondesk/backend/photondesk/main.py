@@ -68,7 +68,6 @@ from photondesk.services.journal_store import JournalStore
 from photondesk.services.library_service import LibraryService
 from photondesk.services.task_supervisor import TaskSupervisor
 from photondesk.services.comparison_store import ComparisonStore
-from photondesk.services.engine_warmup import EngineWarmup
 
 
 def _product_version() -> str:
@@ -85,7 +84,7 @@ def _product_version() -> str:
     try:
         return version("photontest")
     except PackageNotFoundError:
-        return "0.11.0.post1"
+        return "0.12.0"
 
 
 PRODUCT_VERSION = _product_version()
@@ -119,7 +118,6 @@ _annotation_store: AnnotationStore | None = None
 _journal_store: JournalStore | None = None
 _library_service: LibraryService | None = None
 _comparison_store: ComparisonStore | None = None
-_engine_warmup = EngineWarmup()
 _task_supervisor = TaskSupervisor()
 
 
@@ -239,9 +237,7 @@ async def lifespan(app: FastAPI):
     if alone:
         _run_store.recover_interrupted_runs()
     _task_supervisor.start()
-    _run_manager = RunManager(_run_store, task_supervisor=_task_supervisor, warmup=_engine_warmup)
-    # Without the Rust core: compile (or load) the Python engine now, so the first run does not.
-    _engine_warmup.start()
+    _run_manager = RunManager(_run_store, task_supervisor=_task_supervisor)
     _workspace_store = WorkspaceStore(workspace_conn)
     _live_bridges = load_bridges() if live_router is not None else []
     _live_bridge = _live_bridges[0] if _live_bridges else None
@@ -279,7 +275,6 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        _engine_warmup.stop()
         await _task_supervisor.shutdown()
         _run_manager.close()
         if _agent_service is not None:
@@ -402,7 +397,6 @@ async def health() -> dict:
         "status": "ok",
         "version": PRODUCT_VERSION,
         "frontend_version": _frontend_version,
-        "engine_warmup": _engine_warmup.snapshot(),
         # Live routes are mounted only with the launcher's capability; the shell
         # skips its live daemon probe when they are not (no 404 on every focus).
         "live_routes": bool(_capability) and live_router is not None,

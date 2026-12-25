@@ -137,6 +137,8 @@ class RunSummary(BaseModel):
     optimization_id: str | None = None
     # "agent" for a run an external agent submitted (POST /api/rts/run).
     source_kind: str | None = None
+    # A script's operation ("rts_test", "rts_optimize", ...); None for a backtest of a portfolio.
+    kind: str | None = None
     # True for a script run that shows days its script has set aside: they are already viewed.
     shows_days_set_aside: bool = False
 
@@ -247,6 +249,8 @@ class RunStart(BaseModel):
     # rts_test only: show the days set aside alone, once, with the reason; reopen allows another look.
     open_holdout: str | None = None
     reopen: bool = False
+    # rts_test only: the frozen script the portfolio's file is followed with (GET .../follow), instead of its text.
+    follow: str | None = None
 
 
 class OhlcBar(BaseModel):
@@ -267,6 +271,12 @@ class RunBarsOut(BaseModel):
 class ProbeRequest(BaseModel):
     """Optional single-expression override for the one-click probe (X25)."""
     expression: str | None = None
+
+
+class CompareFileRequest(BaseModel):
+    """A trade file dropped on a run: its name and what it holds."""
+    name: str
+    text: str
 
 
 class ExplainRequest(BaseModel):
@@ -562,9 +572,8 @@ class WalkForwardOptimizeRequest(BaseModel):
     method: Literal["grid", "random", "genetic", "bayesian"] = "grid"
     n_windows: int = 3
     anchored: bool = True       # expanding IS; False = rolling
-    # P2.4: default > 0 so a client that omits warmup_bars still gets WARM-indicator OOS windows
-    # (cold start biases the OOS curve). Mirrors the research core DEFAULT_WFO_WARMUP_BARS=60;
-    # the core clamps it to available pre-window history, so it never starves short series.
+    # Bars the winner trades before each OOS window, so it opens with its positions (0 = flat). Mirrors the
+    # research core DEFAULT_WFO_WARMUP_BARS=60; indicators read all earlier bars either way.
     warmup_bars: int = 60
     in_sample_bars: int | None = None  # windows_from_spec bridge (RealTest-style bar counts)
     oos_bars: int | None = None

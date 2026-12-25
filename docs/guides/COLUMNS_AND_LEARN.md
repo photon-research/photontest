@@ -324,8 +324,8 @@ rolling statistics round a little differently when history starts later. Two mis
 
 In **backtests**, look-ahead checks are **off by default** so ordinary runs do not recompute a column four to five
 times. Turn them on for a column with `causal_check = "on"` (RTS: `Column(..., causal_check = "on")`; Python:
-`pt.Column(..., causal_check="on")` or `pt.weights(..., causal_check="on")`), or for every column and weights book of a
-run with the run option `check_columns: True` (a `causal_check` on an item wins). Learn audits check columns by default.
+`pt.Column(..., causal_check="on")`), or for every column and weights book of a run with the run option
+`check_columns: True` (a `causal_check` on an item wins). Learn audits check columns by default.
 In live and paper trading the checks are always on. Activation refuses an explicit `causal_check = "off"`
 ([section 21](#21-live-and-paper-trading)). One test runs in a backtest by default: the open-time test (below) of a
 weights book that reads an `at: open` series (three more runs of the book; `causal_check = "off"` skips it).
@@ -1253,7 +1253,7 @@ Each refusal is a clear message that names the `Learn` item.
   through a Library or Data item. Their value moves with the test window (the data's last bar, a holdout,
   `NumBars`), so a forecast would depend on bars after its date, and a live run would read its own dates.
   Backtests, `-check`, live activation and `photontest learn fit --deployment` refuse it. `-check --mode optimize`
-  reads the Learn items of every candidate of the grid, so a read that only one parameter value keeps (such as
+  reads the Learn items of every candidate that Optimize will try, so a read that only one parameter value keeps (such as
   `IF(UseDate, ...)`) is refused before Optimize starts. Write the date as a number. A strategy rule may still read
   them.
 - **`Learn(` anywhere but a whole Data item.** Put any arithmetic in another Data item that reads it.

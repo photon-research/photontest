@@ -101,7 +101,7 @@ def test_carried_working_order_is_not_in_current_ordersum():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_entryskip_ordersum_skips_a_cell_its_entry_score_dropped(bar_core):
     # SEL-3: under a Python selector a non-finite EntryScore drops the cell from the
     # creation order, but it stayed in the scheduled mask, so EntrySkip's OrderSum counted

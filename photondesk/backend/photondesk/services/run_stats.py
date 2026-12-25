@@ -28,6 +28,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from photontest.app_services.services.analytics import account_trades
+
 _PRIMARY_KEYS = ("Combined", "Portfolio")
 _CACHE_MAX = 1024
 _cache: OrderedDict[tuple, tuple[dict, dict]] = OrderedDict()
@@ -168,11 +170,12 @@ def percent_curves(series: dict) -> dict[str, list]:
 
 def window_percent(percent: dict, i0: int, i1: int) -> dict[str, Any]:
     """A stored strategy's percent curve for bars ``[i0, i1]`` and the bar before; NaN where it has no percentage."""
+    from photontest.research.result_slicing import window_percent_start
+
     if not percent.get("equity_curve_percent"):
         return {}
     grown = [float("nan") if v is None else float(v) for v in percent["equity_curve_percent"][max(i0 - 1, 0):i1 + 1]]
-    grows = i0 > 0 and percent.get("realtest_compounded") is not False  # else every window measures on the same start
-    return {"equity_curve_percent": grown, "percent_start": grown[0] if grows else percent["percent_start"]}
+    return {"equity_curve_percent": grown, "percent_start": window_percent_start(percent, i0)}
 
 
 def compute_window_metrics(run: Any, start: str | None = None, end: str | None = None) -> dict[str, Any]:
@@ -211,26 +214,10 @@ def compute_window_metrics(run: Any, start: str | None = None, end: str | None =
 
 def window_accounting(accounting: dict, dates: list, i0: int, i1: int, intraday: bool) -> dict[str, Any]:
     """An RTS Test row's stored RealTest accounting for bars ``[i0, i1]``, as the engine's metrics read it."""
-    profit = list(accounting["realtest_period_profit"])
-    first = accounting.get("realtest_first_entry_date")
-    if first is not None and not intraday:
-        first = _day(first)  # daily bars are stored by date; the entry may keep its time and zone
-    if first is not None and i0 > 0 and pd.Timestamp(first) < pd.Timestamp(dates[i0]):
-        # Held when the window opens: it compounds from the opening-capital bar before it.
-        first = dates[i0 - 1]
-    # A run that does not compound measures every window on the same start; its drawdown falls from what it had by then.
-    prior, grows = float(sum(profit[:i0])), accounting["realtest_compounded"]
-    return {
-        **accounting,
-        "realtest_start_equity": float(accounting["realtest_start_equity"]) + (prior if grows else 0.0),
-        "realtest_prior_profit": 0.0 if grows else prior,
-        "realtest_first_entry_date": first,
-        "realtest_period_profit": profit[i0:i1 + 1],
-        "realtest_period_allocation": list(accounting["realtest_period_allocation"])[i0:i1 + 1],
-        **({"realtest_session_high": accounting["realtest_session_high"][i0:i1 + 1]} if "realtest_session_high" in accounting else {}),
-        # Intraday bars keep the equity's timestamps; the calculator rolls the periods up to sessions.
-        **({} if intraday else {"bar_dates": list(dates[i0:i1 + 1])}),
-    }
+    from photontest.research.result_slicing import window_accounting as cut
+
+    # Intraday bars keep the equity's timestamps; the calculator rolls the periods up to sessions.
+    return {**accounting, **cut(accounting, dates, i0, i1 + 1), **({} if intraday else {"bar_dates": list(dates[i0:i1 + 1])})}
 
 
 def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: int) -> tuple[dict, dict]:
@@ -248,7 +235,7 @@ def _calculate(run: Any, dates: list, curve: list, series: dict, i0: int, i1: in
         equity = [float(v) for v in curve[: i1 + 1]]
 
     trades = []
-    for trade in run.trades or []:
+    for trade in account_trades(run.trades or []):
         exit_idx = _trade_exit_index(trade)
         if exit_idx is None or i0 <= exit_idx <= i1:
             trades.append(_rebased_trade(trade, offset) if offset else trade)
@@ -349,7 +336,7 @@ def exposure_series(run: Any) -> dict[str, Any]:
     out_dates, values = exposure_values(
         curve,
         float(stored_initial if stored_initial is not None else curve[0]),
-        list(run.trades or []),
+        account_trades(run.trades or []),
         series,
         dates,
         gross_exposure_frac=stored_exposure.get("Combined"),

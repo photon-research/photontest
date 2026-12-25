@@ -156,7 +156,7 @@ def test_split_adjusts_pending_orders():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_split_adjusts_raw_entry_price(bar_core):
     """DIV-4: raw_entry_price kept the pre-split price while entry_price and shares were
     adjusted (it also anchors an attached exit's fallback order price)."""
@@ -176,7 +176,7 @@ def test_split_adjusts_raw_entry_price(bar_core):
     assert t["raw_entry_price"] == 100.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_split_adjusts_latent_market_orders(bar_core):
     """DIV-3: a latent (fill_latency_bars) market order kept its pre-split share count:
     100 shares ordered at 200 filled 100 shares at 100 after a 2:1 split."""

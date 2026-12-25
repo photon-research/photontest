@@ -74,7 +74,7 @@ def _assert_real_unchanged(alone, together, row: int) -> None:
 
 def _assert_core_matches_loop(loop, strategies, matrices, **kwargs) -> None:
     core = _run(strategies, matrices, bar_core="auto", **kwargs)
-    assert core.core_path == "core"
+    assert core.core_path is None
     for row in range(len(strategies)):
         _assert_same_row(loop, row, core, row)
     np.testing.assert_array_equal(loop.equity_curves, core.equity_curves)

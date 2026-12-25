@@ -23,7 +23,7 @@ import BreakdownTab from "./BreakdownTab";
 import { PORTFOLIO_VIEW, viewFromUrl, viewToUrl, type BreakdownView } from "@/utils/pnlBreakdown";
 import TabBar, { tabId, tabPanelId } from "@/components/common/TabBar";
 import { Spinner, EmptyState } from "@/components/common/Loading";
-import type { RunResult, RunSummary } from "@/types/run";
+import { hasCurve, type RunResult, type RunSummary } from "@/types/run";
 import { downloadCsv } from "@/utils/csv";
 import { downloadXlsx } from "@/utils/xlsx";
 import { loadMetricRegistry, metricMeta } from "@/utils/metricRegistry";
@@ -32,6 +32,7 @@ import { downloadReport, printReport } from "@/utils/report";
 import { downloadTextFile } from "@/utils/download";
 import { runHint } from "@/utils/runKeys";
 import MenuButton from "@/components/common/MenuButton";
+import CompareFile from "./CompareFile";
 import ShareDialog from "./ShareDialog";
 import { exportRunCode } from "@/api/runs";
 import { getRunCached } from "@/stores/runCache";
@@ -112,17 +113,17 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
     if (openTab.view === "runs") setFocusSignal((v) => v + 1);
   }, [openTab]);
   const newestRunId = useMemo(
-    () => [...(allRuns ?? [])].filter((r) => r.status === "completed").sort((a, b) => b.run_number - a.run_number)[0]?.id ?? null,
+    () => [...(allRuns ?? [])].filter(hasCurve).sort((a, b) => b.run_number - a.run_number)[0]?.id ?? null,
     [allRuns],
   );
 
   // X9: the completed run immediately preceding the active one (highest
-  // run_number < active). Failed/cancelled/running runs are skipped — only
-  // completed runs have a comparable metric set.
+  // run_number < active). Failed/cancelled/running runs and those without a
+  // curve (Optimize, Orders) are skipped: they have no metrics to compare.
   const prevRunId = useMemo(() => {
     if (!sessionId || !allRuns || run?.run_number === undefined) return null;
     const earlier = allRuns
-      .filter((r) => r.status === "completed" && r.run_number < run.run_number)
+      .filter((r) => hasCurve(r) && r.run_number < run.run_number)
       .sort((a, b) => b.run_number - a.run_number);
     return earlier[0]?.id ?? null;
   }, [sessionId, allRuns, run?.run_number]);
@@ -402,6 +403,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
           Share
         </button>
       )}
+      <CompareFile key={run.id} run={run} className="text-slate-500 hover:text-slate-300" />
       <MenuButton
         label="Export"
         title="Export this run"
@@ -442,7 +444,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         actions={actions}
       >
         {run.equity_series && (
-          <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} onChange={setPeriod}>
+          <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen} onChange={setPeriod}>
             {picker && <BenchmarkPicker {...picker} />}
           </PeriodBar>
         )}

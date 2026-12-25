@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 const { postStats, getRunPeriods, getStrategyExposure, getRunCached } = vi.hoisted(() => ({
   postStats: vi.fn(),
@@ -161,6 +161,18 @@ describe("StrategiesTab (strategy drill-down)", () => {
     expect(screen.getByTestId("strategy-chart").getAttribute("data-series")).toBe("Alpha,Beta");
     fireEvent.click(cash);
     expect(screen.queryByTestId("strategy-detail")).toBeNull();
+  });
+
+  it("marks a tracker and leaves it out of what the strategies add to the account", async () => {
+    const run = makeRun("r1");
+    run.equity_series!.curves["Strategy: Part [alloc]"] = [100000, 150000, 200000];
+    setup(run, true, {}, [row("Part", 100000, { is_tracker: true, contribution: null })]);
+    const part = (await waitFor(() => within(grid()).getByText("Part (tracker)"))).closest("tr")!;
+    expect([...part.querySelectorAll("td")].map((c) => c.textContent)).toEqual(
+      ["Part (tracker)", expect.stringContaining("100"), "1.23", "2.50", "—", "0.90"]);
+    await waitFor(() => expect(screen.getByTestId("strategy-chart").getAttribute("data-series")).toBe("Alpha,Beta"));
+    act(() => useCompareStore.setState({ strategyEquityMode: "normalized" }));
+    expect(screen.getByTestId("strategy-chart").getAttribute("data-series")).toBe("Alpha,Beta,Part (tracker)");
   });
 
   it("keeps each strategy's colour by name in the table and the chart", async () => {

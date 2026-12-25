@@ -436,6 +436,33 @@ async def test_update_session_source_syncs_valid_pts(client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["the script", "the guided form"])
+async def test_what_is_taken_out_of_a_portfolio_is_out_of_the_run(client, how):
+    from photondesk.routes.sessions import _build_effective_portfolio_config
+
+    run_settings = {"data_source": "demo_etf", "start_date": "2022-01-01", "end_date": "2022-12-31", "engine_options": {"slippage_bps": 50}}
+    config = {"name": "P", "strategies": [{"name": "S", "entry_setup": "C > ma_20", "exit_rule": "C < ma_20"}], **run_settings}
+    session = (await client.post("/api/sessions", json={"name": "P", "portfolio_config": config, **run_settings})).json()
+    text = (await client.get(f"/api/sessions/{session['id']}")).json()["source_text"]
+    if how == "the script":
+        kept = [line for line in text.splitlines() if "StartDate" not in line and "EndDate" not in line and "lippage" not in line]
+        assert len(kept) == len(text.splitlines()) - 3
+        resp = await client.put(f"/api/sessions/{session['id']}/source", json={"source_text": "\n".join(kept), "source_format": "pts"})
+        assert resp.json()["source_sync_status"] == "synced"
+    else:
+        less = {key: value for key, value in config.items() if key not in ("start_date", "end_date", "engine_options")}
+        resp = await client.put(f"/api/sessions/{session['id']}", json={
+            "portfolio_config": less, "start_date": None, "end_date": None, "engine_options": None})
+        assert "StartDate" not in resp.json()["source_text"]
+    from photondesk.main import _session_store
+
+    used = _build_effective_portfolio_config(_session_store.get(session["id"]))
+    assert used["data_source"] == "demo_etf"
+    assert {key: used.get(key) for key in ("start_date", "end_date", "engine_options")} == {
+        "start_date": None, "end_date": None, "engine_options": None}
+
+
+@pytest.mark.asyncio
 async def test_update_session_source_persists_invalid_pts_as_draft(client):
     create = await client.post(
         "/api/sessions",

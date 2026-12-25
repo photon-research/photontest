@@ -41,9 +41,11 @@ export interface StatsRow {
    *  the line for the account's money that no strategy owns. */
   strategy?: string | null;
   is_portfolio?: boolean;
+  /** A strategy that trades beside the account, not in it. */
+  is_tracker?: boolean;
   /** "engine": saved run-time values; "window": recomputed for the window. */
   source?: "engine" | "window" | "missing";
-  /** Strategy NetProfit as a percent of the portfolio's. */
+  /** Strategy NetProfit as a percent of the portfolio's; null for a tracker. */
   contribution?: number | null;
   /** Correlation of the strategy's bar returns with the portfolio's. */
   corr_to_book?: number | null;

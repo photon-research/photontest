@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({ getReport: vi.fn(), startReport: vi.fn(), cancelReport: vi.fn() }));
 vi.mock("@/api/scriptReports", () => api);
@@ -8,7 +8,7 @@ vi.mock("@/plotly", () => ({ Plot: ({ data }: { data: unknown }) => <div data-te
 import { useScriptReport } from "@/hooks/useScriptReport";
 import ScriptReport from "../ScriptReport";
 import { reportBars, settingsRange } from "../ReportPicture";
-import type { ReportAnswer, ScriptReportJob } from "@/api/scriptReports";
+import type { ReportAnswer, ReportLine, ScriptReportJob } from "@/api/scriptReports";
 
 const answer = (id: string, over: Partial<ReportAnswer> = {}): ReportAnswer =>
   ({ id, title: `T ${id}`, how: "how", table: [["", "a", "b"], [["row", "1", "2"]]], notes: ["a note"], look_closer: null, numbers: null, ...over });
@@ -49,16 +49,30 @@ describe("ScriptReport", () => {
     expect(screen.getByRole("button", { name: "Run again" })).toBeTruthy();
   });
 
-  it("shows the backend's sentences above, any number of columns, and the answers in the order they got ready", async () => {
+  it("shows the backend's sentences above, any number of columns, and the answers in the backend's order", async () => {
     const wide = answer("settings", { table: [["", "a", "b", "c", "d"], [["x", "1", "2", "3", "4"]]] });
     api.getReport.mockResolvedValue(job({ status: "completed", message: null, differs: ["The script was edited after this run."], report: { answers: [wide, answer("costs"), answer("best_trades"), answer("new_one")], tries: "at least 3", tries_note: "kept in a file" } }));
     render(<Page />);
     await settle();
     expect(screen.getByText("The script was edited after this run.")).toBeTruthy();
     expect(screen.getByText("at least 3").title).toBe("kept in a file");
-    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["T new_one", "T best_trades", "T costs", "T settings"]);
+    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["T settings", "T costs", "T best_trades", "T new_one"]);
     expect(screen.getByTestId("answer-settings").querySelectorAll("td")).toHaveLength(5);
     expect(screen.queryByTestId("plot")).toBeNull();
+  });
+
+  it("puts one line per question on top and shows its numbers on a click", async () => {
+    const line = (id: string, answer: ReportLine["answer"]): ReportLine => ({ id, question: `Q ${id}?`, answer, line: `Because ${id}.` });
+    api.getReport.mockResolvedValue(job({ report: { answers: [answer("costs"), answer("settings", { look_closer: "a; b" }), answer("timing")], conclusion: [line("settings", "look closer"), line("costs", "fine")] } }));
+    render(<Page />);
+    await settle();
+    const lines = within(screen.getByTestId("conclusion")).getAllByRole("group");
+    expect(lines.map((row) => row.textContent)).toEqual(["look closerQ settings?Because settings.", "fineQ costs?Because costs.", "T timing"]);
+    expect(screen.queryByTestId("answer-settings")).toBeNull();
+    fireEvent.click(screen.getByText("Because settings."));
+    await settle();
+    expect(screen.getByTestId("answer-settings").textContent).toContain("look closer: a; b");
+    expect(screen.queryByTestId("answer-costs")).toBeNull();
   });
 
   it("says why a report could not start", async () => {
@@ -77,7 +91,7 @@ describe("report pictures", () => {
     expect(reportBars(answer("costs", { numbers: { steps: [{ step: "1x", annual_return_pct: 11 }, { step: "2x", error: "no" }] } }))).toEqual({ labels: ["1x"], series: [{ name: "a year", values: [11] }] });
     expect(reportBars(answer("groups", { numbers: { groups: ["lowest", "highest"], bars: { 1: { average: [0.5, null] } } } }))).toEqual({ labels: ["lowest", "highest"], series: [{ name: "1 bar", values: [50, null] }] });
     expect(reportBars(answer("years", { numbers: { 5: { 2020: { value: 0.25 } }, 20: { 2021: { value: 0.5 } } } }))).toEqual({ labels: ["2020", "2021"], series: [{ name: "5 bars", values: [25, null] }, { name: "20 bars", values: [null, 50] }] });
-    expect(reportBars(answer("path", { numbers: { 1: 0.5, "-5": -0.25 } }))).toEqual({ labels: ["before 5", "after 1"], series: [{ name: "difference", values: [-25, 50] }] });
+    expect(reportBars(answer("path", { numbers: { 0: 0.1, 1: 0.5, "-5": -0.25 } }))).toEqual({ labels: ["before 5", "day 0", "after 1"], series: [{ name: "difference", values: [-25, 10, 50] }] });
     expect(reportBars(answer("timing", { numbers: { later: [{ days: 0, annual: 12 }, { days: 5, annual: 8 }] } }))).toEqual({ labels: ["as held", "5 later"], series: [{ name: "a year", values: [12, 8] }] });
     expect(reportBars(answer("day", { numbers: { days: [{ day: "as written", annual_return_pct: 12 }, { day: "Monday", error: "no" }] } }))).toEqual({ labels: ["as written"], series: [{ name: "a year", values: [12] }] });
     expect(reportBars(answer("market"))).toBeNull();

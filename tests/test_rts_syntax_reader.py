@@ -5,6 +5,8 @@ import pytest
 from photontest.app_services.domain.portfolio_config import PortfolioConfig
 from photontest.realtest_source_models import RealTestSourceModel
 from photontest.rt_audit import audit_rts_file
+from photontest.realtest_execution import run_rts
+from photontest.rts_check import RtsRefusal, check_rts
 from photontest.rts_import import _strip_comments, import_rts, parse_rts_text
 
 
@@ -19,7 +21,7 @@ def _import(tmp_path: Path, text: str):
 def test_repeated_ordinary_elements_refuse_before_dict_collapse(tmp_path, section, second_key):
     _, notes = _import(tmp_path, f"{section}\nEntrySetup: 1\nQuantity: 1\n{second_key}: 2\n"
                        + ("Strategy: Probe\nUsing: Common\n" if section.startswith("Template") else ""))
-    assert any(n.level == "error" and "Duplicate strategy element" in n.message
+    assert any(n.level == "error" and "only one can count" in n.message
                and "Quantity" in n.message for n in notes)
 
 
@@ -159,3 +161,111 @@ def test_quoted_truthiness_does_not_change_declarations(tmp_path):
     cfg, notes = _import(tmp_path, 'Strategy: Probe\nEntrySetup: "0"\nExitRule: "0"\nCompounded: "False"\n')
     assert cfg["strategies"][0]["exit_rule"] == "1"
     assert any(n.level == "error" and "Compounded" in n.path for n in notes)
+
+
+_HEAD = "Settings:\n    DataFile: bars.csv\n    BarSize: Daily\n    AccountSize: 100000\n"  # lines 1 to 4
+_RULES = "    EntrySetup: C > O\n    ExitRule: BarsHeld >= 1\n"
+
+
+def _refusals(tmp_path, text, name="case.rts"):
+    """``[(file, line, message)]`` of the errors ``-check`` prints; the run and its check share them."""
+    (tmp_path / "bars.csv").write_text("Date,Symbol,Open,High,Low,Close,Volume\n" + "".join(
+        f"2024-01-0{day},{symbol},10,12,9,11,100\n" for day in (2, 3, 4, 5) for symbol in ("AAA", "BBB")))
+    source = tmp_path / name
+    source.write_text(text, encoding="utf-8")
+    return [(Path(row.file).name, row.line, row.message) for row in check_rts(source) if row.severity == "error"]
+
+
+@pytest.mark.parametrize("block, line, dropped", [
+    ("Strategy: A\n    Side Short\n" + _RULES, 6, "'Side Short'"),
+    (f"Strategy: A\n{_RULES}StatsGroup: G\n    MaxPositions 1\n    Using: A\n", 9, "'MaxPositions 1'"),
+    (f"Settings:\n    // a comment line is no item\n\n    StartDate 2024-01-03\nStrategy: A\n{_RULES}", 8, "'StartDate 2024-01-03'"),
+    (f"Parameters:\n    N 5\nStrategy: A\n{_RULES}", 6, "'N 5'"),
+])
+def test_a_first_line_without_its_colon_stops_at_its_line(tmp_path, block, line, dropped):
+    ((_, found, message),) = _refusals(tmp_path, _HEAD + block)
+    assert found == line and f"{dropped} on line {line} " in message
+    with pytest.raises(RtsRefusal, match=dropped) as run:
+        run_rts(tmp_path / "case.rts")
+    assert run.value.line == line
+
+
+def test_an_uncounted_line_of_an_include_is_named_in_its_own_file(tmp_path):
+    (tmp_path / "sleeve.rts").write_text(f"Strategy: A\n{_RULES}Strategy: B\n    Side Short\n{_RULES}")
+    ((file, line, message),) = _refusals(tmp_path, _HEAD + "Include: sleeve.rts\n")
+    assert (file, line) == ("sleeve.rts", 5) and "sleeve.rts" in message
+
+
+def test_free_text_in_notes_and_comments_is_no_mistake(tmp_path):
+    assert not _refusals(tmp_path, f"{_HEAD}Notes:\n    Side Short\n    N: 1\n    N: 2\nStrategy: A\n    // Side Short\n{_RULES}")
+
+
+@pytest.mark.parametrize("group", ["StatsGroup: G", "Combined:"])
+def test_a_repeated_group_limit_stops_and_repeated_using_lines_join(tmp_path, group):
+    head = f"{_HEAD}Strategy: A\n{_RULES}Strategy: B\n{_RULES}{group}\n"
+    for first, second in (("MaxPositions", "maxpositions"), ("MaxExposure", "MaxGrossExp")):  # two names of one limit
+        ((_, line, message),) = _refusals(tmp_path, head + f"    {first}: 100\n    {second}: 200\n")
+        assert line == 13 and f"'{second}' on line 13 repeats '{first}' on line 12 in the same {group.rstrip(':')}" in message
+    joined = parse_rts_text(head + "    Using: A\n    MaxPositions: 1\n    using: B\n").stats_groups[0]
+    assert joined.members == ["A", "B"] and joined.caps == {"max_positions": 1.0}
+
+
+def test_which_names_may_repeat_in_a_block(tmp_path):
+    rules = f"Strategy: A\n{_RULES}"
+    # RealTest keeps the last of a restated setting and of a repeated parameter.
+    assert not _refusals(tmp_path, f"{_HEAD}    AccountSize: 5000\nParameters:\n    N: 1\n    N: 2\n{rules}")
+    # A name of the script's own may be defined again only with AllowSameName.
+    twice = "Results:\n    Net: S.NetPct\n    Net: S.Equity\n"
+    ((_, line, message),) = _refusals(tmp_path, _HEAD + rules + twice)
+    assert line == 10 and "'Net'" in message
+    assert not _refusals(tmp_path, f"{_HEAD}    AllowSameName: True\n{rules}{twice}")
+
+
+@pytest.mark.parametrize("group, again", [("Combined:", "combined:"), ("StatsGroup: G", "StatsGroup: g"),
+                                          ("Combined:", "StatsGroup: Combined")])
+def test_a_second_group_of_one_name_stops_and_names_both(tmp_path, group, again):
+    rules = f"Strategy: A\n{_RULES}"
+    (tmp_path / "more.rts").write_text(f"{again}\n    Using: A\n    MaxSameSym: 1\n")
+    first = f"{_HEAD}{rules}{group}\n    Using: A\n    MaxPositions: 1\n"
+    ((_, line, message),) = _refusals(tmp_path, first + f"{again}\n    Using: A\n    MaxSameSym: 1\n")
+    assert line == 11 and "on line 11 repeats" in message and "on line 8" in message
+    ((file, line, message),) = _refusals(tmp_path, first + "Include: more.rts\n")
+    assert (file, line) == ("more.rts", 1) and "line 1 of more.rts repeats" in message
+
+
+@pytest.mark.parametrize("banner", ["{***** 5 *****}", "{//}", "-----", "=== rules ==="])
+def test_a_banner_under_a_header_is_no_lost_line(tmp_path, banner):
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n    {banner}\n{_RULES}")
+
+
+@pytest.mark.parametrize("text, line, named", [
+    (f"Settings{_HEAD[9:]}Strategy: A\n{_RULES}", 1, "'Settings'"),  # as the first line of the file too
+    (f"{_HEAD}Strategy A\n{_RULES}", 5, "'Strategy A'"),
+    (f"{_HEAD}Strategy: A\n{_RULES}    Strategy B-2\n{_RULES}", 8, "'Strategy B-2'"),  # indented, below a formula
+    (f"{_HEAD}Strategy: A\n{_RULES}Combined\n    MaxPositions: 1\n", 8, "'Combined'"),
+    (f"{_HEAD}Strategy: A\n{_RULES}Combined: MaxPositions: 1\n", 8, "'MaxPositions: 1'"),
+    (f"{_HEAD}Settings: AccountSize: 5000\nStrategy: A\n{_RULES}", 5, "'AccountSize: 5000'"),
+])
+def test_a_header_without_its_colon_or_with_text_it_does_not_read_stops(tmp_path, text, line, named):
+    assert any(row[1] == line and named in row[2] and f"line {line} " in row[2] for row in _refusals(tmp_path, text))
+
+
+def test_a_formula_line_at_the_left_edge_is_no_header(tmp_path):
+    assert not _refusals(tmp_path, f"{_HEAD}Library:\nBoth: C > O and\nCombined(S.Equity) > 0\nStrategy: A\n{_RULES}")
+
+
+@pytest.mark.parametrize("name", ["Quantity", "QtyType", "Side", "MaxPositions", "MaxSetups", "AllowNoVolume"])
+def test_a_blank_item_does_not_hide_the_value_of_its_template(tmp_path, name):
+    template = f"{_HEAD}Template: Base\n    QtyType: Percent\n    Quantity: 10\nStrategy: A\n    Using: Base\n    {name}:"
+    ((_, line, message),) = _refusals(tmp_path, f"{template}\n{_RULES}")
+    assert line == 10 and f"'{name}' on line 10 has no value" in message
+
+
+def test_a_value_on_the_next_line_is_no_blank(tmp_path):
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n{_RULES}    Quantity:\n        10\n")
+
+
+@pytest.mark.parametrize("block", ["Results:\n    Using: S.NetPct\n    Using: S.Equity\n",
+                                   "Parameters:\n    N: 3\nOffsets:\n    Rebalance: None\n    Rebalance: Continuous\n    m00: N = 3\n"])
+def test_a_repeat_stops_in_every_block_that_keeps_one(tmp_path, block):
+    assert any("only one can count" in message for _, _, message in _refusals(tmp_path, f"{_HEAD}Strategy: A\n{_RULES}{block}"))

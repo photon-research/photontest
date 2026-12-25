@@ -12,6 +12,7 @@ import { listRuns, listRecentRuns, promoteRun } from "@/api/runs";
 import { GLOBAL_SCOPE, getScope, useCompareStore } from "@/stores/compareStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { isBaselineRun, useResultsViewStore } from "@/stores/resultsViewStore";
+import { hasCurve } from "@/types/run";
 import type { SessionSummary } from "@/types/session";
 
 const RECENT = "__recent__";
@@ -66,7 +67,7 @@ export default function CompareTab({ initialSessionId }: Props) {
     listRuns(initialSessionId)
       .then((runs) => {
         const latest = runs
-          .filter((r) => r.status === "completed")
+          .filter(hasCurve)
           .sort((a, b) => b.run_number - a.run_number)
           .slice(0, 5);
         if (getScope(useCompareStore.getState(), GLOBAL_SCOPE).runs.length === 0) {

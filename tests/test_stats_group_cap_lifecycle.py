@@ -534,7 +534,7 @@ def _cash8_frame() -> pd.DataFrame:
     return frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(("case", "shared", "allocations", "groups", "b_value", "expected"), [
     # sleeves 30/30/10: B $12,000 is 40% of its sleeve, C's $2,000 makes 14,000 over C's 10,000
     ("cap2", False, (0.3, 0.3, 0.1), {"Combined": (["ALL"], 0.5)}, 12_000.0, {"B": 120.0}),
@@ -588,7 +588,7 @@ def test_percent_group_caps_divide_by_the_entering_strategys_allocation(
 
     monkeypatch.setattr(run_module, "run_simulation", forced)
     results = run_backtest(strategies, _cash8_frame(), 100_000.0, options)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     entered = {item["strategy_name"]: trade["shares"]
                for item in results if item.get("strategy_name") in {"A", "B", "C"}
                for trade in item["trades"]}

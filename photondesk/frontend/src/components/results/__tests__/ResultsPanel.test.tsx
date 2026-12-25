@@ -508,6 +508,14 @@ describe("ResultsPanel", () => {
       expect(getRunCachedMock).toHaveBeenCalledWith("s001", "r001");
     });
 
+    it("compares a Test with the last Test, not with an Optimize or Orders between them", async () => {
+      getRunCachedMock.mockClear();
+      const runs = [ALL_RUNS[0], { ...ALL_RUNS[0], id: "r002", run_number: 2, kind: "rts_optimize" as const, sharpe: null }, ALL_RUNS[2]];
+      render(<ResultsPanel run={RUN_3} sessionId="s001" allRuns={runs} />);
+      await waitFor(() => expect(getRunCachedMock).toHaveBeenCalledWith("s001", "r001"));
+      expect(getRunCachedMock).not.toHaveBeenCalledWith("s001", "r002");
+    });
+
     it("forwards null prevMetrics when there is no earlier completed run", async () => {
       getRunCachedMock.mockClear();
       const firstRun: RunResult = { ...COMPLETED_RUN, id: "r001", run_number: 1 };
@@ -592,7 +600,7 @@ describe("ResultsPanel", () => {
       ["breakdown", "Strategies", "breakdown-tab"], ["correlation", "Strategies", "correlation-tab"], ["rebalance", "Strategies", "rebalance-tab"],
       ["alone", "Strategies", "alone-tab"], ["periods", "Periods", "periods-tab"], ["monthly", "Periods", "monthly-table"],
       ["charts", "Periods", "monthly-table"], ["rolling", "Periods", "rolling-tab"], ["exposure", "Periods", "exposure-tab"],
-      ["analysis", "Robustness", "analysis-tab"], ["Robustness", "Robustness", "robustness-page"], ["sweep", "Robustness", "robustness-tab"],
+      ["analysis", "Robustness", "robustness-page"], ["Robustness", "Robustness", "robustness-page"], ["sweep", "Robustness", "robustness-tab"],
       ["signal", "Robustness", "signal-page"], ["journal", "Runs", "journal-tab"],
     ])("a link to %s opens its place in %s, with its dates", async (link, tab, shows) => {
       useResultsViewStore.setState({ pending: { sessionId: "s001", runId: "r001", tab: link, period: "2020-02-01..2020-02-29" } });
@@ -707,6 +715,21 @@ describe("ResultsPanel", () => {
       expect(getRunBenchmarkMock.mock.calls).toEqual([["r009", "SPY", null, true]]);
       pick("none");
       expect(curves()).toEqual(["Combined"]);
+    });
+
+    it("says from which day the run and the benchmark count when the first trade comes later", async () => {
+      const said = () => screen.getByTestId("benchmark-status").textContent;
+      const run = (first: string) => ({ ...BENCH_RUN, benchmark_metrics: null, equity_series: { ...BENCH_RUN.equity_series!, curves: { Combined: [100, 102, 101, 105] }, realtest_accounting: { realtest_first_entry_date: first } } }) as RunResult;
+      const dates = BENCH_RUN.equity_series!.dates;
+      const view = render(<ResultsPanel run={{ ...run(`${dates[2]}T00:00:00`), id: "r011" }} />);
+      await waitFor(() => expect(said()).toBe(`both since ${dates[2]}`));
+      pick("none");
+      expect(said()).toBe("");
+      view.unmount();
+      useBenchmarkStore.setState({ choices: {} });
+      render(<ResultsPanel run={{ ...run(dates[0]), id: "r012" }} />);
+      await waitFor(() => expect(curves()).toContain("Benchmark: SPY"));
+      expect(said()).toBe("");
     });
 
     it("says nothing about SPY when the data do not hold it", async () => {

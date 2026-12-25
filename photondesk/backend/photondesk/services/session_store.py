@@ -259,7 +259,9 @@ class SessionStore:
                     val = normalized_source[mapping[field]] if normalized_source is not None else val
                 elif field in source_fields:
                     continue
-                if val is not None:
+                # A date or setting given as None was taken out: the run must not go on using the stored one.
+                taken_out = field in ("data_source", "start_date", "end_date", "engine_options") and field in data.model_fields_set
+                if val is not None or taken_out:
                     if field in ("portfolio_config", "engine_options"):
                         val = _json_dumps(val)
                     elif field == "tags":
@@ -311,7 +313,8 @@ class SessionStore:
             self._conn.commit()
             return cursor.rowcount
 
-    def clone(self, session_id: str) -> SessionOut | None:
+    def clone(self, session_id: str, origin_path: str | None = None, origin_file: dict | None = None) -> SessionOut | None:
+        """``origin_path``, ``origin_file``: the copy's own script file. It never gets the original's: saved, it would go over it."""
         with self._lock:
             existing = self.get(session_id)
             if existing is None:
@@ -333,8 +336,8 @@ class SessionStore:
                     source_sync_status=existing.source_sync_status,
                     source_diagnostics=copy.deepcopy(existing.source_diagnostics),
                     source_origin=existing.source_origin,
-                    origin_path=existing.origin_path,
-                    origin_file=copy.deepcopy(existing.origin_file),
+                    origin_path=origin_path,
+                    origin_file=origin_file,
                 )
             )
 

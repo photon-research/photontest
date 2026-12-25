@@ -27,7 +27,6 @@ def _corpus_input_option(key: str) -> Iterator[dict[str, Any]]:
         run_module.validate_photon_options = validate
 
 
-
 @contextlib.contextmanager
 def roll_cost_inputs() -> Iterator[None]:
     """Put the non-array roll inputs (source, basis) into the compiled matrices."""
@@ -50,7 +49,6 @@ def roll_cost_inputs() -> Iterator[None]:
             yield
         finally:
             run_module.run_simulation = real
-
 
 
 @contextlib.contextmanager
@@ -79,7 +77,6 @@ def corporate_action_inputs() -> Iterator[None]:
             yield
         finally:
             run_module.run_simulation = real
-
 
 
 @contextlib.contextmanager
@@ -120,36 +117,3 @@ def cash_flow_inputs() -> Iterator[None]:
             yield
         finally:
             run_module.run_simulation = real
-
-
-# 8b A: a NextOpen EntrySetup or SetupScore reading a scope's account through Extern reads the decision-close book,
-# which the compiled core hands to the loop (as the 8a formula caps; one core view for them is a later speed item).
-A_LOOP_PATH = "read the book at the formula bar's close (loop path)"
-
-
-def is_a_loop_path(path: Any) -> bool:
-    """The core path of a run that A sends to the loop."""
-    text = str(path or "")
-    return A_LOOP_PATH in text and ("'entry_setup'" in text or "'setup_score'" in text)
-
-
-def a_loop_path(mismatch: Any, build: Any) -> bool:
-    """For a parity case whose core is A's loop path: the auto run takes that path and gives the loop's values."""
-    if not is_a_loop_path(mismatch):
-        return False
-    import warnings
-
-    from photontest.engine.state_digest import state_digest
-    from tests.test_step_inputs import _simulate
-
-    states = {}
-    for mode in ("off", "auto"):
-        strategies, frame, options, capital = build()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            _, states[mode], _ = _simulate(strategies, frame, dict(options, bar_core=mode), capital)
-    assert is_a_loop_path(states["auto"].core_path), states["auto"].core_path
-    states["auto"].core_path = None
-    assert state_digest(states["auto"]) == state_digest(states["off"])
-    return True
-

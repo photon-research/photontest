@@ -139,4 +139,12 @@ describe("ActivityBar workspace explainer (X5)", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /about workspaces/i })).toBeNull();
   });
+
+  it("marks Live instead of Scripts while the Live page is open", () => {
+    const marked = (title: string) => screen.getByTitle(title).className.includes("bg-indigo-500");
+    const { rerender } = render(<ActivityBar {...defaultProps} onOpenLive={vi.fn()} />);
+    expect([marked("Scripts"), marked("Live Trading")]).toEqual([true, false]);
+    rerender(<ActivityBar {...defaultProps} onOpenLive={vi.fn()} liveOpen />);
+    expect([marked("Scripts"), marked("Live Trading")]).toEqual([false, true]);
+  });
 });

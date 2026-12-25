@@ -65,7 +65,8 @@ def test_minute_exit_proceeds_are_available_to_later_hourly_decision():
         entry_setup="BarDate == 20250107 and BarTime == 1000 and Extern(@Combined, Cash) > 100000",
         entry_time="this_close", exit_rule="False", qty_type="shares", quantity=1, allocation=0.)
     options = {"timeframe":"1h", "sessions":{"full":"08:00 - 10:00"},
-        "liquidate_on_end":True, "stats_groups":[{"name":"Combined", "members":["Daily","Hourly"], "max_positions":1}]}
+        "liquidate_on_end":True, "selector_mode":"realtest",
+        "stats_groups":[{"name":"Combined", "members":["Daily","Hourly"], "max_positions":1}]}
     result = {r["strategy_name"]:r for r in run_backtest([daily,hourly], frame, options=options)}
     assert result["Daily"]["trades"][0]["exit_timestamp"] == pd.Timestamp("2025-01-07 09:15Z")
     assert result["Daily"]["trades"][0]["pnl"] == 1000.
@@ -266,7 +267,7 @@ def test_day_pending_order_holds_capacity_until_expiry_then_releases_once():
         entry_setup='BarDate >= 20250107 and BarTime == 900',entry_time='this_close',
         exit_rule='False',qty_type='shares',quantity=1,max_positions=1,allocation=0.)
     results = run_backtest([pending,competitor],fine,options={'timeframe':'1h','bars_per_session':2,
-        'sessions':{'full':'08:00 - 10:00'},'liquidate_on_end':True,
+        'sessions':{'full':'08:00 - 10:00'},'liquidate_on_end':True,'selector_mode':'realtest',
         'stats_groups':[{'name':'Combined','members':['Pending','Competitor'],'max_positions':1}]})
     by_name = {result['strategy_name']:result for result in results}
     assert by_name['Pending']['trades'] == []

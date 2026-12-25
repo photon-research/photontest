@@ -186,51 +186,7 @@ def test_price_round_reading_a_position_raises_as_on_python(read):
         run_backtest(_small(price_round=f"0.01 + 0 * {read}")(), _small_frame(), 10_000., dict(DAILY, core="rust"))
 
 
-# 8. NumPy negation keeps a float32 price's dtype: the float32 refusals see through a sign.
-@pytest.mark.parametrize("setup, refusal", [
-    ("rt_cos(-C) > 0", "function:rt_cos of a float32 price or indicator"),
-    ("rt_sin(-V) > 0", "function:rt_sin of a float32 price or indicator"),
-    ("C > #std(-C)", "cross:std of a float32 price or indicator"),
-    ("C > -#median(-C)", "cross:median of a float32 price or indicator"),
-])
-def test_float32_refusals_see_through_unary_minus(setup, refusal):
-    reason = _fallback_reason(lambda: [_strategy(entry_setup=f"BarNum > 15 and {setup}")], _frame(), BASE)
-    assert refusal in reason
-
-
 # ---------------------------------------------------------------- P7-S2 (review of P7-S)
-
-# 1. compile_static evaluates static formulas with NumPy (library._eval_vectorized, float64 numbers): arithmetic on
-#    two float32 operands stays float32, so Exp/RT trigonometry and #std/#median of it run in float32 there.
-def _five_price_frame():
-    rng = np.random.default_rng(11)
-    dates = pd.date_range("2010-01-01", periods=120, freq="D")
-    rows = []
-    for k in range(5):
-        close = 5. + np.cumsum(rng.normal(0, 0.01, len(dates))) + 50 * k
-        rows += [dict(date=d, symbol=f"S{k}", O=c, H=c + 0.02, L=c - 0.02, C=c, V=1e6) for d, c in zip(dates, close)]
-    return pd.DataFrame(rows).set_index(["date", "symbol"]).sort_index()
-
-
-@pytest.mark.parametrize("setup, refusal", [
-    ("Exp(H - L) != Exp((H - L) * 1)", "function:exp of a float32"),
-    ("rt_cos(H - L) != rt_cos((H - L) * 1)", "function:rt_cos of a float32"),
-    ("rt_sin(C * C) > 0", "function:rt_sin of a float32"),
-    ("#std(H - L) != #std((H - L) * 1)", "cross:std of a float32"),
-    ("#median(H * L) != #median((H * L) * 1)", "cross:median of a float32"),
-    ("#std(C / MA(C, 5)) > 0", "cross:std of a float32"),
-    ("#std(ROC(C,5) - ROC(C,20)) > 0", "cross:std of a float32"),
-])
-def test_float32_refusals_follow_numpy_promotion(setup, refusal):
-    reason = _fallback_reason(lambda: [_strategy(entry_setup=f"BarNum > 3 and {setup}")], _five_price_frame(), BASE)
-    assert refusal in reason
-
-
-@pytest.mark.parametrize("setup", ["Exp(C[1] - C[2]) > 1", "rt_sin(C * 1) > 0 or Exp(C / 100) > 1",
-                                   "#std(C - C[1]) >= 0"])
-def test_float64_arguments_still_run(setup):  # control: an offset or a number makes the argument float64
-    _strict(lambda: [_strategy(entry_setup=f"BarNum > 3 and {setup}")], _five_price_frame(), BASE, capital=1e9)
-
 
 # 2. DailySetup on an end-labelled UTC hourly book: the session days are compared label to label.
 def _end_labelled_gated():

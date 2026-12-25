@@ -45,6 +45,16 @@ describe("KeyStrip", () => {
     expect(cell("Final Equity")).toBe("Account103,000from 100,000");
   });
 
+  it.each([
+    ["the first script's prices", { rts: { data_used: { source: "/home/me/PhotonTest/scripts/demo_data/demo_daily.csv" } } }, true],
+    ["the same on Windows", { rts: { data_used: { source: "C:\\PhotonTest\\scripts\\demo_data\\demo_daily.csv" } } }, true],
+    ["the demo data of a portfolio", { portfolio_config: { data_source: "demo_etf" } }, true],
+    ["prices of one's own", { rts: { data_used: { source: "/data/daily.csv" } }, portfolio_config: { data_source: "daily.csv" } }, false],
+  ])("made-up prices are named beside the numbers: %s", (_, data, said) => {
+    render(<KeyStrip run={{ ...RUN, ...data } as unknown as RunResult} />);
+    expect(screen.queryByText(/^Made-up prices/) !== null).toBe(said);
+  });
+
   it("says when the numbers of a period could not be computed", async () => {
     postStats.mockRejectedValue(new Error("offline"));
     render(<KeyStrip run={RUN} window={PART} />);

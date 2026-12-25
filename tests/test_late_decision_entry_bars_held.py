@@ -55,11 +55,11 @@ def _run(shape, monkeypatch, **options):
     return trades, paths, row
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("shape", ["named", "declared"])
 def test_entry_on_a_late_publication_row_starts_at_bars_held_zero(shape, bar_core, monkeypatch):
     trades, paths, _ = _run(shape, monkeypatch, bar_core=bar_core)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     # Entered at day 3's first bar (1/5 09:00 open); held 1/5 and 1/8, so it exits at the 1/9 open
     # (before the fix: at the 1/8 open, after one held day).
     naive = [(symbol, *(ts.tz_localize(None) if ts.tzinfo else ts for ts in stamps))

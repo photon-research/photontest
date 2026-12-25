@@ -790,8 +790,6 @@ pub struct PortfolioSpec {
     pub ambiguity_mode: String,
     /// Exits may fill on a limit/stop entry's own bar.
     pub same_bar_entry_exit: bool,
-    /// "blocked" or "realtest_bar_path": how a same-bar entry/exit pair is decided.
-    pub same_bar_policy: String,
     #[serde(default)]
     pub stats_groups: Vec<StatsGroupSpec>,
     pub max_symbol_exposure: Option<f64>,

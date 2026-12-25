@@ -192,7 +192,7 @@ The short form prints its arithmetic in a fixed way, so check the numbers when y
 PhotonTest additions (not RealTest): Default template, Hold, Symbols, Ensemble()
 ma_trend -> 3 copies: 50,100,200 (Quantity / 3)
 rotation -> 3 copies: 1,2,3 (Quantity / 3)
-check: ok
+check: ok. Prices and history are checked by the test.
 ```
 
 `photontest -check --realtest demo_short.rts` reports each of those additions as an error, because they are not part of

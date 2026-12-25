@@ -79,17 +79,16 @@ def _run_case(case: str, bar_core: str, timing: str, *, clocked: bool = False):
         options={
             "bar_core": bar_core,
             "exit_order_expr_timing": timing,
-            "rt_same_bar_entry_exit_policy": "realtest_bar_path",
             "liquidate_on_end": False,
         },
     )
     # Do not mistake an automatic fallback for coverage of the compiled core.
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     return state
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("case", ["missed_stop", "spurious_stop"])
 @pytest.mark.parametrize("clocked", [False, True])
 def test_attached_daily_stop_reads_prior_history_with_new_position_state(
@@ -119,7 +118,7 @@ def test_current_bar_control_is_a_refused_look_ahead_option(case: str) -> None:
         _run_case(case, "off", "current_bar")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("leg", ["stop", "limit"])
 @pytest.mark.parametrize("clocked", [False, True])
 def test_attached_prior_bar_level_has_no_history_on_bar_zero(bar_core, leg, clocked):
@@ -148,7 +147,7 @@ def test_attached_prior_bar_level_has_no_history_on_bar_zero(bar_core, leg, cloc
         "exit_order_expr_timing": "prior_bar", "liquidate_on_end": False,
     })
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     assert state.active[0, 0]
     assert state.entry_bar_idx[0, 0] == 0
     assert state.trades[0] == []

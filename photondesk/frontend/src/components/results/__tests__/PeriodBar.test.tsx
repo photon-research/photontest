@@ -27,4 +27,14 @@ describe("PeriodBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to the whole run" }));
     expect(onChange).toHaveBeenCalledWith({ kind: "all" });
   });
+
+  it("offers the unseen days of a frozen script once there are some", () => {
+    const onChange = vi.fn();
+    const bar = (unseen: string) => <PeriodBar period={{ kind: "all" }} window={null} dates={dates} unseenFrom={unseen} onChange={onChange} />;
+    const { rerender } = render(bar("2024-05-15"));
+    expect(screen.queryByRole("button", { name: "Unseen" })).toBeNull();
+    rerender(bar("2024-05-01"));
+    fireEvent.click(screen.getByRole("button", { name: "Unseen" }));
+    expect(onChange).toHaveBeenCalledWith({ kind: "custom", start: "2024-05-01", end: "2024-05-14" });
+  });
 });

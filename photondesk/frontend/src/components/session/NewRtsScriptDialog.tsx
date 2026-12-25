@@ -3,9 +3,10 @@
 // the template and opens as a session that saves back to it.
 
 import { useCallback, useEffect, useState } from "react";
+import { getDefaultData } from "@/api/settings";
 import { useRtsScriptStore } from "@/stores/rtsScriptStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
-import { NEW_RTS_EVENT, RTS_TEMPLATE, rtsTemplateFor, rtsTemplateForYahoo, scriptNameFor, type NewRtsRequest } from "@/templates/rtsTemplate";
+import { NEW_RTS_EVENT, READY_SCRIPTS, RTS_TEMPLATE, rtsTemplateFor, rtsTemplateForYahoo, scriptNameFor, type NewRtsRequest } from "@/templates/rtsTemplate";
 import type { LibraryRoot } from "@/types/library";
 
 const input = "w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-tiny text-slate-200 focus:border-indigo-500 focus:outline-none";
@@ -19,6 +20,8 @@ export default function NewRtsScriptDialog() {
   const [name, setName] = useState("new_strategy.rts");
   const [dataFile, setDataFile] = useState<string | null>(null);
   const [symbols, setSymbols] = useState<string[] | null>(null);
+  // One of READY_SCRIPTS by its file name; "" is the template. Not offered for prices chosen on the Data page.
+  const [ready, setReady] = useState<string | null>("");
   const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,8 +46,13 @@ export default function NewRtsScriptDialog() {
       setDefaultPath(null);
       setDataFile(request.dataFile ?? null);
       setSymbols(request.symbols ?? null);
+      setReady(request.dataFile || request.symbols ? null : "");
       setName(request.name ? scriptNameFor(request.name) : "new_strategy.rts");
       loadRoots().catch(() => setError("Could not list your library folders"));
+      // Without default data a script needs prices of its own to run at once: SPY, which the quickstart has saved.
+      if (!request.dataFile && !request.symbols) {
+        getDefaultData().then((data) => { if (!data.effective && !data.error) setSymbols(["SPY"]); }).catch(() => {});
+      }
     };
     window.addEventListener(NEW_RTS_EVENT, onOpen);
     return () => window.removeEventListener(NEW_RTS_EVENT, onOpen);
@@ -90,7 +98,7 @@ export default function NewRtsScriptDialog() {
       const store = useRtsScriptStore.getState();
       const target = rootId || (await store.createDefaultRoot()).id;
       const workspaceId = useWorkspaceStore.getState().activeIndex;
-      const text = symbols ? rtsTemplateForYahoo(symbols) : dataFile ? rtsTemplateFor(dataFile) : RTS_TEMPLATE;
+      const text = READY_SCRIPTS.find((script) => script.name === ready)?.text ?? (symbols ? rtsTemplateForYahoo(symbols) : dataFile ? rtsTemplateFor(dataFile) : RTS_TEMPLATE);
       const session = await store.createScriptSession(target, name.trim(), text, workspaceId);
       setOpen(false);
       window.dispatchEvent(new CustomEvent("photondesk:open-session", {
@@ -115,9 +123,21 @@ export default function NewRtsScriptDialog() {
       >
         <h3 className="mb-1 text-cozy font-semibold text-slate-200">New RTS script</h3>
         <p className="mb-3 text-mini text-slate-400">
-          A new .rts file in one of your library folders, started from a simple trend template.
+          A new .rts file in one of your library folders.
         </p>
-        {(dataFile || symbols) && (
+        {ready !== null && (
+          <fieldset className="mb-2 space-y-1 text-mini text-slate-400">
+            <legend>Start from</legend>
+            {[{ name: "", says: "A simple trend template" }, ...READY_SCRIPTS].map((script) => (
+              <label key={script.name} className="flex items-start gap-1.5 cursor-pointer">
+                <input type="radio" name="start-from" className="mt-0.5" checked={ready === script.name}
+                  onChange={() => { setReady(script.name); setName(script.name || "new_strategy.rts"); }} />
+                {script.says}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {!ready && (dataFile || symbols) && (
           <p className="mb-2 text-mini text-slate-400 break-all" data-testid="new-rts-data-file">
             Data: <span className="font-mono text-slate-300">{symbols ? `Yahoo daily prices of ${symbols.join(", ")}` : dataFile}</span>
           </p>

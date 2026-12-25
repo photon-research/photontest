@@ -25,7 +25,7 @@ def _frame():
     return frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_data_ended_close_reads_no_event_realism_cost(bar_core, monkeypatch):
     import photontest.engine.run as run_module
 
@@ -42,7 +42,7 @@ def test_data_ended_close_reads_no_event_realism_cost(bar_core, monkeypatch):
     result = run_backtest([strategy], _frame(), initial_capital=100_000.0, options={
         "liquidate_on_end": False, "event_realism": True, "event_realism_spread_slippage_factor": 1.0,
         "fee_bps": 0.0, "slippage_bps": 0.0, "bar_core": bar_core})
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     trade, = result["trades"]
     assert trade["exit_kind"] == "data_ended"
     # the entry on a real bar pays its 20 bp spread; the close at the carried 103 close reads none

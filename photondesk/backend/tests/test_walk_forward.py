@@ -8,7 +8,7 @@ import pytest
 from photontest.app_services.adapters import photontest_adapter as real_adapter
 
 from photondesk.db import get_connection, init_db
-from photondesk.services.walk_forward import WalkForwardService, compute_windows, concatenate_oos_equity
+from photondesk.services.walk_forward import WalkForwardService, compute_windows
 
 
 @pytest.fixture()
@@ -101,42 +101,6 @@ def test_compute_windows_dates_correct():
         assert w["is_end"] in dates
         assert w["oos_start"] in dates
         assert w["oos_end"] in dates
-
-
-# --- OOS equity concatenation tests ---
-
-def test_concatenate_oos_equity_basic():
-    """Segments are rescaled so each starts where previous ended."""
-    segments = [
-        (["2020-01-02", "2020-01-03"], [100, 110]),
-        (["2020-02-03", "2020-02-04"], [200, 220]),  # raw values, will be rescaled
-    ]
-    dates, values = concatenate_oos_equity(segments, initial_capital=100)
-    assert len(dates) == 4
-    assert len(values) == 4
-    assert values[0] == pytest.approx(100)
-    assert values[1] == pytest.approx(110)
-    # Second segment should start at 110 (where first ended)
-    assert values[2] == pytest.approx(110)
-    # Second segment ratio: 220/200 = 1.1, so 110 * 1.1 = 121
-    assert values[3] == pytest.approx(121)
-
-
-def test_concatenate_oos_equity_single_segment():
-    """Single segment starts at initial capital."""
-    segments = [
-        (["2020-01-02", "2020-01-03", "2020-01-06"], [50_000, 51_000, 52_000]),
-    ]
-    dates, values = concatenate_oos_equity(segments, initial_capital=50_000)
-    assert values[0] == pytest.approx(50_000)
-    assert values[-1] == pytest.approx(52_000)
-
-
-def test_concatenate_oos_equity_empty():
-    """Empty segments produce empty output."""
-    dates, values = concatenate_oos_equity([], initial_capital=100_000)
-    assert dates == []
-    assert values == []
 
 
 # --- Efficiency ratio tests ---
@@ -342,7 +306,7 @@ def test_fixed_wfo_loads_warmup_and_slices_back_to_oos(conn, monkeypatch):
         spec = captured_specs[-1]
         result_dates = [
             value for value in dates
-            if spec.start_date <= value <= spec.end_date
+            if spec.engine_options.get("analysis_start", spec.start_date) <= value <= spec.end_date
         ]
         return SimpleNamespace(
             equity_dates=result_dates,
@@ -399,7 +363,9 @@ def test_fixed_wfo_loads_warmup_and_slices_back_to_oos(conn, monkeypatch):
     assert source_specs[0] is not captured_specs[0]
     assert source_specs[0].engine_options["tf_data"]["1d"]["data_source"] == "daily.csv"
     assert captured_specs[0].engine_options["tf_data"]["1d"] is resolved_daily
-    assert captured_specs[0].start_date == dates[40]
+    # The window loads what the run loaded; trading starts 60 bars before it.
+    assert captured_specs[0].start_date == dates[0]
+    assert captured_specs[0].engine_options["analysis_start"] == dates[40]
     assert captured_specs[0].end_date == dates[149]
     assert result["oos_equity"]["dates"][:50] == dates[100:150]
     assert len(result["oos_equity"]["dates"]) == 200
@@ -453,3 +419,43 @@ def test_fixed_wfo_preserves_window_failure_instead_of_faking_flat_performance(c
     assert result["windows"][0]["status"] == "error"
     assert result["windows"][0]["oos_return"] is None
     assert result["windows"][0]["error"] == "missing window data"
+
+
+@pytest.mark.parametrize("closes, entry, bars, returns, joined", [
+    # Three days each: flat; +10%, 0, +10%; -10%, +10%, -10%.
+    ([100.0, 100.0, 100.0, 110.0, 110.0, 121.0, 108.9, 119.79, 107.811], "C > 0", (3, 3), [0.21, -0.109], 0.0781),
+    # 110 is never above its 200-day average (at least 126.5), only above that of the last 60 or 100 days.
+    ([200.0] * 150 + [100.0] * 110 + [110.0, 105.0] * 20, "C > MA(C, 200)", (100, 20), [0.0] * 10, 0.0),
+], ids=["first day", "200-day average"])
+def test_fixed_wfo_window_is_its_own_days_on_the_full_look_back(conn, tmp_path, closes, entry, bars, returns, joined):
+    """Bought with the whole account at the open, which is always the close before."""
+    import pandas as pd
+
+    days = pd.bdate_range("2024-01-01", periods=len(closes))
+    opens = [closes[0], *closes[:-1]]
+    path = tmp_path / "bars.parquet"
+    pd.DataFrame({"O": opens, "H": [max(pair) for pair in zip(opens, closes)], "C": closes, "V": 1e6,
+                  "L": [min(pair) for pair in zip(opens, closes)]},
+                 index=pd.MultiIndex.from_product([days, ["AAA"]], names=["date", "symbol"])).to_parquet(path)
+    dates = [str(day)[:10] for day in days]
+    config = {
+        "name": "hold", "data_source": str(path), "start_date": dates[0], "end_date": dates[-1],
+        "initial_capital": 100000.0, "warmup_bars": 3 if len(closes) == 9 else 60,
+        "engine_options": {"core": "rust_only", "instrument_metadata_by_symbol": {"AAA": {
+            "instrument_type": "equity", "asset_class": "equity", "settlement_currency": "USD",
+            "quote_currency": "USD", "currency": "USD"}}},
+        "strategies": [{"name": "h", "side": "long", "entry_setup": entry, "exit_rule": "0", "entry_time": "next_open",
+                        "exit_time": "next_open", "qty_type": "percent", "quantity": 1.0, "max_positions": 1}],
+    }
+    service = WalkForwardService(conn)
+    service.create_job("wf", "r1", {})
+    result = service.run_walk_forward(
+        "wf", "r1", config, {"dates": dates, "curves": {"Combined": [100000.0] * len(dates)}},
+        {"Sharpe": 1.0, "CAGR": 0.1, "MaxDD": 10.0}, bars[0], bars[1], bars[1])
+
+    assert result["status"] == "completed", result["windows"]
+    assert [window["oos_return"] for window in result["windows"]] == returns
+    assert result["wf_metrics"]["total_return"] == joined
+    if joined:
+        assert result["windows"][1]["oos_max_dd"] == -0.109  # its first day falls from the close before
+        assert result["wf_metrics"]["n_observations"] == 6

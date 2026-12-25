@@ -230,6 +230,23 @@ describe("FlexLayoutContainer", () => {
     });
   });
 
+  it("says whether the Live page is in front, also after another tab is picked", async () => {
+    const onLiveFocusChange = vi.fn();
+    const layout = (selected: number, active = 0) => ({ layout: { type: "row", children: [
+      { type: "tabset", selected, active: active === 0, children: [
+        { type: "tab", name: "Dip", component: "session", config: { type: "session", sessionId: "s" } },
+        { type: "tab", name: "Live Trading", component: "live-dashboard", config: { type: "live-dashboard" } }] },
+      { type: "tabset", selected: 0, active: active === 1, children: [
+        { type: "tab", name: "Gap", component: "session", config: { type: "session", sessionId: "g" } }] },
+    ] } });
+    render(<FlexLayoutContainer workspaceKey="workspace-0" onLiveFocusChange={onLiveFocusChange} initialModelJson={layout(1)} />);
+    await waitFor(() => expect(onLiveFocusChange).toHaveBeenLastCalledWith(true));
+    act(() => { latestLayoutState.current?.onModelChange?.(FakeModel.fromJson(layout(0))); });
+    expect(onLiveFocusChange).toHaveBeenLastCalledWith(false);
+    act(() => { latestLayoutState.current?.onModelChange?.(FakeModel.fromJson(layout(1, 1))); }); // Live beside it, not in front
+    expect(onLiveFocusChange).toHaveBeenLastCalledWith(false);
+  });
+
   it("reports session focus changes when the layout model changes", () => {
     const onSessionFocusChange = vi.fn();
 

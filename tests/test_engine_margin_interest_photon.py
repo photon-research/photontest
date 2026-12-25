@@ -159,7 +159,7 @@ def test_default_periods_per_year_follows_the_bar_size():
     assert cost(financing_periods_per_year=252.0) == pytest.approx(_EXPECTED, abs=1e-9)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_negative_close_finances_its_magnitude(bar_core):
     # FUND-7: a negative close (an oil-futures-style print) made the financing notional
     # negative and calculate_interest_transition raised, ending the run. The notional is a

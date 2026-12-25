@@ -155,6 +155,7 @@ from photontest.engine.driver_accounting import (
     evaluate_maintenance,
     exposure_caps_breached as _exposure_caps_breached,
     exposure_group_cap_breach_reason as _exposure_group_cap_breach_reason,
+    flow_free_profit,
     scale_exposure_caps as _scale_exposure_caps,
     strategy_drawdown_pct as _strategy_drawdown_pct,
     realized_position_pnl as _realized_position_pnl,
@@ -168,7 +169,6 @@ from photontest.engine.driver_event_realism import (
 from photontest.engine.driver_fill_math import (
     QTY_TYPE_MODES,
     apply_cost_bps as _apply_cost_bps,
-    build_trigger_equivalence_context,
     calc_shares as _calc_shares,
     price_qualifies_limit as _price_qualifies_limit,
     price_qualifies_stop as _price_qualifies_stop,
@@ -180,7 +180,6 @@ from photontest.engine.driver_fill_math import (
     sanitize_limit_extra,
 )
 from photontest.engine.static_percent_sizing import size_static_percent_candidates
-from photontest.engine.core.numerics import flow_free_profit
 from photontest.engine.driver_runtime import (
     initial_realtest_statistics, advance_realtest_statistics, realtest_trade_period_values, RT_INTRADAY_EQUITY_READS,
     RT_STAT_SLOTS, RT_NETPCT, RT_PROFIT, RT_ALLOC,
@@ -244,7 +243,7 @@ from photontest.engine.trace_options import (
     normalize_allocator_trace_fields,
 )
 from photontest.engine.exits import (
-    can_same_bar_exit_after_intrabar_entry,
+    reached_after_entry,
     eval_flatexpr_batch_symbols,
     eval_flatexpr_scalar,
     resolve_ambiguity,
@@ -254,7 +253,6 @@ from photontest.engine.options import (
     drop_removed_engine_options,
     reject_unknown_photon_options,
     realtest_allocator_enforces_setup_skip_exposure_guards,
-    resolve_rt_same_bar_entry_exit_policy,
     resolve_backtest_point_value,
 )
 from photontest.engine.types import (
@@ -1231,10 +1229,8 @@ def run_simulation(
     _setup_locals_sink = opts.get("_setup_locals_sink")
     if not callable(_setup_locals_sink):
         _setup_locals_sink = None
-    # Compiled bar core (plan 10.2): "auto" runs eligible programs in it with the
-    # loop's results; "off" keeps every run on the loop.
-    bar_core_mode = str(opts.get("bar_core", "auto") or "auto").strip().lower()
-    if bar_core_mode not in {"off", "auto"}:
+    # It chose the Numba bar core before 0.12.0. Accepted, and without effect: every run takes the loop below.
+    if str(opts.get("bar_core", "auto") or "auto").strip().lower() not in {"off", "auto"}:
         raise ValueError("options['bar_core'] must be 'off' or 'auto'")
     # Orders mode (plan section 6, ``engine.orders_mode``): the last row is a
     # synthetic next bar. On it stop and limit orders are recorded and never
@@ -1245,7 +1241,7 @@ def run_simulation(
     orders_bar_active = False
     orders_bar_checked: dict[tuple[int, int], tuple[int, float, float]] = {}
     # Live step inputs (engine.step_inputs): seed, fill corrections and account value act
-    # inside their bar on this loop; the compiled core runs only the bars before them.
+    # inside their bar.
     _step_inputs = resolve_step_inputs(opts, portfolio)
     _step_entry_caps = _step_inputs.entry_caps if _step_inputs is not None else {}
     _step_physical_entries = _step_inputs.physical_entries if _step_inputs is not None else {}
@@ -2577,9 +2573,6 @@ def run_simulation(
                 raise ValueError(
                     f"Orders: same-day child exits of {runtime_strategy_names[si_]!r} cannot be priced: {reason_}"
                 )
-    use_realtest_same_bar_path = (
-        resolve_rt_same_bar_entry_exit_policy(opts) == "realtest_bar_path"
-    )
     price_on_market = str(opts.get("price_on_market", "open") or "open").lower()
     if price_on_market not in {"open", "close"}:
         price_on_market = "open"
@@ -6151,12 +6144,8 @@ def run_simulation(
         j_: int,
         entry_time_mode_: str | None = None,
         *,
-        raw_stop_px_: float | None = None,
-        raw_limit_px_: float | None = None,
         si_: int | None = None,
     ) -> tuple[float | None, str | None, str | None, float | None]:
-        raw_stop = float(stop_px if raw_stop_px_ is None else raw_stop_px_)
-        raw_limit = float(limit_px if raw_limit_px_ is None else raw_limit_px_)
         if np.isfinite(stop_px):
             stop_px = _round_realtest_trade_price(stop_px, j_, si_)
         if np.isfinite(limit_px):
@@ -6183,25 +6172,6 @@ def run_simulation(
             # PRS-1: the callers applied the global step before PriceRound
             price_round_step_ge1=0.0,
             price_round_step_lt1=0.0,
-            equivalence_context=build_trigger_equivalence_context(
-                source_id=ohlcv_source_id,
-                source_dtype=ohlcv_source_dtype,
-                symbol_index=int(j_),
-                bar_index=int(t),
-                stop_trigger=float(stop_px),
-                limit_trigger=float(limit_px),
-                raw_stop_price=raw_stop,
-                raw_limit_price=raw_limit,
-                explicit_tick_step=(
-                    _rt_price_round_step(j_, si_, stop_px if np.isfinite(stop_px) else limit_px)
-                    if _rt_price_round_is_explicit(j_, si_)
-                    else 0.0
-                ),
-                open_price=float(px_open[j_]),
-                high_price=float(px_high[j_]),
-                low_price=float(px_low[j_]),
-                close_price=float(c[t, j_]),
-            ),
         )
         if (price is None and _step_physical_entries and si_ is not None
                 and np.isfinite(c[t, j_]) and (np.isfinite(stop_px) or np.isfinite(limit_px))):
@@ -6269,15 +6239,19 @@ def run_simulation(
         configured_step = step if explicit else float(qty_round_step)
         return float(qty_lot_size if qty_lot_size > 0.0 else configured_step)
 
-    def _part_leg_shares(si_: int, j_: int, pct_: float) -> float:
+    def _part_leg_shares(si_: int, j_: int, pct_: float, kind_: str) -> float:
         """W2-0b R1: the shares a part ExitStop / ExitLimit (ExitQty below 1) sells: whole lots of the strategy's
         entry step (``_strategy_qty_round_step``), rounded down, as live rounds the target to the venue's lot. A
-        whole leg is never rounded (both cores, kernel _part_leg_shares, engine.rs part_leg_shares)."""
+        whole leg is never rounded (both cores, kernel _part_leg_shares, engine.rs part_leg_shares). An order that
+        rests inside the bar or goes out at its open reads the step on the bar before, as its level and its ExitQty; a
+        shifted row holds that bar."""
         total_ = float(state.shares[si_, j_])
         pct_ = float(max(0.0, min(1.0, pct_)))
         if pct_ <= 0.0 or pct_ >= 1.0 or total_ <= 0.0:
             return float(total_ * pct_)
-        return float(part_lots(total_, pct_, _strategy_qty_round_step(si_, j_, row_=int(t))))  # M5: one rule
+        before_ = (exit_stop_times if kind_ == "stop" else exit_limit_times)[si_] in {"intraday", "next_open"}
+        row_ = int(t) - 1 if before_ and not entry_context_shifted[si_] else int(t)
+        return float(part_lots(total_, pct_, _strategy_qty_round_step(si_, j_, row_=row_)))  # M5: one rule
 
     def _strategy_qty_round_mode(si_: int) -> str:
         strat_ = portfolio.strategies[int(si_)]
@@ -6308,23 +6282,6 @@ def run_simulation(
         except Exception:
             return 0.0
         return step if np.isfinite(step) and step > 0.0 else 0.0
-
-    def _rt_price_round_is_explicit(j_: int, si_: int | None = None) -> bool:
-        explicit, step = _strategy_round_step(
-            si_, j_, scalar_field="price_round", matrix_field="price_round_matrix"
-        )
-        if explicit:
-            return step > 0.0
-        if rt_price_round_matrix is None:
-            return rt_default_tick and si_ is not None
-        try:
-            arr = np.asarray(rt_price_round_matrix)
-            if arr.ndim < 2 or int(t) >= arr.shape[0] or int(j_) >= arr.shape[1]:
-                return False
-            step = float(arr[int(t), int(j_)])
-        except (TypeError, ValueError, IndexError, OverflowError):
-            return False
-        return bool(np.isfinite(step) and step > 0.0)
 
     def _bar_has_executable_volume(si_: int, j_: int) -> bool:
         if orders_bar_active:
@@ -6906,9 +6863,10 @@ def run_simulation(
                 is_exit_=is_exit_val,
                 is_stop_limit_fill_=1.0 if fill_type_ in _STOP_LIMIT_FILL_KINDS else 0.0,
                 fill_shares_=abs(float(shares_context_)) if route_ast is not None else 0.0,
+                # a fill at the open or inside the bar knows the bar before; only a close fill (route 1) its own
                 evaluation_bar_=(max(0, int(t) - 1) if route_ast is not None and (
                     is_entry_ and entry_times[si_] != "this_close" or not is_entry_ and (
-                        fill_route_ == 0 or entry_times[si_] == "next_close")) else -1),
+                        fill_route_ != 1 or entry_times[si_] == "next_close")) else -1),
                 high_since_entry_=trailing_high_val,
                 low_since_entry_=trailing_low_val,
                 close_high_since_entry_=close_trailing_high_val,
@@ -9482,8 +9440,6 @@ def run_simulation(
             entry_stop_px = _entry_order_price(si_, j_, "entry_stop")
             entry_limit_px = _entry_order_price(si_, j_, "entry_limit")
             limit_extra_px = _limit_extra_price(si_, j_)
-            raw_entry_stop_px = entry_stop_px
-            raw_entry_limit_px = entry_limit_px
             if np.isfinite(entry_stop_px):
                 entry_stop_px = _round_order_level(entry_stop_px, side_, "stop", j_, si_)
             if np.isfinite(entry_limit_px):
@@ -9495,8 +9451,6 @@ def run_simulation(
                 limit_extra_px,
                 j_,
                 entry_time_mode_,
-                raw_stop_px_=raw_entry_stop_px,
-                raw_limit_px_=raw_entry_limit_px,
                 si_=si_,
             )
             has_entry_price_order_ = bool(getattr(strat_, "has_entry_price_order", False))
@@ -10534,8 +10488,6 @@ def run_simulation(
                 limit_extra_px_,
                 j_,
                 entry_times[si_],
-                raw_stop_px_=raw_entry_stop_px_,
-                raw_limit_px_=raw_entry_limit_px_,
                 si_=si_,
             )
             if np.isfinite(entry_stop_px_):
@@ -11154,7 +11106,7 @@ def run_simulation(
         exit_pct = float(max(0.0, min(1.0, exit_qty_pct_)))
         sh_ = float(total_sh_ * exit_pct)
         if str(exit_kind_) in {"stop", "limit"} and exit_pct < 1.0 and proven_shares_ is None and sh_ > 0.0:
-            sh_ = _part_leg_shares(si_, j_, exit_pct)  # W2-0b R1: whole lots, rounded down
+            sh_ = _part_leg_shares(si_, j_, exit_pct, str(exit_kind_))  # W2-0b R1: whole lots, rounded down
             exit_pct = sh_ / total_sh_ if total_sh_ > 0.0 else 0.0
         if proven_shares_ is not None:
             sh_ = min(float(proven_shares_), total_sh_)
@@ -13610,7 +13562,7 @@ def run_simulation(
                     if _level is not None and np.isfinite(_level):
                         _orders_bar_emit(
                             "exit", si, j, side, _kind,
-                            _part_leg_shares(si, j, float(_pct)),  # the shares the leg sells (W2-0b M5)
+                            _part_leg_shares(si, j, float(_pct), _kind),  # the shares the leg sells (W2-0b M5)
                             synthetic=_bar is not None and int(_bar) >= int(t),
                             price=float(_level), boundary="intraday",
                             attached=bool(is_attached_exit_same_bar),
@@ -13632,64 +13584,40 @@ def run_simulation(
             # so it never takes the bar from the other leg in the arbitration below
             stop_touched = stop_touched and _part_leg_shares(si, j, float(
                 scheduled_exit_stop_qty_pct[si, j] if owner_period is not None or stop_qty_pct is None
-                else stop_qty_pct)) > 0.0
+                else stop_qty_pct), "stop") > 0.0
             limit_touched = limit_touched and _part_leg_shares(si, j, float(
                 scheduled_exit_limit_qty_pct[si, j] if owner_period is not None or limit_qty_pct is None
-                else limit_qty_pct)) > 0.0
-            if is_intrabar_entry_same_bar:
-                if not same_bar_entry_exit:
-                    stop_touched = False
-                    limit_touched = False
-                elif use_realtest_same_bar_path:
-                    stop_touched = stop_touched and can_same_bar_exit_after_intrabar_entry(
-                        entry_kind_bar,
-                        "stop",
-                        runtime_ambiguity_mode,
-                        side=side,
-                        open_price=float(px_open[j]),
-                        close_price=float(px_close[j]),
-                        stop_stop_default_bar_shape=use_realtest_same_bar_path,
-                    )
-                    limit_touched = limit_touched and can_same_bar_exit_after_intrabar_entry(
-                        entry_kind_bar,
-                        "limit",
-                        runtime_ambiguity_mode,
-                        side=side,
-                        open_price=float(px_open[j]),
-                        close_price=float(px_close[j]),
-                        stop_stop_default_bar_shape=use_realtest_same_bar_path,
-                    )
+                else limit_qty_pct), "limit") > 0.0
+            if is_intrabar_entry_same_bar and not same_bar_entry_exit:
+                stop_touched = limit_touched = False
+            bar_open = float(px_open[j])
+            # a Daily-only symbol's close is not published yet here: px_close is its last mark
+            bar_close = float(px_close[j]) if coarse_column_lookup[j] < 0 else np.nan
+            # a limit or stop entry filled at the open holds the whole bar, as a market entry does
+            inside_entry_ = (entry_kind_bar if is_intrabar_entry_same_bar
+                             and float(raw_entry_open[si, j]) != float(phase_open_prices[j]) else None)
+            if inside_entry_ is not None:
+                shape_ = {"side": side, "entry_price": float(raw_entry_open[si, j]), "open_price": bar_open,
+                          "close_price": bar_close}
+                stop_touched = stop_touched and reached_after_entry(
+                    inside_entry_, "stop", float(stop_px), runtime_ambiguity_mode, **shape_)
+                limit_touched = limit_touched and reached_after_entry(
+                    inside_entry_, "limit", float(limit_px), runtime_ambiguity_mode, **shape_)
             exit_px: float | None = None
             exit_kind: str | None = None
             ambiguous = bool(stop_touched and limit_touched and stop_px is not None and limit_px is not None)
             if ambiguous:
                 assert stop_px is not None and limit_px is not None
                 exit_px, exit_kind = resolve_ambiguity(
-                    side=side, o=float(px_open[j]), h=float(px_high[j]),
-                    l=float(px_low[j]), c=float(px_close[j]),
+                    side=side, o=bar_open, h=float(px_high[j]),
+                    l=float(px_low[j]), c=bar_close,
                     stop_px=float(stop_px), limit_px=float(limit_px),
-                    mode=runtime_ambiguity_mode)
+                    mode=runtime_ambiguity_mode, entry_kind=inside_entry_,
+                    entry_price=None if inside_entry_ is None else float(raw_entry_open[si, j]))
             elif stop_touched and stop_px is not None:
                 exit_px, exit_kind = float(stop_px), "stop"
             elif limit_touched and limit_px is not None:
                 exit_px, exit_kind = float(limit_px), "limit"
-            if (
-                exit_px is not None
-                and exit_kind is not None
-                and is_intrabar_entry_same_bar
-                and not use_realtest_same_bar_path
-                and not can_same_bar_exit_after_intrabar_entry(
-                    entry_kind_bar,
-                    exit_kind,
-                    runtime_ambiguity_mode,
-                    side=side,
-                    open_price=float(px_open[j]),
-                    close_price=float(px_close[j]),
-                    stop_stop_default_bar_shape=False,
-                )
-            ):
-                exit_px = None
-                exit_kind = None
             if exit_px is not None and exit_kind is not None:
                 if exit_kind in {"stop", "limit"} and np.isfinite(px_open[j]):
                     opx = float(px_open[j])
@@ -13697,10 +13625,9 @@ def run_simulation(
                     # already through then fills at the entry's raw fill, never the earlier open
                     if is_intrabar_entry_same_bar and np.isfinite(raw_entry_open[si, j]):
                         opx = float(raw_entry_open[si, j])
-                    if exit_kind == "stop":
-                        exit_px = float(min(opx, exit_px) if side > 0 else max(opx, exit_px))
-                    else:
-                        exit_px = float(max(opx, exit_px) if side > 0 else min(opx, exit_px))
+                    qualifies_ = _price_qualifies_stop if exit_kind == "stop" else _price_qualifies_limit
+                    if qualifies_(-side, opx, float(exit_px)):
+                        exit_px = opx
                 if owner_period is not None:
                     _ib_exit_qty_pct = float(
                         scheduled_exit_stop_qty_pct[si, j]
@@ -13711,13 +13638,14 @@ def run_simulation(
                     # The order's ExitQty as evaluated when it was placed this bar
                     # (same inputs), not a second evaluation that warns again
                     _ib_exit_qty_pct = stop_qty_pct if exit_kind == "stop" else limit_qty_pct
-                cost_route = route_slippage_slot(-side, 2 if exit_kind == "stop" else 1,
-                    0 if float(exit_px) == float(px_open[j]) else 1,
+                # after an entry inside the bar the open is past: an exit at the same price is an intraday fill
+                at_open_ = inside_entry_ is None and float(exit_px) == float(px_open[j])
+                cost_route = route_slippage_slot(-side, 2 if exit_kind == "stop" else 1, 0 if at_open_ else 1,
                     float(exit_px), float(stop_px if exit_kind == "stop" else limit_px))
                 # Native held stop gaps use generic Slippage; an entry-bar
                 # child exit keeps its authored route slot.
                 if (rt_compounded.size and exit_kind == "stop" and not is_attached_exit_same_bar
-                        and float(exit_px) == float(px_open[j]) and float(exit_px) != float(stop_px)):
+                        and at_open_ and np.float32(exit_px) != np.float32(stop_px)):
                     cost_route = -2
                 if _close_position(si, j, side, float(exit_px), str(exit_kind),
                                    exit_qty_pct_=_ib_exit_qty_pct, timestamp_phase_="intraday",
@@ -17171,183 +17099,142 @@ def run_simulation(
     if _setup_locals_sink is not None:
         _setup_locals_sink(dict(sys._getframe().f_locals))
     _loop_begin = start
-    # Compiled core (plan 10.2): it runs the bars when the program allows; otherwise
-    # the loop below runs them as before. A resumed run restores its snapshot first and
-    # the core continues from it. With a snapshot row, an Orders bar or step inputs the
-    # core runs the bars before the first of them and hands its state to the loop
-    # through the resume path, so the loop takes the snapshot, records the next-bar
-    # orders and applies the inputs itself. Results are the same either way.
-    _core_warnings = None
-    _core_path = None
-    _handoff = None
     if resume is not None:
         if not start <= int(resume.row) < d or int(resume.n_bars) > d:
             raise ValueError("loop snapshot does not fit this program")
         check_resume_history(resume, _history_values(int(resume.row)))
-    _restore_from = resume
-    for _restore_pass in range(2):
-        if _restore_from is not None:
-            _resumed = _restore_from.materialize()
-            restore_state(state, _resumed["state"])
-            state.symbol_data_endings = [dict(ending) for ending in symbol_data_endings]
-            for _payload in state.runtime_warnings:  # Q5/G1: a restored run reports no repeat either
-                after_ending_repeat(_payload, ending_warning_rows, ending_warning_seen)
-            _assign = restore_carry(_loop_carry(), _resumed["carry"])
-            strat_data_store = _assign.pop("strat_data_store", strat_data_store)
-            if strat_data_store is not None:
-                strat_data_store.capacity = d
-                strat_data_store.available_mask = np.ones(max(1, d))
-                for history in strat_data_store.values.values():
-                    for name, values in history.items():
-                        if len(values) < d:
-                            history[name] = np.pad(values, (0, d - len(values)), constant_values=np.nan)
-            # A longer resumed program needs room beyond the snapshot's history.
-            recording = rts_output_capture.get("result_recording")
-            if recording is not None:
-                for report_key in ("position_profit", "external_flows", "symbol_profit"):
-                    report_history = recording.get(report_key)
-                    report_length = len(report_days) if report_key == "symbol_profit" and report_history is not None else d
-                    if report_history is not None and len(report_history) < report_length:
-                        padding = [(0, report_length - len(report_history)), *[(0, 0)] * (report_history.ndim - 1)]
-                        recording[report_key] = np.pad(report_history, padding)
-            if recording is not None and "symbol_profit" in recording:
-                recording["symbol_day"] = np.cumsum(report_first, dtype=np.int64) - 1
-                recording["symbol_dates"] = report_days
-            # Restored capture dictionaries contain copies, while the loop updates
-            # these live arrays in place after handoff or snapshot resume.
-            if rts_output_capture.get('investment_requested'):
-                rts_output_capture['investment'] = state.exposure_notional
-            if rts_output_capture.get('futures_margin_requested'):
-                rts_output_capture['futures_margin'] = futures_margin_history
-            if rts_output_capture.get('free_cash_requested'):
-                rts_output_capture['free_cash'] = free_cash_history
-            if rts_output_capture.get('interest_requested'):
-                rts_output_capture['interest'] = interest_history
-            _account_event_sequence = _assign.pop("_account_event_sequence", _account_event_sequence)
-            _account_position_mark_value = _assign.pop("_account_position_mark_value", _account_position_mark_value)
-            _accounting_side2_degraded_warned = _assign.pop("_accounting_side2_degraded_warned", _accounting_side2_degraded_warned)
-            cum_exogenous_carry = _assign.pop("cum_exogenous_carry", cum_exogenous_carry)
-            last_test_budget_owner = _assign.pop("last_test_budget_owner", last_test_budget_owner)
-            new_entries_bar = _assign.pop("new_entries_bar", new_entries_bar)
-            new_exposure_blocked = _assign.pop("new_exposure_blocked", new_exposure_blocked)
-            order_priority_counter = _assign.pop("order_priority_counter", order_priority_counter)
-            stats_group_cap_session = _assign.pop("stats_group_cap_session", stats_group_cap_session)
-            prev_close_equity_portfolio = _assign.pop("prev_close_equity_portfolio", prev_close_equity_portfolio)
-            if _assign:
-                raise ValueError(f"loop snapshot values cannot be restored: {sorted(_assign)}")
-            _loop_values = _resumed["loop"]
-            # loop-bound restore: generated by tools/sync_loop_carry.py
-            if "_bp_long_offset" in _loop_values:
-                _bp_long_offset = _loop_values["_bp_long_offset"]
-            if "_deferred_close_batches" in _loop_values:
-                _deferred_close_batches = _loop_values["_deferred_close_batches"]
-            if "_deferred_close_union" in _loop_values:
-                _deferred_close_union = _loop_values["_deferred_close_union"]
-            if "_exp_px" in _loop_values:
-                _exp_px = _loop_values["_exp_px"]
-            if "_rt_exit_release" in _loop_values:
-                _rt_exit_release = _loop_values["_rt_exit_release"]
-            if "_tmask" in _loop_values:
-                _tmask = _loop_values["_tmask"]
-            if "core_pnl" in _loop_values:
-                core_pnl = _loop_values["core_pnl"]
-            if "entry_budget_base_combined" in _loop_values:
-                entry_budget_base_combined = _loop_values["entry_budget_base_combined"]
-            if "entry_budget_base_strat" in _loop_values:
-                entry_budget_base_strat = _loop_values["entry_budget_base_strat"]
-            if "eq_base_combined" in _loop_values:
-                eq_base_combined = _loop_values["eq_base_combined"]
-            if "eq_base_strat" in _loop_values:
-                eq_base_strat = _loop_values["eq_base_strat"]
-            if "eq_mtm" in _loop_values:
-                eq_mtm = _loop_values["eq_mtm"]
-            if "eq_open" in _loop_values:
-                eq_open = _loop_values["eq_open"]
-            if "gross_exp_open" in _loop_values:
-                gross_exp_open = _loop_values["gross_exp_open"]
-            if "long_exp_open" in _loop_values:
-                long_exp_open = _loop_values["long_exp_open"]
-            if "long_val_open" in _loop_values:
-                long_val_open = _loop_values["long_val_open"]
-            if "net_exp_open" in _loop_values:
-                net_exp_open = _loop_values["net_exp_open"]
-            if "open_eligible_bar" in _loop_values:
-                open_eligible_bar = _loop_values["open_eligible_bar"]
-            if "pend_was" in _loop_values:
-                pend_was = _loop_values["pend_was"]
-            if "phase_close_prices" in _loop_values:
-                phase_close_prices = _loop_values["phase_close_prices"]
-            if "phase_open_prices" in _loop_values:
-                phase_open_prices = _loop_values["phase_open_prices"]
-            if "px_close" in _loop_values:
-                px_close = _loop_values["px_close"]
-            if "px_high" in _loop_values:
-                px_high = _loop_values["px_high"]
-            if "px_low" in _loop_values:
-                px_low = _loop_values["px_low"]
-            if "px_open" in _loop_values:
-                px_open = _loop_values["px_open"]
-            if "setupskip_account_exp_for_eval" in _loop_values:
-                setupskip_account_exp_for_eval = _loop_values["setupskip_account_exp_for_eval"]
-            if "setupskip_eq_base_combined" in _loop_values:
-                setupskip_eq_base_combined = _loop_values["setupskip_eq_base_combined"]
-            if "setupskip_eq_base_strat" in _loop_values:
-                setupskip_eq_base_strat = _loop_values["setupskip_eq_base_strat"]
-            if "setupskip_eq_mtm" in _loop_values:
-                setupskip_eq_mtm = _loop_values["setupskip_eq_mtm"]
-            if "setupskip_gross_exp_for_eval" in _loop_values:
-                setupskip_gross_exp_for_eval = _loop_values["setupskip_gross_exp_for_eval"]
-            if "setupskip_long_exp_for_eval" in _loop_values:
-                setupskip_long_exp_for_eval = _loop_values["setupskip_long_exp_for_eval"]
-            if "setupskip_net_exp_for_eval" in _loop_values:
-                setupskip_net_exp_for_eval = _loop_values["setupskip_net_exp_for_eval"]
-            if "setupskip_short_exp_for_eval" in _loop_values:
-                setupskip_short_exp_for_eval = _loop_values["setupskip_short_exp_for_eval"]
-            if "short_exp_open" in _loop_values:
-                short_exp_open = _loop_values["short_exp_open"]
-            if "short_val_open" in _loop_values:
-                short_val_open = _loop_values["short_val_open"]
-            if "valuation_close_prices" in _loop_values:
-                valuation_close_prices = _loop_values["valuation_close_prices"]
-            if "valuation_open_prices" in _loop_values:
-                valuation_open_prices = _loop_values["valuation_open_prices"]
-            # end loop-bound restore
-            _loop_begin = int(_restore_from.row)
-            if _restore_from is resume and runtime_warning_sink is not None:
-                # Replay the skipped bars' warnings so the collector sees the
-                # same sequence as an uninterrupted run.
-                for _payload in state.runtime_warnings:
-                    runtime_warning_sink(_payload)
-        if (_restore_pass or bar_core_mode != "auto" or _bar_digest_sink is not None or session_close_rows is not None
-                or _setup_locals_sink is not None or session_flatten_rows is not None or session_loss_ids is not None):
-            break
-        if snapshot_sink is not None and snapshot_row is not None and int(snapshot_row) == _loop_begin:
-            # the state before the first bar is at hand: take the snapshot here, not on the loop
-            snapshot_sink(capture_loop_snapshot(
-                _loop_begin, d, state, _loop_carry(), _loop_bound_values(sys._getframe()), _history_values(_loop_begin)))
-            snapshot_row = None
-        _core_stop = d
-        if rts_output_capture.get('positions_requested'):
-            # The existing handoff lets the last bar capture positions before cleanup.
-            _core_stop = min(_core_stop, d - 1)
-        if snapshot_sink is not None and snapshot_row is not None and _loop_begin <= int(snapshot_row) < d:
-            _core_stop = int(snapshot_row)
-        if _orders_bar_sink is not None:  # the synthetic Orders bar runs on the loop
-            _core_stop = min(_core_stop, d - 1)
-        if _step_inputs is not None:  # inputs before the resume row are in the snapshot
-            _core_stop = min([_core_stop, *(r for r in _step_inputs.rows if r >= _loop_begin)])
-        if _core_stop <= _loop_begin:
-            break
-        from photontest.engine.core.bridge import run_core
-
-        _core_warnings, _core_path, _handoff = run_core(
-            dict(sys._getframe().f_locals), _loop_begin, _core_stop
-        )
-        _emit_phase_timing_checkpoint(
-            "run_simulation_core", begin_bar=int(_loop_begin), stop_bar=int(_core_stop), core_path=str(_core_path)
-        )
-        _restore_from = _handoff
-    state.core_path = _core_path  # a restored snapshot must not carry another run's path
+        _resumed = resume.materialize()
+        restore_state(state, _resumed["state"])
+        state.symbol_data_endings = [dict(ending) for ending in symbol_data_endings]
+        for _payload in state.runtime_warnings:  # Q5/G1: a restored run reports no repeat either
+            after_ending_repeat(_payload, ending_warning_rows, ending_warning_seen)
+        _assign = restore_carry(_loop_carry(), _resumed["carry"])
+        strat_data_store = _assign.pop("strat_data_store", strat_data_store)
+        if strat_data_store is not None:
+            strat_data_store.capacity = d
+            strat_data_store.available_mask = np.ones(max(1, d))
+            for history in strat_data_store.values.values():
+                for name, values in history.items():
+                    if len(values) < d:
+                        history[name] = np.pad(values, (0, d - len(values)), constant_values=np.nan)
+        # A longer resumed program needs room beyond the snapshot's history.
+        recording = rts_output_capture.get("result_recording")
+        if recording is not None:
+            for report_key in ("position_profit", "external_flows", "symbol_profit"):
+                report_history = recording.get(report_key)
+                report_length = len(report_days) if report_key == "symbol_profit" and report_history is not None else d
+                if report_history is not None and len(report_history) < report_length:
+                    padding = [(0, report_length - len(report_history)), *[(0, 0)] * (report_history.ndim - 1)]
+                    recording[report_key] = np.pad(report_history, padding)
+        if recording is not None and "symbol_profit" in recording:
+            recording["symbol_day"] = np.cumsum(report_first, dtype=np.int64) - 1
+            recording["symbol_dates"] = report_days
+        # Restored capture dictionaries contain copies, while the loop updates
+        # these live arrays in place after handoff or snapshot resume.
+        if rts_output_capture.get('investment_requested'):
+            rts_output_capture['investment'] = state.exposure_notional
+        if rts_output_capture.get('futures_margin_requested'):
+            rts_output_capture['futures_margin'] = futures_margin_history
+        if rts_output_capture.get('free_cash_requested'):
+            rts_output_capture['free_cash'] = free_cash_history
+        if rts_output_capture.get('interest_requested'):
+            rts_output_capture['interest'] = interest_history
+        _account_event_sequence = _assign.pop("_account_event_sequence", _account_event_sequence)
+        _account_position_mark_value = _assign.pop("_account_position_mark_value", _account_position_mark_value)
+        _accounting_side2_degraded_warned = _assign.pop("_accounting_side2_degraded_warned", _accounting_side2_degraded_warned)
+        cum_exogenous_carry = _assign.pop("cum_exogenous_carry", cum_exogenous_carry)
+        last_test_budget_owner = _assign.pop("last_test_budget_owner", last_test_budget_owner)
+        new_entries_bar = _assign.pop("new_entries_bar", new_entries_bar)
+        new_exposure_blocked = _assign.pop("new_exposure_blocked", new_exposure_blocked)
+        order_priority_counter = _assign.pop("order_priority_counter", order_priority_counter)
+        stats_group_cap_session = _assign.pop("stats_group_cap_session", stats_group_cap_session)
+        prev_close_equity_portfolio = _assign.pop("prev_close_equity_portfolio", prev_close_equity_portfolio)
+        if _assign:
+            raise ValueError(f"loop snapshot values cannot be restored: {sorted(_assign)}")
+        _loop_values = _resumed["loop"]
+        # loop-bound restore: generated by tools/sync_loop_carry.py
+        if "_bp_long_offset" in _loop_values:
+            _bp_long_offset = _loop_values["_bp_long_offset"]
+        if "_deferred_close_batches" in _loop_values:
+            _deferred_close_batches = _loop_values["_deferred_close_batches"]
+        if "_deferred_close_union" in _loop_values:
+            _deferred_close_union = _loop_values["_deferred_close_union"]
+        if "_exp_px" in _loop_values:
+            _exp_px = _loop_values["_exp_px"]
+        if "_rt_exit_release" in _loop_values:
+            _rt_exit_release = _loop_values["_rt_exit_release"]
+        if "_tmask" in _loop_values:
+            _tmask = _loop_values["_tmask"]
+        if "core_pnl" in _loop_values:
+            core_pnl = _loop_values["core_pnl"]
+        if "entry_budget_base_combined" in _loop_values:
+            entry_budget_base_combined = _loop_values["entry_budget_base_combined"]
+        if "entry_budget_base_strat" in _loop_values:
+            entry_budget_base_strat = _loop_values["entry_budget_base_strat"]
+        if "eq_base_combined" in _loop_values:
+            eq_base_combined = _loop_values["eq_base_combined"]
+        if "eq_base_strat" in _loop_values:
+            eq_base_strat = _loop_values["eq_base_strat"]
+        if "eq_mtm" in _loop_values:
+            eq_mtm = _loop_values["eq_mtm"]
+        if "eq_open" in _loop_values:
+            eq_open = _loop_values["eq_open"]
+        if "gross_exp_open" in _loop_values:
+            gross_exp_open = _loop_values["gross_exp_open"]
+        if "long_exp_open" in _loop_values:
+            long_exp_open = _loop_values["long_exp_open"]
+        if "long_val_open" in _loop_values:
+            long_val_open = _loop_values["long_val_open"]
+        if "net_exp_open" in _loop_values:
+            net_exp_open = _loop_values["net_exp_open"]
+        if "open_eligible_bar" in _loop_values:
+            open_eligible_bar = _loop_values["open_eligible_bar"]
+        if "pend_was" in _loop_values:
+            pend_was = _loop_values["pend_was"]
+        if "phase_close_prices" in _loop_values:
+            phase_close_prices = _loop_values["phase_close_prices"]
+        if "phase_open_prices" in _loop_values:
+            phase_open_prices = _loop_values["phase_open_prices"]
+        if "px_close" in _loop_values:
+            px_close = _loop_values["px_close"]
+        if "px_high" in _loop_values:
+            px_high = _loop_values["px_high"]
+        if "px_low" in _loop_values:
+            px_low = _loop_values["px_low"]
+        if "px_open" in _loop_values:
+            px_open = _loop_values["px_open"]
+        if "setupskip_account_exp_for_eval" in _loop_values:
+            setupskip_account_exp_for_eval = _loop_values["setupskip_account_exp_for_eval"]
+        if "setupskip_eq_base_combined" in _loop_values:
+            setupskip_eq_base_combined = _loop_values["setupskip_eq_base_combined"]
+        if "setupskip_eq_base_strat" in _loop_values:
+            setupskip_eq_base_strat = _loop_values["setupskip_eq_base_strat"]
+        if "setupskip_eq_mtm" in _loop_values:
+            setupskip_eq_mtm = _loop_values["setupskip_eq_mtm"]
+        if "setupskip_gross_exp_for_eval" in _loop_values:
+            setupskip_gross_exp_for_eval = _loop_values["setupskip_gross_exp_for_eval"]
+        if "setupskip_long_exp_for_eval" in _loop_values:
+            setupskip_long_exp_for_eval = _loop_values["setupskip_long_exp_for_eval"]
+        if "setupskip_net_exp_for_eval" in _loop_values:
+            setupskip_net_exp_for_eval = _loop_values["setupskip_net_exp_for_eval"]
+        if "setupskip_short_exp_for_eval" in _loop_values:
+            setupskip_short_exp_for_eval = _loop_values["setupskip_short_exp_for_eval"]
+        if "short_exp_open" in _loop_values:
+            short_exp_open = _loop_values["short_exp_open"]
+        if "short_val_open" in _loop_values:
+            short_val_open = _loop_values["short_val_open"]
+        if "valuation_close_prices" in _loop_values:
+            valuation_close_prices = _loop_values["valuation_close_prices"]
+        if "valuation_open_prices" in _loop_values:
+            valuation_open_prices = _loop_values["valuation_open_prices"]
+        # end loop-bound restore
+        _loop_begin = int(resume.row)
+        if runtime_warning_sink is not None:
+            # Replay the skipped bars' warnings so the collector sees the
+            # same sequence as an uninterrupted run.
+            for _payload in state.runtime_warnings:
+                runtime_warning_sink(_payload)
+    state.core_path = None  # a snapshot from an older version may name its compiled core
     _loop_running = True
     if _orders_bar_sink is not None or _close_decision_row is not None or _close_settlement_legs:
         _orders_unsupported = [
@@ -17365,25 +17252,6 @@ def run_simulation(
                  else "close_decision_bar and close_settlements do not support: ")
                 + ", ".join(_orders_unsupported)
             )
-    if _core_warnings is not None:
-        for _payload in _core_warnings:
-            if "python_warning" in _payload:  # the loop's one-shot warnings.warn, in place
-                warnings.warn(_payload["python_warning"], UserWarning, stacklevel=2)
-                continue
-            _payload = after_ending_repeat(_payload, ending_warning_rows, ending_warning_seen)
-            if _payload is None:
-                continue
-            state.runtime_warnings.append(_payload)
-            if runtime_warning_sink is not None:
-                runtime_warning_sink(_payload)
-            elif _payload["stage"] == "data":  # G4: a coverage note, never an evaluation failure
-                warnings.warn(_payload["message"], UserWarning, stacklevel=2)
-            elif strict_exceptions:
-                raise RuntimeError(format_runtime_warning(_payload))
-            else:
-                warnings.warn(format_runtime_warning(_payload), UserWarning, stacklevel=2)
-        if _handoff is None:
-            _loop_begin = d
     # Target-Prior-Close-1: the previous close's book (cash before this bar's interest; holdings in this bar's share
     # units, before the ex-date credits and the open's trading). NextOpen and NextClose target decisions size from it.
     prior_close_cash: np.ndarray | None = None

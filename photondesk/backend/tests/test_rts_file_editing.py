@@ -141,12 +141,43 @@ def test_save_needs_a_file_backed_rts_session(desk):
     assert resp.status_code == 400
 
 
-def test_clone_keeps_the_file_stamp(desk):
+def test_a_clone_has_a_file_of_its_own(desk):
+    client, scripts, root_id = desk
+    (scripts / "trend.rts").write_bytes(ANSI_SCRIPT)
+    loaded, session = _open(client, root_id, "trend.rts")
+    typed = loaded["source_text"] + "// not saved yet\n"
+    client.put(f"/api/sessions/{session['id']}/source", json={"source_text": typed, "source_format": "rts"})
+    clones = [client.post(f"/api/sessions/{session['id']}/clone").json() for _ in range(2)]
+    assert [Path(clone["origin_path"]) for clone in clones] == [scripts / "trend (copy).rts", scripts / "trend (copy 2).rts"]
+    assert (scripts / "trend (copy).rts").read_bytes() == typed.replace("\n", "\r\n").encode("cp1252")  # as the original is written
+    for clone in clones:
+        assert client.get(f"/api/sessions/{clone['id']}/file").json()["state"] == "same"
+
+    saved = client.post(f"/api/sessions/{clones[0]['id']}/file/save", json={"source_text": "Settings:\n    AccountSize: 5\n"})
+    assert saved.json()["status"] == "saved"
+    assert (scripts / "trend.rts").read_bytes() == ANSI_SCRIPT and "5" in (scripts / "trend (copy).rts").read_text()
+
+
+def test_a_clone_without_a_place_for_its_file_says_so(desk):
     client, scripts, root_id = desk
     (scripts / "trend.rts").write_text("Settings:\n", encoding="utf-8")
     _, session = _open(client, root_id, "trend.rts")
-    clone = client.post(f"/api/sessions/{session['id']}/clone").json()
-    assert clone["origin_file"] == session["origin_file"]
+    (scripts / "trend.rts").unlink()
+    scripts.rmdir()
+    resp = client.post(f"/api/sessions/{session['id']}/clone")
+    assert resp.status_code == 500 and "Could not write a copy of" in resp.json()["detail"]
+    assert len(client.get("/api/sessions").json()) == 1
+
+
+def test_a_script_outside_the_library_opens_by_its_path(desk, tmp_path):
+    client, _, _ = desk
+    path = tmp_path / "elsewhere" / "mine.rts"
+    path.parent.mkdir()
+    path.write_bytes(ANSI_SCRIPT)
+    loaded = client.get("/api/library/load", params={"path": str(path)}).json()
+    assert loaded["origin_path"] == str(path) and "Stratégie" in loaded["source_text"]
+    refused = {str(path.with_name("none.rts")): 404, "~no-such-user/mine.rts": 422, "mine.rts": 422, str(path.parent): 422}
+    assert {name: client.get("/api/library/load", params={"path": name}).status_code for name in refused} == refused
 
 
 def test_new_script_in_a_library_folder(desk):

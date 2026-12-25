@@ -1,5 +1,5 @@
 # futures_target_paper.yaml: a generic MES/MNQ target book on an IBKR paper account through PhotonOMS
-# (PhotonLive Pro). Guide: photontest_live/README.md "Futures books".
+# (PhotonLive Pro). Guide: docs/live/REFERENCE.md "Futures books".
 # -----------------------------------------------------------------------
 # A teaching example on paper only, not a recommended strategy. Before you start:
 #   - put futures_target.py where the daemon can import it:

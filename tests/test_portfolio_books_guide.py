@@ -110,3 +110,5 @@ def test_every_block_checks_and_runs(tmp_path, monkeypatch):
             ran += 1
     assert ran >= 8
     assert (tmp_path / "book_demo.parquet").exists()
+    blends = [pd.read_csv(tmp_path / "runs" / name / "equity.csv") for name in ("equal_money", "equal_risk")]
+    assert blends[0]["time"].equals(blends[1]["time"]) and not blends[0]["equity"].equals(blends[1]["equity"])

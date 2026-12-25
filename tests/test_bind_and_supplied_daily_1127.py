@@ -46,7 +46,7 @@ def test_repeated_rows_are_refused(tmp_path):
 
 def _supplied(daily, strategies):
     pytest.importorskip("photon_rust_core")
-    from photontest.engine.core import corpus
+    from tests import engine_cases as corpus
     from photontest.engine.rust import sessions
 
     _, frame, options, _ = corpus.coarse_case(0, "open")
@@ -56,7 +56,7 @@ def _supplied(daily, strategies):
 
 
 def _case():
-    from photontest.engine.core import corpus
+    from tests import engine_cases as corpus
 
     strategies, _, options, _ = corpus.coarse_case(0, "open")
     return strategies, options["tf_data"]["1d"]

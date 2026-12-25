@@ -12,6 +12,7 @@ import DensityToggle from "@/components/settings/DensityToggle";
 import EditorPreferencesSection from "@/components/settings/EditorPreferencesSection";
 import AccessibilitySection from "@/components/settings/AccessibilitySection";
 import KeyboardShortcutsSection from "@/components/settings/KeyboardShortcutsSection";
+import EveningSection from "@/components/settings/EveningSection";
 import SupportSection from "@/components/settings/SupportSection";
 import DefaultDataSection from "@/components/settings/DefaultDataSection";
 import { NEW_RTS_EVENT } from "@/templates/rtsTemplate";
@@ -649,6 +650,7 @@ function SettingsPanel() {
           <DensityToggle />
         </div>
         <DefaultDataSection />
+        <EveningSection />
         <EditorPreferencesSection />
         <AccessibilitySection />
         <KeyboardShortcutsSection />

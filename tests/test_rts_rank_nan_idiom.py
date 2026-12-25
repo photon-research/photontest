@@ -13,8 +13,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import photontest.engine.core.bridge as bridge
-from photontest.engine.core import program as prog
 from photontest.realtest_execution import run_rts
 from photontest.rts_check import check_rts
 
@@ -25,7 +23,6 @@ K = 5
 
 CORES = {
     "python": {"core": "python", "bar_core": "off"},
-    "numba": {"core": "python", "bar_core": "auto"},
     "rust": {"core": "rust"},
 }
 
@@ -106,20 +103,8 @@ def _trades(res) -> list[dict]:
     return [t for r in res.results if r.get("strategy_name") != "PORTFOLIO" for t in r.get("trades") or []]
 
 
-def _run(script: Path, core: str, monkeypatch):
-    seen: list[tuple[str, list[str]]] = []
-    real = bridge.run_core
-
-    def recorded(loc, begin, stop):
-        reasons = prog.census(loc)
-        out = real(loc, begin, stop)
-        seen.append((out[1], reasons))
-        return out
-
-    monkeypatch.setattr(bridge, "run_core", recorded)
+def _run(script: Path, core: str):
     res = run_rts(script, engine_options=CORES[core])
-    if core == "numba":
-        assert seen and all(path == "core" and not reasons for path, reasons in seen), seen
     if core == "rust":
         assert res.core_path == "rust", res.core_fallback
     return res
@@ -135,13 +120,13 @@ def python_trades(workdir):
 
 
 @pytest.mark.parametrize("core", list(CORES))
-def test_rank_nan_idiom(core, workdir, python_trades, monkeypatch):
+def test_rank_nan_idiom(core, workdir, python_trades):
     d, panel = workdir
     script = d / "idiom.rts"
     script.write_text(IDIOM)
     assert _problems(script) == []
 
-    res = _run(script, core, monkeypatch)
+    res = _run(script, core)
     trades = _trades(res)
     assert [tuple(sorted((k, repr(v)) for k, v in t.items())) for t in trades] == python_trades
 

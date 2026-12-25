@@ -228,7 +228,7 @@ def test_event_realism_ambiguity_mode_overrides_global_ambiguity_setting():
     assert trade["exit_kind"] == "stop"
     assert trade["raw_exit_price"] == pytest.approx(9.0)
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_end_of_data_close_on_a_row_without_event_state(bar_core):
     # EVT-2: the forced end-of-data close read a NaN HaltState on a wholly missing row and
     # raised; such a row now counts as not halted (a halted row still blocks, as pinned by
@@ -247,7 +247,7 @@ def test_end_of_data_close_on_a_row_without_event_state(bar_core):
     assert bool(state.active[0, 0]) is False
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_zero_volume_bar_skips_fills_under_participation_cost(bar_core):
     # EVT-1: with the participation cost on (default 25 bps), a zero or NaN volume bar
     # used to raise "requires positive finite V". RealTest skips zero-volume fills, so
@@ -280,7 +280,7 @@ def test_zero_volume_bar_skips_fills_under_participation_cost(bar_core):
     assert trades[0]["exit_date"] == 3
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_resting_fill_time_order_waits_out_an_event_blocked_bar(bar_core):
     # EVT-3: a fill_time working order was event-blocked only under fill latency, so a
     # resting limit filled on a halted bar. It now waits for an unblocked bar.

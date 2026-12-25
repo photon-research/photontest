@@ -13,11 +13,11 @@ Ten checks for an agent, each with the command that gives the evidence. The reas
 | 5 | Are costs in it, and how much more can it carry? | `robust`, "Higher costs", with the times the account is bought and sold a year | Borrowing fees, dividends and funding stay as written |
 | 6 | Is it more than the market? | `robust`, "Market exposure": the benchmark, and the benchmark held as much | Other markets or factors |
 | 7 | Does it rest on a few trades, one symbol or one year? | `robust`, "Without the best five trades"; the number of trades | |
-| 8 | Did the search make the result? | The line "tries of this script" of a run; `robust`, "Sensitivity to these settings" with its two halves | Tries on another computer or in your head |
+| 8 | Did the search make the result? | The line "tries of this script" of a run; `robust`, "Sensitivity to these settings" and "Its numbers, chosen by the past" | Tries on another computer or in your head |
 | 9 | Does it hang on one day? | `robust`, "Another day of the month or week" and "The same holdings, later" | |
 | 10 | Can it be traded at the size meant? | `robust`, "How much money fits?" | The price at the open or the close |
 
-`robust` is one command: `photontest robust SCRIPT --json`, or the agent tool `robustness_report`. Read `look_closer` of every answer.
+`robust` is one command: `photontest robust SCRIPT --json`, or the agent tool `robustness_report`. Read its `conclusion` first, one line per question, then the answers behind each "look closer".
 
 - **Days set aside:** say whether there are any. Never open them as a part of a review; the owner does that, once.
 - **Do not add the lines up to a grade.** Name the weakest one first.

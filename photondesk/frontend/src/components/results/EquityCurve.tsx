@@ -136,6 +136,8 @@ interface Props {
   /** X14: click-to-open — invoked with the clicked marker's index into `trades`
    *  so the parent can open that trade (e.g. switch to the Trades tab + select). */
   onSelectTrade?: (tradeIndex: number) => void;
+  /** The first day nobody had seen when the script was frozen: a line stands there. */
+  unseenFrom?: string;
   /** G2: the pinned baseline run's account curve, drawn dashed behind this run. */
   baseline?: { name: string; dates: string[]; values: number[]; earned: Earned } | null;
   /** G3: the results period. Only its bars are drawn; a part of the run is
@@ -150,7 +152,7 @@ interface Props {
 }
 
 export default function EquityCurve({
-  script, equitySeries: series, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall,
+  script, equitySeries: series, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall, unseenFrom,
 }: Props) {
   const equitySeries = useMemo(() => withoutIdle(series), [series]);
   const theme = useThemeStore((s) => s.theme);
@@ -452,10 +454,18 @@ export default function EquityCurve({
     fillcolor: `${tokens.negative}1f`, line: { width: 0 },
     label: { text: String(f.number), textposition: "top center" as const, font: { size: 11, color: tokens.negative } },
   })), [falls, tokens]);
+  const unseenShape = useMemo(() => {
+    const first = unseenFrom && winDates.find((d) => day(d) >= unseenFrom);
+    return !first ? [] : [{
+      type: "line" as const, xref: "x" as const, yref: "paper" as const, x0: first, x1: first, y0: 0, y1: 1,
+      line: { color: tokens.exit, width: 1.5 },
+      label: { text: "unseen from here", textposition: "end" as const, textangle: 0, xanchor: "right" as const, font: { size: 11, color: tokens.exit } },
+    }];
+  }, [unseenFrom, winDates, tokens]);
   const equityLayoutShown = useMemo(() => {
-    const shapes = [...fallShapes, ...cursorShape("equity")];
+    const shapes = [...fallShapes, ...unseenShape, ...cursorShape("equity")];
     return shapes.length ? { ...equityLayout, shapes } : equityLayout;
-  }, [equityLayout, cursorShape, fallShapes]);
+  }, [equityLayout, cursorShape, fallShapes, unseenShape]);
   const ddLayoutShown = useMemo(() => {
     const shapes = [...fallShapes, ...cursorShape("dd")];
     return shapes.length ? { ...ddLayout, shapes } : ddLayout;

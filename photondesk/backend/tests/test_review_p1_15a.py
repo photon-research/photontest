@@ -55,7 +55,7 @@ def _fake_adapter(dates: list[str], curve, trades_for_window):
             return "{}"
 
     def convert(run_id, spec, results, metrics, emit_progress=None):
-        lo = dates.index(spec.start_date)
+        lo = dates.index(spec.engine_options.get("analysis_start", spec.start_date))
         hi = dates.index(spec.end_date)
         return SimpleNamespace(
             equity_dates=dates[lo:hi + 1],
@@ -168,7 +168,7 @@ def test_fixed_wfo_hourly_annualisation(conn, monkeypatch):
     assert result["oos_equity"]["dates"][:50] == dates[100:150]
     values = result["oos_equity"]["values"]
     daily = list(dict(zip([d[:10] for d in result["oos_equity"]["dates"]], values)).values())
-    expected = (daily[-1] / daily[0]) ** (365 / len(daily)) - 1.0
+    expected = (daily[-1] / 100000.0) ** (365 / len(daily)) - 1.0  # from the money before the first bar
     assert result["wf_metrics"]["cagr"] == round(expected, 4)
 
 
@@ -260,8 +260,8 @@ def test_intraday_wfo_metrics_use_reporting_sessions():
     series = {"is_intraday": True, "bars_per_session": 2, "trading_days_per_year": 252,
               "session_labels": [f"2024-01-{day:02d}" for day in range(1, 7) for _ in range(2)],
               "session_policy": {"kind": "calendar_day", "timezone": "UTC"}}
-    expected = curve_metrics(closes)
-    actual = _compute_wf_metrics(values, len(values), equity_series=series, dates=dates)
+    expected = curve_metrics([100.0, *closes])  # the money before the first bar, then each close
+    actual = _compute_wf_metrics(values, 100.0, equity_series=series, dates=dates)
     assert actual["sharpe"] == round(expected.sharpe, 4)
     assert actual["max_dd"] == round(expected.max_dd_signed_fraction, 4)
-    assert actual["n_observations"] == 5
+    assert actual["n_observations"] == 6

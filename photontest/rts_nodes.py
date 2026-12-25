@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from photontest.bar_clock import intraday_minutes
-from photontest.tree._book import EVENTS
+from photontest.tree._book import EVENTS, NEXT_OPEN, fits
 from photontest.tree._spec import BLOCKS, book_from_spec
 from photontest.tree._times import check_slot, times
 
@@ -25,10 +25,11 @@ FIELDS = {name.casefold(): name for name in ("Parts", "Slot", "Combine", "Overla
 #: and the default combiner is ``Sum``.
 BLOCK_NAMES = {spelling.casefold(): (spelling, spec) for spelling, spec in (
     ("Sum" if spec == "weighted_sum" else spec.title().replace("_", ""), spec) for spec in BLOCKS)}
-_SLOTS = {"closetoclose": "close_to_close", "overnight": "overnight", "day": "day"}
+_SLOTS = {"closetoclose": "close_to_close", "overnight": "overnight", "day": "day",
+          "nextopen": NEXT_OPEN}
 _FIELD_KIND = {"Combine": "combiner", "Overlays": "overlay", "EventOverlays": "event"}
 _KIND_WORDS = {"combiner": "a combiner (Combine)", "overlay": "a node overlay (Overlays)",
-               "event": "an event overlay (EventOverlays)"}
+               "event": "an event overlay (EventOverlays)", "size": "an overlay (Overlays or EventOverlays)"}
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*")
 _TARGET = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
 # A keyword that an Include's Namespace qualified (NS.lookback = ...): keyword names have no dots.
@@ -230,7 +231,7 @@ def _slot(text: str) -> str | dict[str, Any]:
     items = _parse_list(text) if re.match(r"\s*Times\b", text, re.I) else []
     call = items[0] if len(items) == 1 else None
     if not isinstance(call, ast.Call) or (_dotted(call.func) or "").casefold() != "times":
-        raise _Refused(f"Slot must be CloseToClose, Overnight, Day or {form}, not {text.strip()!r}")
+        raise _Refused(f"Slot must be CloseToClose, Overnight, Day, NextOpen or {form}, not {text.strip()!r}")
     given = [*call.args, *(item.value for item in call.keywords)]
     if [item.arg for item in call.keywords] not in ([], ["flat"]):
         raise _Refused(f"Times takes its times and one keyword, flat: {form}")
@@ -257,7 +258,7 @@ def _block(node: ast.expr, field: str, values: _Values) -> dict[str, Any]:
                                                                          BLOCK_NAMES.values())
                        + ' and Block("module:NAME", ...)')
     kind = BLOCKS[found[1]].kind
-    if kind != _FIELD_KIND[field]:
+    if not fits(kind, _FIELD_KIND[field]):
         raise _Refused(f"{found[0]} is {_KIND_WORDS[kind]}, not {_KIND_WORDS[_FIELD_KIND[field]]}")
     if call is not None and call.args:
         raise _Refused(f"{found[0]} takes keywords only, for example {found[0]}(name = value)")
@@ -474,7 +475,7 @@ def _context_axes(script: Any) -> dict[str, str]:
 def node_specs(script: Any, context: Mapping[str, Any], strategies: Iterable[Any], notes: list[Any]
                ) -> list[dict[str, Any]]:
     """The Column specs of the Node columns the script's strategies read (``RTSScript.node_reads``), in read order.
-    A strategy whose ``Weights`` names a Node with decision times gets the fields of its one event, in place (the next
+    A strategy whose ``Weights`` names a Node of one event (decision times, NextOpen) gets the fields of its one event, in place (the next
     bar's open, as ``pt.weights`` trades it). A strategy's Budget is the ``weight`` of the book it reads, as in
     ``pt.weights(..., weight=0.45)``. Also refuses a Node read with a QtyType other than Weight and warns of a
     root Node no strategy reads."""
@@ -484,7 +485,8 @@ def node_specs(script: Any, context: Mapping[str, Any], strategies: Iterable[Any
     from photontest.rts_import import _ci_get, _cn
 
     trees, roots, slots = node_trees(script.nodes, context, _context_axes(script), notes, script.node_files)
-    timed = {roots[name] for name, slot in slots.items() if isinstance(slot, Mapping)}  # decision times
+    # decision times or NextOpen: books of one event, the next bar's open
+    timed = {roots[name] for name, slot in slots.items() if isinstance(slot, Mapping) or slot == NEXT_OPEN}
     read_roots = {roots.get(name) for name, _event in script.node_reads.values()}
     for root in trees:
         if root not in read_roots:
@@ -510,7 +512,7 @@ def node_specs(script: Any, context: Mapping[str, Any], strategies: Iterable[Any
         if roots.get(name) not in timed:
             continue
         if _ci_get(fields, "Weights") is None:
-            notes.append(_cn("error", strategy.name, reads[0], f"Node '{name}' trades at its own times (Slot: Times); "
+            notes.append(_cn("error", strategy.name, reads[0], f"Node '{name}' has no close target (Slot: NextOpen or Times); "
                              f"write Weights: {name} in place of DynamicSizing, QtyType, TargetNextOpen and "
                              "TargetThisClose", name))
             continue

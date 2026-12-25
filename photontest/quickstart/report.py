@@ -358,10 +358,10 @@ def write_test_report(path: str | Path, *report: Any, **page: Any) -> Path:
 
 
 def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: pd.DataFrame, *,
-                title: str, script: str, core: str | None, data: str, spy: pd.Series | None = None) -> str:
+                title: str, script: str, core: str | None, data: str, held: pd.Series | None = None) -> str:
     """The page of a Test. ``report`` is ``cli_results.build_report``'s, so the page shows the numbers `-test`
-    prints; ``curve`` is the book's equity and drawdown % by day, ``trades`` the table of trades.csv, ``spy`` SPY's
-    closes when the data hold them."""
+    prints; ``curve`` is the book's equity and drawdown % by day, ``trades`` the table of trades.csv, ``held`` the
+    closes of the symbol to compare with, named by it."""
     from photontest import __version__
     from photontest.cli_results import shown_name
 
@@ -371,9 +371,9 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
     if curve is not None:
         equity = curve["equity"]
         lines = [("Account", equity, BOOK_COLOR)]
-        held = None if spy is None else spy.reindex(equity.index).ffill()
-        if held is not None and held.iloc[:1].notna().all():  # bought with the account's money at its first close
-            lines.append(("SPY, bought and held", held / held.iloc[0] * equity.iloc[0], SPY_COLOR))
+        closes = None if held is None else held.reindex(equity.index).ffill()
+        if closes is not None and closes.iloc[:1].notna().all():  # bought with the account's money at its first close
+            lines.append((f"{held.name}, bought and held", closes / closes.iloc[0] * equity.iloc[0], SPY_COLOR))
         log = equity.min() > 0 and equity.max() / equity.min() > 5
         charts = f"""<div class="card"><div class="chart">{_line_chart(lines, log=log, height=320, amount=not log)}</div>{
                  _legend([(name, color) for name, _, color in lines]) if len(lines) > 1 else ''}{'<p class="muted small">Log scale: equal steps are equal percentage changes.</p>' if log else ''}</div>
@@ -404,15 +404,9 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
                  if strategies else ""),
                 ("10 best trades", f"<div class='card'>{_table(trade_heads, _trade_rows(best), 3)}</div>" if len(best) else ""),
                 ("10 worst trades", f"<div class='card'>{_table(trade_heads, _trade_rows(worst), 3)}</div>" if len(worst) else "")]
-    page = f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)}: PhotonTest report</title><style>{_CSS}{_LIGHT_CSS}</style></head>
-<body><main>
-<div class="muted small">PhotonTest report</div>
-<h1>{html.escape(title)}</h1>
-<p class="muted small">Test {period.get('start') or 'n/a'} to {period.get('end') or 'n/a'}{first} · PhotonTest {__version__}, {html.escape(core or 'n/a')} core</p>
-{''.join(f'<p class="small">{html.escape(note)}</p>' for note in report.get("notes") or [])}
-<div class="tiles">
+    shown = "<div class='card'>This run made no trade.</div>"
+    if len(trades) or curve is None or curve["equity"].nunique() > 1:
+        shown = f"""<div class="tiles">
   <div class="tile"><div class="label">Annual return</div><div class="value">{_number(book.get('annual_return_pct'), '.2f', '%')}</div>
     <div class="vs">{of_book and f'{of_book}, '}{book.get('annual_counts', '')}</div></div>
   <div class="tile"><div class="label">Worst drop</div><div class="value">{_number(book.get('max_drawdown_pct'), '.2f', '%')}</div>
@@ -422,7 +416,16 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
   <div class="tile"><div class="label">Net profit</div><div class="value">{_number(book.get('net_profit'), ',.0f')}</div>
     <div class="vs">{_number(book.get('trades'), ',')} trades</div></div>
 </div>
-{''.join(f'<h2>{name}</h2>{body}' for name, body in sections if body)}
+{''.join(f'<h2>{name}</h2>{body}' for name, body in sections if body)}"""
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}: PhotonTest report</title><style>{_CSS}{_LIGHT_CSS}</style></head>
+<body><main>
+<div class="muted small">PhotonTest report</div>
+<h1>{html.escape(title)}</h1>
+<p class="muted small">Test {period.get('start') or 'n/a'} to {period.get('end') or 'n/a'}{first} · PhotonTest {__version__}{core and f', {html.escape(core)} core' or ''}</p>
+{''.join(f'<p class="small">{html.escape(note)}</p>' for note in report.get("notes") or [])}
+{shown}
 <footer>
 {f"<p>Script <code>{html.escape(script)}</code>{f' · data <code>{html.escape(data)}</code>' if data else ''}</p>" if script else ''}
 </footer>

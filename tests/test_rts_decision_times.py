@@ -147,7 +147,7 @@ def test_a_times_node_that_is_no_root_runs_as_a_tracker(tmp_path):
     ('    Slot: Times()\n', "Slot:", "at least one time"),
     ('    Slot: Times(931)\n', "Slot:", 'quoted'),
     ('    Slot: Times("09:31", until = "11:20")\n', "Slot:", "flat"),
-    ('    Slot: Morning\n', "Slot:", "CloseToClose, Overnight, Day or Times("),
+    ('    Slot: Morning\n', "Slot:", "CloseToClose, Overnight, Day, NextOpen or Times("),
     ('    Slot: Times("17:00")\n', "Slot:", "'17:00' falls in no session"),
     ('    Slot: Times("09:30")\n', "Slot:", "'09:30' falls in no session"),
     ('    Slot: Times("12:00", flat = "11:00")\n', "Slot:", "at or after the flat time"),

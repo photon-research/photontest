@@ -15,8 +15,7 @@ uses made-up data.
 - `session.advance(end)` calls that function. Loading, indicator preparation and
   result building run exactly as in a full run. Only the bar-by-bar simulation is
   shortened: if nothing changed before a saved snapshot, the simulation continues
-  from that snapshot instead of from the first bar. Resumed advances use the
-  compiled core when the run is core-eligible.
+  from that snapshot instead of from the first bar.
 - The session compares the new run with the previous one first. If an earlier bar
   changed (a revised price, a different option or strategy), it resumes from an
   older snapshot or simply runs from the start. It never reuses state that the
@@ -125,6 +124,3 @@ long-running use.
   shortened, so the saving is largest when the simulation dominates.
 - Strategies with Python hooks (`on_bar` or `compile_targets`) always run from the
   start (`fallback` is `Python strategy hooks`). The result is still correct.
-- A short live-cycle replay stays on the Python loop because compiling its program
-  costs about as much as replaying one or two new bars. Longer catch-ups use the
-  compiled core when the run is eligible. There is no length threshold option.

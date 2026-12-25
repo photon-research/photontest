@@ -34,14 +34,21 @@ export async function listOwnFiles(): Promise<LibraryFile[]> {
   return (await Promise.all(roots.map(filesIn))).flat();
 }
 
-/** Open a library file as a session. An .rts file opened before reopens its session (with its run history). */
+/** The script file a text names by its whole path (also in the quotes of a copied one), else null. */
+export function wholePath(text: string): string | null {
+  const path = text.trim().replace(/^(["'])(.*)\1$/, "$2");
+  return /^(~?[\\/]|[A-Za-z]:[\\/]).*\.(rts|pts|py)$/i.test(path) ? path : null;
+}
+
+/** Open a library file (without `root`: a file by its whole path) as a session. An .rts file opened before reopens its
+ *  session (with its run history). */
 export async function openLibraryFile(
-  root: LibraryRoot, path: string, onOpenSession: (sessionId: string, name: string) => void,
+  root: LibraryRoot | null, path: string, onOpenSession: (sessionId: string, name: string) => void,
 ): Promise<void> {
-  const result = await loadFile(root.id, path);
+  const result = await loadFile(root?.id ?? null, path);
   const store = useSessionStore.getState();
   const workspaceId = useWorkspaceStore.getState().activeIndex;
-  const tags = ["from-library", root.label];
+  const tags = root ? ["from-library", root.label] : [];
   if (result.source_format === "rts") {
     // One script, one session: a file opened before reopens its session
     // (with its run history), in the workspace it lives in.

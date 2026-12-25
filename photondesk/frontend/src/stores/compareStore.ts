@@ -33,7 +33,7 @@ export type StrategyEquityMode = "stacked" | "normalized" | "drawdown" | "exposu
 export const STRATEGY_EQUITY_MODES: StrategyEquityMode[] = ["stacked", "normalized", "drawdown", "exposure", "multiples"];
 
 /** The right-hand chart panel of the workbench and the strategy drill-down. */
-export type SidePanelKind = "periods" | "metric" | "scatter";
+export type SidePanelKind = "periods" | "metric" | "scatter" | "correlation";
 export interface SidePanelState {
   open: boolean;
   kind: SidePanelKind;

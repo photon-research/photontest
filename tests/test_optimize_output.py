@@ -257,8 +257,14 @@ def test_a_test_without_trades_still_gets_its_page(tmp_path, bars):
     path, out = _script(tmp_path, "Len: 5\n    Level: 0.1"), tmp_path / "out"
     assert main(["-test", str(path), "--data", bars, "--core", "rust_only", "--output", str(out)]) == 0
     page = (out / "report.html").read_text(encoding="utf-8")
-    assert ">0 trades<" in page and "best trades" not in page and "nan" not in page
-    assert not re.search(r'y[12]="-', page)  # nothing is drawn above the chart
+    assert "This run made no trade." in page and "<svg" not in page and "Annual return" not in page
+
+
+def test_an_account_that_never_falls_draws_inside_its_chart():
+    from photontest.quickstart.report import _line_chart
+
+    chart = _line_chart([("Account", pd.Series(0.0, index=pd.bdate_range("2024-01-01", periods=9)), "red")], log=False, height=190, percent=True)
+    assert "nan" not in chart and not re.search(r'y[12]="-', chart)
 
 
 def test_the_years_multiply_to_the_whole_return(tmp_path, bars, capsys):

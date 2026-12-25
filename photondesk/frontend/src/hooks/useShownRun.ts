@@ -17,7 +17,7 @@ export interface ShownRun {
    *  Undefined: the run's saved benchmark is used. */
   benchmarkMetrics: BenchmarkMetrics | null | undefined;
   /** What BenchmarkPicker needs; null for a run without a curve to compare. */
-  picker: { sessionId: string; symbol: string | null | undefined; saved: string | null; state: BenchmarkAnswer } | null;
+  picker: { sessionId: string; symbol: string | null | undefined; saved: string | null; state: BenchmarkAnswer; since: string | null } | null;
 }
 
 export function useShownRun(run: RunResult | null, win: ResultWindow | null): ShownRun {
@@ -31,12 +31,14 @@ export function useShownRun(run: RunResult | null, win: ResultWindow | null): Sh
   const symbol = byItself ? (whole.answer?.equity ? BY_ITSELF : undefined) : chosen;
   const period = useRunBenchmark(request ? runId : null, symbol, request, byItself);
   const benchmark = request ? period : whole;
+  const entered = run?.equity_series?.realtest_accounting?.realtest_first_entry_date?.slice(0, 10) ?? "";
   const shown = useMemo(() => run && shownRun(run, symbol, whole.answer), [run, symbol, whole.answer]);
   return {
     shown,
     benchmarkMetrics: symbol === undefined ? undefined : benchmark.answer?.benchmark_metrics ?? null,
     picker: run && runId ? {
       sessionId: run.session_id, symbol, saved, state: { ...benchmark, error: benchmark.error ?? whole.error },
+      since: win && entered > win.start ? entered : null,
     } : null,
   };
 }

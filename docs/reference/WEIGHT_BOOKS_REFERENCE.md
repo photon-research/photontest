@@ -40,9 +40,8 @@ Prices are split-adjusted. Leaves and blocks read them as they are, so on raw pr
 
 Row t holds the weights **decided on data up to the close of t**. When they are held depends on the slot (below).
 A missing value counts as 0 (no position); an infinite one (a division by zero) stops the run and names the part.
-Use only rows up to t: look-ahead checks are opt-in in backtests
-(`causal_check="on"` on `Column(...)` or `pt.weights(...)`) and run automatically in live and paper
-([section 5](#5-checks), [section 8](#8-live-and-paper)).
+Use only rows up to t: the run option `check_columns=True` checks a backtest for look-ahead, and live and paper always
+check ([section 5](#5-checks), [section 8](#8-live-and-paper)).
 
 ## 2. Nodes, slots and the book
 
@@ -77,13 +76,39 @@ BOOK = t.book(
   Set the slot on a subtree's root; the nodes below inherit it. A node whose children have different slots is an
   error; only the book adds slots together. These three are for daily bars; on finer bars a slot is made of
   [decision times](#decision-times-books-on-minute-bars) (`overnight` and `day` are refused there, since they would
-  trade at every bar's open and close; `close_to_close` trades at every bar's close).
+  trade at every bar's open and close; `close_to_close` trades at every bar's close). A whole book can also trade at the
+  [next open](#next-open-a-book-that-trades-at-the-open-alone) alone.
 - **`t.book(*nodes, event_overlays=...)`**: adds its nodes up by slot (each times its weight), then applies the
   event overlays.
 - Pass the book itself to `pt.weights` (section 4). A script and a live deployment read it by name,
   `"module:NAME"`, from a module you trust like any column's (`PHOTONTEST_TRUSTED_COLUMN_MODULES` or the
   `photontest.columns` entry points). `t.column(book)` gives the same book as a plain column function
   `fn(bars, **params) -> dict`, to call yourself.
+
+### Next open: a book that trades at the open alone
+
+`slot="next_open"` (in a script `Slot: NextOpen`): row t is decided on the final close of t, filled at the open of t+1 and
+held until the open after that, and on. It is the timing of `pt.backtest_weights`. The same table gives the same run
+only with the same share sizes and price precision: that function trades parts of a share and reads prices in full
+precision, while a book trades whole shares unless the run sets `qty_lot_size` (`1e-8` for parts of a share). `examples/weight_books/next_open_book.py`, and `next_open_book.rts` as a script.
+
+- *All parts or none.* The book has one event, the next open, so it cannot stand beside a part with another slot, with
+  `t.times`, or beside a script part that runs as a model (it trades at closes too). `t.book` refuses such a mix and names
+  both parts. A weights script joins it when all its Nodes are `NextOpen`.
+- *Outputs.* `book_open` and `<node>_open` alone. The sleeve's owner and its trackers are ordinary `next_open` target
+  strategies that read them. The same weight on the next day trades the drift, as in any target strategy: a
+  `target_policy` `drift_band` or `t.rebalance` makes the book trade less.
+- *The last bar's decision* has no next open in the data, so a backtest does not trade it. `pt.latest_weights` shows it in
+  its one column, `next_open`, and `photontest -orders` as orders.
+- *Look-ahead.* A backtest may read the final close here without an approximation, because the fill comes after it. The
+  checks are the usual ones: a leaf that reads the next open is caught. A series known before the open (`at: "open"`) may
+  be read.
+- *Blocks.* All of them work. The model return on date t is the night into t on what was held over it (decided at t-2) plus
+  the day on what the open of t bought (decided at t-1), each on shares counted at its own decision. An event overlay finds the book in `close_to_close`, since it is
+  held over the night and the day; one that puts weights into `overnight` or `day` is refused by name.
+- *Any bars.* Weekly, monthly and hourly bars, crypto and futures work the same way: each bar decides, the next bar's open
+  trades. `t.rebalance` counts days, so it stays refused on bars finer than a day.
+- *Backtests only for now.* Live and paper refuse it at activation and say so.
 
 ### Decision times: books on minute bars
 
@@ -172,7 +197,7 @@ refused by name.
   min(1, remaining / g) (1 when g = 0), applied to the whole tier; the remaining budget drops by the scaled gross.
   The result is the sum of the scaled tiers, so opposite signs net. `tiers` gives one number per child: children
   with the same number add up into one tier, and the tiers run from the highest number down (`tiers=[2, 1, 1]`:
-  the first child first, then the other two together). One number for all children is a capped sum.
+  the first child first, then the other two together).
 - `t.inverse_vol(vol_lookback=60)`: the parts weighted by risk (inverse volatility): the calmer a part, the larger
   its share. On each date a part's volatility is the sample standard deviation of the returns that what it holds
   *that day* would have made on each of the last `vol_lookback` dates (that day's included), in the node's slot. Its
@@ -191,8 +216,11 @@ refused by name.
 ### Node overlays
 
 An overlay `fn(weights, returns, bars, **params) -> DataFrame` changes a node's weights. `returns` is the node's
-model return on each date: the sum over symbols of yesterday's weight times today's return in the node's slot
-(close to close, previous close to open, or open to close), before costs. It is an input to the overlay only. An
+model return on each date, before costs: what the shares it holds in its slot earn (close to close, previous close to open,
+or open to close), as a part of the equity at the close before. The shares are counted at the close they are decided at, as
+the account counts them, so it is the return the node has on its own. A symbol without a bar (a halt, or a stock at the weekend in a run with
+crypto) keeps its shares and earns the whole move on the day its price comes back; after five sessions without a bar it has been
+closed, and earns nothing. It is an input to the overlay only. An
 overlay that names a `slot` parameter also gets the node's slot.
 
 - `t.rebalance(when)`: takes the node's weights on rebalance dates only and holds them in between. `when` is
@@ -212,7 +240,10 @@ overlay that names a `slot` parameter also gets the node's slot.
     over the price on the rebalance date and s the node's share of the account. s is the node's `weight` times those of
     the nodes above it that add their parts up (under any other combiner a weight counts as 1). So a node of weight 0.7
     on its own trades on its dates only, as `t.scale(0.7)` before the rebalance does. An `overnight` or `day` node
-    trades at every open and close by nature; it repeats the weights.
+    trades at every open and close by nature; it repeats the weights. A `next_open` node keeps its shares like a
+    `close_to_close` one, counted from the close it decided at. A gap at the open after the date leaves one correction on the day after: on made-up
+    prices, a book that holds the strongest of three symbols and changes at month ends traded 5.8 % of the account a year
+    off its dates, beside 1,744 % on them.
   - *What still trades in between.* The account moves with everything in it, and a weight is a share of the account.
     So costs leave a correction of a few shares, mostly the day after a rebalance, and a node beside other nodes or
     rules strategies is corrected a little every day. Two ways out: when several parts share their dates, put them
@@ -223,38 +254,27 @@ overlay that names a `slot` parameter also gets the node's slot.
   - Put `t.rebalance` last: an overlay after it, or one on a node above, changes the weights again on every date. A
     tracker trades its node at weight 1, so the tracker of a rebalanced node of another weight shows small daily
     corrections that the account does not make.
-- `t.vol_target(target, lookback, max_scale=1)`: scale = target / the realized volatility of `returns` over
-  `lookback` dates (annualized by the square root of 252), at most `max_scale`.
+- `t.vol_target(target, lookback, max_scale=1, bars_per_year=252)`: scale = target / the realized volatility of `returns`
+  over `lookback` dates (annualized by the square root of `bars_per_year`), at most `max_scale`. `bars_per_year` is the
+  number of rows the run has in a year: 252 for stock days, 365 for crypto days (and for stocks in one run with crypto,
+  whose weekends are rows too), 52 for weeks, 1764 for hourly stock bars (252 * 7). Without it the block counts 252, and
+  where the data has another number one info line of the run names it. The run option `trading_days_per_year` does not
+  change it. This is the one node overlay that may also stand in the book's `event_overlays`, for the
+  whole book ([below](#event-overlays)).
 - `t.drawdown_brake(limit, floor, lookback=252, full_history=False)`: scale 1 with no drawdown of the node's
   model equity, falling linearly to `floor` at a drawdown of `limit` (and `floor` beyond). The peak is the highest
   equity of the last `lookback` dates (equity rebuilt inside that window), or with `full_history=True` the highest
-  since the start. A model loss of 100 % or more is a full drawdown while it is in the window, or from then on with
+  since the start. `lookback` counts bars, a year of stock days by default (365 for crypto days). A model loss of 100 % or
+  more is a full drawdown while it is in the window, or from then on with
   `full_history=True`.
 - `t.gross_cap(limit)`: where the node's gross (the sum of absolute weights) is above `limit`, the row is scaled
   down to it. A capped sum is the default combiner followed by this overlay.
-- `t.scale(factor)`: the node's weights times `factor` (0 switches it off). Unlike a node's weight, it is a book
-  parameter (`<node>__scale__factor`), so a sweep can size a sleeve.
+- `t.scale(factor)`: the node's weights times `factor`, at its place among the overlays. To size a node in its book, set
+  its weight (`<node>__weight`, [parameters](#parameters)).
 - `t.weekday_scale(factors)`: row t's weights times the factor of its weekday, `{"Fri": 0.9}` (days `Mon` to `Sun`;
   a day not named keeps 1).
-- `t.vol_ratio(short, long, short_weight=0.5, min_scale=0.5, max_scale=1.5)`: scale = vol_long / (short_weight *
-  vol_short + (1 - short_weight) * vol_long) of `returns`, between `min_scale` and `max_scale`: the node shrinks
-  when recent volatility is above its norm and grows when below. Each volatility is a rolling sample standard
-  deviation that needs a third of its window (at least 2, at most 250 dates) and carries its last value over gaps;
-  until both exist the scale is 1. Unlike `vol_target` it has no target level.
-- `t.dispersion_scale(symbols, period=21, threshold=1.5, strength=1.0, window=1250)`: cuts the node when the
-  assets `symbols` (at least two, all in the run's data) move apart more than usual. Dispersion is the
-  cross-sectional standard deviation of their close-to-close returns, averaged over `period` dates (at least half);
-  z is its z-score over `window` dates (at least a fifth). Where z > `threshold` the scale is threshold / (strength
-  * z), else 1.
-- `t.atr_gate(symbol, short=5, long=60, rules=[[1.2, 0.5]])`: cuts the node when `symbol`'s recent range is wide
-  against its usual range. ratio = ATR(short) / ATR(long) (the true range averaged over each window, at least half of
-  it); each rule `[level, factor]` gives `factor` where ratio > level, else 1, and the scale is the mean over the
-  rules (1 before the ratio exists).
 - Your own: `t.overlay(fn, warmup=..., **params)`; `warmup` is the number of returns it needs (the return lag adds
   one bar on top).
-
-Overlays that read prices (`dispersion_scale`, `atr_gate`) declare warm-ups that cover their windows, so the
-short-history check applies to them as written.
 
 ### Event overlays
 
@@ -262,8 +282,13 @@ An event overlay `fn(slots, bars, **params) -> dict` sees all three slots at onc
 Some work on the two event targets (the close target close_to_close + overnight and the next open target
 close_to_close + day) and give slots back with `t.to_slots(close, open_)`: close_to_close is the part held through
 both events (the same sign at both, the smaller size), overnight and day the rest. Use it in your own event overlay
-when it works on the event targets. The overlays run in the order listed.
+when it works on the event targets. One that names a `returns` parameter also gets the model return of the whole book on
+each date: what the shares of its close target earn over the night and those of its next open target over the day. The overlays run in
+the order listed.
 
+- `t.vol_target(target, lookback, max_scale=1, bars_per_year=252)`: holds the whole book at one volatility, whatever slots its parts have. The
+  scale is the one of the node overlay, from the model return of the whole book, and one scale multiplies every slot. A
+  part's own volatility target still works below it. Put caps after it.
 - `t.hedge(symbol, lookback, threshold=0, side="both", vol_lookbacks=[20, 500], vol_weights=[1/3, 2/3])`: trades
   `symbol` so each event target keeps its beta exposure B = sum of weight times beta inside a band. Beta is the
   rolling covariance of each symbol's close-to-close returns with the hedge symbol's over `lookback` dates, divided
@@ -291,14 +316,50 @@ when it works on the event targets. The overlays run in the order listed.
   `{"funds": {"symbols": ["SPY", "QQQ"], "long": 0.6, "short": 1.0}}`; a class that leaves out `long` or `short`
   keeps the default there, a symbol is in at most one class, and symbols the run's data lacks are ignored. A class
   with `long` and `short` 0 keeps symbols out of the book.
-- `t.pair_netting(pairs)`: for each pair `[a, b]` of opposite funds (a leveraged fund and its inverse), each event
-  target holds only the net, one for one: a = max(w_a - w_b, 0), b = max(w_b - w_a, 0). Pairs apply in order; a pair
-  with a symbol the run's data lacks is skipped.
 - `t.min_change(absolute=None, relative=None)`: per slot, the slot keeps its last taken row of weights until some
   symbol's weight moves from it by at least `absolute` and by at least `relative` of its size (each test only when
   given); then the whole new row is taken. It runs from the first date, so it is `full_history`. Each slot keeps
   its own last row, so an event target (a sum of slots) can mix rows decided on different dates: put caps
   (`interval_cap`, `symbol_caps`) and hedges after `min_change`, so they see the targets that trade.
+- `t.drawdown_ladder(triggers, sizes, buffer=0, start=None)`: cuts the whole book in steps as its model equity
+  falls. The model
+  return on a date is what the shares of the book earn over the night and the day,
+  times the size in force; at a drawdown from the running peak of at least `triggers[i]` the size drops to
+  `sizes[i]` (the deepest trigger reached), and it steps back up only once the drawdown is `buffer` below a trigger.
+  `triggers` rise strictly between 0 and 1, `sizes` fall strictly in (0, 1], 0 <= buffer < triggers[0]. Equity
+  and peak start at the first date, or with `start` (a date, `"2026-12-15"`) at the first date on or after it,
+  with size 1 before it; give a live book a `start` so its ladder does not depend on how much history it loads, and
+  a backtest the same date to agree with it. It is `full_history`.
+
+### Special blocks
+
+Each of these answers one narrow question; most books need none of them.
+
+On a node, among its `overlays`:
+
+- `t.vol_ratio(short, long, short_weight=0.5, min_scale=0.5, max_scale=1.5)`: scale = vol_long / (short_weight *
+  vol_short + (1 - short_weight) * vol_long) of `returns`, between `min_scale` and `max_scale`: the node shrinks
+  when recent volatility is above its norm and grows when below. Each volatility is a rolling sample standard
+  deviation that needs a third of its window (at least 2, at most 250 dates) and carries its last value over gaps;
+  until both exist the scale is 1. Unlike `vol_target` it has no target level.
+- `t.dispersion_scale(symbols, period=21, threshold=1.5, strength=1.0, window=1250)`: cuts the node when the
+  assets `symbols` (at least two, all in the run's data) move apart more than usual. Dispersion is the
+  cross-sectional standard deviation of their close-to-close returns, averaged over `period` dates (at least half);
+  z is its z-score over `window` dates (at least a fifth). Where z > `threshold` the scale is threshold / (strength
+  * z), else 1.
+- `t.atr_gate(symbol, short=5, long=60, rules=[[1.2, 0.5]])`: cuts the node when `symbol`'s recent range is wide
+  against its usual range. ratio = ATR(short) / ATR(long) (the true range averaged over each window, at least half of
+  it); each rule `[level, factor]` gives `factor` where ratio > level, else 1, and the scale is the mean over the
+  rules (1 before the ratio exists).
+
+`dispersion_scale` and `atr_gate` read prices and declare warm-ups that cover their windows, so the short-history check
+applies to them as written.
+
+On the book, among its `event_overlays`:
+
+- `t.pair_netting(pairs)`: for each pair `[a, b]` of opposite funds (a leveraged fund and its inverse), each event
+  target holds only the net, one for one: a = max(w_a - w_b, 0), b = max(w_b - w_a, 0). Pairs apply in order; a pair
+  with a symbol the run's data lacks is skipped.
 - `t.event_window(input, days_before=2, days_after=2, scale=1.0, symbols=None)`: cuts weights near a dated event
   per symbol, such as an earnings report. The declared input `input` holds, per date and symbol, the date of the
   symbol's nearest event as known that day (days since 1970-01-01; missing: none known). Where the date is at most
@@ -308,15 +369,6 @@ when it works on the event targets. The overlays run in the order listed.
   stressed `symbol` is (a volatility fund, say). The state is the percentile rank (0 to 1) over `window` dates of
   log(close / EMA(close, span)); the scale falls linearly from 1 at `center` to `low` at state 1 and rises to `high`
   at state 0 (1 before the state exists). The EMA runs from the first date, so it is `full_history`.
-- `t.drawdown_ladder(triggers, sizes, buffer=0, start=None)`: cuts the whole book in steps as its model equity
-  falls. The model
-  return on a date is the close target of the date before over the night plus its next open target over the day,
-  times the size in force; at a drawdown from the running peak of at least `triggers[i]` the size drops to
-  `sizes[i]` (the deepest trigger reached), and it steps back up only once the drawdown is `buffer` below a trigger.
-  `triggers` rise strictly between 0 and 1, `sizes` fall strictly in (0, 1], 0 <= buffer < triggers[0]. Equity
-  and peak start at the first date, or with `start` (a date, `"2026-12-15"`) at the first date on or after it,
-  with size 1 before it; give a live book a `start` so its ladder does not depend on how much history it loads, and
-  a backtest the same date to agree with it. It is `full_history`.
 
 Every block, `vol_target`, `drawdown_brake` and `priority` included, refuses invalid input by name when it is made
 (`t.gross_cap(-1)`: "gross_cap: limit must be >= 0.0"; `t.vol_target(0.1, lookback=1)`: "lookback must be a whole
@@ -339,14 +391,14 @@ The book has these outputs, per date and symbol:
 
 A backtest keeps only the outputs the run reads: the book's own and each tracker's node. Every other node's weights
 are dropped once its parent has combined them, which saves memory on a book with many nodes (each output is rows x
-symbols x 8 bytes). When the look-ahead check is turned on for the book (`causal_check="on"`, opt-in in backtests),
+symbols x 8 bytes). When the look-ahead check is turned on (`check_columns=True`),
 the fold keeps every node's weights (only their non-zero cells, where that is smaller) and the check compares every
 output, making each one only while it is compared: the check needs little more memory than the fold. The outputs the
 run reads are the same either way. A live step keeps only what it reads; its daily look-ahead check compares every
 output too.
 
 Warm-ups are per output: along each path from a leaf, the leaf's warm-up plus each overlay's (and one bar for the
-return lag of each node overlay); the largest path wins. A short node is not held back by a long one. A leaf's warm-up
+return lag of each node overlay, three in a `next_open` book); the largest path wins. A short node is not held back by a long one. A leaf's warm-up
 counts each symbol's own bars, the rest counts dates: a symbol listed later trades once its leaf has its bars, and
 until the hedge knows its beta (`lookback` bars) the hedge counts it as 0.
 
@@ -357,6 +409,7 @@ Every leaf, combiner and overlay parameter is a parameter of the column, with th
 | Part | Name |
 |---|---|
 | a leaf or combiner of node `trend` | `trend__lookback` |
+| the weight of node or script part `trend` in its parent (0: it holds nothing, and the book still waits for its warm-up) | `trend__weight` |
 | an overlay of node `trend` | `trend__vol_target__target` |
 | an event overlay | `hedge__lookback`, `interval_cap__day` |
 | a second block of one kind in one place | `hedge_2__lookback` |
@@ -388,12 +441,21 @@ read from a script (`t.from_rts`). `params` are the book's parameters (above). T
   the account's cash, caps or fills, so the account's results are the same with trackers on or off;
 - `columns`: the column specs the strategies read, named `<name>_<output>`.
 
-A run takes the sleeve as it is, beside other strategies. The sleeve is also a plain pair: `strategies, columns =
-pt.weights(...)` with `options={"feature_providers": columns}` gives the same run. A column given both ways is refused.
+A run takes the sleeve as it is, beside other strategies.
+
+**Two ways to trade a book:** `pt.weights(...)` in Python and `Weights: <Node>` in a script
+([below](#in-a-script)). Older forms still work and give the same fills, and new books do not need them: the
+sleeve as a pair (`strategies, columns = pt.weights(...)` with `options={"feature_providers": columns}`; a column given
+both ways is refused); a target strategy of your own whose `target_events` read the book's outputs; a script's four lines
+`DynamicSizing: True`, `QtyType: Weight`, `TargetNextOpen: Core`, `TargetThisClose: Core`; and in a script a book written in
+Python, read through two `Column("sample_book:SAMPLE_BOOK", out = "book_open")` and `out = "book_close"` items with the same
+parameters, named in those two target fields (`Quantity`, `EntryTime` and `ExitTime` are refused beside them; a book with
+the slot `next_open` or [decision times](#decision-times-books-on-minute-bars) has only `book_open`: `Quantity: CoreOpen`, `EntryTime: NextOpen`,
+`ExitTime: NextOpen`). `causal_check="on"` on `pt.weights(...)` is the older look-ahead switch of one sleeve.
 
 `pt.latest_weights(sleeve, data, options=None)` gives the weights decided on the last bar of `data`, one row per symbol,
 from the same computation as a run: `this_close` (held after that bar's close) and `next_open` (held after the next
-open). The header is the bar's date. Equal and not zero means held through the open, with no order; 0 is flat; a
+open; a `next_open` book has this column alone). The header is the bar's date. Equal and not zero means held through the open, with no order; 0 is flat; a
 missing value means the symbol has no bar on that date, so there is no decision. Pass the run's `options` when the book
 reads a `series`. These are the weights the book asks for, before the account's limits.
 
@@ -405,9 +467,10 @@ In a script it is a `Budget: 45` on a StatsGroup that lists the strategy, with t
 node alone, before any weight; only a node with `t.rebalance` depends on it a little, because between two dates its
 weights drift with its share of the account.
 
-**More than the account holds.** By default the longs less the shorts can be at most 100 % of equity; a book that asks
-for more has its buys scaled down together. One info line in the run's notes and in `pt.summary` then names the largest
-size asked and the limit. `options={"enable_leverage": True, "max_leverage": 1.5}` lets the longs reach 150 %;
+**More than the account holds.** By default the longs less the shorts can be at most 100 % of equity, and a book that
+asks for more has its buys scaled down together. One info line in the run's notes and in `pt.summary` then names the
+largest size asked and the limit. Longs and shorts added up are not limited: 150 % long with 150 % short runs as asked,
+at 300 %, and an info line says so. `options={"enable_leverage": True, "max_leverage": 1.5}` lets the longs reach 150 %;
 `t.interval_cap` or `t.gross_cap` keeps the book itself inside.
 
 The owner trades, at each open and each close, the difference between its position and that event's target, as one net
@@ -435,38 +498,15 @@ Strategy: Core
     Weights: Core
 ```
 
-`Weights:` names the Node the strategy trades. It stands for `DynamicSizing: True`, `QtyType: Weight`,
-`TargetNextOpen: Core` and `TargetThisClose: Core`; the four lines still work and mean the same. A Node with
-[decision times](#decision-times-books-on-minute-bars) has no close target and is read by `Weights` only.
+`Weights:` names the Node the strategy trades, whatever its slot.
 
 `Parts:` lists the parts, each `weight * part`; a part is another Node (so Nodes nest) or
 `Leaf("module:function", keyword = value)`. `Slot:`, `Combine:` (`Sum`, `Priority(budget = ..., tiers = [...])`,
 `InverseVol(vol_lookback = 60)`), `Overlays:` (`Rebalance(when = "month_end")`, `VolTarget`, `DrawdownBrake`, `GrossCap`, `Scale`, `WeekdayScale`, `VolRatio`, `DispersionScale`,
 `AtrGate`) and, on the root, `EventOverlays:` (`Hedge`, `IntervalCap`, `SymbolCaps`, `PairNetting`, `MinChange`,
 `EventWindow`, `StressScale`, `DrawdownLadder`) take the library's keywords; a list is `[...]` and a mapping
-`{"Fri": 0.9}`. Every number may be a Parameters name, so `-optimize` and the sweeps vary it. The full reference, the
+`{"Fri": 0.9}`. `VolTarget` fits both lists. Every number may be a Parameters name, so `-optimize` and the sweeps vary it. The full reference, the
 root rule and every `-check` message: [RTS_LANGUAGE.md, Nodes](../RTS_LANGUAGE.md#nodes-photontest).
-
-A book written in Python reads the same way through two `Column(...)` items. A `DynamicSizing: True` strategy with
-the two PhotonTest fields `TargetNextOpen:` and `TargetThisClose:` (both or neither) is the same sleeve;
-`QtyType: Weight` reads the targets as fractions (0.25 = 25 %):
-
-```
-Data:
-    CoreOpen: Column("sample_book:SAMPLE_BOOK", out = "book_open", trend__lookback = 60)
-    CoreClose: Column("sample_book:SAMPLE_BOOK", out = "book_close", trend__lookback = 60)
-
-Strategy: Core
-    DynamicSizing: True
-    QtyType: Weight
-    TargetNextOpen: CoreOpen
-    TargetThisClose: CoreClose
-```
-
-`Quantity`, `EntryTime` and `ExitTime` are not used with the two target fields and are refused if given. Give both
-`Column(...)` items the same parameters: the book is computed once for them, and both targets then come from one
-book. A Python book with [decision times](#decision-times-books-on-minute-bars) has the one output `book_open`: read it
-with `Quantity: CoreOpen`, `EntryTime: NextOpen`, `ExitTime: NextOpen` and `MaxPerTurn: 0` in place of the two target fields.
 
 ### Scripts as parts
 
@@ -507,9 +547,8 @@ What it refuses and the field rules: [RTS_LANGUAGE.md, Scripts as parts](../RTS_
 The book is one column function, so it supports the look-ahead checks of every column (`COLUMNS_AND_LEARN.md`
 section 6), computed once for all the outputs the run reads. In backtests the checks are **off by default** so a
 normal run does not fold the book four to five times, and the run's notes and `pt.summary` say so once. Turn them on for
-a run with the option `check_columns=True` (also the way for a script's `Node:` sections), or with `causal_check="on"` on
-`pt.weights(...)` or `Column(...)`. With the check on, a leaf that reads a later bar, or a day weight that reads the open it
-trades at, stops the run; the error names the first part that reads ahead (a node before the nodes above it and the
+a run with the option `check_columns=True`, in Python and for a script alike. With the check on, a leaf that reads a
+later bar, or a day weight that reads the open it trades at, stops the run; the error names the first part that reads ahead (a node before the nodes above it and the
 book) and a symbol it holds. A part declared `full_history` (a drawdown from the highest equity
 since the start) skips only the short-history check, only for the outputs that depend on it; the run's notes name
 them. The checks sample a few dates, so a leak on other dates can pass. One test runs in a backtest by default: a book
@@ -601,7 +640,7 @@ book whose failures are logged, alerted and traded through.
 equities: market-on-open and market-on-close), a daily clock with the `pre_open` and `pre_close` triggers and
 `pre_close_minutes: 13` (up to 30 as a stopgap for a slow book, section 7), `marketdata` provider `panel` with
 `forming: alpaca` and a `forming_contract`, and `selector_mode: realtest`. Activation refuses every other combination
-by name (`photontest_live/README.md`, "Close-timed entries"). `examples/weight_books/sample_book_paper.yaml` is a
+by name (`docs/live/REFERENCE.md`, "Close-timed entries"). `examples/weight_books/sample_book_paper.yaml` is a
 paper config for the sample book.
 
 **One object.** The portfolio function returns the sleeve, `return pt.weights("Core", "my_book:BOOK", ...)`, and the

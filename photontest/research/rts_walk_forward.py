@@ -225,6 +225,42 @@ def switched_source(script, segments: Sequence[tuple[Any, Mapping[str, float]]],
     return "\n".join(lines) + "\n"
 
 
+def named_numbers(script, rows, *, source_text=None, file_bindings=None) -> tuple[str, dict[str, str]]:
+    """The effective script with each of these numbers (rows of ``rts_variants._numbers``) as a Parameter of its own, as
+    ``switched_source`` takes them, and the Parameter of each row's name. Scan, Graphs and the other sections a Test does not
+    trade by are left out: they may read what switches."""
+    from photontest.rts_variants import _REPORT_SECTIONS, _offset, _replace, _snapshot
+
+    _, parsed, index, _ = _snapshot(script, source_text, file_bindings)
+    lines = parsed.effective_source.splitlines()
+    for entry in index.entries:
+        if entry.section in _REPORT_SECTIONS:
+            lines[entry.start:entry.end + 1] = [""] * (entry.end + 1 - entry.start)
+    text = "\n".join(lines) + "\n"
+    names, patches, added = {}, [], []
+    for k, row in enumerate(rows, 1):
+        section, key, value, start, _ = row["_at"]
+        if section == "parameters":
+            names[row["name"]] = key
+            continue
+        names[row["name"]] = new = f"Nearby{k}"
+        added.append(f"    {new}: {_number(row['value']).strip('()')}")
+        a, b, c, d = row["_effective"]
+        begin, stop = _offset(text, a, b), _offset(text, c, d)
+        if "_shorthand" in row:  # MA20 is MA(C, 20)
+            word = re.search(r"[A-Za-z]+$", value[:start])[0]
+            begin, new = begin - len(word), f"{word}({'' if word.casefold() in {'atr', 'adx', 'cci'} else 'C, '}{new})"
+        patches.append((begin, stop, new))
+    text = _replace(text, patches)
+    return (text.rstrip("\n") + "\n\nParameters:\n" + "\n".join(added) + "\n" if added else text), names
+
+
+def _best_until(returns: pd.DataFrame, end, half_life_years: float) -> tuple[int, np.ndarray]:
+    """The column with the best weighted Sharpe, and the score of each; ties go to the first."""
+    scores = np.array([weighted_sharpe(returns[c], end, half_life_years) for c in returns])
+    return int(np.argmax(np.where(np.isnan(scores), -np.inf, scores))), scores
+
+
 def weighted_sharpe(returns: pd.Series, end, half_life_years: float = 4.0) -> float:
     """Annualized Sharpe of daily ``returns`` weighted ``0.5 ** (age / half_life)``, age in years from ``end``.
 
@@ -372,7 +408,6 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
         row["equity"]["dates"]), dtype=float) for row in rows}, axis=1)
     dates = returns.index
     labels = list(returns.columns)
-    returns = returns.iloc[1:]
 
     first = pd.Timestamp(first_oos).normalize()
     starts = []
@@ -394,10 +429,8 @@ def walk_forward_script(script, grid: Mapping[str, Sequence[float]], *, first_oo
             raise ValueError(f"Window {k + 1}: in-sample {is_start.date()} to {is_end.date()} is shorter than "
                              f"min_is_years={min_is_years}")
         inside = returns[(returns.index >= is_start) & (returns.index <= is_end)]
-        scores = np.array([weighted_sharpe(inside[c], is_end, half_life_years) for c in labels])
-        ranked = np.where(np.isnan(scores), -np.inf, scores)
-        best = int(np.argmax(ranked))  # first maximum: ties go to grid order
-        others = np.delete(ranked, best)
+        best, scores = _best_until(inside, is_end, half_life_years)
+        others = np.delete(np.where(np.isnan(scores), -np.inf, scores), best)
         oos_sharpes = np.array([_sharpe(returns.loc[oos[0]:oos[-1], c]) for c in labels])
         valid = oos_sharpes[~np.isnan(oos_sharpes)]
         mine = oos_sharpes[best]

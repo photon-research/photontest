@@ -39,7 +39,7 @@ export default function PaperResultsPanel({ deploymentId }: { deploymentId: stri
     {data.trust.report_days} report days: {data.trust.match_days} agree with the backtest, {data.trust.mismatch_days} differ, {data.trust.not_proven_days} not proven · {data.trust.exact_replay_days} replayed exactly · {data.trust.position_mismatch_days} with other positions · {data.trust.waiting_days} waiting for data · {data.trust.missed_runs === null ? "missed runs not known" : `${data.trust.missed_runs} missed runs`} · {data.trust.failed_reports} unreadable reports · {data.trust.halt_days} halt days
   </div>;
   if (data.totals.report_days === 0) return <div className="space-y-3">
-    <div className="text-mini text-slate-500">No daily reports yet. See the Reconciliation tab for the report folder.</div>
+    <div className="text-mini text-slate-500">No daily reports yet. The folder they come to is named below.</div>
     {trust}
   </div>;
   const t = data.totals;

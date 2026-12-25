@@ -45,7 +45,7 @@ def _run(strategies, frame, options, path, monkeypatch=None):
     extra = {"core": "rust"} if path == "rust" else {"bar_core": path}
     result = run_backtest(strategies, frame, 1e7, {**BASE, **options, **extra})
     if monkeypatch is not None:
-        assert paths == (["core"] if path == "auto" else [None])
+        assert paths == [None]
     return result
 
 
@@ -101,7 +101,7 @@ H4_CASES = [("BarDate >= 20250110", None, "2025-01-13 11:00:00"),
             ("BarsHeld >= 2", (8, 11), "2025-01-09 11:00:00")]
 
 
-@pytest.mark.parametrize("path", ["off", "auto"])
+@pytest.mark.parametrize("path", ["off"])
 @pytest.mark.parametrize("rule,hole,stamp", H4_CASES)
 def test_4h_next_close_exit_fills_at_the_next_decided_close(rule, hole, stamp, path, monkeypatch):
     trades = _trades(_h4(rule, hole, path, monkeypatch))
@@ -145,7 +145,7 @@ def _amb(bar, allow_missing_bar, path, mixed=False, monkeypatch=None, named=Fals
     return _run(strategies, frame, options, path, monkeypatch)
 
 
-@pytest.mark.parametrize("path", ["off", "auto"])
+@pytest.mark.parametrize("path", ["off"])
 @pytest.mark.parametrize("allow_missing_bar", [True, None, False])
 @pytest.mark.parametrize("bar", ["1h", "30m", "15m"])
 def test_written_allow_missing_bar_carries_on_every_bar_size(bar, allow_missing_bar, path, monkeypatch):
@@ -181,7 +181,7 @@ PER_SYMBOL = [({(9, 9)}, None, "2025-01-09 09:00:00"), ({(9, 9)}, False, "2025-0
               ({(9, 9), (9, 10)}, None, "2025-01-10 08:00:00"), ({(9, 9), (9, 10)}, False, None)]
 
 
-@pytest.mark.parametrize("path", ["off", "auto"])
+@pytest.mark.parametrize("path", ["off"])
 @pytest.mark.parametrize("gap_missing,allow_missing_bar,fill", PER_SYMBOL)
 def test_per_symbol_plan_routes_an_order_without_its_execution_bar(gap_missing, allow_missing_bar, fill, path,
                                                                    monkeypatch):
@@ -206,7 +206,7 @@ def _daily_gate(missing, path, monkeypatch=None):
     return _run([strategy], frame, {"timeframe": "1h", "sessions": {"s": "08:00 - 11:00"}}, path, monkeypatch)
 
 
-@pytest.mark.parametrize("path", ["off", "auto"])
+@pytest.mark.parametrize("path", ["off"])
 def test_daily_next_close_exit_is_not_decided_on_a_day_without_the_symbol_bar(path, monkeypatch):
     # bought on 1/7: the fourth day after is 1/13, for GAP, which lacks 1/9, 1/14
     trades = _trades(_daily_gate({(9, 9), (9, 10), (9, 11)}, path, monkeypatch))

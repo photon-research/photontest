@@ -462,7 +462,7 @@ def test_account_model_without_shorting_never_opens_a_short_target() -> None:
     assert state.shares[0, 0] == 1.0 and state.target_state.sides[0, 0] == 1
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_open_context_counts_a_short_target_as_short(bar_core) -> None:
     # TGT-13: the first open-phase exposure context used the strategies' declared sides,
     # so a short target position of a long-declared target strategy counted as long

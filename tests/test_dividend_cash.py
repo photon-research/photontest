@@ -7,7 +7,6 @@ shares x dividend, a short pays it; the trade carries it in ``dividends``.
 """
 from __future__ import annotations
 
-import json
 
 import numpy as np
 import pandas as pd
@@ -144,8 +143,7 @@ Strategy: Hold
     return script
 
 
-CORES = {"python": {"core": "python", "bar_core": "off"}, "numba": {"core": "python", "bar_core": "auto"},
-         "rust": {"core": "rust_only"}}
+CORES = {"python": {"core": "python"}, "rust": {"core": "rust_only"}}
 
 
 def _hold(result):
@@ -154,18 +152,10 @@ def _hold(result):
 
 
 def _run_on(core, script):
-    """One run on the named core; Rust must run (``rust_only`` raises otherwise), Numba must run the bars."""
-    options = dict(CORES[core])
-    timing = script.parent / "timing.json"
-    if core == "numba":
-        options["phase_timing_path"] = str(timing)
-    result = run_rts(script, engine_options=options)
+    """One run on the named core; Rust must run (``rust_only`` raises otherwise)."""
+    result = run_rts(script, engine_options=CORES[core])
     if core == "rust":
         assert result.core_path == "rust"
-    if core == "numba":
-        records = json.loads(timing.read_text())["records"]
-        paths = [r["metadata"]["core_path"] for r in records if r["phase"] == "simulation_path"]
-        assert paths and set(paths) == {"core"}, paths
     return result
 
 

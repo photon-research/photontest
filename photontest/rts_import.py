@@ -33,7 +33,7 @@ import math
 import operator
 import re
 import warnings
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from photontest.config_schema import PORTFOLIO_SCHEMA_VERSION, ConfigNote, parse_numeric
 from photontest.realtest_math import round_to_step
@@ -208,7 +208,12 @@ _KNOWN_TOP_SECTIONS = {
     "testscan",
     "tradelist",
     "trades",
+    "walkforward",
 }
+
+#: Sections whose header line has a name or a path after the colon.
+_NAMED_SECTIONS = frozenset({"strategy", "template", "statsgroup", "datavaluefile",
+                             "eventlist", "eventlists", "benchmark", "tradelist", "sessions"})
 
 # Normalization can retain a bare selector or emit a quoted static symbol.
 # The unquoted `@group` form keeps its separate diagnostic below.
@@ -781,9 +786,7 @@ def _is_section_header(line: str, *, section: str | None = None) -> bool:
         return False
     # Unnamed sections have no header value. This also preserves controls
     # named OptimizeSettings and strategy elements named Pyramiding.
-    named_headers = {"strategy", "template", "statsgroup", "datavaluefile",
-                     "eventlist", "eventlists", "benchmark", "tradelist", "sessions"}
-    if m.group(2).strip() and key not in named_headers:
+    if m.group(2).strip() and key not in _NAMED_SECTIONS:
         return False
     return True
 
@@ -1025,6 +1028,10 @@ def _parse_source_model(lines: list[str], *, mode: str = "test",
                         "RealTest Import control 'AlwaysImport' ignored: Photon reads the declared source on every run",
                         raw_value,
                     ))
+                    continue
+                if raw_key_l == "logfile":
+                    notes.append(_source_note("info", f"_portfolio.import.{raw_key}",
+                                              "PhotonTest writes no import log. The line changes nothing and is left out.", raw_value))
                     continue
                 if raw_key_l in {"datafile", "numbars", "datesym", "useavailablebars",
                                  "classification"}:
@@ -1741,6 +1748,78 @@ def _validate_user_item_names(lines: list[str], *, mode: str = "test") -> list[C
     return notes
 
 
+#: Blocks made of strategy elements: ``Using`` lines join, two names of one limit are one item, a blank size is no size.
+_STRATEGY_BLOCKS = frozenset({"strategy", "benchmark", "template", "statsgroup", "combined"})
+#: Sections with a rule of their own for a name written twice. As RealTest: Settings and Parameters keep the last line,
+#: Import opens a new source or adds to a list, Data and Library ask ``AllowSameName``. The others refuse it themselves.
+_REPEATS_RULED_ELSEWHERE = frozenset({"settings", "testsettings", "scansettings", "optimizesettings", "ordersettings",
+                                      "parameters", "import", "data", "library", "stratdata", "sessions", "node"})
+#: Items whose blank line hid the value of a template and then counted as left out.
+_BLANK_IS_LOST = frozenset({"quantity", "qtytype", "side", "maxpositions", "maxsetups", "allownovolume"})
+_BARE_HEADER = re.compile(r"([A-Za-z_]\w*)[\w. \t-]*")
+
+
+def _uncounted_line_notes(lines: list[str], line_name: Callable[[int], str], *, allow_same_name: bool) -> list[ConfigNote]:
+    """The one rule for every block: a line that does not count stops the import and is named.
+
+    - Text under a header, before the first ``Name:``, is part of no item (RealTest: all text up to the next name with a
+      colon belongs to the name above it, here the header), so ``Side Short`` would be lost. So is text beside a header
+      that takes no name, and a header without its colon loses its whole block.
+    - Of a name written twice in one block only one counts (RealTest: "duplicate strategy element"), and of two groups
+      with one name. ``Using`` is a list, so its lines join; names of the script's own may be defined again with
+      ``AllowSameName``.
+    """
+    notes: list[ConfigNote] = []
+
+    def lost(index: int, text: str, why: str) -> None:
+        notes.append(_source_note("error", f"_portfolio.source.{index + 1}", f"{text!r} on {line_name(index)} {why}", text))
+
+    def repeat(seen: dict[str, tuple[int, str]], key: str, index: int, name: str, where: str) -> None:
+        first, first_name = seen.setdefault(key, (index, name))
+        if first != index:
+            lost(index, name, f"repeats {first_name!r} on {line_name(first)} in the same {where}: only one can count. "
+                 "Keep one of them")
+
+    section, header, items, last = None, "", {}, -1
+    groups: dict[str, tuple[int, str]] = {}
+    blank: dict[int, str] = {}
+    for index, line in enumerate(lines):
+        text = line.strip()
+        if not text:
+            continue
+        item = _RX_KEYVAL.match(line)
+        if _is_section_header(line, section=section):
+            section, value, header, items = item.group(1).casefold(), item.group(2), text.rstrip(":"), {}
+            if section in {"statsgroup", "combined"}:
+                repeat(groups, value.casefold() or section, index, header, "script")
+            if value and section not in _NAMED_SECTIONS | {"default", "node", "notes"}:
+                lost(index, value, f"stands beside {item.group(1)}:, which takes no name, so it would not count. "
+                     "Write it on a line of its own below")
+        elif item:
+            name, key, last = item.group(1), item.group(1).casefold(), index
+            if section in _STRATEGY_BLOCKS:
+                if key in _BLANK_IS_LOST and not item.group(2):
+                    blank[index] = name
+                key = _STATSGROUP_CAP_ALIASES.get(key.replace("_", ""), key)  # MaxGrossExp is MaxExposure
+            if (section is None or section in _REPEATS_RULED_ELSEWHERE or allow_same_name and section in _USER_ITEM_SECTIONS
+                    or key == "using" and section in _STRATEGY_BLOCKS):
+                items.setdefault(key, (index, name))
+            else:
+                repeat(items, key, index, name, header)
+        elif (bare := _BARE_HEADER.fullmatch(text)) and bare.group(1).casefold() in (
+                _KNOWN_TOP_SECTIONS if line[0] == text[0] else {"strategy", "template"}):
+            lost(index, text, f"has no colon, so its section would not count. Write {bare.group(1)}:{text[bare.end(1):]}")
+            section, items = None, {}
+        elif section is not None and not items and re.match(r"[A-Za-z_]", text):
+            lost(index, text, f"has no colon after a name and no item above it, so it would not count. Write "
+                 f"{text.split()[0]}: and its value, or // before a comment")
+        else:
+            blank.pop(last, None)  # the value stands on the next line
+    for index, name in blank.items():
+        lost(index, name, "has no value, and would hide the value of a template. Give it a value or remove the line")
+    return notes
+
+
 def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | None = None,
                    path_context: dict[str, str] | None = None,
                    _file_bindings: dict[str, str | Path] | None = None) -> RTSScript:
@@ -1767,10 +1846,15 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             warnings.warn(f"{identity or 'RTS script'}: {message}", stacklevel=2)
             break
     section, written = None, [line for line in _strip_comments(effective_source).splitlines() if line.strip()]
-    for line, following in zip(written, written[1:]):  # "Stratgy: Dip" with items under it, read as an item of its own
+    for line, following in zip(written, [*written[1:], " "]):  # "Stratgy: Dip" with items under it, read as an item of its own
         header = _RX_KEYVAL.match(line)
         if _is_section_header(line, section=section):
             section = header.group(1).casefold()
+            if section == "walkforward":
+                source_notes.append(_source_note(
+                    "error", "_portfolio.source", "WalkForward section replay is deferred: native continuous parameter/position state is not "
+                    "supported by independent Python WFO windows; from Python, photontest.research.rts_walk_forward.walk_forward_script "
+                    "runs a walk-forward in one continuous run that carries positions", line.strip()))
         elif (section not in {None, "notes"} and header and not line[0].isspace() and following[0].isspace()
               and _RX_KEYVAL.match(following) and not _is_section_header(following, section=section)):
             near = get_close_matches(header.group(1).casefold(), _KNOWN_TOP_SECTIONS, n=1)
@@ -1811,6 +1895,13 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             return Path(file).relative_to(identity.parent).as_posix()
         except (AttributeError, ValueError):
             return file
+
+    def line_name(index: int) -> str:
+        """``line 14``, with its file when an Include brought it."""
+        file, line = source_origins[index]
+        return f"line {line}" + (f" of {file_label(file)}" if file and file != str(identity) else "")
+
+    source_notes.extend(_uncounted_line_notes(lines, line_name, allow_same_name=allow_same_name))
 
     def add_named(section: str, name: str, value: str) -> str | None:
         for other_section, fields in named_sections.items():
@@ -1913,7 +2004,7 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             continue
         if key.lower() == "template":
             items, j = _read_block_items(lines, i + 1, section="template")
-            block = _strategy_field_items(items, path=f"_portfolio.templates.{rest}", notes=source_notes)
+            block = _strategy_field_items(items)
             block = _lower_hold(block, path=f"_portfolio.templates.{rest}", notes=source_notes)
             templates.append(RTSNamedTemplate(name=rest, fields=block))
             # Retain the historical single-template view for read-only callers.
@@ -1926,7 +2017,7 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
             continue
         if key.lower() in {"strategy", "benchmark"}:
             items, j = _read_block_items(lines, i + 1, section=key.lower())
-            block = _strategy_field_items(items, path=rest, notes=source_notes)
+            block = _strategy_field_items(items)
             block = _lower_hold(block, path=rest, notes=source_notes)
             if key.lower() == "benchmark" and not rest:
                 source_notes.append(_source_note(
@@ -1956,7 +2047,8 @@ def parse_rts_text(text: str, *, mode: str = "test", source_path: str | Path | N
         if key.lower() in {"statsgroup", "combined"}:
             if key.lower() == "combined":
                 rest = "Combined"
-            block, j = _read_block_kv(lines, i + 1)
+            items, j = _read_block_items(lines, i + 1)
+            block = _strategy_field_items(items)
             # Case-insensitive via _ci_get, matching the rest of this importer. Reading
             # only the exact spellings "Using"/"using" while classifying supported keys
             # case-insensitively let `USING:` fall through both branches: treated as
@@ -2207,26 +2299,17 @@ class _TemplateResolutionError(ValueError):
     pass
 
 
-def _strategy_field_items(
-    items: list[tuple[str, str]], *, path: str, notes: list[ConfigNote],
-) -> dict[str, str]:
+def _strategy_field_items(items: list[tuple[str, str]]) -> dict[str, str]:
+    """The fields of a Strategy, Benchmark, Template or StatsGroup block: ``Using`` lines join in their order. A field
+    written twice is refused (``_uncounted_line_notes``); its first line stays for the other checks."""
     fields: dict[str, str] = {}
     names: dict[str, str] = {}
     for key, value in items:
-        folded = key.casefold()
-        previous = names.get(folded)
-        if previous is not None:
-            if folded == "using":
-                fields[previous] = ", ".join(part for part in (fields[previous], value) if part)
-                continue
-            notes.append(_source_note(
-                "error", f"{path}.{key}",
-                f"Duplicate strategy element {previous!r} (names are case-insensitive); refusing execution",
-                value,
-            ))
-            continue
-        names[folded] = key
-        fields[key] = value
+        name = names.setdefault(key.casefold(), key)
+        if name not in fields:
+            fields[name] = value
+        elif name.casefold() == "using":
+            fields[name] = ", ".join(part for part in (fields[name], value) if part)
     return fields
 
 
@@ -3519,19 +3602,25 @@ def referenced_identifiers(expr: str) -> set[str]:
     return set(_RX_WORD.findall(expr))
 
 
+def _outside_calls(text: str, call: re.Pattern, change: Callable[[str], str]) -> str:
+    """``change`` applied to ``text`` outside every ``call(...)``, whose brackets are counted."""
+    out: list[str] = []
+    pos = 0
+    while (match := call.search(text, pos)) is not None:
+        depth, end = 1, match.end()
+        while depth and end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        out += [change(text[pos:match.start()]), text[match.start():end]]
+        pos = end
+    return "".join([*out, change(text[pos:])])
+
+
 def strip_shares0_gates(entry_setup: str) -> str:
-    s = str(entry_setup or "")
-    extern_spans: list[str] = []
-
-    def _stash_extern(m: re.Match) -> str:
-        extern_spans.append(m.group(0))
-        return f"__EXTERN_STASH_{len(extern_spans) - 1}__"
-
-    s2 = re.sub(r"Extern\s*\([^)]+\)", _stash_extern, s, flags=re.IGNORECASE)
-    s2 = re.sub(r"\bShares\s*(==|=)\s*0\b", "true", s2, flags=re.IGNORECASE)
-    for idx, ex in enumerate(extern_spans):
-        s2 = s2.replace(f"__EXTERN_STASH_{idx}__", ex)
-    return _norm_ws(s2)
+    """A strategy's own ``Shares = 0`` is always true at its entry; in ``Extern(...)`` and ``Combined(...)`` Shares are
+    those of other strategies, so nothing is replaced there."""
+    return _norm_ws(_outside_calls(str(entry_setup or ""), _SCOPED_CALL, lambda text: re.sub(
+        r"\bShares\s*(==|=)\s*0\b", "true", text, flags=re.IGNORECASE)))
 
 
 def _refuse_rts_boolean_symbols(text: str) -> None:
@@ -3639,8 +3728,10 @@ def _normalize_imported_rts_text(text: str, resolve_functions: bool) -> str:
     text = normalize_realtest_syntax(normalize_expression(text))
     text = _preserve_quoted_literals(text, _normalize_rts_nan_literals)
     text = normalize_expression(text, source="realtest", resolve_functions=resolve_functions)
+    # RealTest's ExitNum numbers the exit being decided, from 1; the engine's exit_num counts the exits already taken.
     return _preserve_quoted_literals(
-        text, lambda value: re.sub(r"\bMA\s*\(", "rt_ma(", value, flags=re.I)
+        text, lambda value: re.sub(r"\bExitNum\b", "(exit_num + 1)", re.sub(r"\bMA\s*\(", "rt_ma(", value, flags=re.I),
+                                   flags=re.I)
     )
 
 
@@ -3904,6 +3995,18 @@ _STATIC_RUNTIME_IDENTIFIERS = {
 }
 
 
+def _library_formula(text: str, library: Mapping[str, Any] | None) -> str:
+    """A bare Library item name stands for its formula: native allocation_library_fixed (Capital: S.Equity) reports
+    exactly as Allocation: S.Equity (alloc_equity_fixed)."""
+    items = {str(key).casefold(): str(value) for key, value in (library or {}).items()}
+    text = text.strip()
+    for _ in range(len(items)):
+        if text.casefold() not in items:
+            break
+        text = items[text.casefold()].strip()
+    return text
+
+
 def _bounded_allocation(raw: str, params: dict[str, Any]) -> tuple[str, float, bool] | None:
     """Constant dollars or the existing basis/constant forms, ignoring parentheses."""
     dollars = _safe_eval_numeric(raw, params)
@@ -3942,6 +4045,7 @@ _COMBINED_EQUITY_REF = re.compile(r"\bcombined\s*\(\s*s\.equity\s*\)", re.IGNORE
 # count, an expression) keeps the OwnEquity mapping it had before
 _OWN_EQUITY_REF = re.compile(r"\bs\.equity\b(?!\s*\[\s*0*[1-9]\d*\s*\])", re.IGNORECASE)
 _EXTERN_CALL = re.compile(r"\bextern\s*\(", re.IGNORECASE)
+_SCOPED_CALL = re.compile(r"\b(?:extern|combined)\s*\(", re.IGNORECASE)
 # step 7 (f7a): the Photon names of RealTest's S.Equity and Combined(S.Equity) in a formula
 _EQUITY_REF_NAMES = ("OwnEquity", "AccountEquity")
 
@@ -3951,25 +4055,8 @@ def _map_equity_refs(text: str) -> str:
     ``S.Equity`` outside ``Allocation`` the strategy's own equity (``OwnEquity``), both live at
     the formula bar (jobs e94d4e63, c78fd4d3, 5fe2ac74, c2a4b571). ``Extern(...)`` arguments
     keep ``S.Equity`` (the scope's members)."""
-    out: list[str] = []
-    pos = 0
-    while pos < len(text):
-        match = _EXTERN_CALL.search(text, pos)
-        stop = match.start() if match is not None else len(text)
-        segment = _COMBINED_EQUITY_REF.sub("AccountEquity", text[pos:stop])
-        out.append(_OWN_EQUITY_REF.sub("OwnEquity", segment))
-        if match is None:
-            break
-        depth = 0
-        end = match.end() - 1
-        while end < len(text):
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
-            end += 1
-            if depth == 0:
-                break
-        out.append(text[match.start():end])
-        pos = end
-    return "".join(out)
+    return _outside_calls(text, _EXTERN_CALL, lambda part: _OWN_EQUITY_REF.sub(
+        "OwnEquity", _COMBINED_EQUITY_REF.sub("AccountEquity", part)))
 
 
 def _safe_eval_numeric(expr: str, params: dict[str, Any]) -> float | None:
@@ -5658,6 +5745,8 @@ def _convert_strategy(
                 expr = quoted_truth
         if src == "EntrySetup":
             expr = strip_shares0_gates(expr)
+        if src == "ExitTradeValue":  # the engine reads this field after the fill, when exit_num counts it
+            expr = expr.replace("(exit_num + 1)", "ExitNum")
         out[dst] = expr
         notes.extend(_detect_pattern_notes(expr, strategy=rts.name, field=dst))
     for tif_field, value in order_tifs.items():
@@ -5793,6 +5882,8 @@ def _convert_strategy(
             out["strategy_score"] = float(strategy_score_value)
     reduce_raw = _ci_get(merged, "Reduce")
     if reduce_raw is not None and str(reduce_raw).strip():
+        from photontest.engine.input_columns import known_word
+
         # Word Booleans stay Booleans; True and numeric 1 both mean a $1 floor.
         reduce_value = _parse_bool_or_none(reduce_raw) if str(reduce_raw).strip() not in {"0", "1"} else None
         if reduce_value is not None:
@@ -5806,11 +5897,9 @@ def _convert_strategy(
                 # A failed constant evaluation (e.g. 1 / 0) is not a runtime formula.
                 names = _safe_numeric_dependencies(reduce_text)
                 static_names = {name.casefold() for name in params}
-                known = _RTS_RESERVED_ITEM_NAMES | static_names | {
-                    name.casefold() for name in (*(library or {}), *data_names, *_EQUITY_REF_NAMES)
-                }
+                own = static_names | {name.casefold() for name in (*(library or {}), *data_names)}
                 refs = {name.casefold() for name in names} if names is not None else set()
-                runtime = names is None or bool(refs - static_names) and refs <= known
+                runtime = names is None or bool(refs - static_names) and all(name in own or known_word(name) for name in refs)
                 runtime = runtime and reduce_text.strip().casefold() not in {"inf", "-inf", "+inf", "nan"}
                 if reduce_number is None and runtime:
                     out["reduce"] = normalize_imported_rts_expression(reduce_text, resolve_functions=True)
@@ -5844,10 +5933,12 @@ def _convert_strategy(
         # SB-8: QtyFinal is in QtyType units, so a Percent QtyFinal is in percentage points too
         out["qty_final"] = f"({out['qty_final']}) / 100"
     if "quantity" not in out and "quantity_expr" not in out:
-        # RealTest's omitted Quantity invests 100% of the current allocation even
-        # though its omitted QtyType is Shares. Photon exposes that sizing basis
-        # to the executable quantity expression as ``equity``.
-        out["quantity_expr"] = "equity / C"
+        # RealTest's omitted Quantity invests 100% of the current allocation, whatever the QtyType. Photon exposes
+        # that sizing basis to the executable quantity expression as ``equity``.
+        if qty_type == "percent":
+            out["quantity"] = 1.0
+        else:
+            out["quantity_expr"] = "equity" if qty_type == "money" else "equity / C"
 
     # Photon stores partial-exit quantities as a fraction of the currently open
     # position. RealTest authors absolute share quantities, so translate at the
@@ -5902,18 +5993,18 @@ def _convert_strategy(
                 "error", rts.name, src,
                 "Partial exit quantities with dynamic QtyRound are not imported: "
                 "the rounding step to use when it changes is not supported "
-                "and cannot be mapped to the existing static truncation path", str(raw),
+                "and cannot be mapped to the existing static rounding", str(raw),
             ))
         elif round_step > 0 and not (
             (constant_qty := _safe_eval_numeric(str(raw), params)) is not None
             and math.isfinite(constant_qty)
             and constant_qty / round_step == math.floor(constant_qty / round_step)
         ):
-            # Native rounds absolute exit shares down, before
-            # converting to Photon's fraction. A full exit drains its residual.
+            # RealTest rounds exit shares to the nearest lot, halves up (also a half that is short by float dust:
+            # 50 * 0.29 sells 15), before converting to Photon's fraction. A full exit drains its residual.
             absolute_qty = (
                 f"if(({absolute_qty}) >= position_shares, position_shares, "
-                f"((({absolute_qty}) * {float(1 / round_step)!r}) // 1) * {float(round_step)!r})"
+                f"((({absolute_qty}) * {float(1 / round_step)!r} + 0.500000001) // 1) * {float(round_step)!r})"
             )
         out[dst] = f"min(1, max(0, ({absolute_qty}) / position_shares))"
         notes.extend(_detect_pattern_notes(out[dst], strategy=rts.name, field=dst))
@@ -5940,13 +6031,29 @@ def _convert_strategy(
             scope = _ci_get(merged, "Symbols")
             if scope is not None and str(scope).strip():
                 out["symbols"] = [part.strip() for part in str(scope).split(",") if part.strip()]
-            out.pop("side", None)
-            out.pop("max_positions", None)
-            out.pop("max_setups", None)
-            if (events or _ci_get(merged, "Weights") is not None) and _ci_get(merged, "MaxPerTurn") is None:
-                # a weights book holds its targets: no RealTest turn limit on new symbols per event (the Python
-                # sleeve has none either), unless MaxPerTurn is written
-                out.pop("max_per_turn", None)
+            for field, as_is, instead in (  # as_is: whether the value says what the mode does anyway
+                ("Side", lambda raw: raw.casefold() == "long", "a target above 0 is long, below 0 short"),
+                ("MaxPositions", lambda raw: False, "give the symbols that are not wanted the target 0"),
+                ("MaxSetups", lambda raw: False, "give the symbols that are not wanted the target 0"),
+                ("AllowNoVolume", _parse_literal_bool_or_none,
+                 "it trades on a bar without volume too, and only a strategy with EntrySetup waits"),
+                ("Allocation", lambda raw: _bounded_allocation(_library_formula(raw, library), params) == ("combined", 1.0, False),
+                 "a target is sized on the account; put a factor in Quantity"),
+                ("Compounded", _parse_literal_bool_or_none,
+                 "a target is sized on the account; for a fixed size write QtyType: Value and an amount"),
+                ("QtyRound", lambda raw: _safe_eval_numeric(raw, params) in (0, 1), "it trades whole shares"),
+            ):
+                raw_field = str(_ci_get(merged, field) or "").strip()
+                if raw_field and not as_is(raw_field):
+                    notes.append(_cn("error", rts.name, field, f"{field}: {raw_field} is not used with DynamicSizing: "
+                                     f"{instead}. Remove this line", raw_field))
+            for key in ("side", "max_positions", "max_setups"):
+                out.pop(key, None)
+            # RealTest takes turns until every due symbol has traded, so MaxPerTurn limits no day here: left out, 1 and 0
+            # give the same trades (tests/fixtures/realtest_dynamic_sizing_turns.json).
+            if out.pop("max_per_turn", None) != REALTEST_UNLIMITED_POSITIONS and max_per_turn_raw:
+                notes.append(_cn("info", rts.name, "MaxPerTurn", "MaxPerTurn does not limit how many symbols a "
+                                 "DynamicSizing strategy trades in a day, as in RealTest", max_per_turn_raw))
             if events:
                 # TargetNextOpen / TargetThisClose (PhotonTest extension): target_events replace Quantity and timing
                 for field in ("TargetNextOpen", "TargetThisClose"):
@@ -6108,15 +6215,7 @@ def _convert_strategy(
         # documented default (Combined(S.Equity) without StartPercent, S.Equity with it) keeps
         # the default basis (jobs 5f0ec059, 4261b693). Other formulas stay import errors.
         sleeve = start_percent_raw is not None and bool(str(start_percent_raw).strip())
-        # A bare Library item name stands for its formula: native allocation_library_fixed
-        # (Capital: S.Equity) reports exactly as Allocation: S.Equity (alloc_equity_fixed).
-        items = {str(key).casefold(): str(value) for key, value in (library or {}).items()}
-        allocation_text = str(allocation_raw).strip()
-        for _ in range(len(items)):
-            if allocation_text.casefold() not in items:
-                break
-            allocation_text = items[allocation_text.casefold()].strip()
-        resolved = _bounded_allocation(allocation_text, params)
+        resolved = _bounded_allocation(_library_formula(str(allocation_raw), library), params)
         if resolved is None:
             notes.append(_cn(
                 "error", rts.name, "Allocation",
@@ -7632,24 +7731,20 @@ def _period_end_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
 def _engine_static_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
     """Script errors engine preparation would raise only after loading data.
 
-    Every formula must parse (the engine parses each one), call only functions the
-    engine knows (``rts_check.unknown_function_names``), and ``Extern(@name, ...)``
+    Every formula must parse (the engine parses each one), and ``Extern(@name, ...)``
     must name a strategy, a StatsGroup or Combined (the rule of ``prepare_expressions``).
-    Unknown variables can be data columns, so only ``photontest -check`` (which reads
-    the data schema) and the run judge them.
+    The import does not judge words: a Python user may supply the value of any function. Who
+    runs or checks a script asks ``rts_check.script_notes`` and the data's columns.
     """
     from photontest.expr_parser import ExpressionSyntaxError, parse_expression
-    from photontest.rts_check import unknown_function_names, unknown_strategy_references
+    from photontest.rts_check import unknown_strategy_references
 
     notes = []
     for owner, field_name, value in rts_expression_sources(cfg):
         try:
-            tree = parse_expression(value)
+            parse_expression(value)
         except ExpressionSyntaxError as exc:
             notes.append(_cn("error", owner, field_name, f"Formula does not parse: {str(exc).splitlines()[0]}", value))
-            continue
-        for name in unknown_function_names(tree):
-            notes.append(_cn("error", owner, field_name, f"Unknown function '{name}'", name))
     groups = cfg.get("engine_options", {}).get("stats_groups") or {}
     scope = [strategy["name"] for strategy in cfg.get("strategies", [])] + list(groups)
     for name, field_name, reference in unknown_strategy_references(cfg.get("strategies", []), scope):
@@ -7761,7 +7856,9 @@ def _runtime_form_notes(cfg: dict[str, Any], static_context: dict[str, Any]) -> 
                 out.append(_cn("error", strategy["name"], "EntrySetup",
                     f"{exc}: EntrySetup is decided before position, order and trade state, so it "
                     "cannot read them (for example a NetExp alias of Combined(PositionSum(...) + "
-                    "OrderSum(...)))", entry))
+                    "OrderSum(...)))" + (
+                        ". That no strategy holds the symbol is a condition of its own: Extern(@Name, Shares = 0), "
+                        "with the name of a Strategy or a StatsGroup" if "fill_shares" in str(exc) else ""), entry))
         except Exception:
             continue  # other expression errors keep their own report
 
@@ -8508,7 +8605,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             # Use the preparation path's case-insensitive alias expansion for
             # validation only: offsets can be outside an aliased Extern, or
             # hidden inside its inner expression. Runtime formulas stay intact.
-            expr = _expand_library_aliases(parse_expression(value), benchmark_alias_asts)
+            expr = _expand_library_aliases(parse_expression(value), benchmark_alias_asts, keep_cycles=True)
             for node in walk(expr):
                 inner_lag = benchmark_scope(node) and any(isinstance(item, Offset) for item in walk(node.args[1]))
                 outer_lag = isinstance(node, Offset) and any(benchmark_scope(item) for item in walk(node.expr))

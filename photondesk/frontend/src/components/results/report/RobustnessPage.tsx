@@ -17,8 +17,8 @@ interface Props {
   part?: string | null;
 }
 
-/** About how many times the script runs: 50 nearby settings and the cost steps, two at a time. */
-const RUNS_IN_TURN = 27;
+/** About how many times the script runs: 50 nearby settings, the cost steps and the past's choice, two at a time. */
+const RUNS_IN_TURN = 28;
 
 function Questions({ run, sessionId }: { run: RunResult; sessionId: string }) {
   const report = useScriptReport(sessionId, run.id, "robust");
@@ -26,7 +26,7 @@ function Questions({ run, sessionId }: { run: RunResult; sessionId: string }) {
     <ScriptReport
       report={report}
       start={() => report.start({ again: !!report.job })}
-      about={`Questions about this run: its days in another order, the best five trades, the market, the same holdings later, how much money fits, higher costs, another day of the month and nearby settings. It runs the script up to about 60 more times${run.duration_ms ? `: ${aboutTime(run.duration_ms * RUNS_IN_TURN)} here` : ""}. Each answer shows when it is ready.`}
+      about={`Questions about this run, one line each: nearby settings, its numbers chosen by the past, the best five trades, its days drawn again, another day of the month, higher costs, the market, how much money fits. It runs the script up to about 60 more times${run.duration_ms ? `: ${aboutTime(run.duration_ms * RUNS_IN_TURN)} here` : ""}. Each line shows when it is ready.`}
     />
   );
 }
@@ -43,9 +43,11 @@ export default function RobustnessPage({ run, sessionId, engineOptions, runIsVar
           <RobustnessTab run={run} sessionId={sessionId} engineOptions={engineOptions} runIsVariant={runIsVariant} />
         </Fold>
       )}
-      <Fold title="Monte Carlo" about="this run's trades or returns, shuffled or drawn again; saved results stay here" open={part === "analysis"} testId="fold-montecarlo">
-        <AnalysisTab run={run} section="mc" />
-      </Fold>
+      {!script && (
+        <Fold title="Monte Carlo" about="this run's trades or returns, shuffled or drawn again; saved results stay here" open={part === "analysis"} testId="fold-montecarlo">
+          <AnalysisTab run={run} section="mc" />
+        </Fold>
+      )}
       {!script && (
         <Fold title="Walk-forward" about="the same rules on later periods, or optimized again for each; saved results stay here" open={part === "walkforward"} testId="fold-walkforward">
           <AnalysisTab run={run} section="wf" />

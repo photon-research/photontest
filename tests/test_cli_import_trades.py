@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from photontest.app_services.services.trade_import import load_trade_csv
 from photontest.cli import main
 
 
@@ -104,3 +105,40 @@ def test_unrecognised_format_reports_cleanly(tmp_path, capsys) -> None:
     assert rc == 2
     assert "error:" in capsys.readouterr().err
 
+
+
+def test_a_cell_that_is_no_number_is_left_out_and_counted_never_a_profit_of_zero(tmp_path, isolated_store, capsys) -> None:
+    path = tmp_path / "trades.csv"
+    path.write_text("Strategy,Symbol,Side,DateIn,DateOut,PriceIn,Profit\nS,AAA,Long,2021-01-04,2021-01-08,n/a,100\n"
+                    "S,BBB,Long,2021-01-04,2021-01-08,10,1.2.3\nS,CCC,Long,2021-01-04,2021-01-08,10,\n")
+    imported = load_trade_csv(str(path))
+    assert [(trade["symbol"], trade["entry_price"], trade["shares"]) for trade in imported.trades] == [("AAA", None, None)]
+    assert imported.unread == {"no profit": 2} and imported.metrics["Total Trades"] == 1
+    assert main(["import-trades", str(path)]) == 0
+    assert "left out    : 2 rows (no profit: 2)" in capsys.readouterr().out
+
+
+def test_a_side_the_file_does_not_say_is_not_long(tmp_path, isolated_store, capsys) -> None:
+    path = tmp_path / "trades.csv"
+    path.write_text("Strategy,Symbol,Side,DateIn,DateOut,Profit\nS,AAA,,2021-01-04,2021-01-08,100\nS,BBB,short,2021-01-04,2021-01-08,5\n")
+    assert [trade["side"] for trade in load_trade_csv(str(path)).trades] == ["", "short"]
+    assert main(["import-trades", str(path)]) == 0
+    assert "no side     : 1 trades" in capsys.readouterr().out
+
+
+def test_one_column_of_days_is_read_one_way_and_a_symbol_named_na_stays(tmp_path) -> None:
+    path = tmp_path / "trades.csv"
+    path.write_text("Strategy,Symbol,Side,DateIn,DateOut,Profit\nS,NA,Long,5/1/24,13/1/24,100\nS,TRUE,Long,8/1/24,9/1/24,5\n")
+    trades = load_trade_csv(str(path)).trades
+    assert [(trade["symbol"], trade["entry_date"], trade["exit_date"]) for trade in trades] == [
+        ("NA", "2024-01-05", "2024-01-13"), ("TRUE", "2024-01-08", "2024-01-09")]
+
+
+def test_a_percentage_or_a_european_decimal_is_no_profit(tmp_path) -> None:
+    path = tmp_path / "trades.csv"
+    path.write_text("Strategy,Symbol,Side,DateIn,DateOut,Gain%\nS,AAA,Long,2021-01-04,2021-01-08,2\n")
+    with pytest.raises(ValueError, match=r"No trade could be read \(no profit: 1\)"):
+        load_trade_csv(str(path))
+    path.write_text('Strategy,Symbol,Side,DateIn,DateOut,Profit\nS,AAA,Long,2021-01-04,2021-01-08,"1.234,56"\nS,BBB,Long,2021-01-04,2021-01-08,"$1,234.56"\n')
+    imported = load_trade_csv(str(path))
+    assert [trade["pnl"] for trade in imported.trades] == [1234.56] and imported.unread == {"no profit": 1}

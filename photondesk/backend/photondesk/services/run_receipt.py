@@ -7,7 +7,6 @@ support labels are derived from PhotonTest's existing support matrix.
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import platform
 import sys
@@ -33,10 +32,10 @@ def receipt_hash(receipt: dict[str, Any]) -> str:
 
 
 def _package_version() -> str:
-    try:
-        return importlib.metadata.version("photontest")
-    except importlib.metadata.PackageNotFoundError:
-        return "source-tree"
+    """The version of the code that runs, also from a source folder beside another installed one."""
+    from photontest import __version__
+
+    return __version__
 
 
 def _first(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:

@@ -142,7 +142,7 @@ def test_native_daily_holiday_and_weekend_calendar_age(tmp_path, entry_time, age
 
 
 @pytest.mark.parametrize("label", ["start", "end"])
-@pytest.mark.parametrize("core", ["off", "auto"])
+@pytest.mark.parametrize("core", ["off"])
 @pytest.mark.parametrize("midnight", [False, True], ids=["sameday", "midnight"])
 @pytest.mark.parametrize("entry_time", ["ThisClose", "NextOpen", "NextClose"])
 def test_native_hourly_calendar_age_across_start_end_labels(tmp_path, label, core, midnight, entry_time):
@@ -157,14 +157,6 @@ def test_native_hourly_calendar_age_across_start_end_labels(tmp_path, label, cor
     frame["ExpectedAge"] = float(midnight and entry_time == "ThisClose")
     config, notes = _import(tmp_path, entry_time=entry_time, hourly=True)
     assert not [note for note in notes if note.level == "error"]
-    if core == 'auto':
-        from photontest.engine.core.harness import run_parity
-        def build():
-            strategies = build_advanced_strategies_from_config(config)
-            return strategies, frame, {**config.engine_options, 'bar_core': 'off',
-                    'bar_label': label, 'time_index_guard': 'off', 'liquidate_on_end': False}, 10000.
-        report = run_parity(build, rewind_splits=2)
-        assert report.ok, report.mismatch
     trades = _run(config, frame, label, core=core)["trades"]
     assert len(trades) == 1
     assert trades[0]["shares"] == 10
@@ -207,18 +199,3 @@ def test_dynamic_lot_entry_date_remains_clearly_refused(tmp_path):
     assert not [note for note in notes if note.level == "error"]
     with pytest.raises(ValueError, match="target-position formulas.*EntryDate"):
         _run(PortfolioConfig.from_dict(raw), _native_frame())
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_calendar_corpus_loop_core_per_bar_parity(seed):
-    from photontest.engine.core.harness import run_parity
-    from tests.engine_corpus import _calendar_holding_dates
-
-    def build():
-        strategies, frame, options = _calendar_holding_dates()
-        scale = np.random.default_rng([704, seed]).uniform(0.8, 1.2)
-        frame.loc[:, ["O", "H", "L", "C"]] *= scale
-        return strategies, frame, options, 10000.
-
-    report = run_parity(build, rewind_splits=2 if seed == 0 else 0)
-    assert report.ok, report.mismatch

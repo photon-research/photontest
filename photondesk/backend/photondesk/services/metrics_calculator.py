@@ -6,6 +6,8 @@ This endpoint only derives recovery factor and win/loss streak lengths.
 The recovery factor is the run's total return over its deepest fall, both as saved.
 """
 
+from photontest.app_services.services.analytics import account_trades
+
 
 def compute_extended_metrics(
     metrics: dict | None,
@@ -13,7 +15,7 @@ def compute_extended_metrics(
 ) -> dict:
     """Compute extended risk metrics from a completed run's data."""
     metrics = metrics or {}
-    trades = trades or []
+    trades = account_trades(trades or [])
 
     # Both are the run's own percentages.
     fall = abs(metrics.get("MaxDD") or 0.0)

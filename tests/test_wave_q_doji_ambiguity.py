@@ -28,25 +28,25 @@ def _run(close1: float, *, bar_core: str, side: str = "long", **opts):
     portfolio = compile_portfolio([strategy], mats, options={"use_prev_bar_for_entries": False},
                                   initial_capital=1_000.0, symbols=["AAA"])
     state = run_simulation(portfolio, selector_mode="sequential", options={"bar_core": bar_core, **opts})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     return [(t["exit_date"], t["exit_kind"], t["exit_price"]) for t in state.trades[0]]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_doji_touching_stop_and_target_exits_at_the_stop(bar_core, side):
     stop = 95.0 if side == "long" else 105.0
     assert _run(100.0, bar_core=bar_core, side=side) == [(1, "stop", stop)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_explicit_ambiguity_choices_keep_their_doji_outcome(bar_core):
     assert _run(100.0, bar_core=bar_core, ambiguity_mode="neither") == []
     assert _run(100.0, bar_core=bar_core, ambiguity_mode="target") == [(1, "limit", 105.0)]
     assert _run(100.0, bar_core=bar_core, ambiguity_mode="stop") == [(1, "stop", 95.0)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_bar_shape_outcomes_are_unchanged(bar_core):
     assert _run(101.0, bar_core=bar_core) == [(1, "stop", 95.0)]
     assert _run(99.0, bar_core=bar_core) == [(1, "limit", 105.0)]

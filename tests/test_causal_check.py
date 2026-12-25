@@ -293,3 +293,38 @@ def test_a_rerun_with_the_wrong_shape_is_refused():
     full = inputs["C"].to_numpy(dtype=float)
     with pytest.raises(CausalCheckError, match="shape"):
         check_column("MomZ", lambda x: full[:, :1], inputs, full, 0, "k")
+
+
+
+def _two_stocks(missing=()):
+    """120 bars of two stocks; A lacks the rows ``missing``."""
+    dates = pd.bdate_range("2024-01-01", periods=120)
+    walk = np.random.default_rng(3).normal(0, 0.01, (120, 2)).cumsum(axis=0)
+    close = pd.DataFrame(100 * np.exp(walk), index=dates, columns=["A", "B"])
+    close.iloc[list(missing), 0] = np.nan
+    return {key: close for key in "OHLC"}
+
+
+@pytest.mark.parametrize("missing", [(), (91, 95, 99, 103, 107), range(60, 119, 2), range(5, 119)],
+                         ids=["no gaps", "five gaps", "every other day", "two bars"])
+def test_gaps_of_one_symbol_never_soften_the_short_history_test_for_another(missing):
+    """A warm-up of 20 for a 22-bar average is caught in B, whatever A lacks; the honest 20-bar one passes, also where
+    every symbol is scaled by what both did. The history is cut at the same row, 90 of 120, each time."""
+    inputs, lengths = _two_stocks(missing), []
+
+    def average(bars_of_b):
+        def run(subset):
+            lengths.append(len(subset["C"]))
+            means = {name: column.dropna().rolling(20 if name == "A" else bars_of_b).mean() for name, column in subset["C"].items()}
+            return pd.DataFrame(means).reindex(subset["C"].index).to_numpy()
+        return run
+
+    def scaled(subset):  # own bars, then one number for the row from both symbols
+        own = subset["C"].apply(lambda column: column.dropna().rolling(15).mean() / column.dropna())
+        return own.div(own.fillna(0.0).sum(axis=1).rolling(5).sum(), axis=0).to_numpy()
+
+    with pytest.raises(CausalCheckError, match=r"short-history test.*For B on"):
+        check_column("x", average(22), inputs, average(22)(inputs), 20, "", tests=("short_history",))
+    assert min(lengths) == 30
+    for honest in (average(20), scaled):
+        check_column("x", honest, inputs, honest(inputs), 20, "", tests=("short_history",))

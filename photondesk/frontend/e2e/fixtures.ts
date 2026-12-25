@@ -282,6 +282,7 @@ export class DeskPage {
         .getByTestId("run-backtest")
         .or(this.page.getByTestId("rts-run-test")) // the first-launch script
         .or(this.page.getByRole("button", { name: "Running..." }))
+        .filter({ visible: true }) // another open tab keeps its button in the page, hidden
         .first(),
     ).toBeVisible({ timeout: 60000 });
     await this.openSidebar("sessions");

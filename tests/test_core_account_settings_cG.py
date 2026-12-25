@@ -1,14 +1,6 @@
 import pytest
 
-from photontest.engine.core.corpus import source_account_settings_case
-from photontest.engine.core.harness import run_parity
-
-
-@pytest.mark.parametrize('seed', range(4))
-@pytest.mark.parametrize('family', ['daily', 'hourly', 'warmup', 'margin', 'zero_balance'])
-def test_account_setting_paths_match_every_bar_and_rewind(seed, family):
-    report = run_parity(lambda: source_account_settings_case(seed, family), rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
+from tests.engine_cases import source_account_settings_case
 
 
 @pytest.mark.parametrize('family', ['daily', 'hourly', 'warmup', 'margin', 'zero_balance'])

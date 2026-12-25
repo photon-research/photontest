@@ -448,7 +448,7 @@ These operate on an existing completed run:
 - `run_rolling_oos_test(run_id, n_windows=4)` — splits ONE completed run into windows (a quick consistency check, not re-optimization)
 - `run_monte_carlo(run_id, method="bootstrap", n_simulations=1000, seed=...)` — `bootstrap` redraws the run's returns: the range of end values and drawdowns. `shuffle` reorders its trades: drawdowns only, because the end value cannot change
 - `run_trade_contribution_analysis(run_id=...)` — how much of the run's P&L depends on its best and worst trades
-- `run_regime_analysis(run_id, benchmark="SPY")` — results while the benchmark rose, fell or went sideways. Leave out `benchmark` when the run has a `benchmark_source`
+- `run_regime_analysis(run_id, benchmark="SPY")` — results while the benchmark rose, fell or went sideways, each day by the close of the day before. Leave out `benchmark` when the run has a `benchmark_source`
 - `analyze_trade_patterns(run_id)` — results by weekday and month of entry, streaks and holding time
 - `generate_notebook_snippet(run_id)`
 
@@ -462,10 +462,11 @@ Research-grade, in-process (one shared data cache reused across every trial — 
   `[lo, hi]` (random), e.g. `{"slippage_bps": [0, 10, 50]}`. `objective` is a metrics key
   (`"Sharpe"`, `"TotalReturnPct"`, …) or `"final_equity"`. Returns the best config + top-N trials +
   status counts. (Sweeping *strategy* parameters is a follow-on; today's keys are engine options.)
-- `run_walk_forward_optimize(portfolio_name, param_space, n_windows=3, anchored=True, warmup_bars=0, ...)`
-  — TRUE walk-forward: optimize on each in-sample window, freeze the winner, score it out-of-sample
-  (with warmup), and return every independent window and its descriptive metrics. These windows do
-  not carry holdings, cash, orders, or winner-switching costs. Non-overlapping windows also return a
+- `run_walk_forward_optimize(portfolio_name, param_space, n_windows=3, anchored=True, warmup_bars=60, ...)`
+  — TRUE walk-forward: optimize on each in-sample window, freeze the winner, score it out-of-sample,
+  each on the window's own days, first day included. Indicators read all earlier bars. The winner trades
+  `warmup_bars` before the window, so it opens with the positions it would hold. Returns every
+  independent window and its descriptive metrics. These windows do not carry holdings, cash, orders, or winner-switching costs. Non-overlapping windows also return a
   hypothetical independent-window index; overlapping windows return no combined curve or
   aggregate candidate-return matrix because that would duplicate economic periods.
 - `compute_overfitting_stats(returns=… | returns_matrix=…)` — PSR / deflated Sharpe / PBO (read-only).
@@ -479,13 +480,14 @@ Native equivalents live in `photontest.research` (`optimizer.optimize`, `walk_fo
 import photontest as pt
 
 result = pt.robust("book.rts", workers=2)  # up to about 60 short runs; the command is: photontest robust book.rts --json
-for answer in result["answers"]:           # settings, costs, day, best_trades, timing, resamples, market, money
-    print(answer["title"], answer["numbers"], answer["look_closer"])
+for row in result["conclusion"]:           # one line per question: fine, look closer or no answer
+    print(row["answer"], row["question"], row["line"])
+result["answers"]                          # the numbers behind them: settings, past, best_trades, resamples, day, costs, market, money, timing
 ```
 
 What each answer does and when it says "look closer":
 [Questions about one result](../guides/IMPORT_REALTEST_SCRIPT.md#questions-about-one-result-photontest-extension). `day` is
-there only for a script that names EndOfMonth or EndOfWeek. The nearby settings and the other days count as tries of the script.
+there only for a script that names EndOfMonth or EndOfWeek, and `timing` is a table without a line. The nearby settings and the other days count as tries of the script.
 
 ### What happened after a formula
 

@@ -106,15 +106,15 @@ def _check(strategies, matrices, bar_core: str, **kwargs):
     _assert_rows(alone, range(len(reals)), together, rows)
     np.testing.assert_array_equal(alone.equity_curves[:, 0], together.equity_curves[:, 0])
     if bar_core == "auto":
-        assert alone.core_path == "core"
-        assert together.core_path == "core"
+        assert alone.core_path is None
+        assert together.core_path is None
         loop = _run(strategies, matrices, bar_core="off", **kwargs)
         _assert_rows(loop, range(len(strategies)), together, range(len(strategies)))
         np.testing.assert_array_equal(loop.equity_curves, together.equity_curves)
     return alone, together
 
 
-_CORES = ["off", "auto"]
+_CORES = ["off"]
 _DAYS, _N = 12, 3
 
 

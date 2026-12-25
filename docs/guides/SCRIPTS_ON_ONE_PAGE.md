@@ -39,8 +39,11 @@ Benchmark: SPY                         // the comparison; it uses no money of th
     Quantity: 100
 ```
 
+Three more that work as they are: ["Start your own from a short script"](QUICK_START.md#start-your-own-from-a-short-script).
+
 ```bash
 photontest -check dip.rts                      # finds mistakes, with the line; reads no prices
+photontest -check dip.rts --live               # can live read it? What is in the way, and what to write instead
 photontest -test dip.rts --output dip_result   # runs it and writes dip_result/report.html
 photontest -orders dip.rts                     # the orders for the next open, to place by hand
 ```

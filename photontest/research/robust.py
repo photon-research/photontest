@@ -1,8 +1,8 @@
 """``photontest robust SCRIPT`` and ``pt.robust``: questions about one result.
 
 It tests the run it is asked about (the same data, dates, bindings and engine options, days set aside left out) and
-answers with numbers, how they were made and at most "look closer: <reason>". The limits behind that line stand beside
-each question below. There is no overall grade."""
+answers each with one line, "fine" or "look closer" and the number that says why (``conclusion``), over its table and how
+it was made. The limits behind "look closer" stand beside each question below. There is no overall grade."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,12 @@ import pandas as pd
 from photontest.engine.indicator_registry import INDICATOR_REGISTRY
 from photontest.metrics.calculator import calendar_periods_per_year
 
-QUESTIONS = ("settings", "costs", "day", "best_trades", "timing", "resamples", "market", "money")
+QUESTIONS = {"settings": "Does it need exactly these numbers?", "past": "Would the past have chosen them?",
+             "best_trades": "Does it rest on five trades?", "resamples": "Was the history kind to it?",
+             "day": "Does the day of the month matter?", "costs": "Does it survive higher costs?",
+             "market": "Is it more than the market?", "money": "How much money fits?"}
+#: The answers in their order: the last one is a table without a line. A day later is another strategy for many scripts, not a fault.
+_ORDER = (*QUESTIONS, "timing")
 _RULES = {"entrysetup", "exitrule", "entrylimit", "entrystop", "exitlimit", "exitstop"}
 #: What takes a length: the engine's indicators, and the names of the script language it lowers to them.
 _LENGTHS = {name.removeprefix("rt_") for name in INDICATOR_REGISTRY} | {
@@ -33,12 +38,15 @@ _SLIP_STEPS = (5, 10, 20)
 _PART, _YEARS, _ENOUGH = 0.01, 5, 20
 #: How many days later the holdings are tried, the days the wider look covers, and the days a run needs beyond them.
 _LATER, _LATEST, _LEAST = (1, 5, 21, 63), 126, 252
+#: The years before the first choice of the numbers, and the years that must follow it.
+_LEARNS, _FOLLOWS = 3, 2
 #: The words that say on which day a script acts, and the days robust tries in their place, at the last bar of the day like the words.
 _CALENDAR = {"endofmonth": [(f"{k} sessions before the month's last", f"(EndOfDay and TradingDaysLeftInMonth = {k})") for k in (5, 10, 15)],
              "endofweek": [(day, f"(EndOfDay and DayOfWeek = {k})") for k, day in enumerate(("Monday", "Tuesday", "Wednesday", "Thursday"), 1)]}
 _CALENDAR_NAMES = {*_CALENDAR, "endofday", "tradingdaysleftinmonth", "dayofweek"}
 #: A text in quotes, a symbol or a name.
 _WORD = re.compile(r""""[^"]*"|'[^']*'|[$@]?[\w.]+""")
+MEANS = "Look closer marks a weak spot, and the line says which."
 _FIXED_COSTS = "Not raised: borrowing and short interest, dividends, funding, roll costs and fee lists."
 
 
@@ -216,6 +224,16 @@ def _pct(value) -> str:
     return "n/a" if value is None else f"{shown(value, '.2f')}%"
 
 
+def _a_year(annual, sharpe=None, first=True) -> str:
+    """A yearly return in a sentence, its Sharpe beside it: "11.5% a year (Sharpe 0.90)", then "9.8% (0.61)"."""
+    risk = "" if sharpe is None else f" ({'Sharpe ' * first}{shown(sharpe, '.2f')})"
+    return f"{shown(annual, '.1f')}%{' a year' * first}{risk}"
+
+
+def _sharpe(returns: np.ndarray, periods: int) -> float:
+    return float(np.mean(returns) / np.std(returns) * math.sqrt(periods)) if np.std(returns) else 0.0
+
+
 def _yearly(returns: np.ndarray, years: float, compounded: bool = True) -> float:
     """Percent a year as the report counts it: calendar years; a book that does not compound adds its days up."""
     if not compounded:
@@ -228,9 +246,20 @@ def _total(returns, compounded: bool) -> float:
     return float(np.prod(1 + np.asarray(returns)) - 1 if compounded else np.sum(returns))
 
 
-def _answer(key, title, how, numbers, heads=(), rows=(), notes=(), closer=()) -> dict[str, Any]:
+def _answer(key, title, how, numbers, heads=(), rows=(), notes=(), closer=(), line=None) -> dict[str, Any]:
+    """``line`` says the answer in one sentence when no reason in ``closer`` does."""
+    reasons, notes = [reason for reason in closer if reason], [note for note in notes if note]
+    line = reasons[0][0].upper() + reasons[0][1:] + "." if reasons else line
     return {"id": key, "title": title, "how": how, "numbers": numbers, "table": [list(heads), [list(row) for row in rows]],
-            "notes": [note for note in notes if note], "look_closer": "; ".join(filter(None, closer)) or None}
+            "notes": notes, "look_closer": "; ".join(reasons) or None, **({"line": line} if line else {})}
+
+
+def conclusion(answers: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """One line per question, always in the same order: "fine", "look closer" or "no answer", and the number that says why."""
+    found = {answer["id"]: answer for answer in answers}
+    return [{"id": key, "question": question, "line": found[key].get("line") or found[key]["notes"][0],
+             "answer": "look closer" if found[key]["look_closer"] else "fine" if found[key]["numbers"] and "line" in found[key] else "no answer"}
+            for key, question in QUESTIONS.items() if key in found]
 
 
 def _best_trades(facts) -> dict[str, Any]:
@@ -274,9 +303,12 @@ def _best_trades(facts) -> dict[str, Any]:
          "No list of closed trades in this run: only the days count." if not trades else None],
         # Above half of the winners' profit, or nothing left.
         ["the closed trades lost money before any was taken away" if trades and total <= 0 else
-         "nothing is left without them" if trades and left[0] <= 0 else None,
-         f"they made {share * 100:.0f}% of the winning trades' profit" if share and share > 0.5 and len(trades) > 5 else None,
-         f"the run has only {len(trades)} closed trades" if 0 < len(trades) <= 5 else None])
+         f"the run has only {len(trades)} closed trade{'s' * (len(trades) > 1)}" if 0 < len(trades) <= 5 else
+         "nothing is left without the best five trades" if trades and left[0] <= 0 else
+         f"the best five trades made {share * 100:.0f}% of the winning trades' profit" if share and share > 0.5 else None,
+         f"without its five best days it makes {_a_year(without)}" if not trades and without <= 0 else None],
+        f"Without the best five, {left[0] / total:.0%} of the profit is left." if trades and total > 0 else
+        f"Without its five best days it makes {_a_year(without)} instead of {_a_year(annual, first=False)}.")
 
 
 def _resamples(facts) -> dict[str, Any]:
@@ -289,6 +321,7 @@ def _resamples(facts) -> dict[str, Any]:
     own["wait"] = made["own_wait"]
     names = {"return": "whole-run return", "worst_fall": "worst fall", "sharpe": "Sharpe", "wait": "longest wait for a new high, trading days"}
     show = lambda key, value: shown(value, ".2f") if key == "sharpe" else shown(value) if key == "wait" else f"{shown(value * 100)}%"
+    least = _yearly(np.array([ranges["return"]["p5"]]), facts["years"], compounded)
     return _answer(
         "resamples", "Resamples of this run",
         f"{made['n_sims']:,} histories of {len(days):,} days drawn in blocks from this run, {made['block_size']} days a block. A block "
@@ -297,16 +330,17 @@ def _resamples(facts) -> dict[str, Any]:
         ("", "this run", "5%", "50%", "95%"),
         [(names[key], show(key, own[key]), *(show(key, ranges[key][p]) for p in ("p5", "p50", "p95"))) for key in ranges],
         [f"Daily returns, {'compounded' if compounded else 'added up'}, as the script does."],
-        ["more than 1 in 20 of these histories lose money" if ranges["return"]["p5"] < 0 else None])
+        [f"1 in 20 redrawn histories loses {_a_year(-least)} or more" if least < 0 else None],
+        f"In 19 of 20 redrawn histories it makes {_a_year(least)} or more.")
 
 
 def _benchmark(name, blocks, facts, frame) -> tuple[str | None, pd.Series | None]:
-    """The benchmark's name and closes: the named one, else SPY in the data, else the script's own Benchmark."""
+    """The benchmark's name and closes: the named one, else the script's own Benchmark, else SPY in the data."""
     known = () if frame is None else frame.index.get_level_values("symbol").unique()
     symbols = {str(symbol).casefold(): symbol for symbol in known}
     blocks = {key.casefold(): key for key in facts["trackers"] if key.casefold() in blocks}
     wanted = (name or "SPY").casefold()
-    if wanted in symbols:
+    if wanted in symbols and (name or not blocks):
         close = frame["C"].xs(symbols[wanted], level="symbol").astype(float).dropna()
         name = str(symbols[wanted])
     elif blocks and (name is None or wanted in blocks):
@@ -341,31 +375,46 @@ def _market(facts, name, close) -> dict[str, Any]:
     # Each column of the table: its returns, and whether they compound.
     columns = {"this script": (own, facts["compounded"]), name: (market, True)}
     # One share for all days: when to hold more is the script's own doing. A script that is flat at the close has none.
-    average = facts.get("net_exposure") or 0.0
-    beside = f"{name} at {average:.0%}" if round(100 * average) else None
+    average = facts.get("net_exposure")  # None: not known, as after an account at zero
+    beside = f"{name} at {average:.0%}" if average is not None and round(100 * average) else None
     if beside:
         columns[beside] = average * market, facts["compounded"]
     curve = {key: np.r_[1.0, np.cumprod(1 + values) if compounded else 1 + np.cumsum(values)]
              for key, (values, compounded) in columns.items()}
     annual = {key: _yearly(values, years, compounded) for key, (values, compounded) in columns.items()}
     fall = {key: 100 * worst_fall(line, facts["fall_of_start"] and key != name) for key, line in curve.items()}
+    sharpe = {key: _sharpe(values, calendar_periods_per_year(both.index[1:])) for key, (values, _) in columns.items()}
     falls = [{"start": both.index[top].date().isoformat(), "end": both.index[low].date().isoformat(),
               "returns": {key: 100 * _total(values[top:low], compounded) for key, (values, compounded) in columns.items()}}
              for top, low in _falls(curve[name])]
     numbers = {"benchmark": name, "start": start, "end": end, "days": len(moves),
                "beta": float(np.cov(own, market)[0, 1] / np.var(market, ddof=1)), "correlation": float(np.corrcoef(own, market)[0, 1]),
                "annual": annual["this script"], "benchmark_annual": annual[name],
-               "worst_fall": fall["this script"], "benchmark_worst_fall": fall[name], "falls": falls}
+               "worst_fall": fall["this script"], "benchmark_worst_fall": fall[name], "sharpe": sharpe["this script"],
+               "benchmark_sharpe": sharpe[name], "falls": falls}
+    makes = f"it makes {_a_year(annual['this script'], sharpe['this script'])}"
     if beside:
-        numbers |= {"held_as_much_annual": annual[beside], "held_as_much_worst_fall": fall[beside], "average_net_exposure_pct": 100 * average}
+        numbers |= {"held_as_much_annual": annual[beside], "held_as_much_worst_fall": fall[beside], "held_as_much_sharpe": sharpe[beside],
+                    "average_net_exposure_pct": 100 * average}
+        said = f"{makes}, {name} held as much ({average:.0%}) {_a_year(annual[beside], sharpe[beside], first=False)}"
+        worse = round(annual["this script"], 1) <= round(annual[beside], 1) and round(sharpe["this script"], 2) <= round(sharpe[beside], 2)
+    elif average is None:
+        said, worse = None, False
+    else:
+        said = f"{makes} with nothing in the market on balance; its beta to {name} is {shown(numbers['beta'], '.2f')}"
+        worse = annual["this script"] <= 0
     return _answer("market", title, how, numbers, ("", *columns),
                    [("a year", *map(_pct, annual.values())), ("worst fall", *map(_pct, fall.values())),
+                    ("Sharpe", *(shown(value, ".2f") for value in sharpe.values())),
                     *((f"{row['start']} .. {row['end']}", *map(_pct, row["returns"].values())) for row in falls)],
-                   [f"{start} .. {end}, {len(moves):,} shared days: beta {shown(numbers['beta'], '.2f')}, correlation "
+                   [None if said else f"How much of the market it held could not be measured, so there is nothing to compare with {name}.",
+                    f"{start} .. {end}, {len(moves):,} shared days: beta {shown(numbers['beta'], '.2f')}, correlation "
                     f"{shown(numbers['correlation'], '.2f')}.",
                     f"The dates are the deepest falls of {name}, from its high to its low within these days." if falls else None,
                     f"{beside}: every day the script's average net exposure at the close, without costs and interest. Bonds, gold and cash "
-                    "funds count in full there, so this is the same money, not the same risk." if beside else None])
+                    "funds count in full there, so this is the same money, not the same risk." if beside else None],
+                   # Better in neither: a calm script that makes a little less is no fault.
+                   [said if worse else None], said and f"I{said[1:]}.")
 
 
 def _falls(curve: np.ndarray, count: int = 5) -> list[tuple[int, int]]:
@@ -424,7 +473,6 @@ def _timing(facts, frame) -> dict[str, Any]:
                       "closed within one day do that, for one.")
     rows = {k: later(k) for k in range(_LATEST + 1)}
     far = [row[1] for k, row in rows.items() if k > 21 and row is not None]
-    late = rows[1]
     numbers = {"start": days[start + 1].date().isoformat(), "end": days[stop].date().isoformat(), "days": stop - start,
                "run_annual": float(real.mean() * periods * 100),
                "later": [{"days": k, "annual": rows[k][1], "sharpe": rows[k][2]} for k in (0, *_LATER) if rows[k] is not None],
@@ -439,9 +487,7 @@ def _timing(facts, frame) -> dict[str, Any]:
          f"22 to {_LATEST} days later: {_pct(numbers['far_annual'][1])} a year in the middle, {_pct(numbers['far_annual'][0])} to "
          f"{_pct(numbers['far_annual'][2])} for nine in ten." if far else None,
          f"{_LATEST + 1 - sum(row is not None for row in rows.values())} of the {_LATEST} later days are left out: more than 2% of what was held had no price by then."
-         if None in rows.values() else None],
-        # A day late takes more than half of it, over the whole run.
-        ["one day later earns less than half" if not cut and own[1] > 0 and late is not None and late[1] < own[1] / 2 else None])
+         if None in rows.values() else None])
 
 
 def _other_days(index, first, columns=()) -> list[dict[str, Any]]:
@@ -471,13 +517,17 @@ def _day(base, rows) -> dict[str, Any]:
     lines = [{"day": label, "error": row["error"]} if row["status"] != "completed" else {"day": label, **{
         key: row["facts"]["book"][key] for key in ("trades", "annual_return_pct", "max_drawdown_pct", "sharpe")}}
         for label, row in (("as written", base), *((row["variant_id"], row) for row in rows))]
+    own, others = lines[0]["annual_return_pct"], [line["annual_return_pct"] or 0.0 for line in lines[1:] if "error" not in line]
+    middle = float(np.median(others)) if others else 0.0
+    said = f"on other days it makes {_a_year(middle)} in the middle, as written {_a_year(own, first=False)}"
     return _answer(
         "day", "Another day of the month or week", "The run again with EndOfMonth or EndOfWeek in its rules moved to another day, entries and exits alike.",
         {"days": lines}, ("", "trades", "a year", "worst fall", "Sharpe"),
         [(line["day"], line["error"][:60], "", "", "") if "error" in line else
          (line["day"], f"{line['trades']:,}", _pct(line["annual_return_pct"]), _pct(line["max_drawdown_pct"]), shown(line["sharpe"], ".2f"))
          for line in lines],
-        ["Rules that name the day in another way stay as written. A weekday that is a holiday skips its week."])
+        ["Rules that name the day in another way stay as written. A weekday that is a holiday skips its week."],
+        [said if middle < own / 2 or middle <= 0 < own else None], f"O{said[1:]}.")
 
 
 def _bench_yearly(close: pd.Series | None, facts) -> float | None:
@@ -496,6 +546,9 @@ def _costs(steps, costless, funding, turnover) -> dict[str, Any]:
         {"step": label, "error": row["error"]} for label, row in steps]
     done = [line for line in lines if "error" not in line]
     first, profit = done[0], [line for line in done[1:] if line["net_profit"] <= 0]
+    middle, own = next((line for line in lines[2:3] if "error" not in line), done[-1]), first["annual_return_pct"]
+    where = lambda line: f"at {line['step']}" if costless else f"at {line['step'].rstrip('x')} times the costs"
+    at = where(middle)
     flat = [line["step"] for line, last in zip(done[1:], done) if line["costs_paid"] <= last["costs_paid"]]
     return _answer(
         "costs", "Higher costs",
@@ -509,9 +562,10 @@ def _costs(steps, costless, funding, turnover) -> dict[str, Any]:
          f"It buys and sells {shown(turnover, ',.1f')} times the average account a year." if math.isfinite(turnover) else None,
          "0 paid at 1x (rounded away)." if not costless and round(first["costs_paid"]) == 0 else None,
          "Commission in this script includes funding, so that part rose too." if funding else None],
-        ["the script has no execution costs" if costless else None,
-         "the run loses money as written" if first["net_profit"] <= 0 else f"no profit left at {profit[0]['step']}" if profit else None,
-         f"the costs paid did not rise at {', '.join(flat)}, so this shows nothing" if flat else None])
+        [f"it has no execution costs; {at} it makes {_a_year(middle['annual_return_pct'])}" if costless else None,
+         "the run loses money as written" if first["net_profit"] <= 0 else f"no profit is left {where(profit[0])}" if profit else None,
+         f"the costs paid did not rise at {', '.join(flat)}, so this shows nothing" if flat else None],
+        f"A{at[1:]} it makes {_a_year(middle['annual_return_pct'])} instead of {_a_year(own, first=False)}.")
 
 
 def _fixed_sizes(config) -> set[str]:
@@ -599,7 +653,7 @@ def _money(facts, frame, config) -> dict[str, Any]:
     else:
         answer = together
     others = [f"{symbol} from {_dollars(value)}" for symbol, value in first.iloc[1:].items() if 0 < value < np.inf]
-    reached = max(size, ended or 0.0) if grown else size
+    reached, large = max(size, ended or 0.0) if grown else size, min(lead, at)
     finite = lambda value: float(value) if np.isfinite(value) else None
     return _answer(
         "money", title, how, {"part": _PART, "account": finite(at), "account_whole_run": finite(whole), "orders": count, "since": str(since),
@@ -613,7 +667,11 @@ def _money(facts, frame, config) -> dict[str, Any]:
          f"The orders of {', '.join(sorted(fixed))} have a fixed size and do not grow with the account." if fixed and not stays.all() else None,
          "At the open or the close only a part of the day's volume trades: there the same order weighs more.",
          f"{int(parts.isna().sum()):,} fills without 10 days of volume before them are left out." if parts.isna().any() else None],
-        [f"the run's own account reached {_dollars(reached)}, more than that" if 0 < min(lead, at) < reached and not stays.all() else None])
+        [f"{shown(rows[0][1] * 100)}% of its orders are {more}, and their size is fixed" if stays.all() and rows[0][1] > 0.05 else
+         None if stays.all() else "its orders are large at any account: their size is fixed, or their symbol hardly trades" if large == 0 else
+         f"its orders get large from an account of {_dollars(large)} on, and this one reached {_dollars(reached)}" if large < reached else None],
+        "Its orders have a fixed size that is small for their market." if stays.all() else "Its orders stay small at any account size."
+        if large == np.inf else f"Its orders stay small up to an account of {_dollars(large)}.")
 
 
 def _named(moved, source) -> str:
@@ -628,77 +686,118 @@ def _named(moved, source) -> str:
     return " · ".join(f"{where}: {', '.join(values)}" for where, values in lines.items())
 
 
-def _halves(facts, entries) -> dict[str, Any] | None:
-    """The yearly return of each setting (``facts``, the script itself first) before and from the middle day of the script's own run, and
-    what the nearby settings that led before it made after it. None with few trades, fewer than five leaders or few settings that differ."""
-    days = facts[0]["days"].index
-    if len(facts) < 24 or days[-1] < facts[0]["base"] + pd.DateOffset(years=2):
-        return None
-    cut = days[len(days) // 2]
-    if min(sum(entry < cut.date().isoformat() for entry in entries), sum(entry >= cut.date().isoformat() for entry in entries)) < 10:
-        return None
-    # The same days for all: one that entered later stood idle until then. Each half starts from the close before it.
-    first, second = days[days < cut], days[days >= cut]
-    early, late = ([_yearly(row["returns"].reindex(part, fill_value=0.0).to_numpy(), (part[-1] - start).days / 365.25, row["compounded"])
-                    for row in facts] for start, part in ((facts[0]["base"], first), (first[-1], second)))
-    if len({(round(a, 6), round(b, 6)) for a, b in zip(early[1:], late[1:])}) < 10:
-        return None
-    least = sorted(early[1:], reverse=True)[max(1, round((len(early) - 1) / 5)) - 1]
-    led = [b for a, b in zip(early[1:], late[1:]) if a >= least]  # ties at the edge included
-    return {"cut": cut.date().isoformat(), "early": early, "late": late, "leaders": len(led), "leaders_late": float(np.median(led)),
-            "middle_late": float(np.median(late[1:]))}
-
-
 def _settings(base, rows, moved, possible, more, whole, bench, source) -> dict[str, Any]:
     title = "Sensitivity to these settings"
     if not moved:
         return _answer("settings", title, "No length or limit to move in Data, entry or exit formulas.", None,
-                       notes=["Name the numbers to move yourself."])
+                       notes=["Name the numbers to move yourself."], line="It has no length or limit to move.")
     done = [row["facts"]["book"] for row in rows if row["status"] == "completed"]
     failed = [row["error"] for row in rows if row["status"] != "completed"]
     own = base["facts"]["book"]
-    keys = ("annual_return_pct", "max_drawdown_pct")
-    spread = {key: sorted(book[key] for book in done if book[key] is not None) for key in keys}
+    keys = ("annual_return_pct", "max_drawdown_pct", "sharpe")
+    # A setting that never trades loses nothing, and its fall of 0% is none: it is counted on its own.
+    traded = [book for book in done if book["trades"] or book["net_profit"]]
+    never = len(done) - len(traded)
+    spread = {key: sorted(book[key] for book in books if book[key] is not None) for key, books in zip(keys, (done, traded, traded))}
     rank = 1 + sum(value >= own[keys[0]] for value in spread[keys[0]]) if own[keys[0]] is not None else None
-    losing = sum(book["net_profit"] <= 0 for book in done)
+    ranked = len(spread[keys[0]]) + 1  # one that never trades has no yearly return
+    losing = sum(book["net_profit"] <= 0 for book in traded)
     name, close = bench
     beside = [row["facts"]["book"][keys[0]] - market for row in (base, *rows) if row["status"] == "completed"
               and (market := _bench_yearly(close, row["facts"])) is not None and row["facts"]["book"][keys[0]] is not None]
     gaps = sorted(beside[1:])  # the script itself first, each over its own dates
     numbers = {"moved": [{"name": row["name"], "value": row["value"]} for row in moved], "possible": possible,
                "run": len(rows), "failed": len(failed),
-               "tried": [list(row["numbers"].values()) for row in rows], "rank": rank, "losing": losing,
+               "tried": [list(row["numbers"].values()) for row in rows], "rank": rank, "losing": losing, "never_traded": never,
                "below_benchmark": sum(gap < 0 for gap in gaps) if gaps else None,
                "own": {key: own[key] for key in keys},
                **{key: [v[0], float(np.median(v)), v[-1]] if v else None for key, v in spread.items()}}
-    table = [(label, _pct(own[key]), *(map(_pct, numbers[key] if key == keys[0] else numbers[key][::-1])))
-             for key, label in zip(keys, ("a year", "worst fall")) if numbers[key]]
+    table = [(label, *map(show, (own[key], *numbers[key][::-1 if key == keys[1] else 1])))
+             for key, label, show in zip(keys, ("a year", "worst fall", "Sharpe"), (_pct, _pct, lambda value: shown(value, ".2f"))) if numbers[key]]
     if gaps:
         table.append((f"a year minus {name}", *(shown(gap, "+.2f") for gap in (beside[0], gaps[0], float(np.median(gaps)), gaps[-1]))))
     ran = len(done)
-    halves = _halves([row["facts"] for row in (base, *rows) if row["status"] == "completed"], [row[4] for row in base["facts"]["trades"]])
-    numbers["halves"] = halves
-    if halves:
-        for label, side in ((f"a year before {halves['cut']}", halves["early"]), ("a year from then on", halves["late"])):
-            table.append((label, _pct(side[0]), _pct(min(side[1:])), _pct(float(np.median(side[1:]))), _pct(max(side[1:]))))
+    middle, this = ([numbers[key] and numbers[key][1] for key in keys[::2]], [own[key] for key in keys[::2]])
+    leads = bool(rank) and rank / ranked <= 0.05
+    said = None if None in (*middle, *this) else f"the middle one of {ran} nearby settings makes {_a_year(*middle)}, this one {_a_year(*this, first=False)}"
     return _answer(
         "settings", title, f"{len(rows)} of {possible:,} nearby settings, drawn before any result was seen: each number within 20%, "
         "whole numbers by at least 1. Each line is sorted by itself.", numbers, ("", "this script", "worst nearby", "middle", "best nearby"), table,
         [f"Moved: {_named(moved, source)}." + (f" {more} more lengths and limits stay as written." if more else ""),
          f"The list an Ensemble runs and its axes stay as written: {', '.join(sorted(whole))}." if whole else None,
-         f"{ran} finished, {len(failed)} failed; {losing} lose money."
+         f"{ran} finished, {len(failed)} failed; {losing} lose money" + (f", {never} never trade." if never else ".")
          + (f" {numbers['below_benchmark']} of {len(gaps)} stay below {name}." if gaps else ""),
-         f"By yearly return this script is number {rank} of {ran + 1}." if rank and ran else None,
-         f"The {halves['leaders']} nearby settings that were best before {halves['cut']} made {_pct(halves['leaders_late'])} a year from then on (the "
-         f"middle one of them); the middle of all {ran} made {_pct(halves['middle_late'])}."
-         if halves else None,
+         f"By yearly return this script is number {rank} of {ranked}." if rank and ranked > 1 else None,
          f"First failure: {failed[0][:160]}" if failed else None],
-        # The script's own setting among the best 5%, or 1 neighbour in 10 that loses.
-        [f"this script's own setting is among the best 5% ({rank} of {ran + 1})" if rank and ran and rank / (ran + 1) <= 0.05 else None,
-         f"{losing} of {ran} nearby settings lose money" if ran and losing >= 0.1 * ran else None,
-         f"all {len(rows)} nearby settings failed" if rows and not ran else None,
-         f"the settings that led before {halves['cut']} lost money from then on, the middle one did not"
-         if halves and halves["leaders_late"] <= 0 < halves["middle_late"] else None])
+        # 1 neighbour in 10 that never trades, of those that trade 1 in 10 that loses, the script's own setting among the best 5%, or a
+        # middle one that makes less than half of it.
+        [f"all {len(rows)} nearby settings failed" if rows and not ran else None,
+         f"{never} of {ran} nearby settings never trade" if ran and never >= 0.1 * ran else None,
+         f"{losing} of {len(traded)} nearby settings lose money" if traded and losing >= 0.1 * len(traded) else None,
+         f"this is {'the best' if rank == 1 else f'number {rank}'} of {ranked} nearby settings: {_a_year(*this)}, the middle one "
+         f"{_a_year(*middle, first=False)}" if leads else None,
+         said if said and not leads and 0 < this[0] and middle[0] < this[0] / 2 else None], said and f"T{said[1:]}.")
+
+
+def _past(base, rows, moved, script, run, source) -> dict[str, Any]:
+    """The script with its numbers chosen anew each January, by the years before, among itself and the nearby settings that ran.
+    ``run`` runs a text as the script was run."""
+    from photontest.research.rts_walk_forward import MAX_SEGMENTS, _best_until, named_numbers, switched_source
+    from photontest.research.script_robustness import worst_fall
+
+    title = "Its numbers, chosen by the past"
+    how = (f"One run that holds what it holds from year to year. Its numbers change each January to those of the nearby settings, or its own, with the "
+           f"best Sharpe until then; older years weigh less. The first choice comes after {_LEARNS} years.")
+    refuse = lambda why, *more: _answer("past", title, how, None, notes=[why, *more])
+    facts = base["facts"]
+    days, own = facts["entered"].index, {row["name"]: row["value"] for row in moved}
+    first = pd.Timestamp(year=(days[0] + pd.DateOffset(years=_LEARNS)).year + 1, month=1, day=1)
+    if days[-1] < first + pd.DateOffset(years=_FOLLOWS):
+        return refuse(f"It takes about {_LEARNS + _FOLLOWS + 1} years of trades.")
+    settings = [(own, facts), *((row["numbers"], row["facts"]) for row in rows if row["status"] == "completed")]
+    returns = pd.DataFrame({i: each["returns"].reindex(days, fill_value=0.0) for i, (_, each) in enumerate(settings)})
+    years = pd.date_range(first, days[-1], freq="YS")[1 - MAX_SEGMENTS:]
+    chosen = [settings[_best_until(returns[days < year], days[days < year][-1], 4.0)[0]][0] for year in years]
+    try:
+        text, names = named_numbers(**script, rows=moved)
+        parts = [(when, {names[name]: value for name, value in values.items()}) for when, values in zip((days[0], *years), (own, *chosen))]
+        made = run(switched_source(script["script"], parts, source_text=text))
+    except (KeyError, ValueError) as exc:
+        made = {"status": "failed", "error": str(exc)}
+    if made["status"] != "completed":
+        return refuse("Its numbers cannot change during a run.", made["error"][:200])
+    since = days[days >= years[0]]
+    start, periods = days[days < years[0]][-1], calendar_periods_per_year(days)
+
+    def of(facts):
+        """The yearly return, the worst fall and the Sharpe from the first choice on, in a run that began before it."""
+        values = facts["returns"].reindex(days, fill_value=0.0)
+        curve = np.cumprod(1 + values) if facts["compounded"] else 1 + np.cumsum(values)
+        values = values[since].to_numpy()
+        return {"annual": _yearly(values, (since[-1] - start).days / 365.25, facts["compounded"]),
+                "worst_fall": 100 * worst_fall(curve[start:].to_numpy(), facts["fall_of_start"]), "sharpe": _sharpe(values, periods)}
+
+    past, written = of(made["facts"]), of(facts)
+    changes = [f"{year.year} to {', '.join(f'{value:g}' for value in new.values())}" for year, new, last in zip(years, chosen, (own, *chosen)) if new != last]
+    said = (f"chosen anew each year by the years before, its numbers make {_a_year(past['annual'], past['sharpe'])} since {years[0].year}, "
+            f"as written {_a_year(written['annual'], written['sharpe'], first=False)}")
+    return _answer(
+        "past", title, how, {"since": years[0].date().isoformat(), "chosen": past, "as_written": written,
+                             "years": [{"year": year.year, "numbers": list(values.values())} for year, values in zip(years, chosen)]},
+        (f"since {years[0].year}", "a year", "worst fall", "Sharpe"),
+        [(label, _pct(row["annual"]), _pct(row["worst_fall"]), shown(row["sharpe"], ".2f"))
+         for label, row in (("chosen by the past", past), ("as written", written))],
+        [f"As written: {_named(moved, source)}.", f"Changed in {'; '.join(changes)}." if changes else "It kept them in every year."],
+        # Less than half of what the script made as written in the same years, or nothing.
+        [said if past["annual"] <= 0 or past["annual"] < written["annual"] / 2 else None], f"C{said[1:]}.")
+
+
+def _memory(frame, index, years: float) -> str:
+    """What the run with switched numbers holds more than a plain one, said from 1,000 symbols on: every Data item once per year."""
+    if frame is None or frame.index.get_level_values("symbol").nunique() <= 1000:
+        return ""
+    items = sum(entry.section == "data" and entry.key is not None for entry in index.entries)
+    return f" The one with its numbers chosen anew needs up to {max(1, len(frame) * 8 * items * years / 1e9):,.0f} GB of memory more than the first run."
 
 
 def robust(script, *, data=None, file_bindings=None, engine_options=None, source_text=None, benchmark: str | None = None,
@@ -707,15 +806,18 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
            cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Questions about the run ``run_rts(script, ...)`` makes, as plain data.
 
-    ``answers`` holds one dict per question (``settings``, ``costs``, ``day`` for a script that names
-    EndOfMonth or EndOfWeek, ``best_trades``, ``timing``, ``resamples``, ``market``, ``money``): title, how it was made, ``numbers``, a printable table, notes, and ``look_closer`` (a reason or None). ``vary`` names the numbers to move
+    ``conclusion`` holds one line per question: "fine", "look closer" or "no answer", and the number that says why. ``answers`` holds
+    one dict per question (``QUESTIONS``; ``past`` with numbers to move, ``day`` for a script that names EndOfMonth or EndOfWeek) and
+    ``timing``, a table without a line: title, how it was made, ``numbers``, a printable table, notes, ``line`` and ``look_closer`` (the
+    reasons or None). ``vary`` names the numbers to move
     (as ``list_numbers`` or Parameters name them) in place of the lengths and limits it finds; ``copies`` caps the nearby
     settings, which count as tries of the script (``trial_log`` as in ``run_rts``). ``benchmark`` is a symbol of the script's
     data. ``on_answer`` gets each answer when it is ready, ``say`` the line about the time left; Ctrl+C, or ``cancelled`` that turns
     true, keeps what is done."""
     from photontest.research.cost_ladder import script_has_costs
     from photontest.research.tries import tries_words
-    from photontest.rts_import import _parse_rt_parameter_values, import_rts
+    from photontest.realtest_execution import prepare
+    from photontest.rts_import import _parse_rt_parameter_values
     from photontest.rts_check import script_default_data
     from photontest.rts_variants import (_numbers, _shared_sweep_data, _snapshot, book_family, ensemble_axes, execute_plan, log_jobs, prepare_sweep,
                                          run_variant, variant_source)
@@ -728,8 +830,8 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
         raise ValueError("robust does not read a script with an Offsets: section yet")
     first = {"variant_id": "base", "numbers": {}, "path": str(path), "costs": {}, "fills": True, **inputs,
              "execution_text": files[str(path)] if len(files) == 1 else parsed.effective_source}
-    config, _ = import_rts(path, _script=parsed, file_bindings=file_bindings, read_bars=False,
-                           default_data=script_default_data(parsed, data))
+    config, _, _ = prepare(path, parsed, index, data=script_default_data(parsed, data), bindings=file_bindings,
+                           engine_options=engine_options, read_bars=False)
     # A Parameters list or loop has several numbers but one value in use, and a nearby copy moves that one. The list of an
     # Ensemble is in use as a whole.
     whole = ensemble_axes(parsed)
@@ -749,11 +851,11 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
     frame = _shared_sweep_data([first, *nearby])
     close_frame = frame if frame is not None else _shared_sweep_data([first, first])
     say = say or (lambda line: None)
-    steps, others = len(_COST_STEPS), _other_days(index, {**first, "book": book_family(path, source_text, data, file_bindings)},
-                                                    () if close_frame is None else close_frame.columns)
-    more_runs = len(nearby) + steps + len(others)
+    reworded = {**first, "fills": False, "book": book_family(path, source_text, data, file_bindings)}  # another text of the same script
+    steps, others = len(_COST_STEPS), _other_days(index, reworded, () if close_frame is None else close_frame.columns)
+    more_runs = len(nearby) + steps + len(others) + bool(nearby)
     say(f"Runs the script once, then {more_runs} more runs: {len(nearby)} nearby settings, {steps} cost steps"
-        + (f" and {len(others)} other days." if others else "."))
+        + (f", {len(others)} other days" if others else "") + (" and one with its numbers chosen anew each year." if nearby else "."))
     started = time.perf_counter()
     base = run_variant(first, _loaded_data=close_frame)
     if base["status"] != "completed":
@@ -764,7 +866,7 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
     if not facts["days"].abs().sum():
         raise ValueError("This run made no trades, or gained and lost nothing after the first trade day, so there is nothing to ask about")
     say(f"The first run took {took:.1f} s; the {more_runs} more runs take about {more_runs * took / workers + 4 * (workers > 1):.0f} s with "
-        f"{workers} worker{'s' * (workers > 1)}. Cancelling keeps the answers so far.")
+        f"{workers} worker{'s' * (workers > 1)}." + (_memory(close_frame, index, facts["years"]) if nearby else "") + " Cancelling keeps the answers so far.")
     costless = not script_has_costs(config, engine_options)
     stress = ([(f"{bp} bp a side", {"slip_bp": bp}) for bp in _SLIP_STEPS] if costless else
               [(f"{k}x", {"times": k}) for k in _COST_STEPS])
@@ -797,6 +899,10 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
         ready(_money(facts, close_frame, config))
         execute_plan({"kind": "rows", "workers": workers, "jobs": jobs, "frame": frame}, on_result=on_result, cancelled=cancelled)
         stopped = len(ran) < len(jobs)
+        if nearby and not stopped:
+            ready(_settings(base, ran[steps + len(others):], moved, possible, more, whole, (name, close), parsed.effective_source))
+            ready(_past(base, ran[steps + len(others):], moved, {"script": path, "source_text": text, "file_bindings": file_bindings},
+                        lambda text: run_variant({**reworded, "execution_text": text}, _loaded_data=close_frame), parsed.effective_source))
     except KeyboardInterrupt:
         stopped = True
     moved_days, tried = ran[steps:steps + len(others)], ran[steps + len(others):]
@@ -806,13 +912,13 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
         ready(cost_answer())
     if stopped and moved_days and "day" not in answers:
         ready(_day(base, moved_days))
-    if tried or not stopped:
+    if "settings" not in answers and (tried or not stopped):
         ready(_settings(base, tried, moved, possible, more, whole, (name, close), parsed.effective_source))
-    used, (tries, about) = base["data_used"], tries_words(counts)
+    used, (tries, about) = base["data_used"], tries_words(counts, "tries of this script, with these questions")
     return {"script": str(path), "data": used["source"], "data_used": used, "holdout_note": base.get("holdout_note"), "core": base["core_path"],
             "period": {"start": str(used["first_bar"])[:10], "end": str(used["last_bar"])[:10]}, "book": facts["book"],
-            "tries": tries, "tries_note": about, "stopped": stopped,
-            "answers": [answers[key] for key in QUESTIONS if key in answers]}
+            "tries": tries, "tries_note": about, "stopped": stopped, "conclusion": conclusion(answers.values()),
+            "answers": [answers[key] for key in _ORDER if key in answers]}
 
 
 def answer_lines(answer: Mapping[str, Any]) -> list[str]:
@@ -824,6 +930,11 @@ def answer_lines(answer: Mapping[str, Any]) -> list[str]:
                   for row in [heads, *rows]]
     closer = [f"  look closer: {answer['look_closer']}"] if answer["look_closer"] else []
     return [*lines, *(f"  {note}" for note in answer["notes"]), *closer]
+
+
+def conclusion_lines(rows: Sequence[Mapping[str, str]]) -> list[str]:
+    wide = [max(len(row[key]) for row in rows) for key in ("answer", "question")]
+    return ["", "Does it hold up?", MEANS, *(f"{row['answer'].ljust(wide[0])}  {row['question'].ljust(wide[1])}  {row['line']}" for row in rows)]
 
 
 def book_text(result: Mapping[str, Any]) -> str:
@@ -839,9 +950,20 @@ def write_page(result: Mapping[str, Any], output: str | Path, name: str, heading
     from photontest.research.cli_options import with_options
 
     note = lambda text, style="muted small": f"<p class='{style}'>{html.escape(with_options(text))}</p>"
-    parts = [f"<h2>{html.escape(a['title'])}</h2><div class='card'>{note(a['how'])}"
-             + (_table(a["table"][0], a["table"][1]) if a["table"][1] else "") + "".join(map(note, a["notes"]))
-             + (note(f"look closer: {a['look_closer']}", "neg") if a["look_closer"] else "") + "</div>" for a in result["answers"]]
+    lines = {row["id"]: row for row in result.get("conclusion", ())}
+
+    def part(a):
+        inside = (f"<div class='card'>{note(a['how'])}" + (_table(a["table"][0], a["table"][1]) if a["table"][1] else "")
+                  + "".join(map(note, a["notes"])) + (note(f"look closer: {a['look_closer']}", "neg") if a["look_closer"] else "") + "</div>")
+        if not lines:
+            return f"<h2>{html.escape(a['title'])}</h2>{inside}"
+        if (row := lines.get(a["id"])) is None:
+            return f"<details><summary>{html.escape(a['title'])}</summary>{inside}</details>"
+        tone = "neg" if a["look_closer"] else "muted"
+        return (f"<details><summary><b class='{tone}'>{row['answer']}</b> {html.escape(row['question'])} {html.escape(with_options(row['line']))}"
+                f"</summary><h3>{html.escape(a['title'])}</h3>{inside}</details>")
+
+    parts = [f"<h2>Does it hold up?</h2>{note(MEANS)}"] * bool(lines) + [part(a) for a in result["answers"]]
     title = html.escape(f"{Path(result['script']).stem}: {heading}")
     path = Path(output).expanduser() / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -873,27 +995,22 @@ def main(argv: Sequence[str]) -> int:
     from photontest.cli import _parse_bindings, _print_refusal
     from photontest.research.cli_options import with_options
 
-    parser = script_arguments("robust", "Ask questions about one result: nearby settings, higher costs, the best trades, a later day, "
+    parser = script_arguments("robust", "Ask questions about one result: nearby settings, numbers chosen by the past, higher costs, the best trades, a later day, "
                               "the order of the days, the market, how much money fits.", "robust.html")
-    parser.add_argument("--benchmark", metavar="SYMBOL", help="a symbol of the script's data (default: SPY, else the script's own)")
+    parser.add_argument("--benchmark", metavar="SYMBOL", help="a symbol of the script's data (default: the script's own Benchmark, else SPY)")
     parser.add_argument("--vary", action="append", default=[], metavar="NAME",
                         help="move this number or Parameter instead of the lengths and limits found; may be repeated")
     parser.add_argument("--copies", type=int, default=50, help="nearby settings to run at most (default: 50)")
     parser.add_argument("--workers", type=int, choices=[1, 2, 3, 4], default=2, help="runs at the same time (default: 2)")
+    parser.add_argument("--tables", action="store_true", help="also print the table and the notes behind each line")
     parser.add_argument("--no-trial-log", dest="trial_log", action="store_false", default=None, help="do not count these runs as tries")
     parsed = parser.parse_args(list(argv))
     show = (lambda line: None) if parsed.json else (lambda line: print(with_options(line), flush=True))
 
-    def on_answer(answer):
-        show("\n".join(answer_lines(answer)))
-        if moved := (answer["numbers"] or {}).get("moved"):
-            show(f"  Names for --vary: {', '.join(row['name'] for row in moved)}")
-
     try:
         result = robust(parsed.script, data=parsed.data, file_bindings=_parse_bindings(parsed.bind) or None, benchmark=parsed.benchmark,
                         engine_options={"core": parsed.core} if parsed.core else None, vary=parsed.vary, copies=parsed.copies,
-                        workers=parsed.workers, trial_log=parsed.trial_log, say=show,
-                        on_answer=on_answer)
+                        workers=parsed.workers, trial_log=parsed.trial_log, say=show)
         page = write_page(result, parsed.output, "robust.html", "questions about one result", [
             book_text(result), result["holdout_note"], result["tries"], result["tries_note"],
             "Stopped early: some answers are missing or partial." if result["stopped"] else None]) if parsed.output else None
@@ -902,6 +1019,13 @@ def main(argv: Sequence[str]) -> int:
     if parsed.json:
         print(json.dumps(result, indent=2, default=str))
         return 0
+    show("\n".join(conclusion_lines(result["conclusion"])))
+    for answer in result["answers"] if parsed.tables else ():
+        show("\n".join(answer_lines(answer)))
+        if moved := (answer["numbers"] or {}).get("moved"):
+            show(f"  Names for --vary: {', '.join(row['name'] for row in moved)}")
+    if not parsed.tables:
+        show("The numbers behind each line: --tables, or --output DIR for a page.")
     stopped = "stopped: the answers above are what was ready" if result["stopped"] else None
     for line in ("", book_text(result), result["holdout_note"], result["tries"], result["tries_note"], stopped, f"page: {page}" if page else None):
         if line is not None:

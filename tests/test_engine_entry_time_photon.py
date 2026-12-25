@@ -356,7 +356,7 @@ def test_realtest_next_close_entry_is_not_stopped_by_its_fill_bar_range():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_unresolved_next_close_limit_is_not_sized_under_creation_time(bar_core):
     # NC-9: a NextClose limit the close does not reach never rests, so creation_time must not
     # size it (the sizing warned about a quantity for an order that was then dropped).

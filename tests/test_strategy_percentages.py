@@ -163,6 +163,7 @@ def _script(panel, folder, text):
 def test_script_run_reads_the_same_on_the_command_line_and_in_the_app(panel, tmp_path, extra):
     base_cli, base_app = _script(panel, tmp_path, SCRIPT + COPY)
     cli, app = _script(panel, tmp_path, SCRIPT + extra + COPY)
+    assert [name for name, row in app.items() if row.get("is_tracker")] == ["Copy"]
     for name in ("Trend", "Copy"):  # Copy is a tracker of the same rules
         for key in ("annual_return_pct", "max_drawdown_pct", "sharpe"):
             assert cli[name][key] == pytest.approx(base_cli[name][key], rel=0.06), (name, key)
@@ -171,6 +172,30 @@ def test_script_run_reads_the_same_on_the_command_line_and_in_the_app(panel, tmp
         assert app[name]["Sharpe"] == pytest.approx(cli[name]["sharpe"])
         assert app[name]["TotalReturnPct"] == pytest.approx(base_app[name]["TotalReturnPct"], rel=0.06)
         assert app[name]["AvgExposure"] == pytest.approx(base_app[name]["AvgExposure"], rel=0.06)
+
+
+def test_an_agent_counts_the_account_s_trades_without_a_tracker_s(panel, tmp_path):
+    from photontest.app_services.services.data_catalog import DataCatalog
+    from photontest.app_services.services.reporting import _stored_results
+    from photontest_mcp.server import PhotonTestMCPServer
+
+    panel.reset_index().to_csv(tmp_path / "bars.csv", index=False)
+    (tmp_path / "book.rts").write_text(SCRIPT.replace("Settings:\n", "Settings:\n    DataFile: bars.csv\n") + COPY)
+    server = PhotonTestMCPServer()
+    server.session._data_catalog = DataCatalog([str(tmp_path)])
+
+    def call(name, **args):
+        answer = server.handle_tool_call(name, args)
+        assert answer["success"], answer
+        return answer["result"]
+
+    run = call("run_rts_script", path=str(tmp_path / "book.rts"), engine_options=RUST)
+    count, stored = run["metrics"]["Trades"], server.session.get_run_result(run["run_id"])
+    assert len(stored.trades) > count > 0  # the list keeps the tracker's trades, each marked
+    assert run["n_trades"] == call("get_run_result_summary", run_id=run["run_id"])["n_trades"] == count
+    report = build_report(_stored_results(stored))
+    assert report["book"]["trades"] == count
+    assert {row["result"]: row["role"] for row in report["strategies"]} == {"Trend": "strategy", "Copy": "tracker"}
 
 
 def test_start_percent_keeps_its_own_sleeve(panel, tmp_path):

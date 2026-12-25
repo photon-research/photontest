@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import tempfile
+import time
 import re
 import sys
 import warnings
@@ -1969,13 +1970,14 @@ def _with_script_columns(script_options: Mapping[str, Any] | None, given: Mappin
 
 
 def _causal_check_off_lines(results: Sequence[Mapping[str, Any]], *, learn: bool = True) -> tuple[str, ...]:
-    """The engine's info lines for the RTS notes the CLI and MCP summaries show: ``causal_check = "off"`` and, unless
-    ``learn`` is False, the Learn step's notes (handlers named ``learn_...``, for example a row cap or pending
-    labels), a weights book that was cut to what the account may hold, and entries lost for want of a next bar."""
+    """The engine's info lines for the RTS notes the CLI and MCP summaries show: the look-ahead check off or passed and,
+    unless ``learn`` is False, the Learn step's notes (handlers named ``learn_...``, for example a row cap or pending
+    labels), what a weights book asked for and the account did not hold (``weights_...``), and entries lost for want of a
+    next bar."""
     return tuple(dict.fromkeys(str(detail.get('message', '')) for result in results
                                for detail in result.get('build_warning_details') or ()
-                               if detail.get('handler') == 'causal_check_off'
-                               or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_cut', 'dropped_entries'))))
+                               if detail.get('handler') in ('causal_check_off', 'causal_check_passed')
+                               or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_', 'dropped_entries'))))
 
 
 def _learn_optimize_lines(config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -3185,6 +3187,7 @@ class RTSRunResult:
     has_costs: bool | None = None
 
 
+_NO_BARS = 'The data have no bars between StartDate and EndDate. Change these dates, or use data that reach them'
 _RTS_DATE_VARIABLES = {'bardate', 'datemonth', 'dateyear', 'day', 'dayofweek'}
 
 
@@ -4747,36 +4750,30 @@ def _rts_trial_log(log, holdout_info, tried, finished, book, data=None):
     return info, note
 
 
-def _rts_check_learn_candidates(source, authored, input_bindings, defaults, choices, default_data):
-    """``-check`` of an Optimize: each candidate's Learn items as that candidate imports them (Codex M1 fix check 2).
+def _rts_check_learn_candidates(source, authored, index, bindings, defaults, candidates, default_data):
+    """``-check`` of an Optimize: the Learn items of each of its ``candidates``, as that candidate imports them.
 
     A parameter can fold away a Learn input's read of ``?StartDate`` or ``?EndDate`` (``IF(UseDate, ...)`` with the
-    default 0), so the default import alone passes a grid whose other candidates Optimize refuses. Every combination
-    of the grid values of the parameters that Learn, Library, Data or Column text names is imported without bars
-    (the others keep their defaults: no Learn input reads them); the first one refused raises, naming its values.
+    default 0), so the default import alone passes a grid whose other candidates Optimize refuses. Candidates that agree
+    on the parameters that Learn, Library, Data or Column text names are read once; the first one refused raises.
     """
-    from itertools import product
-
-    if not authored.learns or not choices:
+    if not authored.learns:
         return
     texts = [*authored.learns.values(), *authored.library.values(), *authored.data.values(),
              *authored.columns.values()]
-    read = [name for name in choices if any(re.search(rf'(?<![\w.$?@#]){re.escape(name)}(?!\w)', str(text), re.I)
-                                            for text in texts)]
-    count = int(np.prod([len(choices[name]) for name in read], dtype=object)) if read else 0
-    if count > 5000:
-        raise ValueError(f'-check cannot read the Learn items of {count} Optimize candidates (at most 5000); '
-                         f'fewer values of {", ".join(read)}')
-    for values in product(*(choices[name] for name in read)) if read else ():
-        candidate = {**defaults, **dict(zip(read, values))}
-        if candidate == defaults:
-            continue   # the default import already checked it
-        _, notes = import_rts(source, file_bindings=input_bindings, mode='optimize', _script=authored,
-                              parameter_overrides=candidate, default_data=default_data, read_bars=False)
-        errors = [f'{n.path}: {n.message}' for n in notes if n.level == 'error']
-        if errors:
-            shown = ', '.join(f'{name} = {value}' for name, value in zip(read, values))
-            raise ValueError(f'Optimize candidate {shown}: ' + '; '.join(errors))
+    read = [name for name in defaults if any(re.search(rf'(?<![\w.$?@#]){re.escape(name)}(?!\w)', str(text), re.I)
+                                             for text in texts)]
+    programs = {}
+    for candidate in candidates:
+        programs.setdefault(tuple(candidate[name] for name in read), candidate)
+    programs.pop(tuple(defaults[name] for name in read), None)  # the default import already checked it
+    for values, candidate in programs.items():
+        try:
+            prepare(source, authored, index, mode='optimize', data=default_data, bindings=bindings, parameters=candidate,
+                    read_bars=False)
+        except ValueError as exc:
+            shown = ', '.join(f'{name} = {value}' for name, value in zip(read, values) if value != defaults[name])
+            raise ValueError(f'Optimize candidate {shown}: {exc}') from exc
 
 
 def _rts_optimize_choices(authored, mode, *, split):
@@ -4856,15 +4853,15 @@ def _rts_trials_table(ranked, defaults, choices, *, strategies, symbols, dated, 
     return table if listed is None else table.astype({'listed': 'Int64'})
 
 
-def _run_rts_optimize(source, authored, config, input_bindings, bindings, output_dir, *, default_data=None,
+def _run_rts_optimize(source, authored, config, bindings, output_dir, *, index, default_data=None,
                       check_only=False, engine_options=None, trial_log=None, holdout=None, announce=None):
     """RTS Optimize. ``check_only`` (``photontest -check``) stops after the script checks, before any data."""
     from dataclasses import replace
     from itertools import product
     from photontest.app_services.adapters.photontest_adapter import load_data
-    from photontest.app_services.domain.models import RunSpec
     from photontest.cli_results import book_line, optimize_report
     from photontest.rts_import import _safe_eval_numeric, _safe_numeric_dependencies
+    from photontest.engine.rust.dispatch import slow_sweep_line
     from photontest.rts_variants import setup_hash
     from photontest.research.optimizer import optimize, optimize_configs, OptimizeResult, OptimizationWorkItem
     from photontest.research.search import SequentialSearcher
@@ -4894,9 +4891,9 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
         or str(_rts_value(settings, 'OptTimeUnit', 'None')).casefold() != 'none'))
     if keep and not flags['OptSortResults']:
         raise ValueError('OptKeepBest requires OptSortResults=True; unsorted native retention is not settled')
-    config, notes = import_rts(source, file_bindings=input_bindings, mode='optimize',
-                               _script=authored, parameter_overrides=defaults, default_data=default_data,
-                               read_bars=not check_only, holdout_start=_rts_sealed_holdout(holdout))
+    config, notes, _ = prepare(source, authored, index, mode='optimize', data=default_data, bindings=bindings,
+                               engine_options=engine_options, parameters=defaults, read_bars=not check_only,
+                               holdout_start=_rts_sealed_holdout(holdout))
     paths = _rts_export_paths(source, config, ('SaveStatsAs', 'SaveTradesAs', 'SaveTestListAs'), output_dir, bindings,
                               numbered=flags['OptMultiSaveAs'])
     report_paths = {'SaveTestListAs': paths.get('SaveTestListAs')}
@@ -4926,15 +4923,32 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
             raise ValueError(f'SkipTestIf is unavailable for parameters {candidate}')
         return bool(value)
     skip_candidate(defaults)
+    if skip is not None and mode == 'sequential':
+        raise ValueError('Sequential SkipTestIf proposal/score semantics are not yet settled')
+    count = (int(np.prod([len(v) for v in choices.values()], dtype=object)) if choices else 1)
+    if mode == 'random':
+        count = iterations
+    if mode == 'sequential' and choices:
+        count = iterations * (sum(map(len, choices.values())) - len(choices) + 1)
+    def within_bound(tests):
+        if tests > 5000:
+            raise ValueError(f'RTS Optimize exceeds the 5000-trial bound ({tests:,} tests), so nothing was run. List '
+                             'fewer values, or mark only the parameters to vary with {x}')
+    within_bound(count)
+    if mode == 'random':
+        candidates = [dict(defaults)] + [{**defaults, **c} for c in _random_configs(choices, iterations - 1, 0)]
+    elif mode != 'sequential' and choices:
+        names = list(choices)
+        candidates = [{**defaults, **dict(zip(reversed(names), values))}
+                      for values in product(*(choices[n] for n in reversed(names)))]
+    else:  # a sequential search tries each value of its first parameter first; what follows depends on the scores
+        candidates = [{**defaults, name: value} for name, values in [*choices.items()][:1] for value in values] or [dict(defaults)]
+    work = [OptimizationWorkItem(i, c) for i, c in enumerate(candidates) if not skip_candidate(c)]
     if check_only:
-        _rts_check_learn_candidates(source, authored, input_bindings, defaults, choices, default_data)
+        _rts_check_learn_candidates(source, authored, index, bindings, defaults, [item.config for item in work], default_data)
         return None
-    options = _merged_engine_options(config, {}, engine_options)
-    options.update(use_portfolio_config=True, portfolio_config_json=json.dumps(config))
-    capital = float(config.get('initial_capital', 100000))
-    spec = RunSpec(portfolio_name=config['name'], data_source=config['data_source'],
-                   start_date=config.get('start_date') or '1900-01-01',
-                   end_date=config.get('end_date') or '2100-01-01', initial_capital=capital, engine_options=options)
+    spec = _rts_data_spec(config, engine_options)
+    capital = spec.initial_capital
     data = load_data(spec, holdout_start=_rts_sealed_holdout(holdout))
     data, holdout_info = _rts_apply_holdout(data, holdout, trial_log)
     log = trial_log if trial_log['path'] else None
@@ -4952,26 +4966,8 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                    for name in dict.fromkeys(s.ensemble.block if s.ensemble else s.name for s in authored.strategies)]
                   if flags['OptByStrategy'] else [None])
     symbols = sorted(data.index.get_level_values('symbol').unique()) if flags['OptBySymbol'] else [None]
-    count = (int(np.prod([len(v) for v in choices.values()], dtype=object)) if choices else 1)
-    if mode == 'random':
-        count = iterations
-    if mode == 'sequential' and choices:
-        count = iterations * (sum(map(len, choices.values())) - len(choices) + 1)
     total_count = count * len(windows) * len(strategies) * len(symbols)
-    if total_count > 5000:
-        raise ValueError(f'RTS Optimize exceeds the 5000-trial bound ({total_count:,} tests), so nothing was run. List '
-                         'fewer values, or mark only the parameters to vary with {x}')
-    if skip is not None and mode == 'sequential':
-        raise ValueError('Sequential SkipTestIf proposal/score semantics are not yet settled')
-    if mode == 'random':
-        candidates = [dict(defaults)] + [{**defaults, **c} for c in _random_configs(choices, iterations - 1, 0)]
-    elif mode != 'sequential' and choices:
-        names = list(choices)
-        candidates = [{**defaults, **dict(zip(reversed(names), values))}
-                      for values in product(*(choices[n] for n in reversed(names)))]
-    else:
-        candidates = [dict(defaults)]
-    work = [OptimizationWorkItem(i, c) for i, c in enumerate(candidates) if not skip_candidate(c)]
+    within_bound(total_count)
     split_count, skipped = total_count // count, len(candidates) - len(work)
     plan = _rts_optimize_plan(mode, choices, (count - skipped) * split_count, skipped * split_count,
                               windows=len(windows), strategies=len(strategies), symbols=len(symbols))
@@ -4987,6 +4983,7 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
     if output_dir is not None and paths:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
     trials, rows, written = [], [], {}
+    first_test: float | None = None  # when the first test began, until its time is said
     core_paths, fallback_reasons, off_lines = set(), set(), dict.fromkeys(_learn_optimize_lines(config))
     for wi, (start, end) in enumerate(windows):
         # Each IS/date batch gets all admitted preceding history and execution starts at
@@ -5027,12 +5024,12 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
                                       window=[start.isoformat(), end.isoformat()] if len(windows) > 1 else None,
                                       strategy=strategy[0] if strategy is not None else None, symbol=symbol)
                 def build(candidate):
-                    candidate_config, candidate_notes = import_rts(source, file_bindings=input_bindings,
-                        mode='optimize', _script=script, parameter_overrides=candidate, default_data=default_data,
-                        holdout_start=_rts_sealed_holdout(holdout))
-                    errors = [f'{n.path}: {n.message}' for n in candidate_notes if n.level == 'error']
-                    if errors:
-                        raise ValueError('; '.join(errors))
+                    nonlocal first_test
+                    if first_test is None:
+                        first_test = time.perf_counter()
+                    candidate_config, _, _ = prepare(source, script, index, mode='optimize', data=default_data, bindings=bindings,
+                                                     engine_options=engine_options, parameters=candidate,
+                                                     holdout_start=_rts_sealed_holdout(holdout))
                     if rebind_funding:
                         # This optimizer lane is serial. Rebind its private trial frame from the
                         # original rates so FundingFee never compounds across candidates.
@@ -5052,6 +5049,9 @@ def _run_rts_optimize(source, authored, config, input_bindings, bindings, output
 
                 def consume(candidate, raw, port):
                     raw = [raw] if isinstance(raw, Mapping) else raw
+                    if not core_paths and announce is not None and (
+                            line := slow_sweep_line(raw, time.perf_counter() - first_test, (count - skipped) * split_count - 1)):
+                        announce(line)
                     core_paths.add(raw[0].get('core_path', 'python'))
                     # A candidate's Learn report notes do not name the candidate; the one line that every
                     # candidate fits again stands for them.
@@ -5233,7 +5233,7 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     Every refusal is raised before any file is written. ``check_only`` (``photontest
     -check``) stops after the script checks, before any data."""
     from photontest.app_services.adapters.photontest_adapter import load_data
-    from photontest.data import _utc_now
+    from photontest.data import _utc_now, close_settles, yahoo_symbols
     from photontest.data_sources.symbol_info import read_sym_info_files
     from photontest.engine.orders_mode import next_bar_orders
     from photontest.engine.rust.dispatch import RustFallbackRefused, WrongCore, python_run_line
@@ -5245,9 +5245,8 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
                if key.casefold() in {'ordersfile', 'orderstemplate'}
                or (key.casefold().startswith('save') and key.casefold().endswith('as'))}
     input_bindings = {key: value for key, value in bindings.items() if str(key).casefold() not in outputs}
-    config, notes = _import_rts_located(source, index, file_bindings=input_bindings, mode='test',
-                                        _script=authored, default_data=default_data, read_bars=not check_only)
-    _raise_rts_refusal(index, notes, config, default_data, mode='orders', engine_options=engine_options)
+    config, notes, _ = prepare(source, authored, index, mode='orders', data=default_data, bindings=input_bindings,
+                               engine_options=engine_options, read_bars=not check_only)
     orders_mode = str(_rts_value(settings, 'OrdersMode', 'Text')).strip()
     if orders_mode.casefold() not in {'text', 'template'}:
         raise ValueError(f'RTS Orders: OrdersMode {orders_mode} is not supported (Text or Template)')
@@ -5315,7 +5314,7 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     spec = _rts_data_spec(config, engine_options)
     data = load_data(spec)
     if data.empty:
-        raise ValueError('RTS operation has no data in the requested interval')
+        raise ValueError(_NO_BARS)
     used_default = _rts_default_data_used(notes, default_data)
     data_used = _rts_data_used(config, data, used_default)
     old_prices, due, ended = _rts_old_prices(data, spec, _rts_value(settings, 'EndDate'))
@@ -5348,7 +5347,7 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
 
     def run(core, why=None):
         if core == 'python':
-            print('note:', python_run_line({**spec.engine_options, **(engine_options or {})}, why, 'sheet'), file=sys.stderr, flush=True)
+            print('note:', python_run_line(why, 'sheet'), file=sys.stderr, flush=True)
         with next_bar_orders(next_timestamp=next_timestamp, price_entry_children=True) as capture:
             return capture, _run_photon(config, {'initial_capital': spec.initial_capital}, data,
                                         engine_option_overrides={**(engine_options or {}), 'core': core})
@@ -5399,6 +5398,7 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     if account is not None:
         known = account.finish(known, exit_kinds)
     undecided = basket.undecided_at_close(known, orders.targets, strategy_order=names, decides=decides)
+    provisional = basket.weights_at_last_close(strategies, orders)
     rows = basket.native_orders(
         known, strategy_order=names, exit_kinds=exit_kinds, max_entries=max_entries,
         positions=orders.positions, day_trade=day_trade, targets=targets, mkt_as_lmt=mkt_as_lmt)
@@ -5431,10 +5431,13 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     if warned and template:
         warned[-1] += ' No broker CSV file was written.'
     gone = basket.held_when_prices_ended(results, ended)
+    if yahoo_symbols(spec.data_source) and (settles := close_settles(last.tz_localize(None).normalize())) and _utc_now() < settles:
+        gone = [*gone, f"Yahoo's closes of {last:%m/%d/%y} may still move until {settles.to_pydatetime().astimezone():%H:%M} here, so make this sheet again then."]
     run_notes = (*run_notes, *warned, *gone)
     text = basket.render_text(rows, order_date, strategy_order=names, account=bases, max_entries=max_entries,
                               notes=note, comment=comment, undecided=undecided, warnings=[*warned, *gone],
-                              simulated=(float(whole['equity_curve'][-2]), last, account is None))
+                              simulated=(float(whole['equity_curve'][-2]), last, account is None),
+                              provisional=provisional)
     csv_text = basket.render_basket(header, cells, table) if template else None
     target.parent.mkdir(parents=True, exist_ok=True)
     written['OrdersText'].write_bytes(text.encode('utf-8'))
@@ -5442,7 +5445,8 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
         written.pop('OrdersBasket').unlink(missing_ok=True)
     elif template:
         written['OrdersBasket'].write_bytes(csv_text.encode('utf-8'))
-    tables = {'orders': table, **({'undecided_at_close': undecided} if len(undecided) else {})}
+    tables = {'orders': table, **({'undecided_at_close': undecided} if len(undecided) else {}),
+              **({'weights_at_last_close': provisional} if len(provisional) else {})}
     return RTSRunResult(mode='orders', results=results, tables=tables, artifact_paths=written,
                         data_used=data_used, core_path=results[0].get('core_path', 'python'),
                         core_fallback=core_fallback,
@@ -5464,13 +5468,6 @@ def _parse_rts_located(source: Path, *, mode: str, file_bindings: Mapping[str, s
     except (ValueError, ExpressionSyntaxError, FileNotFoundError) as exc:  # a missing Include is a diagnostic
         raise refusal_from_exception(None, exc, file=str(source)) from exc
     index = SourceIndex(authored, root_text=source_text)
-    walk_forward = re.search(r'^\s*WalkForward\s*:', authored.effective_source, re.I | re.M)
-    if walk_forward:
-        raise refusal_from_exception(index, ValueError(
-            'WalkForward section replay is deferred: native continuous parameter/position state '
-            'is not supported by independent Python WFO windows; from Python, '
-            'photontest.research.rts_walk_forward.walk_forward_script runs a walk-forward in one continuous run '
-            'that carries positions'))
     return authored, index
 
 
@@ -5483,26 +5480,44 @@ def _rts_input_bindings(authored, file_bindings: Mapping[str, str | Path] | None
             if str(key).casefold() not in export_sources}
 
 
-def _import_rts_located(source: Path, index, **kwargs):
+def prepare(source: Path, authored, index, *, mode: str = 'test', data: Mapping[str, Any] | None = None,
+            bindings: Mapping[str, str | Path] | None = None, engine_options: Mapping[str, Any] | None = None,
+            parameters: Mapping[str, int | float] | None = None, holdout_start: str | None = None,
+            account_size: float | None = None, read_bars: bool = True, read_times: bool | None = None,
+            refuse: bool = True, notes_only: Sequence[str] = ()) -> tuple[dict[str, Any], list[Any], list[Any]]:
+    """A script that was read (``authored`` with its lines in ``index``) as the engine takes it: its config, the import's
+    notes and what is wrong with it (``rts_check.script_diagnostics``). Everybody who runs or checks a script comes here.
+
+    An error is raised as ``RtsRefusal``, all of them at once. With ``refuse=False`` only a script that cannot be imported
+    is raised, and the caller reads the errors. ``data`` is the default dataset of a script that names none
+    (``rts_check.script_default_data``). ``notes_only``: strategy fields that
+    change no order for this caller, so they may read a bar to come."""
     from photontest.expr_parser import ExpressionSyntaxError
-    from photontest.rts_check import RtsRefusal, refusal_from_exception
+    from photontest.learn.spec import learn_aliases
+    from photontest.rts_check import RtsRefusal, diagnostics_from_notes, refusal_from_exception, script_diagnostics
     try:
-        return import_rts(source, **kwargs)
+        config, notes = import_rts(
+            source, _script=authored, mode='test' if mode == 'orders' else mode, default_data=data,
+            file_bindings=_rts_input_bindings(authored, bindings), parameter_overrides=parameters,
+            holdout_start=holdout_start, _account_size=account_size, read_bars=read_bars, read_times=read_times)
     except RtsRefusal:
         raise
     except (ValueError, ExpressionSyntaxError) as exc:
-        raise refusal_from_exception(index, exc, file=str(source)) from exc
-
-
-def _raise_rts_refusal(index, notes, config: Mapping[str, Any], default_data=None, *, mode: str = 'test',
-                       engine_options: Mapping[str, Any] | None = None) -> None:
-    """Every run starts with what ``-check`` says about the imported script, in its words: all errors at once."""
-    from photontest.rts_check import RtsRefusal, script_diagnostics
-    options = {**(config.get('engine_options') or {}), **_with_script_columns(config.get('engine_options'), engine_options)}
-    errors = [item for item in script_diagnostics(index, notes, {**config, 'engine_options': options}, default_data,
-                                                  mode=mode) if item.severity == 'error']
-    if errors:
+        refusal = refusal_from_exception(index, exc, file=str(source))
+        # What the reader found is the cause to repair first: a Strategy without its colon, then "No Strategy blocks".
+        found = diagnostics_from_notes(index, authored.source_notes, levels=("error",))
+        raise (RtsRefusal(found) if found else refusal) from exc
+    # The script is judged as it is written. What the caller lays over it later can only add names.
+    own = config.get('engine_options') or {}
+    given = _with_script_columns(own, engine_options)
+    names = [*(name for part in ('library', 'parameters', 'data_definitions') for name in given.get(part) or ()), *learn_aliases(given)]
+    judged = {**config, 'engine_options': {**own, 'feature_providers': given.get('feature_providers', own.get('feature_providers'))}}
+    said = [item for item in script_diagnostics(index, notes, judged, data, mode=mode, given=names) if not (
+        item.code == 'script.later_bar' and item.message.partition(': ')[0].rpartition('.')[2] in notes_only)]
+    errors = [item for item in said if item.severity == 'error']
+    if refuse and errors:
         raise RtsRefusal(errors)
+    return config, notes, said
 
 
 def _rts_operation_checks(source: Path, authored, config: dict[str, Any], *, mode: str,
@@ -5545,10 +5560,8 @@ def _rts_learn_first_pass(source: Path, text: str, *, mode: str, file_bindings: 
     from photontest.learn.prepass import trade_primaries
 
     authored, index = _parse_rts_located(source, mode=mode, file_bindings=file_bindings, source_text=text)
-    config, notes = _import_rts_located(source, index, file_bindings=_rts_input_bindings(authored, file_bindings),
-                                        mode=mode, _script=authored, default_data=default_data,
-                                        holdout_start=_rts_sealed_holdout(holdout))
-    _raise_rts_refusal(index, notes, config, default_data, mode=mode)
+    config, _, _ = prepare(source, authored, index, mode=mode, data=default_data, bindings=file_bindings,
+                           holdout_start=_rts_sealed_holdout(holdout))
     options = _photon_options(config, manifest, overrides)
     names = {name.casefold() for name in trade_primaries(options.get('learn') or ())}
     parameters = config.get('parameters') if isinstance(config.get('parameters'), Mapping) else {}
@@ -5577,6 +5590,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             source_text: str | None = None,
             data: str | Mapping[str, Any] | None = None,
             engine_options: Mapping[str, Any] | None = None,
+            options: Mapping[str, Any] | None = None,
             include_refused_entries: bool = False,
             include_pnl_attribution: bool = False,
             trial_log: str | Path | bool | None = None,
@@ -5591,15 +5605,15 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             _parameter_overrides: Mapping[str, int | float] | None = None,
             _book: str | None = None,
             _costs: Mapping[str, float] | None = None,
-            _account: Any = None) -> RTSRunResult:
+            _account: Any = None, _follow: Any = None) -> RTSRunResult:
     """Execute an authored RTS research operation; loading alone never writes exports.
 
     ``source_text`` runs that text as if it were the file at ``path``: relative
     data, Include and export paths still resolve from ``path``. ``data`` is the
     dataset for a script without an Import (see ``rts_check.resolve_default_data``
     for the precedence); a script's own source always wins.
-    ``engine_options`` overrides imported engine options. ``_loaded_data`` is the
-    sweep executor's private, binding-checked managed frame, before per-run Funding.
+    ``engine_options`` overrides imported engine options; ``options``, its name in ``pt.run_backtest``, means the same.
+    ``_loaded_data`` is the sweep executor's private, binding-checked managed frame, before per-run Funding.
 
     Test and Optimize count what they try (each Optimize trial) under the script's family in this computer's trial
     registry, and ``result.trial_log`` says how many tries are recorded and what luck alone is expected to reach after
@@ -5621,6 +5635,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     """
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.engine.rust.dispatch import fall_back, requested, with_backtest_default
+    if options is not None:
+        engine_options = {**(engine_options or {}), **options}
     first_pass_text = None
     if engine_options and 'learn_first_pass_source' in engine_options:   # learn compare (rts_variants.prepare_alone)
         engine_options = dict(engine_options)
@@ -5671,14 +5687,13 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     if mode in {'test', 'optimize'}:
         trial = _rts_trial_start(index, authored, source, trial_log, data=default_data, bindings=input_bindings,
                                  engine_options=engine_options, book=_book)
-        holdout = _rts_project_holdout(trial, start=holdout_start, open_holdout=open_holdout, reopen=reopen,
-                                       new_project=new_project)
+        if _follow is None:  # research.follow opens days set aside itself, for good
+            holdout = _rts_project_holdout(trial, start=holdout_start, open_holdout=open_holdout, reopen=reopen,
+                                           new_project=new_project)
     with _shared_csv_reads():  # the test-window projection and the bar load read a CSV once
-        config, notes = _import_rts_located(source, index, file_bindings=input_bindings, mode=mode,
-                                            _script=authored, default_data=default_data,
-                                            parameter_overrides=_parameter_overrides, _account_size=_account_size,
-                                            holdout_start=_rts_sealed_holdout(holdout))
-        _raise_rts_refusal(index, notes, config, default_data, mode=mode, engine_options=engine_options)
+        config, notes, _ = prepare(source, authored, index, mode=mode, data=default_data, bindings=file_bindings,
+                                   engine_options=engine_options, parameters=_parameter_overrides,
+                                   holdout_start=_rts_sealed_holdout(holdout), account_size=_account_size)
         if _costs:
             from photontest.research.cost_ladder import stress_script_costs
             config, engine_options = stress_script_costs(config, engine_options, **_costs)
@@ -5705,11 +5720,13 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             except ValueError as exc:
                 raise refusal_at(index, '', str(exc), 'data.load') from exc
     if mode == 'optimize':
-        return _run_rts_optimize(source, authored, config, input_bindings, file_bindings or {}, output_dir,
+        return _run_rts_optimize(source, authored, config, file_bindings or {}, output_dir, index=index,
                                  default_data=default_data, engine_options=engine_options,
                                  trial_log=trial, holdout=holdout, announce=announce)
     data, holdout_info = _rts_apply_holdout(data, holdout, trial)
-    no_data = 'RTS operation has no data in the requested interval' + (
+    if _follow is not None and not data.empty:
+        data = _follow(data, *_rts_old_prices(data, spec, None)[:2])
+    no_data = _NO_BARS + (
         f': the days from {holdout["start"]} on are set aside' if holdout and holdout['start'] and not open_holdout else '')
     if data.empty:
         raise refusal_at(index, '', no_data, 'data.no_bars')
@@ -5829,6 +5846,6 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         core_fallback=core_fallback,
         trial_log=trial_info,
         has_costs=script_has_costs(config, engine_options) if mode == 'test' else None,
-        spy=data['C'].xs('SPY', level='symbol') if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
+        spy=data['C'].xs('SPY', level='symbol').rename('SPY') if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
         notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *_causal_check_off_lines(results)),
     )

@@ -41,6 +41,8 @@ class FeatureProviderDefinition:
     live_support: str = "supported"
     history_bars_required: int = 0
     external_dependencies: tuple[str, ...] = ()
+    #: why ``live_support`` is not "supported", for the refusal in live
+    live_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +288,7 @@ def load_feature_providers(
         if engine_mode == "live" and definition.live_support != "supported":
             raise FeatureProviderError(
                 f"feature provider {definition.name} ({spec.builder_path}) is declared as {definition.live_support!r} "
-                "and is not live-safe"
+                "and is not live-safe" + (f": {definition.live_reason}" if definition.live_reason else "")
             )
         for output_name in definition.outputs:
             if output_name in _CORE_MATRIX_NAMES:

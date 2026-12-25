@@ -51,8 +51,7 @@ EntrySetup's current bar. A resting order keeps the
 setup row of the bar that created it. Runtime account and position identifiers
 read their values when the entry is processed. `entry_quantity_expr_timing="fill_bar"`
 is an opt-in that moves only `quantity_expr` to the fill row. A `max_setups`
-formula that reads bar data runs on the runtime path (the compiled core falls
-back to the loop for it).
+formula that reads bar data runs on the runtime path.
 
 ## Imported RTS StratData Consumers
 
@@ -62,8 +61,7 @@ StratData consumers are exactly `entry_setup`, `setup_score`, `setup_skip`,
 Bare item names read the owning strategy; cross-scope reads use fixed
 strategy/Benchmark, StatsGroup or Combined `Extern`.
 
-This is a research loop path; `bar_core="auto"` uses the core's existing
-Unsupported route.
+It runs on the Python engine.
 
 ## Runtime Identifier Groups
 

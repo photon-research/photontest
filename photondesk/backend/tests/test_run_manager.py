@@ -660,37 +660,6 @@ def test_queued_run_can_be_cancelled_without_taking_a_slot(run_store):
     manager._slots.release()
 
 
-def test_run_started_during_engine_warmup_says_so(run_store):
-    from types import SimpleNamespace
-    from photondesk.services import run_manager as rm
-
-    manager = RunManager(run_store, warmup=SimpleNamespace(run_note=lambda options: "engine warm-up still running"))
-    run = run_store.create_run("sess1", _build_session_config(), "demo_etf")
-    events = []
-    with patch.object(rm, "_publish_run_event", side_effect=lambda _, e: events.append(e)), \
-            patch.object(rm, "_import_adapter", side_effect=RuntimeError("stop")):
-        manager._run_worker_core(run.id, _build_session_config())
-    messages = [e.get("message", "") for e in events if e.get("type") == "progress"]
-    assert any("warm-up still running" in m for m in messages)
-
-
-def test_rust_core_run_during_warmup_says_nothing_about_a_compile(run_store):
-    from types import SimpleNamespace
-    from photondesk.services import run_manager as rm
-
-    asked = []
-    warmup = SimpleNamespace(run_note=lambda options: asked.append(options))
-    manager = RunManager(run_store, warmup=warmup)
-    config = _build_session_config()
-    run = run_store.create_run("sess1", config, "demo_etf")
-    events = []
-    with patch.object(rm, "_publish_run_event", side_effect=lambda _, e: events.append(e)), \
-            patch.object(rm, "_import_adapter", side_effect=RuntimeError("stop")):
-        manager._run_worker_core(run.id, config)
-    assert asked == [config.get("engine_options")]
-    assert not any("compile" in str(e.get("message", "")) for e in events)
-
-
 # --- Trade strategy-name normalization (P0-4 multi-strategy breakdown) ---
 #
 # The photontest adapter tags trades with `strategy` (NOT `strategy_name`),

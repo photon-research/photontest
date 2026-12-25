@@ -33,12 +33,12 @@ def _run_book(*, liquidate=False, bar_core="off", point_value=1.0):
     return state, build_results(state, portfolio)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("liquidate", [False, True])
 def test_open_and_closed_positions_use_the_same_close_book(bar_core, liquidate):
     state, rows = _run_book(liquidate=liquidate, bar_core=bar_core)
     if bar_core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None
     expected = np.array([100., 110., 120., 0. if liquidate else 130.])
     for row in rows[:2]:
         # both size from the account, which stays at 1000 as the long and the short offset each other

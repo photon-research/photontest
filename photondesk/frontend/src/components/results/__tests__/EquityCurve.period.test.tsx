@@ -113,6 +113,14 @@ describe("EquityCurve worst falls", () => {
   const FALLS = [{ number: 1, start: "2020-01-03", end: "2020-01-07" }];
   const shapes = (i: number) => JSON.parse(charts()[i].getAttribute("data-layout")!).shapes;
 
+  it("draws a line at the first unseen day of a frozen script, when the period has it", () => {
+    const { rerender } = render(<EquityCurve script="s1" equitySeries={SERIES} unseenFrom="2020-01-04" />);
+    expect(shapes(0)).toHaveLength(1);
+    expect(shapes(0)[0]).toMatchObject({ type: "line", x0: "2020-01-06", x1: "2020-01-06", label: { text: "unseen from here" } });
+    rerender(<EquityCurve script="s1" equitySeries={SERIES} unseenFrom="2030-01-01" />);
+    expect(shapes(0)).toBeUndefined();
+  });
+
   it("shades the falls on both charts and keeps the cursor line next to them", () => {
     render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} />);
     for (const i of [0, 1]) {

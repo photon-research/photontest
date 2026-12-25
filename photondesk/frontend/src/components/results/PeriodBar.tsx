@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
-import { PRESET_PERIODS, presetAvailable, type PresetPeriod, type ResultPeriod, type ResultWindow } from "@/utils/resultPeriod";
+import { day, PRESET_PERIODS, presetAvailable, type PresetPeriod, type ResultPeriod, type ResultWindow } from "@/utils/resultPeriod";
 
 const LABELS: Record<PresetPeriod, string> = { all: "All", "3y": "3Y", "1y": "1Y", ytd: "YTD" };
 const TITLES: Record<PresetPeriod, string> = {
@@ -18,13 +18,16 @@ interface Props {
   /** The period resolved against the run (its first and last bar). */
   window: ResultWindow | null;
   dates: string[];
+  /** The first day nobody had seen when the script was frozen. */
+  unseenFrom?: string;
   onChange: (period: ResultPeriod) => void;
   /** More controls on the same row. */
   children?: ReactNode;
 }
 
-export default function PeriodBar({ period, window: win, dates, onChange, children }: Props) {
+export default function PeriodBar({ period, window: win, dates, unseenFrom, onChange, children }: Props) {
   const custom = period.kind === "custom";
+  const last = day(dates[dates.length - 1] ?? "");
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="period-bar">
       <div role="radiogroup" aria-label="Results period" className="inline-flex rounded border border-slate-700 overflow-hidden">
@@ -54,6 +57,12 @@ export default function PeriodBar({ period, window: win, dates, onChange, childr
           );
         })}
       </div>
+      {unseenFrom && last >= unseenFrom && (
+        <button type="button" onClick={() => onChange({ kind: "custom", start: unseenFrom, end: last })} title="Only the days nobody had seen when the script was frozen"
+          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-mini font-medium text-slate-400 hover:text-slate-200 cursor-pointer pointer-coarse:min-h-[40px]">
+          Unseen
+        </button>
+      )}
       {custom && (
         <span className="inline-flex items-center gap-1 rounded bg-indigo-600/30 border border-indigo-500/50 px-2 py-0.5 text-mini text-indigo-300" data-testid="period-custom">
           {period.start} → {period.end}

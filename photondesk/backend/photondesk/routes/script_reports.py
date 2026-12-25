@@ -10,13 +10,21 @@ REPORTS belong to one saved run (``rts_test``): its own text, data, bindings and
 A job: {id, kind, run_id, status: pending | running | completed | failed | cancelled | interrupted, request, message (the time
 left, in words), report, differs: [sentences to show above the report: the text was edited since, or it stops at days set aside],
 error, created_at}. ``report.answers`` is a list of {id, title, how, table: [heads, rows], notes, look_closer, numbers}: draw
-title, how, table, notes and "look closer: ..." as they are. ``report`` also has book, tries, tries_note (how the count works: for a tooltip), holdout_note (robust) or item,
-formula, outcome, holdout_note (signal). Robust ids: settings, costs, day (a script that names
-EndOfMonth or EndOfWeek), best_trades, timing, resamples, market, money.
+title, how, table, notes and "look closer: ..." as they are. ``report.conclusion`` (robust) has one {id, question, answer: "fine" | "look
+closer" | "no answer", line} per question asked so far, in the order to show them. ``report`` also has book, tries, tries_note (how the count works: for a tooltip), holdout_note (robust) or item,
+formula, outcome, holdout_note (signal). Robust ids: the keys of ``robust.QUESTIONS``, and timing, a table without a line.
 DAYS SET ASIDE: GET /api/sessions/{session_id}/holdout -> {start, viewed, opened: [..], note}; PUT {start: "2025-01-02"} sets the
 date for good (409 with the reason when it cannot), PUT {start, new_project: true} for a new script under an old name. Open them
 once: POST /api/sessions/{session_id}/run {kind: "rts_test", open_holdout: "why", reopen}. Every run has rts.tries.text (the count
 and its sentence) and rts.holdout; the run list and GET run have shows_days_set_aside ("already viewed").
+GET /api/sessions/{session_id}/corrections ->
+{run_id: {made_with, said: [..]}}: the runs that a later correction concerns, ``photontest.corrections``.
+GET /api/sessions/{session_id}/live-check -> {problems: [{where, problem, fix}], script: {trades, notes} or null}: the answer of
+``photontest -check SCRIPT --live`` on the script's file. It needs no PhotonLive.
+FOLLOW: POST /api/sessions/{session_id}/runs/{run_id}/follow freezes that Test's own text, settings and data, and
+GET /api/sessions/{session_id}/follow gives the newest follow of the script or null: {name, frozen, unseen: words, changed: the
+text is another one now}. Show it, with today's prices: POST /api/sessions/{session_id}/run {kind: "rts_test", follow: name}; the
+run has rts.follow {unseen: its first unseen day, lines: what to say above its curve}.
 """
 from typing import Literal
 
@@ -126,6 +134,29 @@ def session_holdout(session_id, **change):
     return {key: found[key] for key in ('start', 'viewed', 'opened', 'note')}
 
 
+@router.get('/{session_id}/corrections')
+def get_corrections(session_id: str):
+    from photondesk.routes.runs import _get_run_store, _get_session_store
+    from photondesk.services.old_results import concerned
+    session = _get_session_store().get(session_id)
+    if session is None:
+        raise HTTPException(404, 'Session not found')
+    return concerned(_get_run_store(), session)
+
+
+@router.get('/{session_id}/live-check')
+def get_live_check(session_id: str):
+    from photondesk.routes.script_sweeps import _session
+    from photontest.live_check import can_go_live
+    from photontest.rts_variants import outgoing
+    _, path = _session(session_id)
+    try:
+        sent, _, here = outgoing(path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, f'The script does not read any more: {exc}') from exc
+    return here(can_go_live(**sent))
+
+
 @router.get('/{session_id}/holdout')
 async def get_holdout(session_id: str):
     try:
@@ -148,3 +179,49 @@ async def set_holdout(session_id: str, body: HoldoutSet):
     if found['note']:
         raise HTTPException(409, found['note'])
     return found
+
+
+def script_follows(session) -> dict:
+    """The follows of a session's script by name, oldest first: (file, what is in it)."""
+    from pathlib import Path
+
+    from photontest.research import follow
+    if session is None or not session.origin_path:
+        return {}
+    script = str(Path(session.origin_path).expanduser().resolve())
+    found = {path.stem: (path, follow.read(path)) for path in sorted(follow.default_folder().glob('*.json'))}
+    return {name: (path, frozen) for name, (path, frozen) in found.items() if frozen['script'] == script}
+
+
+def _follow(session_id):
+    from photondesk.routes.script_sweeps import _session
+    from photontest.research import follow
+    session, _ = _session(session_id)
+    follows = script_follows(session)
+    if not follows:
+        return None
+    name, (_, frozen) = list(follows.items())[-1]
+    try:
+        changed = follow.identity(frozen, session.source_text)[0] != follow.identity(frozen, frozen['text'])[0]
+    except (OSError, ValueError):  # in the middle of an edit
+        changed = True
+    return {'name': name, 'frozen': frozen['frozen'], 'unseen': follow.unseen(frozen), 'changed': changed}
+
+
+@router.get('/{session_id}/follow')
+def get_follow(session_id: str):
+    return _follow(session_id)
+
+
+@router.post('/{session_id}/runs/{run_id}/follow', status_code=201)
+def start_follow(session_id: str, run_id: str):
+    from photondesk.services.bars_service import script_inputs
+    from photontest.research import follow
+    run, source = _run(session_id, run_id)
+    try:
+        inputs = script_inputs(run, **source)
+        follow.freeze(follow.default_folder(), source['origin_path'], text=source['source_text'], data=inputs['data'],
+                      bindings=inputs['file_bindings'], options=inputs['engine_options'])
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _follow(session_id)

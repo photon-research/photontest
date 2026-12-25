@@ -2,7 +2,7 @@
 """The library methods: combiners (``weighted_sum``, ``priority``, ``inverse_vol``), node overlays (``rebalance``,
 ``vol_target``, ``drawdown_brake``, ``gross_cap``, ``scale``, ``weekday_scale``, ``vol_ratio``, ``dispersion_scale``,
 ``atr_gate``), event overlays (``hedge``, ``interval_cap``, ``symbol_caps``, ``pair_netting``, ``min_change``,
-``event_window``, ``stress_scale``, ``drawdown_ladder``) and the event-totals helper ``to_slots``. Each is a pure function on DataFrames;
+``event_window``, ``stress_scale``, ``drawdown_ladder``; ``vol_target`` too) and the event-totals helper ``to_slots``. Each is a pure function on DataFrames;
 each constructor refuses invalid input by name, and so does each run function for a value a sweep passes at run
 time. Each block's docstring says how many rows its rolling statistics need before they count."""
 from __future__ import annotations
@@ -18,9 +18,9 @@ import pandas as pd
 
 from photontest.bar_context import calendar_sessions
 from photontest.engine.driver_runtime import DATA_ENDED_SESSIONS
-from photontest.tree._book import FOLD, Part, slot_moves, to_slots, weighted_sum
+from photontest.tree._book import FOLD, NEXT_OPEN, Part, model_returns, slot_moves, to_slots, weighted_sum
 
-#: Trading days per year, to annualize a daily volatility.
+#: Trading days of a stock year: the bars a year of ``vol_target`` when none are stated.
 YEAR = 252
 
 
@@ -122,19 +122,23 @@ def inverse_vol(vol_lookback: int = 60) -> Part:
 
 
 def _vol_target(weights: pd.DataFrame, returns: pd.Series, bars: Any, target: float, lookback: int,
-                max_scale: float = 1.0) -> pd.DataFrame:
-    vol_target(target, lookback, max_scale)
-    vol = returns.rolling(int(lookback), min_periods=int(lookback)).std() * math.sqrt(YEAR)
+                max_scale: float = 1.0, bars_per_year: float = YEAR) -> pd.DataFrame:
+    vol_target(target, lookback, max_scale, bars_per_year)
+    vol = returns.rolling(int(lookback), min_periods=int(lookback)).std() * math.sqrt(bars_per_year)
     scale = (float(target) / vol).clip(upper=float(max_scale))
     return weights.mul(scale, axis=0)
 
 
-@_makes("overlay")
-def vol_target(target: float, lookback: int, max_scale: float = 1.0) -> Part:
+@_makes("size")
+def vol_target(target: float, lookback: int, max_scale: float = 1.0, bars_per_year: float | None = None) -> Part:
     """Node overlay: scale = target / realized volatility of the node's model returns over ``lookback`` rows
-    (sample standard deviation, annualized by sqrt(252), all ``lookback`` rows), at most ``max_scale``."""
+    (sample standard deviation over all ``lookback`` rows, times the square root of ``bars_per_year``), at most
+    ``max_scale``. ``bars_per_year``: the rows the run has in a year, 252 (stock days) unless stated; it is a parameter of
+    the book only then. Among a book's event overlays it sizes the whole book, all slots by one scale, from the model
+    return of the whole book."""
     where = "vol_target"
-    return Part(fn=_vol_target, params=(("lookback", _whole(where, "lookback", lookback, 2)),
+    year = () if bars_per_year is None else (("bars_per_year", _positive(where, "bars_per_year", bars_per_year)),)
+    return Part(fn=_vol_target, params=(*year, ("lookback", _whole(where, "lookback", lookback, 2)),
                                         ("max_scale", _positive(where, "max_scale", max_scale)),
                                         ("target", _positive(where, "target", target))),
                 warmup=lambda lookback: int(lookback), name="vol_target")
@@ -297,7 +301,7 @@ def _rebalance(weights: pd.DataFrame, returns: pd.Series, bars: Any, slot: str, 
     own = np.maximum.accumulate(np.where(bars.C.notna().to_numpy(), rows, -1), axis=0)[taken]
     held = np.where((taken[:, None] >= 0) & (own >= 0) & (taken[:, None] - own < DATA_ENDED_SESSIONS),
                     np.take_along_axis(wanted, np.maximum(own, 0), axis=0), 0.0)
-    if slot == "close_to_close":  # the shares bought on the rebalance row, at today's prices and account equity
+    if slot in ("close_to_close", NEXT_OPEN):  # the shares bought on the rebalance row, at today's prices and account equity
         close = bars.C.ffill().to_numpy(dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             growth = close / close[taken]
@@ -324,7 +328,7 @@ def rebalance(when: str | int) -> Part:
     place, which can be in the next month; a warning says so. The weights taken are those decided at that date's close.
     Before the first one the node holds nothing.
 
-    Held means the shares are kept: in a close_to_close node the weights then drift with the prices as an untouched
+    Held means the shares are kept: in a close_to_close or next_open node the weights then drift with the prices as an untouched
     position does when the rest of the account is cash, w_i * g_i / (1 + s * sum_j w_j * (g_j - 1)) with g the price over
     the price on the rebalance date and s the node's share of the account: its weight times those of the nodes above it
     that add their parts up (0 once a loss reaches 100 %). An overnight or day node trades at every open and close by
@@ -358,8 +362,8 @@ def _scale(weights: pd.DataFrame, returns: pd.Series, bars: Any, factor: float) 
 
 @_makes("overlay")
 def scale(factor: float) -> Part:
-    """Node overlay: the node's weights times ``factor`` (0 switches the node off); a sleeve size that is a book
-    parameter (``<node>__scale__factor``), unlike a node's weight."""
+    """Node overlay: the node's weights times ``factor``, at its place among the overlays (a node's size in the book is
+    its weight, the parameter ``<node>__weight``)."""
     return Part(fn=_scale, params=(("factor", _number("scale", "factor", factor)),), name="scale")
 
 
@@ -781,38 +785,39 @@ def stress_scale(symbol: str, span: int = 63, window: int = 63, center: float = 
         ("window", _whole(where, "window", window, 1))), full_history=True, name="stress_scale")
 
 
-def _drawdown_ladder(slots: Mapping[str, pd.DataFrame], bars: Any, triggers: list[float], sizes: list[float],
+def _drawdown_ladder(slots: Mapping[str, pd.DataFrame], bars: Any, legs: tuple[np.ndarray, np.ndarray], triggers: list[float], sizes: list[float],
                      buffer: float, start: str | None = None) -> dict[str, pd.DataFrame]:
     drawdown_ladder(triggers, sizes, buffer, start)
-    close, open_ = _totals(slots)
-    night = (close.shift(1) * (bars.O / bars.C.shift(1) - 1.0)).sum(axis=1, min_count=0).fillna(0.0)
-    day = (open_.shift(1) * (bars.C / bars.O - 1.0)).sum(axis=1, min_count=0).fillna(0.0)
-    index = pd.DatetimeIndex(close.index)
+    index = pd.DatetimeIndex(slots["close_to_close"].index)
     first = 0 if start is None else int(index.searchsorted(pd.Timestamp(start, tz=index.tz)))
-    equity = peak = factor = 1.0
+    equity = peak = 1.0
     level = 0
-    factors = np.ones(len(close))
-    for row, move in enumerate((night + day).to_numpy()):
+    factors = np.ones(len(index))
+
+    def size(row: int, move: float) -> float:
+        nonlocal equity, peak, level
         if row <= first:  # size 1 before the start; equity and peak start at 1 on its row
-            continue
-        equity *= 1.0 + factor * move
+            return 1.0
+        equity *= 1.0 + move
         peak = max(peak, equity)
         drawdown = 1.0 - equity / peak
         enter = sum(drawdown >= trigger - 1e-12 for trigger in triggers)
         leave = sum(drawdown >= trigger - float(buffer) - 1e-12 for trigger in triggers)
         level = min(max(level, enter), leave)
-        factor = 1.0 if level == 0 else float(sizes[level - 1])
-        factors[row] = factor
-    return _per_row(slots, pd.Series(factors, index=close.index))
+        factors[row] = 1.0 if level == 0 else float(sizes[level - 1])
+        return factors[row]
+
+    model_returns(legs, size)
+    return _per_row(slots, pd.Series(factors, index=index))
 
 
 @_makes("event")
 def drawdown_ladder(triggers: list[float], sizes: list[float], buffer: float = 0.0, start: str | None = None) -> Part:
     """Event overlay: cut the whole book in steps as its model equity falls from its peak.
 
-    The book's model return on row t: the close target of t-1 over the night plus the next open target of t-1 over
-    the day, times the size in force. Drawdown d from the running peak: at d >= triggers[i] the size drops to
-    sizes[i] (the deepest trigger reached); it steps back up only once d is ``buffer`` below a trigger.
+    The book's model return on row t is what its shares earn over the night and the day, at the size in force when they
+    were decided (``model_returns``). Drawdown d from the running peak: at d >= triggers[i] the size drops to sizes[i]
+    (the deepest trigger reached); it steps back up only once d is ``buffer`` below a trigger.
     ``triggers`` rise strictly in (0, 1), ``sizes`` fall strictly in (0, 1], 0 <= buffer < triggers[0]. Equity and
     peak start at the first row, or with ``start`` (a date, "2026-12-15") at the first row on or after it, with size 1
     before it: so a live book and backtests that begin on other dates agree from that date. It is ``full_history``."""

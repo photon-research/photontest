@@ -75,6 +75,23 @@ def _snapshot(script, source_text=None, file_bindings=None):
     return path, parsed, index, files
 
 
+def outgoing(script):
+    """What a program sends PhotonLive for a script: its name and its text with the Includes in place. Then the
+    fingerprint a Test has of it, and what turns the places in an answer (or a text) into the files and lines here."""
+    # Line ends are no change.
+    path, parsed, _, files = _snapshot(script, _read(Path(script).expanduser()).replace("\r\n", "\n"))
+
+    def place(found):
+        file, line = (parsed.source_origins[int(found[1]) - 1:] or [("", found[1])])[0]
+        return f"{Path(file or path).name}:{line}"
+
+    def here(said):
+        if isinstance(said, str):
+            return re.sub(re.escape(path.name) + r":([1-9]\d*)", place, said)
+        return {**said, "problems": [{key: here(words) for key, words in row.items()} for row in said["problems"]]}
+    return {"script": path.name, "text": parsed.effective_source}, _source_hash(files), here
+
+
 def _numbers(index, root):
     from photontest.expr_ast import Number, UnaryOp, walk
     from photontest.expr_parser import ExpressionSyntaxError, _parser, parse_expression
@@ -392,21 +409,19 @@ def _source_hash(files):
 
 def reusable_data_used(script, *, source_text=None, data=None, engine_options=None):
     """Return data_used only when it covers one local input, otherwise rerun."""
-    from photontest.rts_import import import_rts, _PATH_FIELDS
+    from photontest.rts_import import _PATH_FIELDS
     from photontest.rts_check import script_default_data
-    from photontest.realtest_execution import _rts_data_used, _rts_default_data_used, select_import_csv_recipe
-    from photontest.app_services.domain.models import RunSpec
+    from photontest.realtest_execution import _rts_data_spec, _rts_data_used, _rts_default_data_used, prepare, select_import_csv_recipe
     from photontest.app_services.adapters.photontest_adapter import load_data
 
     path, parsed, index, _ = _snapshot(script, source_text)
     default = script_default_data(parsed, data)
     holdout_start = script_holdout(path, index, parsed, default)
-    config, notes = import_rts(path, _script=parsed, default_data=default, holdout_start=holdout_start)
+    config, notes, _ = prepare(path, parsed, index, data=default, engine_options=engine_options, holdout_start=holdout_start)
     if config.get("datasets"):
         return None  # StoreValue and Prices: rows have no stored-data identity yet: a catalog correction must rerun
-    options = dict(config.get("engine_options") or {})
-    options.update(engine_options or {})
-    if (not os.path.isfile(config["data_source"]) or options.get("tf_data")
+    spec = _rts_data_spec(config, engine_options)
+    if (not os.path.isfile(spec.data_source) or spec.engine_options.get("tf_data")
             or any(item.key in {"datavaluefile", "feeslist"} for item in index.entries)):
         return None
     recipe = select_import_csv_recipe(config, source_path=path, data_path=config["data_source"])
@@ -415,11 +430,6 @@ def reusable_data_used(script, *, source_text=None, data=None, engine_options=No
     other_inputs = _PATH_FIELDS - {"csvfile", "datafile", "saveas"}
     if any(str(key).casefold() in other_inputs and value for key, value in recipe.items()):
         return None
-    options.update(use_portfolio_config=True, portfolio_config_json=json.dumps(config))
-    spec = RunSpec(portfolio_name=config["name"], data_source=config["data_source"],
-                   start_date=config.get("start_date") or "1900-01-01",
-                   end_date=config.get("end_date") or "2100-01-01",
-                   initial_capital=float(config.get("initial_capital", 100000)), engine_options=options)
     return _rts_data_used(config, load_data(spec, holdout_start=holdout_start), _rts_default_data_used(notes, default))
 
 
@@ -568,9 +578,8 @@ def _shared_sweep_data(jobs):
     the panel for every preflight. Ordinary imports still resolve each run's
     window and validation; Funding and DataValueFile formulas remain per variant.
     """
-    from photontest.rts_import import import_rts
     from photontest.rts_check import script_default_data
-    from photontest.realtest_execution import _raise_rts_refusal, _rts_data_spec, _rts_input_bindings
+    from photontest.realtest_execution import _rts_data_spec, prepare
     from photontest.app_services.adapters.photontest_adapter import load_data
 
     if len(jobs) < 2:
@@ -581,10 +590,8 @@ def _shared_sweep_data(jobs):
         for job in jobs:
             path, authored, index, _ = _snapshot(job['path'], job['execution_text'], job.get('file_bindings'))
             default = script_default_data(authored, job.get('data'))
-            bindings = _rts_input_bindings(authored, job.get('file_bindings'))
-            config, notes = import_rts(path, _script=authored, file_bindings=bindings,
-                                       default_data=default, read_bars=False)
-            _raise_rts_refusal(index, notes, config, default, engine_options=job.get('engine_options'))
+            config, _, _ = prepare(path, authored, index, data=default, bindings=job.get('file_bindings'),
+                                   engine_options=job.get('engine_options'), read_bars=False)
             options = {**(config.get('engine_options') or {}), **(job.get('engine_options') or {})}
             # These expressions are evaluated after managed loading. Resolved
             # stock/event/rate bindings and every loader option remain in the key.
@@ -605,12 +612,12 @@ def _shared_sweep_data(jobs):
                 return None
             identity = key
             if first is None:
-                first = (path, authored, bindings, default, job.get('engine_options'),
+                first = (path, authored, index, default, job,
                          script_holdout(path, index, authored, default, job.get('holdout_start'), job.get('book')))
-        path, authored, bindings, default, options, holdout_start = first
-        config, notes = import_rts(path, _script=authored, file_bindings=bindings, default_data=default,
-                                   holdout_start=holdout_start)
-        return load_data(_rts_data_spec(config, options), holdout_start=holdout_start)
+        path, authored, index, default, job, holdout_start = first
+        config, _, _ = prepare(path, authored, index, data=default, bindings=job.get('file_bindings'),
+                               engine_options=job.get('engine_options'), holdout_start=holdout_start)
+        return load_data(_rts_data_spec(config, job.get('engine_options')), holdout_start=holdout_start)
     except (OSError, ValueError, TypeError):
         # Preserve per-trial refusals and partial failures on the ordinary path.
         return None
@@ -810,7 +817,7 @@ def _strategy_subset(index, parsed, groups, members, lines=None, primaries=()):
     return chunks
 
 
-def variant_source(script, *, params=None, keep=None, drop=None, source_text=None):
+def variant_source(script, *, params=None, keep=None, drop=None, source_text=None, file_bindings=None):
     """Effective script text with Parameters set by name and a subset of Strategy blocks.
 
     ``params`` maps ``Parameters:`` names (case-insensitive) to numbers. Setting a
@@ -829,7 +836,7 @@ def variant_source(script, *, params=None, keep=None, drop=None, source_text=Non
 
     if keep is not None and drop is not None:
         raise ValueError("Pass keep or drop, not both")
-    path, parsed, index, _ = _snapshot(script, source_text)
+    path, parsed, index, _ = _snapshot(script, source_text, file_bindings)
     lines = list(index.lines)
     entries = {}
     for entry in index.entries:

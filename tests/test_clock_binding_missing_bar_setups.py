@@ -2,7 +2,7 @@
 
 RealTest evaluates a symbol only on its bars, so a setup or a NextOpen exit rule on a row where the symbol has no bar
 decides nothing (docs/PHOTONTEST_AND_REALTEST.md, P7-L M2). [PY] applied that rule only to a strategy without a clock
-plan (compiler.py for setups; driver.py and core/kernel.py for open exits). Any clock binding (a Data item with its own
+plan (compiler.py for setups; driver.py for open exits). Any clock binding (a Data item with its own
 bar size, an Extern(~...) Library item) gives every strategy of a daily run the daily grid's own plan, so a setup true
 without a bar (a constant) ordered at the next bar (a late lister one bar early, a symbol after each missing bar), and an
 exit rule reading a runtime value (RTNumber) exited after a missing bar. The Rust core keeps the rule, so the cores
@@ -25,22 +25,6 @@ AVAILABILITY = {"available": {"use_available_bars": True},
                 "strict": {"use_available_bars": False, "rt_execution_warmup": False}}
 
 
-@pytest.fixture
-def core_paths(monkeypatch):
-    """The Python core's path of each run: "core" where the compiled core ran (bar_core="auto" may fall back)."""
-    from photontest.engine.core import bridge
-
-    paths, run_core = [], bridge.run_core
-
-    def record(*args, **kwargs):
-        result = run_core(*args, **kwargs)
-        paths.append(result[1])
-        return result
-
-    monkeypatch.setattr(bridge, "run_core", record)
-    return paths
-
-
 def _trades(core, setup, exit_rule, options):
     strategy = AdvancedStrategy(name="T", side="long", entry_setup=setup, exit_rule=exit_rule, qty_type="percent",
                                 quantity=.1, max_positions=3)
@@ -61,18 +45,17 @@ def test_a_setup_without_a_bar_orders_nothing_beside_a_clock_binding(availabilit
     assert _trades("rust_only", setup, exit_rule, options) == ("rust",) + python[1:]
 
 
-@pytest.mark.parametrize("bar_core", ["auto", "off"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("availability", list(AVAILABILITY))
 @pytest.mark.parametrize("binding", ["data", "extern"])
-def test_an_exit_rule_without_a_bar_decides_nothing_beside_a_clock_binding(bar_core, availability, binding, core_paths):
-    # The exit twin (driver.py open exits, core/kernel.py): a NextOpen exit rule that reads a runtime value is true
+def test_an_exit_rule_without_a_bar_decides_nothing_beside_a_clock_binding(bar_core, availability, binding):
+    # The exit twin (driver.py open exits): a NextOpen exit rule that reads a runtime value is true
     # on rows where the held symbol has no bar; there it is no exit decision (Python 176 trades with the binding,
     # 166 without it and on Rust). Static exit rules are already false without a bar.
     options = {**AVAILABILITY[availability], "bar_core": bar_core}
     python = _trades("python", "C > 0", "RTNumber % 5 == 3", {**options, **BINDINGS[binding]})
     assert python[1:] == _trades("python", "C > 0", "RTNumber % 5 == 3", options)[1:]
     assert _trades("rust_only", "C > 0", "RTNumber % 5 == 3", {**options, **BINDINGS[binding]}) == ("rust",) + python[1:]
-    assert set(core_paths) == ({"core"} if bar_core == "auto" else set())
 
 
 # ---- the daily grid's own plan beside a Weekly strategy, and entry budgets on two rows of one date ----
@@ -89,10 +72,10 @@ def _rows(core, strategies, frame, options):
     return rows[0].get("core_path"), [(sorted(map(key, row["trades"])), final_equity(row)) for row in rows]
 
 
-@pytest.mark.parametrize("bar_core", ["auto", "off"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("availability", list(AVAILABILITY))
 @pytest.mark.parametrize("form", ["1w", "weekly"])
-def test_an_exit_rule_without_a_bar_decides_nothing_beside_a_weekly_strategy(bar_core, availability, form, core_paths):
+def test_an_exit_rule_without_a_bar_decides_nothing_beside_a_weekly_strategy(bar_core, availability, form):
     # A Weekly strategy gives every strategy of a daily run a plan: the daily one gets the daily grid's own, which is no
     # clock of its own, so its NextOpen exit rule needs a bar on the formula row as alone (Rust keeps it: Python 176
     # trades beside the Weekly strategy, 166 alone and on Rust). The Weekly strategy never trades here.
@@ -102,7 +85,6 @@ def test_an_exit_rule_without_a_bar_decides_nothing_beside_a_weekly_strategy(bar
     python = _rows("python", [daily, _weekly(form)], _frame(), options)
     assert python[1][0][0] == _rows("python", [daily], _frame(), options)[1][0][0]
     assert _rows("rust_only", [daily, _weekly(form)], _frame(), options) == ("rust", python[1])
-    assert set(core_paths) == ({"core"} if bar_core == "auto" else set())
 
 
 def _two_rows_on_one_date():
@@ -120,10 +102,10 @@ LIMITS = {"group": {"allocator_mode": "realtest", "liquidate_on_end": True,
           "strategy": {"max_new_entries_per_strategy": 1}}  # the default allocator applies it
 
 
-@pytest.mark.parametrize("bar_core", ["auto", "off"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("limit", list(LIMITS))
 @pytest.mark.parametrize("beside", ["data", "1w", "weekly"])
-def test_entry_budgets_stay_per_row_on_the_daily_grid(bar_core, limit, beside, core_paths):
+def test_entry_budgets_stay_per_row_on_the_daily_grid(bar_core, limit, beside):
     # The daily grid's own plan (beside an unread Data item or an idle Weekly strategy) has dates as its periods: a
     # StatsGroup MaxEntries or max_new_entries 1 then counted both rows of 2022-01-07 as one period (the group: Python 6
     # trades with the Data item, 7 alone and on Rust; max_new_entries: 4, 5 alone). The daily grid is no clock, so
@@ -135,12 +117,11 @@ def test_entry_budgets_stay_per_row_on_the_daily_grid(bar_core, limit, beside, c
     book = ([strategy], {**options, **BINDINGS["data"]}) if beside == "data" else ([strategy, _weekly(beside)], options)
     python = _rows("python", book[0], _two_rows_on_one_date(), book[1])
     assert python[1][0][0] == _rows("python", [strategy], _two_rows_on_one_date(), options)[1][0][0]  # T's trades
-    assert set(core_paths) == ({"core"} if bar_core == "auto" else set())
     if beside == "data" and limit == "group":
         assert _rows("rust_only", book[0], _two_rows_on_one_date(), book[1]) == ("rust", python[1])
 
 
-@pytest.mark.parametrize("bar_core", ["auto", "off"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("order", ["TW", "WT"])
 def test_a_daily_and_a_weekly_strategy_share_no_entry_budget(bar_core, order):
     # Codex fix check 74: a StatsGroup MaxEntries needs its members on one clock, judged by budget periods. On weekly

@@ -58,7 +58,7 @@ def _entries(strategy, frame, options, bar_core, monkeypatch):
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest([strategy], frame, options={**OPTIONS, **options}, initial_capital=100_000.0)
     monkeypatch.setattr(run_module, "run_simulation", real)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     result = [result] if isinstance(result, dict) else result
     entries = []
     for item in result:
@@ -72,7 +72,7 @@ def _entries(strategy, frame, options, bar_core, monkeypatch):
     return entries
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_intraday_end_of_day_does_not_see_a_later_missing_bar(bar_core, monkeypatch):
     """Dropping the 1/7 12:00 bar used to make 11:00 the day's EndOfDay (a ThisClose entry
     moved to 11:00). With a declared three-bar session, 11:00 is not the session's end."""
@@ -88,7 +88,7 @@ def test_intraday_end_of_day_does_not_see_a_later_missing_bar(bar_core, monkeypa
     assert gap == []
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_first_observed_daily_decision_does_not_see_a_later_missing_bar(bar_core, monkeypatch):
     """A Daily clock on hourly bars without a calendar: the 1/7 day completes at its third
     declared bar, not at 11:00 because the 1/8 session exists."""
@@ -105,7 +105,7 @@ def test_first_observed_daily_decision_does_not_see_a_later_missing_bar(bar_core
     assert gap == [(pd.Timestamp("2025-01-08 10:00"), 108.6)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_first_observed_declaration_is_judged_per_session(bar_core, monkeypatch):
     """1e: whether a session meets the declared session end is decided by that session alone.
     Two-bar sessions on 1/6 and 1/7 meet no declaration (the equity default is 7 hourly bars), so
@@ -132,7 +132,7 @@ def test_first_observed_declaration_is_judged_per_session(bar_core, monkeypatch)
     assert _entries(strategy, longer, {"timeframe": "1h"}, bar_core, monkeypatch) == expected
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("entry_time", ["this_close", "next_open"])
 def test_named_session_daily_decision_does_not_see_a_later_missing_bar(entry_time, bar_core, monkeypatch):
     """1e: a named Session declares the day's end (12:00 here). The 1/7 day missing its 12:00 bar is
@@ -168,7 +168,7 @@ UNDECLARED_DAILY = {
 }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("entry_time", sorted(UNDECLARED_DAILY))
 def test_undeclared_daily_clock_publishes_completion_on_the_next_session(entry_time, bar_core, monkeypatch):
     """No declared session end: a later session is not proof back at the earlier last bar. The
@@ -205,7 +205,7 @@ def _weekly_hourly(days=(6, 7, 8, 9, 10, 13, 14, 15, 16, 20, 21)) -> pd.DataFram
     return _hourly(days=days)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("bars_per_session", [None, 3])
 def test_weekly_clock_without_its_friday_does_not_end_at_thursday(bars_per_session, bar_core, monkeypatch):
     """The 1/13 week has no Friday: whether or not the session is declared, the week is known to
@@ -264,7 +264,7 @@ HOLIDAY_PERIODS = {
 }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("entry_time", ["this_close", "next_open", "next_close"])
 @pytest.mark.parametrize("clock", sorted(HOLIDAY_PERIODS))
 def test_declared_period_ending_on_a_holiday_publishes_on_the_next_period(clock, entry_time, bar_core,
@@ -299,7 +299,7 @@ def _two_symbols(drop_bbb=(), until=None) -> pd.DataFrame:
     return frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("entry_time", ["next_open", "next_close"])
 def test_undeclared_daily_missing_bar_fills_never_precede_publication(entry_time, bar_core, monkeypatch):
     """BBB lacks the bar after the 1/8 publication and the 1/9 first bar: its NextOpen fills at its
@@ -505,7 +505,7 @@ def _xnys_hourly(drop=()) -> pd.DataFrame:
     return frame
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_declared_calendar_end_of_day_survives_a_missing_middle_bar(bar_core, monkeypatch):
     """The 1/7 12:30 bar is missing; the scheduled 15:30 closing bar still ends the day."""
     strategy = AdvancedStrategy(name="eod", side="long", entry_setup="EndOfDay and BarDate == 20250107",
@@ -545,7 +545,7 @@ def test_rust_core_uses_the_same_weekday_schedule(entry):
     assert compare_results(reference, candidate, kind="case").passed
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_entry_budget_belongs_to_the_decided_period(bar_core, monkeypatch):
     """1e item 3: the 1/7 day misses its declared 12:00 tail, so it decides on the 1/8 first bar (10:00);
     1/8 decides at its own 12:00 bar. With one new entry per strategy period, the 1/7 decision's fill
@@ -596,7 +596,7 @@ _BUDGET_OPTIONS = {"timeframe": "1h", "bars_per_session": 3,
                    "stats_groups": {"g": {"strategies": ["daily"], "max_entries": "Max(0, 2 - PosCount)"}}}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_group_entry_budget_belongs_to_the_decided_period(bar_core, monkeypatch):
     assert _entries(AdvancedStrategy(**_BUDGET_STRATEGY), _budget_frame(), _BUDGET_OPTIONS, bar_core, monkeypatch) == [
         (pd.Timestamp("2025-01-06 12:00"), 56.62), (pd.Timestamp("2025-01-08 10:00"), 108.6),

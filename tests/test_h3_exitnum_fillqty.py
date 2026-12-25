@@ -219,7 +219,7 @@ class TestH3_DriverIntegration:
         assert trades[0]["partial"] is False
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_position_sum_fill_fraction_follows_a_partial_exit(bar_core):
     # After a partial exit FillFraction kept reading the entry quantity, so a half-exited
     # position counted at its full entry fraction in PositionSum (e.g. a NetExp guard).

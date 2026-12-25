@@ -13,7 +13,7 @@ describe("FaultTablePanel", () => {
   });
 
   it("renders every fault-table row with its level, response and clear rule", async () => {
-    render(<FaultTablePanel activeFaults={[]} />);
+    render(<FaultTablePanel deploymentId="d1" activeFaults={[]} />);
     const table = await screen.findByRole("grid", { name: "Fault table" });
     const rows = within(table).getAllByRole("row").slice(1);
     expect(faultTable.length).toBeGreaterThanOrEqual(30);
@@ -28,7 +28,7 @@ describe("FaultTablePanel", () => {
   });
 
   it("marks active codes and sorts them first", async () => {
-    render(<FaultTablePanel activeFaults={["symbol_data_stale:SOLUSDT", "operator_halt"]} />);
+    render(<FaultTablePanel deploymentId="d1" activeFaults={["symbol_data_stale:SOLUSDT", "operator_halt"]} />);
     const table = await screen.findByRole("grid", { name: "Fault table" });
     const rows = within(table).getAllByRole("row").slice(1);
     expect(within(rows[0]).getByText("operator_halt")).toBeTruthy();
@@ -38,7 +38,7 @@ describe("FaultTablePanel", () => {
 
   it("shows the error when the daemon cannot be read", async () => {
     (api.getFaultTable as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("live daemon unavailable"));
-    render(<FaultTablePanel activeFaults={[]} />);
+    render(<FaultTablePanel deploymentId="d1" activeFaults={[]} />);
     expect(await screen.findByText(/Fault table unavailable: live daemon unavailable/)).toBeTruthy();
   });
 });

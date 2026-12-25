@@ -114,7 +114,7 @@ def test_rows_an_import_leaves_out_are_said_by_the_run_and_by_check(tmp_path, mo
         result = run_rts(script)
         assert result.data_used["rows"] == 3 and list(result.notes) == notes
     assert photontest(["-check", str(script)]) == 0
-    assert capsys.readouterr().out.splitlines() == [*notes, "check: ok"]
+    assert capsys.readouterr().out.splitlines() == [*notes, "check: ok. Prices and history are checked by the test."]
 
 
 def test_a_later_source_that_replaces_bars_of_an_earlier_one_is_no_loss(tmp_path):
@@ -167,7 +167,7 @@ def test_the_bar_size_is_read_from_the_times_and_said(tmp_path, capsys, engine, 
     assert _trades(result)[0] == (102.0, 105.0)
     assert result.notes == ("Read as 1-minute bars; the strategy decides once an hour.",)
     assert photontest(["-check", str(script)]) == 0
-    assert capsys.readouterr().out.splitlines() == ["Read as 1-minute bars; the strategy decides once an hour.", "check: ok"]
+    assert capsys.readouterr().out.splitlines() == ["Read as 1-minute bars; the strategy decides once an hour.", "check: ok. Prices and history are checked by the test."]
 
 
 def test_a_daily_test_on_a_minute_file_says_what_it_does(tmp_path):

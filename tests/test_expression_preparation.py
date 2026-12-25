@@ -392,7 +392,7 @@ def test_missing_foreign_order_price_cannot_create_a_fill() -> None:
 @pytest.mark.parametrize(
     "expr, reason",
     [
-        ("Extern($MISSING, C)", "absent from the declared data snapshot"),
+        ("Extern($MISSING, C)", "MISSING is not in the data, which holds "),
         ("Extern($SPY, Extern($LOCAL, C))", "nested Extern"),
         ("Extern($SPY, #rank(C))", "cross-sectional"),
         ("Extern($SPY, fill_price)", "runtime/state identifier"),

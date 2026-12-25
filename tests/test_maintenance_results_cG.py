@@ -48,11 +48,11 @@ def _run(monkeypatch, *, bar_core, closes, mode="warn_only", extra=None, multi=F
     )
     assert len(states) == 1
     if bar_core == "auto":
-        assert states[0].core_path == "core"
+        assert states[0].core_path is None
     return result, states[0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(
     "mode,closes,extra,status,terminal",
     [
@@ -85,7 +85,7 @@ def test_run_backtest_reports_maintenance_state(
     json.dumps(decisions, allow_nan=False)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_multi_strategy_and_portfolio_report_the_same_account_decisions(monkeypatch, bar_core):
     results, state = _run(
         monkeypatch, bar_core=bar_core, closes=[100.0, 100.0, 5.0, 5.0],
@@ -97,7 +97,7 @@ def test_multi_strategy_and_portfolio_report_the_same_account_decisions(monkeypa
         assert result["maintenance_terminal_status"] is None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_requested_maintenance_with_no_checks_reports_empty_decisions(monkeypatch, bar_core):
     result, state = _run(
         monkeypatch, bar_core=bar_core, closes=[100.0] * 3,
@@ -108,7 +108,7 @@ def test_requested_maintenance_with_no_checks_reports_empty_decisions(monkeypatc
     assert result["maintenance_terminal_status"] is None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_disabled_maintenance_preserves_existing_result_payload(monkeypatch, bar_core):
     result, state = _run(
         monkeypatch, bar_core=bar_core, closes=[100.0] * 3,
@@ -121,7 +121,7 @@ def test_disabled_maintenance_preserves_existing_result_payload(monkeypatch, bar
         assert "maintenance_terminal_status" not in row
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("margin,mode", [(0.0, "warn_only"), (1000.0, "propose_conservative"), (1000.0, "schedule_conservative")])
 def test_results_aggregate_decisions_with_global_symbol_indexes(monkeypatch, bar_core, margin, mode):
     from examples.strategy_library.intraday.selector_first_premarket_gap_and_go import (

@@ -170,12 +170,6 @@ def test_group_count_held_by_a_cell_that_makes_no_order(cap, holder):
     assert holders & behind
 
 
-def test_group_aggregate_caps_stay_refused():
-    groups = [{"name": "grp", "strategies": ["a", "b"], "max_positions": 3, "max_same_symbol": 1}]
-    _refused(_pair(), _shape("1d", 20), _options("sequential", "1d", stats_groups=groups),
-             "sequential selector with StatsGroup caps other than MaxSameSym and MaxSameCat")
-
-
 def test_group_category_cap_with_the_realtest_selector_stays_refused():
     groups = [{"name": "grp", "strategies": ["a", "b"], "max_same_cat": 1}]
     _refused(_pair({"category": "X_CAT"}, {"category": "X_CAT"}), _shape("1d", 20),

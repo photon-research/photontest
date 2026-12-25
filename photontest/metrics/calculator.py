@@ -292,7 +292,8 @@ class MetricsCalculator:
         dates = next((d for key in ("realtest_period_dates", "daily_dates", "bar_dates")
                       if (d := self.results.get(key)) is not None and len(d) == size), None)
         returns = (recorded_returns(self.results) if self.results.get("realtest_compounded") is not None
-                   else np.r_[self.growth[0] - 1.0, self.returns][:size])  # the first bar's is against the start
+                   # the first bar's is against the start; a window's returns hold it already
+                   else np.r_[self.growth[0] - 1.0, self.returns[len(self.returns) + 1 - size:]])
         return pd.DataFrame({"equity": np.asarray(money, dtype=float), "return": returns, "growth": self.growth,
                              "drawdown_pct": self.drawdown_pct}, index=None if dates is None else calendar_dates(dates))
 

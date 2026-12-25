@@ -4,7 +4,6 @@ import pandas as pd
 import pytest
 
 from photontest.engine import run as run_module
-from photontest.engine.core.harness import run_parity
 from photontest.engine.options import validate_photon_options
 from photontest.advanced_strategy import AdvancedStrategy
 
@@ -29,7 +28,7 @@ def build_case(*, margin=False, hourly=False, spread=-0.5, series=None):
     return [strategy], frame, options, 10000.
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('hourly', [False, True])
 @pytest.mark.parametrize('spread', [-0.5, 0., None])
 def test_cash_uses_strict_prior_close_once_per_date(monkeypatch, bar_core, hourly, spread):
@@ -46,7 +45,7 @@ def test_cash_uses_strict_prior_close_once_per_date(monkeypatch, bar_core, hourl
     result = run_module.run_backtest(strategies, frame, initial_capital=capital,
                                     options={**options, 'bar_core': bar_core})
     if bar_core == 'auto':
-        assert states[-1].core_path == 'core'
+        assert states[-1].core_path is None
     expected = capital
     if spread:
         for rate, days in [(36.525, 1), (73.05, 3), (73.05, 1)]:
@@ -56,7 +55,7 @@ def test_cash_uses_strict_prior_close_once_per_date(monkeypatch, bar_core, hourl
     assert len(events) == (3 if spread else 0)
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 def test_cash_floor_and_no_backfill_before_first_known_close(bar_core):
     strategies, frame, options, capital = build_case(series={
         '2024-09-06': .25, '2024-09-09': 1., '2024-09-10': 999.})
@@ -66,14 +65,7 @@ def test_cash_floor_and_no_backfill_before_first_known_close(bar_core):
                                10000. * (1 + .005 / 365.25)], rtol=0, atol=1e-9)
 
 
-@pytest.mark.parametrize('hourly', [False, True])
-@pytest.mark.parametrize('spread', [1.5, 0., -0.5])
-def test_dated_margin_and_cash_paths_match_every_bar_and_rewind(spread, hourly):
-    report = run_parity(lambda: build_case(margin=True, hourly=hourly, spread=spread), rewind_splits=2)
-    assert report.ok and report.loop_error is None, report
-
-
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('spread', [1.5, 0., -0.5, None])
 def test_margin_adds_reference_rate_on_prior_borrowed_cash(bar_core, spread):
     strategies, frame, options, capital = build_case(margin=True, spread=spread)
@@ -88,7 +80,7 @@ def test_margin_adds_reference_rate_on_prior_borrowed_cash(bar_core, spread):
     assert result['equity_curve'][-1] == pytest.approx(15000. - borrowed, abs=1e-9)
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 def test_negative_effective_margin_rate_refuses_instead_of_flooring(bar_core):
     strategies, frame, options, capital = build_case(margin=True, spread=-300.)
     with pytest.raises(ValueError, match='negative effective margin'):
@@ -151,7 +143,7 @@ def load_import(cfg):
                         'portfolio_config_json': json.dumps(cfg)}))
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 def test_imported_rate_is_data_only_and_preserves_prestart_history(tmp_path, bar_core):
     from photontest.app_services.adapters.photontest_adapter import build_advanced_strategies_from_config
     from photontest.app_services.domain.portfolio_config import PortfolioConfig

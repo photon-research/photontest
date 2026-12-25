@@ -99,12 +99,12 @@ BAR = [("Limit", "2025-01-07 08:00:00", 100.0, "2025-01-08 09:00:00", 108.0),
        ("Stop", "2025-01-07 11:00:00", 95.0, "2025-01-07 11:30:00", 90.0)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_rts_day_exit_orders_rest_for_their_session(tmp_path, bar_core):
     day, state, portfolio = _run(_script(tmp_path, " {TIF: Day}"), {"core": "python", "bar_core": bar_core})
     assert [getattr(s, "exit_stop_tif") for s in portfolio.strategies] == ["day", None]
     assert [getattr(s, "exit_limit_tif") for s in portfolio.strategies] == [None, "day"]
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     bar, _, _ = _run(_script(tmp_path, ""), {"core": "python", "bar_core": bar_core})
     assert day == DAY
     assert bar == BAR

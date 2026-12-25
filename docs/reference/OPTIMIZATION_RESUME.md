@@ -58,3 +58,6 @@ aggregate curve. Pre-correction receipts lacking `oos_opening_equity` remain
 readable, but cannot reconstruct their missing first return. Rerun WFO without
 resume into a new output; preserve the old output for comparison. The existing
 implementation-identity check may reject an older-release journal earlier.
+
+Since 0.11.1 every window reads all earlier bars. Windows journaled by an older
+version cannot be resumed.

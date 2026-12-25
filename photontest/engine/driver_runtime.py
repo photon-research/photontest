@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from photontest.engine.core.numerics import advance_realtest_statistics
+from photontest.engine.driver_accounting import advance_realtest_statistics
 
 (RT_TWEQ, RT_NETPCT, RT_PROFIT, RT_PEAK_PROFIT, RT_PEAK_TWEQ, RT_DDPCT,
  RT_DDDLR, RT_DDBARS, RT_MAXDDPCT, RT_MAXDDDLR, RT_MAXDDBARS) = range(11)

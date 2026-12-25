@@ -6,7 +6,7 @@
 - future-change test: after a date, prices changed by a seeded factor and a seeded share of bars removed
   (always some on the next bar); earlier values must match;
 - short-history test: only the declared warm-up plus a margin; the values past each symbol's
-  own warm-up must match.
+  own warm-up must match. Bars missing between two bars of a symbol are filled for this test, in both runs.
   A column with ``decisions`` (a book with decision times) has it at those instead, twice at each: every later
   price of every other symbol far up and the others' far down, then the other way round. A rule that reads a later
   price flips in one of the two, at whatever row it is tested.
@@ -120,8 +120,8 @@ def check_column(
             raise CausalCheckError(f"Column {alias!r}: the column did not return every output {how}.")
         return values
 
-    def compare(test, subset, mask, how, fix, row_offset=0, rtol=RTOL, skip=()):
-        """Rerun on ``subset`` (the full run's rows from ``row_offset`` on); raise on the first cell in ``mask`` (None:
+    def compare(test, subset, mask, how, fix, row_offset=0, rtol=RTOL, skip=(), base=full):
+        """Rerun on ``subset`` (the rows of the full run, ``base``, from ``row_offset`` on); raise on the first cell in ``mask`` (None:
         all; a function of the output's warm-up; a mapping by output) that differs from the full run's, output by output
         (outputs in ``skip`` are not compared)."""
         values, shape = rerun(subset, how), subset["C"].shape
@@ -129,7 +129,7 @@ def check_column(
             if name in skip:
                 continue
             where = mask[name] if isinstance(mask, Mapping) else mask(warmups[name]) if callable(mask) else mask
-            expected = whole_run(name)[row_offset: row_offset + shape[0]]
+            expected = value(base, name, close.shape, "for the full history")[row_offset: row_offset + shape[0]]
             got = value(values, name, shape, how)
             hit = _first_change(expected, got, where, rtol)
             if hit is None:
@@ -204,15 +204,22 @@ def check_column(
 
     whole = set(full_history) if many else set(names) if full_history else set()
     if "short_history" in tests and set(names) - whole:
-        start = n - (warmup + margin)
-        subset = {k: v.iloc[start:].copy() for k, v in inputs.items()}
+        start, shown, base = n - (warmup + margin), inputs, full
+        missing = np.isnan(close.to_numpy(dtype=float))
+        gaps = missing & ~np.isnan(close.ffill().to_numpy(dtype=float)) & ~np.isnan(close.bfill().to_numpy(dtype=float))
+        if gaps[start:].any():
+            # With a bar missing a symbol has too few of its own for the warm-up, and others may read it (a scale for the
+            # whole row). So both runs get the last values there: every symbol has its warm-up at the same cut.
+            shown = {k: v.ffill().where(gaps, v) if v.shape == close.shape else v for k, v in inputs.items()}
+            base = rerun(shown, "with its missing bars filled")
+        subset = {k: v.iloc[start:].copy() for k, v in shown.items()}
         compare(
             "short-history test", subset,
             lambda own: _past_own_warmup(subset, own), f"with only the last {n - start} bars (from {_day(dates[start])})",
             "The column depends on where history starts (warmup is {warmup}). If it reads further back, "
             "raise warmup, or declare full_history on the part that reads from the start on purpose. A value may "
             "not use the first bar of history as a baseline.",
-            row_offset=start, rtol=SHORT_RTOL, skip=whole,
+            row_offset=start, rtol=SHORT_RTOL, skip=whole, base=base,
         )
 
     if key and set(tests) == set(TESTS):

@@ -152,3 +152,19 @@ def test_the_strategy_examples_use_what_the_fast_engine_has(name, capsys):
         warnings.simplefilter("error", CoreFallbackWarning)
         runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples" / f"{name}.py"), run_name="__main__")
     assert "slower Python engine" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("table", [np.asarray, lambda m: pd.DataFrame(m)])
+def test_an_option_given_as_a_table_is_refused_by_name(table):
+    """The option check compared the table with the default value and stopped the run: "truth value of an array"."""
+    frame = _frame()
+    splits = np.ones((60, 2))
+    splits[-1, 0] = 2.0
+    options = {"split_matrix": table(splits)}
+    reason = "option split_matrix given as a table is not supported yet"
+    (row,), caught = _run(options, frame)
+    assert (row["core_path"], row["core_fallback"]["reason"]) == ("python", reason) and len(caught) == 1
+    (python,), _ = _run({**options, "core": "python"}, frame)
+    np.testing.assert_array_equal(row["equity_curve"], python["equity_curve"])
+    with pytest.raises(dispatch.RustFallbackRefused, match=reason):
+        _run({**options, "core": "rust_only"}, frame)

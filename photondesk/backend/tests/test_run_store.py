@@ -66,6 +66,13 @@ def test_list_runs(store):
     assert runs[1].run_number == 2
 
 
+def test_a_listed_run_says_what_kind_it_is(store):
+    for kind in (None, "rts_test", "rts_optimize"):
+        run = store.create_run("sess1", {}, None, kind=kind)
+        store.complete_run(run.id, metrics={}, equity_series={}, trades=[], duration_ms=1)
+    assert [run.kind for run in store.list_runs("sess1")] == [None, "rts_test", "rts_optimize"]
+
+
 def test_list_runs_empty(store):
     assert store.list_runs("sess1") == []
 

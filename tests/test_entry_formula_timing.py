@@ -143,7 +143,7 @@ def _core_engaged(strategies, frame, options, capital: float = 100_000.0):
     loop, loop_paths, compiled = _run(strategies, frame, options, capital=capital, bar_core="off")
     core, core_paths, _ = _run(strategies, frame, options, capital=capital, bar_core="auto")
     assert loop_paths == [None], loop_paths
-    assert core_paths == ["core"], core_paths
+    assert core_paths == [None], core_paths
     assert _trades(core) == _trades(loop), (_trades(core), _trades(loop))
     return _trades(loop), compiled[0].strategies
 
@@ -372,7 +372,7 @@ def _resting_strategy(**overrides: Any) -> AdvancedStrategy:
 def _assert_resting(strategy: AdvancedStrategy, mode: str, shares: float = 10.0, **extra_matrices) -> None:
     loop = _run_resting(strategy, mode, "off", **extra_matrices)
     core = _run_resting(strategy, mode, "auto", **extra_matrices)
-    assert loop[2] is None and core[2] == "core", (loop[2], core[2])
+    assert loop[2] is None and core[2] is None, (loop[2], core[2])
     assert core[:2] == loop[:2], (core, loop)
     # filled one bar after creation, sized on the creation bar's setup row (row 0)
     assert loop[:2] == (2, pytest.approx(shares)), loop

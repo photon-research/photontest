@@ -4,7 +4,7 @@ import pytest
 from photontest import AdvancedStrategy
 from photontest.normalize import normalize_expression
 from photontest.rts_import import _map_equity_refs
-from tests.test_core_handoff import _parts, _run
+from tests.loop_runs import _parts, _run
 from photontest.engine.state_digest import state_digest
 
 
@@ -22,12 +22,12 @@ def _build(amount, expression, owner='owner_fees_in_out'):
                                  'liquidate_on_end': True, 'account_ledger_audit': True}, 20000.
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 @pytest.mark.parametrize('amount', [-1000., 1000.])
 @pytest.mark.parametrize('expression', ['S.Equity / C', 'OwnEquity / C', 'Extern(@Fees, Equity) / C'])
 def test_owner_fees_runtime_equity_sizes_from_current_owner_capital(mode, amount, expression):
     result, info = _run(lambda: _build(amount, expression), mode)
-    assert info['path'] == ('core' if mode == 'auto' else None)
+    assert info['path'] == None
     assert len(result[0]['trades']) == 1
     assert result[0]['trades'][0]['shares'] == (10000. + amount) / 100.
     assert result[0]['equity_curve'][-1] == pytest.approx(10000. + amount)
@@ -38,7 +38,7 @@ def test_owner_fees_runtime_equity_handoff_and_resume():
     loop_snaps, core_snaps = [], []
     loop, _ = _run(build, 'off', snapshot_row=3, snapshot_sink=loop_snaps.append)
     core, info = _run(build, 'auto', snapshot_row=3, snapshot_sink=core_snaps.append)
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert core[0]['trades'][0]['shares'] == 90.
     assert state_digest(core) == state_digest(loop)
     assert _parts(core_snaps[0]) == _parts(loop_snaps[0])
@@ -46,7 +46,7 @@ def test_owner_fees_runtime_equity_handoff_and_resume():
     assert state_digest(resumed) == state_digest(loop)
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 @pytest.mark.parametrize('owner', ['owner_fees_in_out', 'owner_cash_in_out'])
 def test_owner_cash_list_runtime_equity_sizes_and_is_an_external_flow(mode, owner, monkeypatch):
     """Wave V3 CashList: the owner's S.Equity and curve carry the deposit like a FeesList amount, but the
@@ -60,7 +60,7 @@ def test_owner_cash_list_runtime_equity_sizes_and_is_an_external_flow(mode, owne
     monkeypatch.setattr(run_module, 'run_simulation', capture)
     strategies, frame, options, capital = _build(1000., 'S.Equity / C', owner)
     result = run_module.run_backtest(strategies, frame, capital, dict(options, bar_core=mode))
-    assert states[0].core_path == ('core' if mode == 'auto' else None)
+    assert states[0].core_path == None
     assert result[0]['trades'][0]['shares'] == 110.
     assert result[0]['equity_curve'][-1] == pytest.approx(11000.)
     events = [(e.component, e.cash_delta, e.pnl_delta) for e in states[0].account_ledger_events
@@ -74,7 +74,7 @@ def test_owner_cash_list_handoff_and_resume():
     loop_snaps, core_snaps = [], []
     loop, _ = _run(build, 'off', snapshot_row=3, snapshot_sink=loop_snaps.append)
     core, info = _run(build, 'auto', snapshot_row=3, snapshot_sink=core_snaps.append)
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert core[0]['trades'][0]['shares'] == 90.
     assert state_digest(core) == state_digest(loop)
     assert _parts(core_snaps[0]) == _parts(loop_snaps[0])

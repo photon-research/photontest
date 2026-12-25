@@ -237,9 +237,7 @@ def test_a_plain_comparison_at_a_float32_boundary_is_exact(field):
 
 @pytest.mark.parametrize("fields,library,reason", [
     ({"entry_setup": "((C > O) + C) * 1000003 % 2 > 1"}, None, "of a comparison and float32"),
-    ({"entry_setup": "pow(C, O / C) > 30"}, None, "fn:pow"),
-    ({"entry_setup": "(Lim * 1000003) % 2 > 1"}, {"Lim": "pow(C, O / C)"}, "fn:pow"),
-], ids=["bool_plus_float32", "float32_pow", "float32_pow_in_library"])
+], ids=["bool_plus_float32"])
 def test_a_width_the_lowering_cannot_prove_falls_back(fields, library, reason):
     from photontest.engine.rust.lower import lower
 
@@ -300,8 +298,8 @@ def test_a_refused_library_read_keeps_its_named_reason():
     # field_text restores one mark twice: a stale Library node id crashed the lowering, reported as a parse refusal
     from photontest.engine.rust.lower import lower
 
-    strategy = AdvancedStrategy(name="T", side="long", entry_setup="StdDev(Spread, 5) > 0.2", exit_rule="BarsHeld >= 1")
+    strategy = AdvancedStrategy(name="T", side="long", entry_setup="#PctRank(Spread, C > 1) > 0.2", exit_rule="BarsHeld >= 1")
     refusals = lower([strategy], {"Spread": "H - L"}).refusals
-    assert any(key.startswith("series:StdDev") for key in refusals), dict(refusals)
+    assert any(key.startswith("cross:pctrank") for key in refusals), dict(refusals)
     assert not any(key.startswith("parse:") for key in refusals), dict(refusals)
 

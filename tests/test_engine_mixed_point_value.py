@@ -7,7 +7,7 @@ from photontest.advanced_strategy import AdvancedStrategy
 from photontest.engine.options import resolve_backtest_point_value
 from photontest.engine.state_digest import state_digest
 from photontest.engine.target_execution import target_fill_equity, target_fill_fits
-from tests.test_core_handoff import _parts, _run
+from tests.loop_runs import _parts, _run
 
 
 PV = {'ES': 50.0, 'MES': 5.0, 'SPY': 1.0}
@@ -47,14 +47,14 @@ def test_mixed_book_loop_core_money_and_handoff(kind):
     build = lambda: _case(kind=kind)
     loop, _ = _run(build, 'off')
     core, info = _run(build, 'auto')
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert state_digest(core) == state_digest(loop)
     full = state_digest(loop)
     loop_snapshots, core_snapshots = [], []
     snapshot_row = 2 if kind == "pending" else 3
     _run(build, 'off', snapshot_row=snapshot_row, snapshot_sink=loop_snapshots.append)
     handoff, info = _run(build, 'auto', snapshot_row=snapshot_row, snapshot_sink=core_snapshots.append)
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert state_digest(handoff) == full
     assert _parts(core_snapshots[0]) == _parts(loop_snapshots[0])
     resumed, _ = _run(build, 'off', resume=core_snapshots[0])
@@ -70,20 +70,6 @@ def test_mixed_book_loop_core_money_and_handoff(kind):
         sign = -1 if kind == 'short' else 1
         assert trade['pnl'] == pytest.approx(sign * trade['shares'] *
                                            (trade['exit_price'] - trade['entry_price']) * PV[trade['symbol']])
-
-
-def test_homogeneous_core_specializes_without_vector(monkeypatch):
-    from photontest.engine.core import program
-    packed = []
-    original = program.init_state
-    def capture(P, loc, **kwargs):
-        packed.append(P)
-        return original(P, loc, **kwargs)
-    monkeypatch.setattr(program, 'init_state', capture)
-    _, info = _run(lambda: _case(homogeneous=True), 'auto')
-    assert info['path'] == 'core'
-    assert packed[0].PV == 50
-    assert packed[0].PV_BY_SYMBOL is None
 
 
 def test_runtime_alignment_ignores_unused_metadata_and_keeps_conflicts():
@@ -127,8 +113,8 @@ def test_vector_accounting_and_runtime_snapshot_scale_each_symbol_before_sum():
 
 
 def test_mixed_target_value_sizing_uses_each_instrument_multiplier():
-    from tests.test_target_cash_at_fill import _dual
-    state = _dual([[10000.] * 3, [np.nan] * 3], [[100.] * 3] * 2, unit='value',
+    from tests.test_target_cash_at_fill import _run as run_target
+    state = run_target([[10000.] * 3, [np.nan] * 3], [[100.] * 3] * 2, unit='value',
                   options={'realtest_data_bindings': {'economics': True},
                            'instrument_metadata_by_symbol': {
                                f'S{j}': {'point_value': pv} for j, pv in enumerate(PV.values())}})
@@ -139,7 +125,7 @@ def test_mixed_target_value_sizing_uses_each_instrument_multiplier():
 
 
 def test_mixed_pyramid_caps_use_existing_contract_notionals():
-    from photontest.engine.core.corpus import pyramid_case
+    from tests.engine_cases import pyramid_case
     def build():
         strategies, frame, options, capital = pyramid_case(0)
         symbols = sorted(set(frame.index.get_level_values('symbol')))
@@ -150,7 +136,7 @@ def test_mixed_pyramid_caps_use_existing_contract_notionals():
         return strategies, frame, options, capital
     loop, _ = _run(build, 'off')
     core, info = _run(build, 'auto')
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert state_digest(core) == state_digest(loop)
 
 
@@ -169,7 +155,7 @@ def test_mixed_target_results_value_ordinary_holdings_without_target_fills():
         return [target, ordinary], frame, options, capital
     loop, _ = _run(build, 'off')
     core, info = _run(build, 'auto')
-    assert info['path'] == 'core'
+    assert info['path'] is None
     assert state_digest(core) == state_digest(loop)
     combined = next(result for result in loop if result['strategy_name'] == 'PORTFOLIO')
     assert {fill['symbol'] for fill in combined['target']['fills']} == {'ES'}

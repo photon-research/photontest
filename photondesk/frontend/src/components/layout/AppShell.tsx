@@ -36,7 +36,7 @@ import { TEMPLATE_CATALOG } from "@/templates/catalog";
 import { buildSessionCreateFromTemplate } from "@/templates/sessionFactory";
 import { createWorkingSessionDraft } from "@/utils/sessionSeeds";
 import { createStarterScriptSession } from "@/utils/starterScript";
-import { errorText, listOwnFiles, openLibraryFile, type LibraryFile } from "@/utils/libraryFiles";
+import { errorText, listOwnFiles, openLibraryFile, wholePath, type LibraryFile } from "@/utils/libraryFiles";
 import { liveTradingEnabled } from "@/constants/featureFlags";
 import { parseLiveLink } from "@/components/live/liveLink";
 import { useLiveStore } from "@/stores/liveStore";
@@ -52,6 +52,7 @@ import { UNTITLED_SCRIPT } from "@/constants/words";
 
 export default function AppShell() {
   const isPhone = useIsPhone();
+  const [liveOpen, setLiveOpen] = useState(false);
   const [embeddedAgentAvailable, setEmbeddedAgentAvailable] = useState(false);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("sessions");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
@@ -180,6 +181,12 @@ export default function AppShell() {
     };
     window.addEventListener("photondesk:switch-sidebar", handler);
     return () => window.removeEventListener("photondesk:switch-sidebar", handler);
+  }, []);
+
+  useEffect(() => {
+    const handler = () => flexRef.current?.addEveningTab();
+    window.addEventListener("photondesk:open-evening", handler);
+    return () => window.removeEventListener("photondesk:open-evening", handler);
   }, []);
 
   useEffect(() => {
@@ -380,6 +387,9 @@ export default function AppShell() {
 
       if (activeIndex !== 0 || initialInstallProbeRef.current) {
         return;
+      }
+      if (liveTradingEnabled() && parseLiveLink(window.location.search)) {
+        return; // the person came for a Live book: the first script waits for the next start
       }
 
       try {
@@ -639,7 +649,7 @@ export default function AppShell() {
     return () => window.removeEventListener("photondesk:open-deployment", handler);
   }, [handleOpenLive]);
   // The Live button and palette item show in a copy with the live part.
-  const hasLive = useLiveInstalled(liveTradingEnabled() && !isPhone);
+  const hasLive = useLiveInstalled(liveTradingEnabled());
 
   const handleOpenReconciliation = useCallback(() => {
     flexRef.current?.addReconciliationTab();
@@ -651,7 +661,7 @@ export default function AppShell() {
   const sessionsError = useSessionStore((s) => s.error);
   const liveLinkHandledRef = useRef(false);
   useEffect(() => {
-    if (liveLinkHandledRef.current || !layoutReady || !workspacesLoaded || sessionsLoading) return;
+    if (liveLinkHandledRef.current || !(layoutReady || isPhone) || !workspacesLoaded || sessionsLoading) return;
     if (loadedWorkspaceSessionsIndex !== activeIndex && !sessionsError) return;
     liveLinkHandledRef.current = true;
     const link = parseLiveLink(window.location.search);
@@ -662,7 +672,7 @@ export default function AppShell() {
       if ("error" in link) live.setLinkError(link.error);
       else void live.openLink(link);
     });
-  }, [activeIndex, layoutReady, loadedWorkspaceSessionsIndex, sessionsError, sessionsLoading, workspacesLoaded]);
+  }, [activeIndex, isPhone, layoutReady, loadedWorkspaceSessionsIndex, sessionsError, sessionsLoading, workspacesLoaded]);
   useRunAnnouncements();
   useUrlViewRestore({
     ready: layoutReady && workspacesLoaded && !sessionsLoading
@@ -846,16 +856,20 @@ export default function AppShell() {
       label: "Open file…",
       action: () => {},
       keywords: ["open", "file", "script", "rts", "library", "folder"],
-      submenu: () =>
-        ownFiles.map((file) => ({
+      // The files of the library folders, or any script by its whole path.
+      submenu: (typed) => {
+        const pasted = wholePath(typed);
+        const files = pasted ? [{ root: null, path: pasted, fullPath: pasted }] : ownFiles;
+        return files.map((file) => ({
           id: `file-${file.fullPath}`,
-          label: file.path,
-          shortcut: file.root.label,
+          label: pasted ? typed : file.path,
+          shortcut: file.root?.label ?? "Open this file",
           action: () => {
             openLibraryFile(file.root, file.path, handleOpenSession)
               .catch((err) => window.alert(`Could not open ${file.path}: ${errorText(err)}`));
           },
-        })),
+        }));
+      },
     });
     commands.push({
       id: "new-portfolio-test",
@@ -1042,6 +1056,7 @@ export default function AppShell() {
           workspaceNames={workspaceNames}
           activeWorkspace={activeIndex}
           onWorkspaceChange={handleWorkspaceChange}
+          hasLive={hasLive}
         />
         <AgentConnectDialog />
         <AgentFollowPrompt />
@@ -1067,6 +1082,7 @@ export default function AppShell() {
         workspaceNames={workspaceNames}
         onRenameWorkspace={handleRenameWorkspace}
         onOpenLive={hasLive ? handleOpenLive : undefined}
+        liveOpen={liveOpen}
         onOpenRecentRuns={handleOpenRecentRuns}
       />
       <SidebarPanel
@@ -1104,6 +1120,7 @@ export default function AppShell() {
           onReady={() => setLayoutReady(true)}
           onModelJsonChange={handleLayoutChange}
           onSessionFocusChange={handleSessionFocusChange}
+          onLiveFocusChange={setLiveOpen}
         />
       </div>
       {embeddedAgentAvailable && (

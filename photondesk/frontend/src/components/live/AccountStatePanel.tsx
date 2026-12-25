@@ -1,4 +1,4 @@
-// Account tab: the daemon's AccountState, the one stored-record snapshot the
+// Positions tab: the daemon's AccountState, the one stored-record snapshot the
 // daily digest messages are rendered from. Latest mode refreshes every poll; a
 // dated snapshot is the frozen digest as sent. Every number and status comes
 // from the snapshot as it is: this panel computes no exposure, PnL, cost total,
@@ -95,13 +95,12 @@ function TotalPnl({ label, pnl }: { label: string; pnl: AccountStateValue }) {
         <span className="w-36 flex-shrink-0 text-slate-500">{label}</span>
         <span className="min-w-0 text-slate-200">
           {proven ? <Amount value={pnl.value} currency={pnl.currency} /> : (
-            <span className="font-semibold text-amber-300">Not proven</span>
+            <span className="font-semibold text-amber-300">Not known</span>
           )}
-          {pnl.coverage && <span className="ml-2 text-micro">coverage <StatusText status={pnl.coverage} /></span>}
         </span>
       </div>
-      <div className="ml-38 pl-0.5 text-micro text-slate-500">
-        {pnl.basis}{span(pnl.start, pnl.end) ? ` · ${span(pnl.start, pnl.end)}` : ""}
+      <div className="ml-38 pl-0.5 text-micro text-slate-500" title={`${pnl.basis} · ${text(pnl.coverage)}`}>
+        {span(pnl.start, pnl.end)}
         <Reasons reasons={pnl.missing_reasons} />
       </div>
     </div>
@@ -133,14 +132,16 @@ function Component({ label, value }: { label: string; value: AccountStateValue }
     <Row
       label={label}
       value={
-        <>
-          <Amount value={value.value} currency={value.currency} />
-          <span className="ml-2 text-micro text-slate-500">{value.basis}</span>
-        </>
+        <span title={value.basis}><Amount value={value.value} currency={value.currency} /></span>
       }
     />
   );
 }
+
+/** Whether a list or a sum has everything in it. */
+const Complete = ({ status }: { status: string | null | undefined }) => (
+  <span title={status ?? undefined} className={isOk(status) ? "text-slate-200" : "text-amber-300"}>{isOk(status) ? "yes" : "not known"}</span>
+);
 
 /** An empty list is a fact only when its source was observed; otherwise say why it is unknown. */
 function EmptyOrUnavailable({ freshness, empty, what }: { freshness: AccountStateFreshness | undefined; empty: string; what: string }) {
@@ -150,7 +151,7 @@ function EmptyOrUnavailable({ freshness, empty, what }: { freshness: AccountStat
   const reasons = [...(freshness?.missing_reasons ?? []), ...(freshness?.reason ? [freshness.reason] : [])];
   return (
     <div className="text-mini text-amber-300">
-      {what} unavailable: {freshness ? <>source <StatusText status={freshness.status} /></> : "no observation recorded"}
+      {what}: <span title={freshness?.status}>not known</span>
       <Reasons reasons={reasons} />
     </div>
   );
@@ -164,47 +165,46 @@ const text = (v: string | number | boolean | null | undefined) =>
 const PHYSICAL_COLUMNS: DataColumn<AccountStatePhysicalPosition>[] = [
   { key: "symbol", label: "Symbol", align: "left", text: (r) => r.symbol, className: "font-medium" },
   { key: "side", label: "Side", align: "left", text: (r) => text(r.side) },
-  { key: "qty", label: "Signed qty", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
-  { key: "entry", label: "Avg entry", value: (r) => r.avg_entry_price, text: (r) => price(r.avg_entry_price) },
-  { key: "notional", label: "Signed notional", value: (r) => r.signed_notional, text: (r) => fmtNum(r.signed_notional, 2) },
-  { key: "ccy", label: "Ccy", align: "left", text: (r) => text(r.currency) },
-  { key: "upnl", label: "Unrealized PnL", value: (r) => r.unrealized_pnl, text: (r) => fmtNum(r.unrealized_pnl, 2) },
-  { key: "at", label: "Observed", align: "left", text: (r) => fmtTime(r.observed_at), className: "text-slate-500" },
+  { key: "qty", label: "Quantity", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
+  { key: "entry", label: "Average price", value: (r) => r.avg_entry_price, text: (r) => price(r.avg_entry_price) },
+  { key: "notional", label: "Value", title: "Quantity times price; minus for a short", value: (r) => r.signed_notional, text: (r) => fmtNum(r.signed_notional, 2) },
+  { key: "ccy", label: "Currency", align: "left", text: (r) => text(r.currency) },
+  { key: "upnl", label: "Open profit", value: (r) => r.unrealized_pnl, text: (r) => fmtNum(r.unrealized_pnl, 2) },
+  { key: "at", label: "Read at", align: "left", text: (r) => fmtTime(r.observed_at), className: "text-slate-500" },
 ];
 
 const STRATEGY_COLUMNS: DataColumn<AccountStateStrategyPosition>[] = [
-  { key: "owner", label: "Owner", align: "left", text: (r) => r.owner_key, className: "font-medium" },
-  { key: "strategy", label: "Strategy", align: "left", text: (r) => text(r.strategy_id) },
+  { key: "owner", label: "Strategy", align: "left", text: (r) => r.owner_key, className: "font-medium",
+    render: (r) => <span title={`Strategy id: ${text(r.strategy_id)}`}>{r.owner_key}</span> },
   { key: "symbol", label: "Symbol", align: "left", text: (r) => r.symbol },
-  { key: "qty", label: "Model qty", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
-  { key: "source", label: "Source", align: "left", text: (r) => r.source, className: "text-slate-400" },
-  { key: "at", label: "As of", align: "left", text: (r) => `${fmtTime(r.observed_at)}${r.event_id ? ` · ${r.event_id}` : ""}`, className: "text-slate-500" },
+  { key: "qty", label: "The book counts", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
+  { key: "at", label: "Counted at", align: "left", text: (r) => fmtTime(r.observed_at), className: "text-slate-500",
+    render: (r) => <span title={`${r.source} · run ${text(r.event_id)}`}>{fmtTime(r.observed_at)}</span> },
 ];
 
 const DRIFT_COLUMNS: DataColumn<AccountStatePositionDrift>[] = [
   { key: "symbol", label: "Symbol", align: "left", text: (r) => r.symbol, className: "font-medium" },
-  { key: "model", label: "Model qty", value: (r) => r.model_quantity, text: (r) => qty(r.model_quantity) },
-  { key: "physical", label: "Physical qty", value: (r) => r.physical_quantity, text: (r) => qty(r.physical_quantity) },
+  { key: "model", label: "The book counts", value: (r) => r.model_quantity, text: (r) => qty(r.model_quantity) },
+  { key: "physical", label: "The broker holds", value: (r) => r.physical_quantity, text: (r) => qty(r.physical_quantity) },
   {
-    key: "residual", label: "Residual", value: (r) => r.residual_quantity, text: (r) => qty(r.residual_quantity),
-    render: (r) => <span className={r.residual_quantity ? "text-amber-300" : ""}>{qty(r.residual_quantity)}</span>,
+    key: "residual", label: "Difference", value: (r) => r.residual_quantity, text: (r) => qty(r.residual_quantity),
+    render: (r) => <span title={r.basis} className={r.residual_quantity ? "text-amber-300" : ""}>{qty(r.residual_quantity)}</span>,
   },
-  { key: "basis", label: "Basis", align: "left", text: (r) => r.basis, className: "text-slate-500 whitespace-normal!" },
 ];
 
 const ORDER_COLUMNS: DataColumn<AccountStateOrder>[] = [
   { key: "symbol", label: "Symbol", align: "left", text: (r) => r.symbol, className: "font-medium" },
   { key: "side", label: "Side", align: "left", text: (r) => text(r.side) },
   { key: "type", label: "Type", align: "left", text: (r) => text(r.order_type) },
-  { key: "qty", label: "Qty", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
+  { key: "qty", label: "Quantity", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
   { key: "filled", label: "Filled", value: (r) => r.filled_quantity, text: (r) => qty(r.filled_quantity) },
   { key: "remaining", label: "Remaining", value: (r) => r.remaining_quantity, text: (r) => qty(r.remaining_quantity) },
   { key: "limit", label: "Limit", value: (r) => r.limit_price, text: (r) => price(r.limit_price) },
   { key: "stop", label: "Stop", value: (r) => r.stop_price, text: (r) => price(r.stop_price) },
-  { key: "tif", label: "TIF", align: "left", text: (r) => text(r.time_in_force) },
+  { key: "tif", label: "Valid", align: "left", text: (r) => text(r.time_in_force) },
   { key: "status", label: "Status", align: "left", text: (r) => text(r.status) },
   {
-    key: "flags", label: "Attributes", align: "left",
+    key: "flags", label: "Kind", align: "left",
     text: (r) => [r.surface, r.protective ? "protective" : null, r.reduce_only ? "reduce-only" : null].filter(Boolean).join(", ") || DASH,
   },
   { key: "ids", label: "Broker / client id", align: "left", text: (r) => `${text(r.broker_order_id)} / ${text(r.client_order_id)}`, className: "text-slate-500" },
@@ -215,22 +215,22 @@ const REQUEST_COLUMNS: DataColumn<AccountStateRequest>[] = [
   { key: "phase", label: "Outcome", align: "left", text: (r) => text(r.phase), className: "text-amber-300" },
   { key: "client", label: "Client id", align: "left", text: (r) => text(r.client_order_id) },
   { key: "broker", label: "Broker id", align: "left", text: (r) => text(r.broker_order_id), className: "text-slate-500" },
-  { key: "event", label: "Cycle", align: "left", text: (r) => text(r.event_id), className: "text-slate-500" },
+  { key: "event", label: "Run", align: "left", text: (r) => text(r.event_id), className: "text-slate-500" },
 ];
 
 const FILL_COLUMNS: DataColumn<AccountStateFill>[] = [
   { key: "at", label: "Filled", align: "left", text: (r) => fmtTime(r.filled_at) },
   { key: "symbol", label: "Symbol", align: "left", text: (r) => r.symbol, className: "font-medium" },
   { key: "side", label: "Side", align: "left", text: (r) => text(r.side) },
-  { key: "qty", label: "Qty", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
+  { key: "qty", label: "Quantity", value: (r) => r.quantity, text: (r) => qty(r.quantity) },
   { key: "price", label: "Price", value: (r) => r.price, text: (r) => price(r.price) },
   { key: "fee", label: "Fee", value: (r) => r.fee ?? null, text: (r) => `${fmtNum(r.fee ?? null, 6)}${r.fee_currency ? ` ${r.fee_currency}` : ""}` },
   {
-    key: "rpnl", label: "Realized PnL", value: (r) => r.realized_pnl ?? null,
+    key: "rpnl", label: "Profit", value: (r) => r.realized_pnl ?? null,
     text: (r) => `${fmtNum(r.realized_pnl ?? null, 2)}${r.realized_pnl != null && r.pnl_currency ? ` ${r.pnl_currency}` : ""}`,
   },
   {
-    key: "owners", label: "Owners (approx.)", align: "left",
+    key: "owners", label: "Strategies", title: "Shares of a fill are split by the book's own count", align: "left",
     text: (r) => (r.allocations ?? []).map((o) => `${o.strategy_id ?? o.sleeve_id ?? "?"} ${qty(o.quantity)}`).join(", ") || DASH,
     className: "text-slate-400",
   },
@@ -240,8 +240,8 @@ const FILL_COLUMNS: DataColumn<AccountStateFill>[] = [
 const FUNDING_COLUMNS: DataColumn<AccountStateFunding>[] = [
   { key: "at", label: "Paid", align: "left", text: (r) => fmtTime(r.paid_at) },
   { key: "symbol", label: "Symbol", align: "left", text: (r) => text(r.symbol) },
-  { key: "amount", label: "Signed amount", value: (r) => r.amount, text: (r) => fmtNum(r.amount, 6) },
-  { key: "ccy", label: "Ccy", align: "left", text: (r) => text(r.currency) },
+  { key: "amount", label: "Amount", value: (r) => r.amount, text: (r) => fmtNum(r.amount, 6) },
+  { key: "ccy", label: "Currency", align: "left", text: (r) => text(r.currency) },
 ];
 
 const FAULT_COLUMNS: DataColumn<AccountStateFault>[] = [
@@ -271,6 +271,152 @@ function SnapshotView({ state, book }: { state: AccountState; book?: BookPnl | n
   const daily = state.view === "daily";
   return (
     <div className="space-y-3">
+      {freshness.fills_after_account_observation && (
+        <div className="mt-1 text-mini text-amber-300">
+          Something was filled after the broker was read: the positions and orders below are older than that.
+        </div>
+      )}
+
+      <Card title="Positions at the broker">
+        <div className="mb-1 text-micro text-slate-500">As the broker said at {fmtTime(time.account_observed_at)}.</div>
+        {state.physical_positions.length === 0 ? (
+          <EmptyOrUnavailable freshness={freshness.account} what="Positions at the broker" empty="No open positions." />
+        ) : (
+          <DataTable columns={PHYSICAL_COLUMNS} rows={state.physical_positions} rowKey={(r) => r.symbol} ariaLabel="Physical positions" />
+        )}
+      </Card>
+
+      <Card title="Positions of each strategy">
+        <div className="mb-1 text-micro text-slate-500">
+          By the book's own count. Two strategies can hold the same symbol against each other.
+        </div>
+        {state.strategy_positions.length === 0 ? (
+          <EmptyOrUnavailable freshness={freshness.model} what="Positions of each strategy" empty="No strategy holds anything." />
+        ) : (
+          <DataTable columns={STRATEGY_COLUMNS} rows={state.strategy_positions} rowKey={(r) => `${r.owner_key}:${r.symbol}`} ariaLabel="Strategy positions" />
+        )}
+        {state.position_drift.length > 0 && (
+          <div className="mt-2">
+            <div className="mb-1 text-mini text-slate-400">The book against the broker</div>
+            <DataTable columns={DRIFT_COLUMNS} rows={state.position_drift} rowKey={(r) => r.symbol} ariaLabel="Model vs physical positions" />
+          </div>
+        )}
+      </Card>
+
+      <Card title="Open orders at the broker">
+        <div className="mb-1 text-micro text-slate-500">As the broker said at {fmtTime(time.account_observed_at)}.</div>
+        {state.standing_orders.length === 0 ? (
+          <EmptyOrUnavailable freshness={freshness.account} what="Open orders" empty="No open orders." />
+        ) : (
+          <DataTable columns={ORDER_COLUMNS} rows={state.standing_orders} rowKey={(r) => `${r.surface}:${r.broker_order_id ?? r.client_order_id}`} ariaLabel="Standing orders" />
+        )}
+        {state.subsequent_requests.length > 0 && (
+          <div className="mt-2">
+            <div className="mb-1 text-mini text-amber-200/80">Orders sent after that; the broker has not listed them yet</div>
+            <DataTable columns={REQUEST_COLUMNS} rows={state.subsequent_requests} rowKey={(r) => `${r.id ?? ""}:${r.client_order_id ?? ""}:${r.phase ?? ""}:${r.local_timestamp ?? ""}`} ariaLabel="Requests after the observation" />
+          </div>
+        )}
+      </Card>
+
+      <Card title="Stops">
+        <div className="mb-1 text-micro text-slate-500" title={`${protection.basis} · run ${text(protection.event_id)}`}>
+          As last stored at {fmtTime(protection.observed_at)}.
+        </div>
+        {protection.symbols.length === 0 ? (
+          <EmptyOrUnavailable freshness={freshness.protection} what="Stops" empty="No position needs a stop." />
+        ) : (
+          <DataTable columns={PROTECTION_COLUMNS} rows={protection.symbols} rowKey={(r) => r.symbol} ariaLabel="Account protection" />
+        )}
+      </Card>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <Card title="Capital">
+          <Row label="Equity" value={<Amount value={capital.equity} currency={capital.currency} />} />
+          <Row label="Buying power" value={<Amount value={capital.buying_power} currency={capital.currency} />} />
+          <Row label="Available margin" value={<Amount value={capital.available_margin} currency={capital.currency} />} />
+          <Row label="Initial margin used" value={<Amount value={capital.initial_margin_used} currency={capital.currency} />} />
+          <Row label="Cash" value={<span title={capital.cash_basis}><ByCurrency amounts={capital.cash_by_currency} empty="none recorded" /></span>} />
+        </Card>
+        <Card title="Exposure">
+          <Row label="All positions together" value={<Amount value={exposure.gross_notional} currency={exposure.currency} />} />
+          <Row label="Long minus short" value={<Amount value={exposure.net_notional} currency={exposure.currency} />} />
+          <Row label="Together / equity" value={fmtFraction(exposure.gross_to_equity) ?? <Unavailable />} />
+          <Row label="Net / equity" value={fmtFraction(exposure.net_to_equity) ?? <Unavailable />} />
+          <Row label="Together, by currency" value={<ByCurrency amounts={exposure.known_gross_by_currency} />} />
+          <Row label="Net, by currency" value={<ByCurrency amounts={exposure.known_net_by_currency} />} />
+          <Row label="All prices known" value={<Complete status={exposure.coverage} />} />
+          <Reasons reasons={exposure.missing_reasons} />
+          <div className="mt-1 text-micro text-slate-500">The margin used and the size of the positions are two different numbers.</div>
+        </Card>
+      </div>
+
+      <Card title="Profit">
+        {book?.available ? <BookPnlRows book={book} /> : (
+          <>
+            <TotalPnl label="Day" pnl={pnl.day} />
+            <TotalPnl label="Since start" pnl={pnl.since_start} />
+            {book && !book.available && book.reason && (
+              <div className="text-micro text-slate-500">Broker P&L unavailable: {book.reason}</div>
+            )}
+          </>
+        )}
+        <div className="my-1 border-t border-slate-800" />
+        <Component label="Open profit (broker)" value={pnl.broker_unrealized} />
+        <Component label="Closed profit (broker)" value={pnl.broker_realized} />
+        <Row label="Closed profit (fills)" value={<ByCurrency amounts={pnl.recorded_realized_by_currency} />} />
+        <Row label="Fees" value={<ByCurrency amounts={pnl.fees_by_currency} />} />
+        <Row label="Funding" value={<ByCurrency amounts={pnl.funding_by_currency} />} />
+        <div className="my-1 border-t border-slate-800" />
+        <Row
+          label="Equity change"
+          value={
+            <>
+              <Amount value={pnl.equity_change.value} currency={pnl.equity_change.currency} />
+              <span className="ml-2 text-micro text-slate-500" title={pnl.equity_change.basis}>
+                {span(pnl.equity_change.start, pnl.equity_change.end)}
+              </span>
+            </>
+          }
+        />
+        <Reasons reasons={pnl.equity_change.missing_reasons} />
+      </Card>
+
+      <Card title={daily ? "Activity on the reporting day" : "Today's activity"}>
+        <Row label="All fills are here" value={<Complete status={activity.coverage} />} />
+        <Reasons reasons={activity.missing_reasons} />
+        <Row label="Fees" value={<ByCurrency amounts={activity.fees_by_currency} />} />
+        <Row label="Funding" value={<ByCurrency amounts={activity.funding_by_currency} />} />
+        <div className="mt-2 mb-1 text-mini text-slate-400">Fills</div>
+        {activity.fills.length === 0 ? (
+          <div className={`text-mini ${isOk(activity.coverage) ? "text-slate-500" : "text-amber-300"}`}>
+            No fills stored.{!isOk(activity.coverage) && " Whether there were any is not known."}
+          </div>
+        ) : (
+          <DataTable columns={FILL_COLUMNS} rows={activity.fills} rowKey={(r) => r.fill_key} ariaLabel="Fills" />
+        )}
+        {activity.funding.length > 0 && (
+          <div className="mt-2">
+            <div className="mb-1 text-mini text-slate-400">Funding payments</div>
+            <DataTable columns={FUNDING_COLUMNS} rows={activity.funding} rowKey={(r) => `${r.funding_key ?? ""}:${r.symbol ?? ""}:${r.paid_at ?? ""}`} ariaLabel="Funding payments" />
+          </div>
+        )}
+        {activity.operator_actions.length > 0 && (
+          <div className="mt-2">
+            <div className="mb-1 text-mini text-slate-400">What people did</div>
+            <ul className="space-y-0.5">
+              {activity.operator_actions.map((a, i) => (
+                <li key={i} className="text-mini text-slate-300">
+                  {fmtTime(a.timestamp)} · {text(a.actor)} · {text(a.action)}{a.reason ? ` · ${a.reason}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Card>
+
+      <details>
+        <summary className="cursor-pointer text-mini font-semibold text-slate-400">Where these numbers come from</summary>
+        <div className="mt-2 space-y-3">
       <div className="grid gap-3 md:grid-cols-2">
         <Card title="Identity">
           <Row label="Deployment" value={`${id.deployment_name ?? DASH} (${id.deployment_id})`} />
@@ -319,150 +465,7 @@ function SnapshotView({ state, book }: { state: AccountState; book?: BookPnl | n
             })}
           </tbody>
         </table>
-        {freshness.fills_after_account_observation && (
-          <div className="mt-1 text-mini text-amber-300">
-            Fills were recorded after the account observation: positions and orders below are older than the latest fills.
-          </div>
-        )}
         <Reasons reasons={freshness.missing_reasons} />
-      </Card>
-
-      <div className="grid gap-3 md:grid-cols-2">
-        <Card title="Capital">
-          <Row label="Equity" value={<Amount value={capital.equity} currency={capital.currency} />} />
-          <Row label="Buying power" value={<Amount value={capital.buying_power} currency={capital.currency} />} />
-          <Row label="Available margin" value={<Amount value={capital.available_margin} currency={capital.currency} />} />
-          <Row label="Initial margin used" value={<Amount value={capital.initial_margin_used} currency={capital.currency} />} />
-          <Row label="Cash / wallet" value={<ByCurrency amounts={capital.cash_by_currency} empty="none recorded" />} />
-          <div className="mt-1 text-micro text-slate-500">{capital.cash_basis}</div>
-        </Card>
-        <Card title="Exposure">
-          <Row label="Gross notional" value={<Amount value={exposure.gross_notional} currency={exposure.currency} />} />
-          <Row label="Net notional" value={<Amount value={exposure.net_notional} currency={exposure.currency} />} />
-          <Row label="Gross / equity" value={fmtFraction(exposure.gross_to_equity) ?? <Unavailable />} />
-          <Row label="Net / equity" value={fmtFraction(exposure.net_to_equity) ?? <Unavailable />} />
-          <Row label="Known gross by ccy" value={<ByCurrency amounts={exposure.known_gross_by_currency} />} />
-          <Row label="Known net by ccy" value={<ByCurrency amounts={exposure.known_net_by_currency} />} />
-          <Row label="Coverage" value={<StatusText status={exposure.coverage} />} />
-          <Reasons reasons={exposure.missing_reasons} />
-          <div className="mt-1 text-micro text-slate-500">Margin used and gross notional are separate measures of capital use.</div>
-        </Card>
-      </div>
-
-      <Card title="PnL">
-        {book?.available ? <BookPnlRows book={book} /> : (
-          <>
-            <TotalPnl label="Day" pnl={pnl.day} />
-            <TotalPnl label="Since start" pnl={pnl.since_start} />
-            {book && !book.available && book.reason && (
-              <div className="text-micro text-slate-500">Broker P&L unavailable: {book.reason}</div>
-            )}
-          </>
-        )}
-        <div className="my-1 border-t border-slate-800" />
-        <Component label="Broker unrealized" value={pnl.broker_unrealized} />
-        <Component label="Broker realized" value={pnl.broker_realized} />
-        <Row label="Recorded realized" value={<ByCurrency amounts={pnl.recorded_realized_by_currency} />} />
-        <Row label="Fees" value={<ByCurrency amounts={pnl.fees_by_currency} />} />
-        <Row label="Funding (signed)" value={<ByCurrency amounts={pnl.funding_by_currency} />} />
-        <div className="my-1 border-t border-slate-800" />
-        <Row
-          label="Equity change"
-          value={
-            <>
-              <Amount value={pnl.equity_change.value} currency={pnl.equity_change.currency} />
-              <span className="ml-2 text-micro text-slate-500">
-                {pnl.equity_change.basis}{span(pnl.equity_change.start, pnl.equity_change.end) ? ` · ${span(pnl.equity_change.start, pnl.equity_change.end)}` : ""}
-              </span>
-            </>
-          }
-        />
-        <Reasons reasons={pnl.equity_change.missing_reasons} />
-      </Card>
-
-      <Card title="Physical positions (broker)">
-        <div className="mb-1 text-micro text-slate-500">From the account observation at {fmtTime(time.account_observed_at)}.</div>
-        {state.physical_positions.length === 0 ? (
-          <EmptyOrUnavailable freshness={freshness.account} what="Physical positions" empty="No open positions in the account observation." />
-        ) : (
-          <DataTable columns={PHYSICAL_COLUMNS} rows={state.physical_positions} rowKey={(r) => r.symbol} ariaLabel="Physical positions" />
-        )}
-      </Card>
-
-      <Card title="Strategy positions (model estimates)">
-        <div className="mb-1 text-micro text-amber-200/80">
-          Model/owner estimates from committed cycle ownership, not broker holdings. Opposing owners can net to zero physically.
-        </div>
-        {state.strategy_positions.length === 0 ? (
-          <EmptyOrUnavailable freshness={freshness.model} what="Model positions" empty="No model positions recorded." />
-        ) : (
-          <DataTable columns={STRATEGY_COLUMNS} rows={state.strategy_positions} rowKey={(r) => `${r.owner_key}:${r.symbol}`} ariaLabel="Strategy positions" />
-        )}
-        {state.position_drift.length > 0 && (
-          <div className="mt-2">
-            <div className="mb-1 text-mini text-slate-400">Model vs physical (residual drift)</div>
-            <DataTable columns={DRIFT_COLUMNS} rows={state.position_drift} rowKey={(r) => r.symbol} ariaLabel="Model vs physical positions" />
-          </div>
-        )}
-      </Card>
-
-      <Card title="Standing orders (broker)">
-        <div className="mb-1 text-micro text-slate-500">Open orders observed with the account at {fmtTime(time.account_observed_at)}.</div>
-        {state.standing_orders.length === 0 ? (
-          <EmptyOrUnavailable freshness={freshness.account} what="Standing orders" empty="No open orders in the account observation." />
-        ) : (
-          <DataTable columns={ORDER_COLUMNS} rows={state.standing_orders} rowKey={(r) => `${r.surface}:${r.broker_order_id ?? r.client_order_id}`} ariaLabel="Standing orders" />
-        )}
-        {state.subsequent_requests.length > 0 && (
-          <div className="mt-2">
-            <div className="mb-1 text-mini text-amber-200/80">Requests recorded after that observation (acknowledged or ambiguous; not standing broker orders)</div>
-            <DataTable columns={REQUEST_COLUMNS} rows={state.subsequent_requests} rowKey={(r) => `${r.id ?? ""}:${r.client_order_id ?? ""}:${r.phase ?? ""}:${r.local_timestamp ?? ""}`} ariaLabel="Requests after the observation" />
-          </div>
-        )}
-      </Card>
-
-      <Card title="Protection">
-        <div className="mb-1 text-micro text-slate-500">
-          {protection.basis}{protection.event_id ? ` · event ${protection.event_id}` : ""} · {fmtTime(protection.observed_at)}
-        </div>
-        {protection.symbols.length === 0 ? (
-          <EmptyOrUnavailable freshness={freshness.protection} what="Protection" empty="No protected positions recorded." />
-        ) : (
-          <DataTable columns={PROTECTION_COLUMNS} rows={protection.symbols} rowKey={(r) => r.symbol} ariaLabel="Account protection" />
-        )}
-      </Card>
-
-      <Card title={daily ? "Activity on the reporting day" : "Today's activity"}>
-        <Row label="Coverage" value={<StatusText status={activity.coverage} />} />
-        <Reasons reasons={activity.missing_reasons} />
-        <Row label="Fees" value={<ByCurrency amounts={activity.fees_by_currency} />} />
-        <Row label="Funding (signed)" value={<ByCurrency amounts={activity.funding_by_currency} />} />
-        <div className="mt-2 mb-1 text-mini text-slate-400">Fills</div>
-        {activity.fills.length === 0 ? (
-          <div className={`text-mini ${isOk(activity.coverage) ? "text-slate-500" : "text-amber-300"}`}>
-            No fills recorded{isOk(activity.coverage) ? "." : `; coverage ${activity.coverage}, so this is not a proven zero-activity day.`}
-          </div>
-        ) : (
-          <DataTable columns={FILL_COLUMNS} rows={activity.fills} rowKey={(r) => r.fill_key} ariaLabel="Fills" />
-        )}
-        {activity.funding.length > 0 && (
-          <div className="mt-2">
-            <div className="mb-1 text-mini text-slate-400">Funding payments</div>
-            <DataTable columns={FUNDING_COLUMNS} rows={activity.funding} rowKey={(r) => `${r.funding_key ?? ""}:${r.symbol ?? ""}:${r.paid_at ?? ""}`} ariaLabel="Funding payments" />
-          </div>
-        )}
-        {activity.operator_actions.length > 0 && (
-          <div className="mt-2">
-            <div className="mb-1 text-mini text-slate-400">Operator actions</div>
-            <ul className="space-y-0.5">
-              {activity.operator_actions.map((a, i) => (
-                <li key={i} className="text-mini text-slate-300">
-                  {fmtTime(a.timestamp)} · {text(a.actor)} · {text(a.action)}{a.reason ? ` · ${a.reason}` : ""}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
       </Card>
 
       <Card title="Faults">
@@ -494,7 +497,7 @@ function SnapshotView({ state, book }: { state: AccountState; book?: BookPnl | n
               <Row label="Report day" value={state.drift.date} />
               <Row label="Status" value={<StatusText status={state.drift.status} />} />
               <div className="text-mini text-slate-400">{state.drift.summary}</div>
-              <div className="mt-1 text-micro text-slate-500">The Reconciliation tab shows this report in full.</div>
+              <div className="mt-1 text-micro text-slate-500">Today shows this report in full, under Details.</div>
             </>
           ) : (
             <div className="text-mini text-amber-300">No daily comparison available{state.drift.summary ? `: ${state.drift.summary}` : "."}</div>
@@ -537,6 +540,8 @@ function SnapshotView({ state, book }: { state: AccountState; book?: BookPnl | n
           <div className="mt-1 text-micro text-slate-500">{state.delivery.basis}</div>
         </Card>
       </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -620,27 +625,27 @@ export default function AccountStatePanel({ deploymentId, date, onDateChange, po
   return (
     <section className="space-y-3" aria-label="Account state">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider">Account state</h3>
+        <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider">Account</h3>
         <label className="flex items-center gap-1 text-mini text-slate-400">
-          <span>Snapshot</span>
+          <span>Show</span>
           <select
             aria-label="Account state snapshot"
             value={date ?? ""}
             onChange={(event) => onDateChange(event.target.value || null)}
             className="rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-mini text-slate-200"
           >
-            <option value="">Latest recorded</option>
-            {options.map((day) => <option key={day} value={day}>Daily digest {day}</option>)}
+            <option value="">Latest</option>
+            {options.map((day) => <option key={day} value={day}>Report of {day}</option>)}
           </select>
         </label>
         {state && !wrong && (
           state.view === "daily" ? (
             <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-px text-micro font-semibold text-sky-200">
-              Daily digest as sent · {state.time.reporting_day} · frozen {fmtTime(state.time.generated_at)}
+              The report of {state.time.reporting_day}, as it was sent at {fmtTime(state.time.generated_at)}
             </span>
           ) : (
-            <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-px text-micro text-slate-300">
-              Latest recorded observations · generated {fmtTime(state.time.generated_at)} · a read does not ask the broker
+            <span title="The stored records; opening this page does not ask the broker." className="rounded border border-slate-700 bg-slate-800 px-1.5 py-px text-micro text-slate-300">
+              As last stored, {fmtTime(state.time.generated_at)}
             </span>
           )
         )}

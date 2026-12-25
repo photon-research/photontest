@@ -72,7 +72,7 @@ def _run(config, bar_core, monkeypatch):
         result = run_module.run_backtest(
             build_advanced_strategies_from_config(PortfolioConfig.from_dict(config)),
             _panel(), 10000., options)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     return result
 
 
@@ -144,7 +144,7 @@ def test_generated_tracker_gets_its_own_entry_cap(tmp_path, monkeypatch, visibil
 @pytest.mark.parametrize("formula,message", [("C", "scalar formulas and S.Positions only"),
                                             ("1.5", "finite nonnegative integer"),
                                             ("-1", "finite nonnegative integer")])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_existing_group_formula_errors_remain_clear(tmp_path, monkeypatch, formula, message, bar_core):
     config = _import(tmp_path, "Strategy: Limited\n" + FIELDS + f"    MaxEntries: {formula}\n")
     with pytest.raises(ValueError, match=message):

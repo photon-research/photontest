@@ -8,248 +8,9 @@ No engine state — matches the dependency-injection pattern of
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP, localcontext
-import struct
 
 import numpy as np
-
-
-@dataclass(frozen=True, slots=True)
-class PriceObservationIdentity:
-    source_id: str
-    source_dtype: str
-    symbol_index: int
-    bar_index: int
-    field: str
-
-
-_OHLC_FIELDS = ("open", "high", "low", "close")
-
-
-@dataclass(frozen=True, slots=True)
-class TriggerEquivalenceContext:
-    """One OHLC row's proof inputs.
-
-    Tokens are minted from these stored inputs the first time a strict check
-    fails for an (order type, field) pair and are then reused, so most pending
-    orders never mint the eight possible tokens.
-    """
-
-    source_id: str
-    symbol_index: int
-    bar_index: int
-    stop_trigger: float
-    limit_trigger: float
-    raw_stop_price: float
-    raw_limit_price: float
-    explicit_tick_step: float
-    markets: tuple[float, float, float, float]
-    minted: dict[tuple[str, str], tuple[object | None, PriceObservationIdentity]] = field(
-        default_factory=dict, compare=False, repr=False
-    )
-
-    def token_for(
-        self,
-        *,
-        order_type: str,
-        field: str,
-        trigger_price: float,
-    ) -> tuple[object | None, PriceObservationIdentity]:
-        if field not in _OHLC_FIELDS:
-            raise ValueError(f"unsupported OHLC field: {field!r}")
-        if order_type == "stop":
-            trigger, raw_order = self.stop_trigger, self.raw_stop_price
-        elif order_type == "limit":
-            trigger, raw_order = self.limit_trigger, self.raw_limit_price
-        else:
-            raise ValueError(f"unsupported order type: {order_type!r}")
-        minted = self.minted.get((order_type, field))
-        if minted is None:
-            minted = (
-                _mint_proven_equivalence_token(
-                    source_id=self.source_id,
-                    symbol_index=self.symbol_index,
-                    bar_index=self.bar_index,
-                    field=field,
-                    trigger=trigger,
-                    market=self.markets[_OHLC_FIELDS.index(field)],
-                    raw_order=raw_order,
-                    explicit_tick_step=self.explicit_tick_step,
-                ),
-                PriceObservationIdentity(
-                    self.source_id, "float32", self.symbol_index, self.bar_index, field
-                ),
-            )
-            self.minted[(order_type, field)] = minted
-        token, identity = minted
-        if token is not None and not _token_matches_trigger(token, trigger_price):
-            token = None
-        return token, identity
-
-
-def _float64_bits(value: float) -> int:
-    return struct.unpack(">Q", struct.pack(">d", float(value)))[0]
-
-
-def _float32_bits(value: float | np.float32) -> int:
-    return struct.unpack(">I", struct.pack(">f", np.float32(value)))[0]
-
-
-def _build_token_authority():
-    @dataclass(frozen=True, slots=True)
-    class _IssuedToken:
-        source_id: str
-        source_dtype: str
-        symbol_index: int
-        bar_index: int
-        field: str
-        trigger: float
-        market: float
-        raw_order: float
-        explicit_tick_step: float
-        proof_kind: str
-
-    def issue_if_proven(
-        *,
-        source_id: str,
-        symbol_index: int,
-        bar_index: int,
-        field: str,
-        trigger: float,
-        market: float,
-        raw_order: float,
-        explicit_tick_step: float,
-    ) -> object | None:
-        if not (
-            np.isfinite(trigger)
-            and np.isfinite(raw_order)
-            and np.isfinite(market)
-        ):
-            return None
-        market32 = np.float32(market)
-        if _float64_bits(market) != _float64_bits(float(market32)):
-            return None
-        if _float32_bits(trigger) != _float32_bits(market32):
-            return None
-        if _float64_bits(raw_order) == _float64_bits(market):
-            proof_kind = "exact_order_observation_identity"
-        elif np.isfinite(explicit_tick_step) and float(explicit_tick_step) > 0.0:
-            expected_trigger = round_price_nearest_step(raw_order, explicit_tick_step)
-            if _float64_bits(expected_trigger) != _float64_bits(trigger):
-                return None
-            proof_kind = "explicit_tick_lattice"
-        else:
-            return None
-        return _IssuedToken(
-            source_id=source_id,
-            source_dtype="float32",
-            symbol_index=symbol_index,
-            bar_index=bar_index,
-            field=field,
-            trigger=trigger,
-            market=market,
-            raw_order=raw_order,
-            explicit_tick_step=explicit_tick_step,
-            proof_kind=proof_kind,
-        )
-
-    def validate(
-        token: object,
-        market_price: float,
-        trigger_price: float,
-        identity: PriceObservationIdentity,
-    ) -> bool:
-        if type(token) is not _IssuedToken:
-            return False
-        identity_matches = bool(
-            token.source_id == identity.source_id
-            and token.source_dtype == identity.source_dtype == "float32"
-            and token.symbol_index == identity.symbol_index
-            and token.bar_index == identity.bar_index
-            and token.field == identity.field
-            and _float64_bits(token.trigger) == _float64_bits(trigger_price)
-            and _float64_bits(token.market) == _float64_bits(market_price)
-            and _float32_bits(token.trigger) == _float32_bits(token.market)
-        )
-        if not identity_matches:
-            return False
-        if token.proof_kind == "exact_order_observation_identity":
-            return _float64_bits(token.raw_order) == _float64_bits(token.market)
-        if token.proof_kind == "explicit_tick_lattice":
-            step = float(token.explicit_tick_step)
-            return bool(
-                np.isfinite(step)
-                and step > 0.0
-                and _float64_bits(round_price_nearest_step(token.raw_order, step))
-                == _float64_bits(token.trigger)
-            )
-        return False
-
-    def matches_trigger(token: object, trigger_price: float) -> bool:
-        return bool(
-            type(token) is _IssuedToken
-            and _float64_bits(token.trigger) == _float64_bits(trigger_price)
-        )
-
-    return issue_if_proven, validate, matches_trigger
-
-
-_mint_proven_equivalence_token, _validate_equivalence_token, _token_matches_trigger = (
-    _build_token_authority()
-)
-
-
-def build_trigger_equivalence_context(
-    *,
-    source_id: str,
-    source_dtype: str,
-    symbol_index: int,
-    bar_index: int,
-    stop_trigger: float,
-    limit_trigger: float,
-    raw_stop_price: float,
-    raw_limit_price: float,
-    explicit_tick_step: float,
-    open_price: float,
-    high_price: float,
-    low_price: float,
-    close_price: float,
-) -> TriggerEquivalenceContext | None:
-    """Capture the only supported representation bridge for one OHLC row."""
-    if (
-        not source_id
-        or str(source_dtype) != "float32"
-        or not (np.isfinite(stop_trigger) or np.isfinite(limit_trigger))
-    ):
-        return None
-    return TriggerEquivalenceContext(
-        source_id=source_id,
-        symbol_index=symbol_index,
-        bar_index=bar_index,
-        stop_trigger=stop_trigger,
-        limit_trigger=limit_trigger,
-        raw_stop_price=raw_stop_price,
-        raw_limit_price=raw_limit_price,
-        explicit_tick_step=explicit_tick_step,
-        markets=(open_price, high_price, low_price, close_price),
-    )
-
-
-def _matches_source_equivalence(
-    market_price: float,
-    trigger_price: float,
-    token: object | None,
-    observation_identity: PriceObservationIdentity | None,
-) -> bool:
-    return bool(
-        token is not None
-        and observation_identity is not None
-        and observation_identity.field in {"open", "high", "low", "close"}
-        and _validate_equivalence_token(
-            token, market_price, trigger_price, observation_identity
-        )
-    )
 
 
 # QtyType spellings the engine sizes, by canonical mode. Live order sizing uses the
@@ -304,40 +65,20 @@ def calc_shares(  # noqa: PLR0913
     return float(sh)
 
 
-def price_qualifies_limit(
-    side_: int,
-    price_: float,
-    limit_px_: float,
-    *,
-    tick_step: float = 0.0,
-    equivalence_token: object | None = None,
-    observation_identity: PriceObservationIdentity | None = None,
-) -> bool:
-    if not (np.isfinite(price_) and np.isfinite(limit_px_)):
-        return False
-    _ = tick_step  # retained for caller compatibility; market OHLC is never tick-rounded
-    qualifies = bool(price_ <= limit_px_) if side_ > 0 else bool(price_ >= limit_px_)
-    return qualifies or _matches_source_equivalence(
-        price_, limit_px_, equivalence_token, observation_identity
-    )
+def price_reaches(price, level, above: bool):
+    """Whether bar prices reach the levels of stop or limit orders, numbers or arrays: the one rule of entries and
+    exits (kernel ``_reaches``, engine.rs ``reaches``). Bars are stored as float32, so a level counts as the price it
+    is stored as: a stop at 9.79 is the bar price 9.789999961853027. The next float32 price is not it."""
+    past = price >= level if above else price <= level
+    return np.isfinite(price) & np.isfinite(level) & (past | (np.float64(np.float32(level)) == price))
 
 
-def price_qualifies_stop(
-    side_: int,
-    price_: float,
-    stop_px_: float,
-    *,
-    tick_step: float = 0.0,
-    equivalence_token: object | None = None,
-    observation_identity: PriceObservationIdentity | None = None,
-) -> bool:
-    if not (np.isfinite(price_) and np.isfinite(stop_px_)):
-        return False
-    _ = tick_step  # retained for caller compatibility; market OHLC is never tick-rounded
-    qualifies = bool(price_ >= stop_px_) if side_ > 0 else bool(price_ <= stop_px_)
-    return qualifies or _matches_source_equivalence(
-        price_, stop_px_, equivalence_token, observation_identity
-    )
+def price_qualifies_limit(side_: int, price_: float, limit_px_: float) -> bool:
+    return bool(price_reaches(price_, limit_px_, above=side_ < 0))
+
+
+def price_qualifies_stop(side_: int, price_: float, stop_px_: float) -> bool:
+    return bool(price_reaches(price_, stop_px_, above=side_ > 0))
 
 
 def sanitize_limit_extra(limit_extra: float) -> float:
@@ -488,7 +229,7 @@ def route_slippage_slot(transaction_side: int, kind: int, fill_class: int,
     slot = 2 if kind == 1 else 3
     if fill_class == 1:
         return slot
-    if raw_price == trigger_price:
+    if np.float32(raw_price) == np.float32(trigger_price):  # as the prices are stored: every cent price alike
         # Native's equality boundary uses the buy/sell comparison, rather than
         # symmetric stop/limit comparisons (C1 equality controls).
         if fill_class == 0:

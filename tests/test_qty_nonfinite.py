@@ -17,7 +17,7 @@ from tests.test_step_inputs import _simulate
 
 CAPITAL = 100_000.
 DATES = pd.bdate_range("2024-01-01", periods=10)
-CORES = ("loop", "numba", "rust")
+CORES = ("loop", "rust")
 SELECTORS = ("realtest", "sequential")
 BAD = {"nan": "(pow(10, 400) - pow(10, 400))", "inf": "pow(10, 400)"}
 # precomputed: a static formula (the compiled quantity matrix); runtime: it reads the account (evaluated per order)
@@ -55,10 +55,8 @@ def _run(core, strategies, selector, frame=None, **extra):
         assert all(row["core_path"] == "rust" for row in rows), rows[0].get("core_fallback")
         return rows
     result, state, _ = _simulate(strategies, frame,
-                                 {**options, "core": "python", "bar_core": "off" if core == "loop" else "auto"},
+                                 {**options, "core": "python", "bar_core": "off"},
                                  CAPITAL)
-    if core == "numba":
-        assert state.core_path == "core", state.core_path
     return result if isinstance(result, list) else [result]
 
 

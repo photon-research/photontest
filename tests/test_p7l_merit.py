@@ -37,7 +37,7 @@ def _run(frame, bar_core, monkeypatch, strategy, options=None):
     monkeypatch.setattr(run_module, "run_simulation", capture)
     result = run_module.run_backtest(strategy, frame, 1e9, {"bar_core": bar_core, **(options or {})})
     assert len(states) == 1
-    assert states[0].core_path == ("core" if bar_core == "auto" else None)
+    assert states[0].core_path == None
     return result
 
 
@@ -61,14 +61,14 @@ ROWS = [(100.0, 101.0, 99.0, 100.0, 1e6)] * 2 + [(100.0, 130.0, 90.0, 120.0, 1e6
 
 # ── M1a ───────────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("slippage", ["0.01 * C", "0.001 * V", "H - L", "0.1 * ATR(2)"])
 def test_open_fill_slippage_reading_the_fill_bar_is_refused(slippage, bar_core, monkeypatch):
     with pytest.raises(ValueError, match=r"strategy 's'.*[Ss]lippage.*look-ahead"):
         _run(_frame(ROWS), bar_core, monkeypatch, _strategy(slippage=slippage))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_intrabar_fill_slippage_reading_the_fill_bar_is_refused(bar_core, monkeypatch):
     strategy = _strategy(entry_time="this_close", exit_time="this_close", exit_stop="FillPrice * 0.5",
                          slippage="0.01 * C")
@@ -76,14 +76,14 @@ def test_intrabar_fill_slippage_reading_the_fill_bar_is_refused(bar_core, monkey
         _run(_frame(ROWS), bar_core, monkeypatch, strategy)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_open_fill_slippage_may_read_the_open_and_completed_bars(bar_core, monkeypatch):
     # Entry at row 2's open 100: slip 0.01*O + 0.01*C[1] = 1 + 1; the fill bar's close 120 is not read.
     trade = _trade(_run(_frame(ROWS), bar_core, monkeypatch, _strategy(slippage="if(IsExit, 0, 0.01 * O + 0.01 * C[1])")))
     assert trade["entry_price"] == pytest.approx(102.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_close_only_strategy_keeps_a_fill_bar_formula(bar_core, monkeypatch):
     # Every fill is at a close, so the fill bar's close is known: entry at row 1's close 100, slip 0.01*C = 1.
     strategy = _strategy(entry_time="this_close", exit_time="this_close", slippage="if(IsExit, 0, 0.01 * C)")
@@ -92,7 +92,7 @@ def test_close_only_strategy_keeps_a_fill_bar_formula(bar_core, monkeypatch):
 
 # ── M1b ───────────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("realtest_costs", [False, True])
 def test_exit_slippage_fill_price_is_the_exit_raw_price(realtest_costs, bar_core, monkeypatch):
     # Entry at row 2's open 100, exit at row 3's open 110: an exit's FillPrice is 110, not the entry's 100.
@@ -115,7 +115,7 @@ def _gappy_frame():
     return pd.DataFrame(rows, columns=["date", "symbol", "O", "H", "L", "C", "V"]).set_index(["date", "symbol"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("setup, entry_rows", [
     ("1", [4, 5, 8, 9]),                # was also row 3 (decided on row 2, before the listing) and row 7 (row 6)
     ("IsNaN(C)", []),                   # was rows 3 and 7: true only on rows without a bar
@@ -132,7 +132,7 @@ def test_no_bar_on_a_row_means_no_setup_on_that_row(setup, entry_rows, bar_core,
 
 
 # 1e item 5: no bar on the formula row means no NextOpen exit decision there (agreed with the Rust core, as M2).
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("exit_rule, closed", [
     ("BarDate == 20240110 or BarDate == 20240111", [("BBB", 4, 8)]),  # was row 7: decided on row 6 (no BBB bar)
     ("BarDate == 20240110", []),                                       # was row 7; now still held at the end

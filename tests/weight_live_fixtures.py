@@ -85,6 +85,15 @@ def _nodes(*more):
 BOOK = t.column(t.book(*_nodes(), event_overlays=[t.overlay(guard)]))
 MISSING = t.column(t.book(*_nodes(t.node("extra", t.leaf(extra_weights, inputs="wx"), slot="close_to_close")),
                           event_overlays=[t.overlay(guard)]))
+def _sized(*on_core, over_book=()):
+    """The slots of ``BOOK`` with a block that reads what a part, or the whole book, earned."""
+    return t.column(t.book(t.node("core", t.leaf(trend_weights, inputs="wc"), slot="close_to_close", overlays=on_core),
+                           t.node("night", t.leaf(night_weights, inputs="wn"), slot="overnight"),
+                           t.node("day", t.leaf(day_weights, inputs="wd"), slot="day"), event_overlays=over_book))
+
+
+SIZED_NODE = _sized(t.vol_target(0.01, lookback=2))
+SIZED_BOOK = _sized(over_book=[t.vol_target(0.01, lookback=2)])
 
 
 def _leaf_node(name, leaf, slot=None):

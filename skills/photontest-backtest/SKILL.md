@@ -26,7 +26,7 @@ curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/ins
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"
 ```
 
-Or, in a Python 3.12 or 3.13 virtual environment: `python -m pip install "photontest[data,mcp]" photon-rust-core`.
+Or, in a Python 3.10 to 3.13 virtual environment: `python -m pip install "photontest[data,mcp]" photon-rust-core`.
 
 Before any research, and after every install or upgrade:
 
@@ -120,8 +120,7 @@ Say what was skipped when the user asks for a quick check.
 
 - Supported: Linux x86-64, macOS (Apple Silicon and Intel), Windows 10/11 x64. Live trading (PhotonLive Pro, paid,
   not in this package) runs on a Linux server.
-- The Rust core needs Python 3.12 or newer. On Python 3.10 or 3.11 only the slow Python engine runs and
-  `photontest quickstart` does not work; do not do research there.
+- PhotonTest and its Rust core need Python 3.10 or newer.
 - Daily US equities and ETFs are the best-covered case. Futures, crypto and intraday have narrower data and
   execution coverage. Options, FX, bonds and multi-currency portfolios are unsupported or incomplete.
 - Data is local CSV or Parquet that the user brings (or the quick start download). Its adjustments, membership,

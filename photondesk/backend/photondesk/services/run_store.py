@@ -6,7 +6,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from photondesk.db import RUN_LAST_DAY, SCRIPT_RUN
+from photondesk.db import RUN_LAST_DAY, RUN_VERSION, SCRIPT_RUN
 from photondesk.models import RunListItem, RunOut, RunSummary
 from photondesk.services.run_stats import has_cash_flows, primary_curve_key
 from photondesk.services.strategy_stats import strategy_curve_key
@@ -47,7 +47,7 @@ def _now_iso() -> str:
 _SUMMARY_COLUMNS = (
     "id, session_id, run_number, status, error_message, "
     "metrics, duration_ms, created_at, logs, favorite, tags, label, notes, "
-    "sweep_id, optimization_id, source_kind"
+    "sweep_id, optimization_id, source_kind, kind"
 )
 
 
@@ -354,6 +354,20 @@ class RunStore:
             row = self._conn.execute("SELECT result_data FROM runs WHERE id = ?", (run_id,)).fetchone()
         data = _json_loads(row["result_data"]) if row else None
         return data if isinstance(data, dict) else None
+
+    def made_with(self, session_id: str) -> list[dict]:
+        """The session's own finished runs of another version than this one, and what ``services.old_results`` asks of each."""
+        from photontest import __version__
+
+        kept = {"data": "$.rts.data", "bindings": "$.rts.bindings", "symbols": "$.rts.data_used.symbols",
+                "intraday": "$.equity_series.is_intraday", "first": "$.equity_series.dates[0]", "second": "$.equity_series.dates[1]"}
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT id, source_text, source_format, portfolio_config, {RUN_VERSION} AS version, "
+                + ", ".join(f"json_extract(result_data, '{path}') AS {name}" for name, path in kept.items())
+                + " FROM runs WHERE session_id = ? AND status = 'completed' AND sweep_id IS NULL AND optimization_id IS NULL "
+                + f"AND ({RUN_VERSION} < ? OR {RUN_VERSION} > ? OR {RUN_VERSION} IS NULL)", (session_id, __version__, __version__)).fetchall()
+        return [dict(row) for row in rows]
 
     def script_runs_reaching(self, session_id: str, day: str) -> set[str]:
         """The session's script Tests and Optimizes whose data reach ``day``."""
@@ -985,6 +999,7 @@ class RunStore:
             error_message=row["error_message"],
             created_at=row["created_at"],
             duration_ms=row["duration_ms"],
+            kind=self._row_text(row, "kind"),
             warning_count=wc,
             favorite=self._row_favorite(row),
             tags=self._row_tags(row),

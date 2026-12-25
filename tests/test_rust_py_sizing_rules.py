@@ -291,20 +291,19 @@ def test_separate_accounts_under_capital_sizing_stay_refused():
 
 
 # Follow-up (Codex fix check, decided 2026-11-26): inside a slip formula, FillPrice is the raw price this
-# fill executes at, before slip. Both Python cores (the loop and the Numba core) and Rust.
+# fill executes at, before slip. Both engines.
 
-ALL_CORES = ["loop", "numba", "rust_only"]
+ALL_CORES = ["loop", "rust_only"]
 
 
 def _run_all(core: str, strategy: AdvancedStrategy, frame: pd.DataFrame, capital: float, **options):
     from tests.test_step_inputs import _simulate
 
-    settings = {**BASE, **options, "core": "rust_only" if core == "rust_only" else "python",
-                "bar_core": "auto" if core == "numba" else "off"}
+    settings = {**BASE, **options, "core": "rust_only" if core == "rust_only" else "python"}
     if core == "rust_only":
         return _run("rust_only", strategy, frame, capital, **{**options, "bar_core": "off"})
     result, state, _ = _simulate([strategy], frame, settings, capital)
-    assert state.core_path == ("core" if core == "numba" else None)
+    assert state.core_path == None
     return result
 
 

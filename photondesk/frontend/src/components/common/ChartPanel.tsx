@@ -25,6 +25,8 @@ export interface ChartPanelProps {
   data?: () => ChartTable;
   /** PNG export for non-Plotly charts (gets `filename`); hides the SVG item. */
   exportPng?: (filename: string) => void;
+  /** False where the panel shows a table: there is no picture to save. */
+  picture?: boolean;
   /** Layout changes for the saved picture only, e.g. a legend the screen shows outside the chart. */
   imageLayout?: Record<string, unknown>;
   /** False hides the Enlarge button, for a panel that grows with its neighbour. */
@@ -43,7 +45,7 @@ function ExportMenu({
   svg,
   onOpenChange,
 }: {
-  onImage: (format: "png" | "svg") => void;
+  onImage?: (format: "png" | "svg") => void;
   onCsv?: () => void;
   svg: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -94,8 +96,8 @@ function ExportMenu({
         // Keys pressed in the open menu are the menu's: an arrow must not pick
         // another trade under it (Escape is taken above, before this).
         <div role="menu" onKeyDown={(e) => e.stopPropagation()} className="absolute right-0 top-full mt-1 z-50 min-w-[130px] rounded border border-slate-700 bg-slate-900 py-1 shadow-xl">
-          <button role="menuitem" type="button" className={ITEM} onClick={run(() => onImage("png"))}>PNG</button>
-          {svg && <button role="menuitem" type="button" className={ITEM} onClick={run(() => onImage("svg"))}>SVG</button>}
+          {onImage && <button role="menuitem" type="button" className={ITEM} onClick={run(() => onImage("png"))}>PNG</button>}
+          {onImage && svg && <button role="menuitem" type="button" className={ITEM} onClick={run(() => onImage("svg"))}>SVG</button>}
           {onCsv && <button role="menuitem" type="button" className={ITEM} onClick={run(onCsv)}>Save data CSV</button>}
         </div>
       )}
@@ -151,7 +153,7 @@ function keepTouchForPage(e: React.TouchEvent) {
   if ((e.target as Element).closest(".js-plotly-plot")) e.stopPropagation();
 }
 
-export default function ChartPanel({ title, tools, filename, data, exportPng, imageLayout, enlarge = true, className = "", children }: ChartPanelProps) {
+export default function ChartPanel({ title, tools, filename, data, exportPng, picture = true, imageLayout, enlarge = true, className = "", children }: ChartPanelProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   // Every chart follows its own width (e.g. when the sidebar or a side panel
   // closes or opens), titled or not.
@@ -194,7 +196,7 @@ export default function ChartPanel({ title, tools, filename, data, exportPng, im
   const buttons = (
     <>
       {enlarge && <EnlargeButton enlarged={enlarged} onChange={setEnlarged} />}
-      <ExportMenu onImage={onImage} onCsv={onCsv} svg={!exportPng} onOpenChange={setMenuOpen} />
+      <ExportMenu onImage={picture ? onImage : undefined} onCsv={onCsv} svg={!exportPng} onOpenChange={setMenuOpen} />
     </>
   );
 

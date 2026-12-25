@@ -88,12 +88,12 @@ from photontest.engine.codes import (REJ_CAPACITY, REJ_MAX_SAME_SYMBOL, REJ_MAX_
 from photontest.engine.types import RT_BOUNDED_GROUP_CAP_FIELDS, RT_GROUP_CAP_FIELDS
 from photontest.engine.core.numerics import (
     npsum_sparse,
-    advance_realtest_statistics, flow_free_profit,
-    apply_cost_bps, f32_bits, f64_bits, npsum, pymax, pymin, round_nearest,
+    apply_cost_bps, npsum, pymax, pymin, round_nearest,
 )
 from photontest.engine.allocator import (
     allocate_entries_global, allocate_entries_sequential, allocate_entries_turns,
 )
+from photontest.engine.driver_accounting import advance_realtest_statistics, flow_free_profit
 from photontest.engine.exits import eval_flatexpr_scalar
 
 NAN = np.nan
@@ -975,7 +975,7 @@ def _slippage_value(P, St, t, si, j, is_entry, bh, fill_ctx, route=-1, sh_ctx=0.
     ch = P.RT_SLIP_CH[k] if route >= 0 else P.SLIP_CH[si]
     mids = P.RT_SLIP_MIDS[k] if route >= 0 else P.SLIP_MIDS[si]
     eval_bar = t
-    if route >= 0 and (is_entry and P.ENTRY_TIME[si] != ET_THIS_CLOSE or not is_entry and (route == 0 or P.ENTRY_TIME[si] == ET_NEXT_CLOSE)):
+    if route >= 0 and (is_entry and P.ENTRY_TIME[si] != ET_THIS_CLOSE or not is_entry and (route != 1 or P.ENTRY_TIME[si] == ET_NEXT_CLOSE)):
         eval_bar = max(0, t - 1)
     fill_shares = abs(sh_ctx) if route >= 0 else 0.0
     return eval_flatexpr_scalar(
@@ -1740,65 +1740,25 @@ def _anchor(P, St, t, si, j, fallback):
 
 
 @njit(cache=True)
-def _equiv(P, t, j, is_stop, field, market, trigger, ctrig, raw, expl_step, s_int, e):
-    """float32 source-equivalence proof (driver_fill_math token authority)."""
-    if f64_bits(trigger) != f64_bits(ctrig):
+def _reaches(side, is_stop, market, level):
+    """driver_fill_math.price_reaches: the price reaches a stop or limit level, itself or as it is stored (float32)."""
+    if not (np.isfinite(market) and np.isfinite(level)):
         return False
-    if field == 0:
-        cm = float(P.PXO[t, j])
-    elif field == 1:
-        cm = float(P.PXH[t, j])
-    elif field == 2:
-        cm = float(P.PXL[t, j])
-    else:
-        cm = float(P.C[t, j])
-    if not (np.isfinite(ctrig) and np.isfinite(raw) and np.isfinite(cm)):
-        return False
-    m32 = np.float32(cm)
-    if f64_bits(cm) != f64_bits(float(m32)):
-        return False
-    if f32_bits(np.float32(ctrig)) != f32_bits(m32):
-        return False
-    if f64_bits(raw) != f64_bits(cm):
-        if not (np.isfinite(expl_step) and expl_step > 0.0):
-            return False
-        r = round_nearest(raw, expl_step, s_int, e)
-        if f64_bits(r) != f64_bits(ctrig):
-            return False
-    return f64_bits(market) == f64_bits(cm)
+    if (side > 0) == is_stop:
+        if market >= level:
+            return True
+    elif market <= level:
+        return True
+    return float(np.float32(level)) == market
 
 
 @njit(cache=True)
-def _qualifies(P, t, j, side, is_stop, field, market, trigger, ctx_on, ctrig, raw,
-               expl_step, s_int, e):
-    if np.isfinite(market) and np.isfinite(trigger):
-        if is_stop:
-            if (market >= trigger) if side > 0 else (market <= trigger):
-                return True
-        else:
-            if (market <= trigger) if side > 0 else (market >= trigger):
-                return True
-    else:
-        return False
-    if not ctx_on:
-        return False
-    return _equiv(P, t, j, is_stop, field, market, trigger, ctrig, raw, expl_step, s_int, e)
-
-
-@njit(cache=True)
-def _resolve(P, St, t, si, j, side, stop, limit, extra, raw_stop, raw_limit, mode):
+def _resolve(P, St, t, si, j, side, stop, limit, extra, mode):
     """_resolve_stop_limit: returns (price, kind, class) with kind KIND_NONE if none."""
     if np.isfinite(stop):
         stop = _rt_round(P, St, t, si, j, stop)
     if np.isfinite(limit):
         limit = _rt_round(P, St, t, si, j, limit)
-    ctx_on = P.F32 and (np.isfinite(stop) or np.isfinite(limit))
-    c = _pr_code(P, si, t, j, stop if np.isfinite(stop) else limit)
-    if P.PR_RTX[si]:  # a PriceRound matrix fallback step is no explicit tick
-        c = np.int64(P.PR_XCODE[si][t, j])
-    expl = P.PR_TAB[c] if c >= 0 else 0.0
-    s_int = P.PR_TAB_SINT[c] if c >= 0 else np.int64(0)
-    e = P.PR_TAB_E[c] if c >= 0 else np.int64(0)
     o = float(P.PHO[t, j])
     h = float(P.PXH[t, j])
     lo = float(P.PXL[t, j])
@@ -1810,77 +1770,57 @@ def _resolve(P, St, t, si, j, side, stop, limit, extra, raw_stop, raw_limit, mod
         if mode == ET_THIS_CLOSE or mode == ET_NEXT_CLOSE or mode == ET_NEXT_OPEN:
             at_close = mode != ET_NEXT_OPEN
             px = c if at_close else o
-            fc = np.int64(3) if at_close else np.int64(0)
-            if (_qualifies(P, t, j, side, np.bool_(True), fc, px, stop, ctx_on, stop, raw_stop, expl, s_int, e)
-                    and _qualifies(P, t, j, side, np.bool_(False), fc, px, limit, ctx_on, limit, raw_limit, expl,
-                                   s_int, e)):
+            if _reaches(side, np.bool_(True), px, stop) and _reaches(side, np.bool_(False), px, limit):
                 return px, KIND_STOP, CLS_CLOSE if at_close else CLS_OPEN
             return NAN, KIND_NONE, 0
         if not np.isfinite(o):
             return NAN, KIND_NONE, 0
-        if _qualifies(P, t, j, side, np.bool_(True), np.int64(0), o, stop, ctx_on, stop, raw_stop, expl, s_int, e):
-            if _qualifies(P, t, j, side, np.bool_(False), np.int64(0), o, limit, ctx_on, limit, raw_limit, expl,
-                          s_int, e):
+        if _reaches(side, np.bool_(True), o, stop):
+            if _reaches(side, np.bool_(False), o, limit):
                 return o, KIND_STOP, CLS_OPEN
             tpx = lo if side > 0 else h
-            tfc = np.int64(2) if side > 0 else np.int64(1)
             touch = limit - ex if side > 0 else limit + ex
-            if np.isfinite(tpx) and _qualifies(P, t, j, side, np.bool_(False), tfc, tpx, touch, ctx_on, limit,
-                                               raw_limit, expl, s_int, e):
+            if np.isfinite(tpx) and _reaches(side, np.bool_(False), tpx, touch):
                 return limit, KIND_LIMIT, CLS_INTRADAY
             return NAN, KIND_NONE, 0
         tpx = h if side > 0 else lo
-        tfc = np.int64(1) if side > 0 else np.int64(2)
         within = stop <= limit if side > 0 else stop >= limit
-        if within and np.isfinite(tpx) and _qualifies(P, t, j, side, np.bool_(True), tfc, tpx, stop, ctx_on, stop,
-                                                      raw_stop, expl, s_int, e):
+        if within and np.isfinite(tpx) and _reaches(side, np.bool_(True), tpx, stop):
             return stop, KIND_STOP, CLS_INTRADAY
         return NAN, KIND_NONE, 0
     if mode == ET_THIS_CLOSE or mode == ET_NEXT_CLOSE:
-        if np.isfinite(stop) and _qualifies(P, t, j, side, np.bool_(True), np.int64(3), c, stop, ctx_on, stop,
-                                            raw_stop, expl, s_int, e):
+        if np.isfinite(stop) and _reaches(side, np.bool_(True), c, stop):
             return c, KIND_STOP, CLS_CLOSE
-        if np.isfinite(limit) and _qualifies(P, t, j, side, np.bool_(False), np.int64(3), c, limit, ctx_on, limit,
-                                             raw_limit, expl, s_int, e):
+        if np.isfinite(limit) and _reaches(side, np.bool_(False), c, limit):
             return c, KIND_LIMIT, CLS_CLOSE
         return NAN, KIND_NONE, 0
     if mode == ET_NEXT_OPEN:
-        if np.isfinite(stop) and _qualifies(P, t, j, side, np.bool_(True), np.int64(0), o, stop, ctx_on, stop,
-                                            raw_stop, expl, s_int, e):
+        if np.isfinite(stop) and _reaches(side, np.bool_(True), o, stop):
             return o, KIND_STOP, CLS_OPEN
-        if np.isfinite(limit) and _qualifies(P, t, j, side, np.bool_(False), np.int64(0), o, limit, ctx_on, limit,
-                                             raw_limit, expl, s_int, e):
+        if np.isfinite(limit) and _reaches(side, np.bool_(False), o, limit):
             return o, KIND_LIMIT, CLS_OPEN
         return NAN, KIND_NONE, 0
     if np.isfinite(stop):
-        if side > 0 and np.isfinite(h) and _qualifies(P, t, j, side, np.bool_(True), np.int64(1), h, stop, ctx_on,
-                                                      stop, raw_stop, expl, s_int, e):
-            if np.isfinite(o) and _qualifies(P, t, j, side, np.bool_(True), np.int64(0), o, stop, ctx_on, stop,
-                                             raw_stop, expl, s_int, e):
+        if side > 0 and np.isfinite(h) and _reaches(side, np.bool_(True), h, stop):
+            if np.isfinite(o) and _reaches(side, np.bool_(True), o, stop):
                 return o, KIND_STOP, CLS_OPEN
             return stop, KIND_STOP, CLS_INTRADAY
-        if side < 0 and np.isfinite(lo) and _qualifies(P, t, j, side, np.bool_(True), np.int64(2), lo, stop, ctx_on,
-                                                       stop, raw_stop, expl, s_int, e):
-            if np.isfinite(o) and _qualifies(P, t, j, side, np.bool_(True), np.int64(0), o, stop, ctx_on, stop,
-                                             raw_stop, expl, s_int, e):
+        if side < 0 and np.isfinite(lo) and _reaches(side, np.bool_(True), lo, stop):
+            if np.isfinite(o) and _reaches(side, np.bool_(True), o, stop):
                 return o, KIND_STOP, CLS_OPEN
             return stop, KIND_STOP, CLS_INTRADAY
     if np.isfinite(limit):
         if side > 0:
             touch = limit - ex
-            if np.isfinite(o) and _qualifies(P, t, j, side, np.bool_(False), np.int64(0), o, limit, ctx_on, limit,
-                                             raw_limit, expl, s_int, e):
+            if np.isfinite(o) and _reaches(side, np.bool_(False), o, limit):
                 return o, KIND_LIMIT, CLS_OPEN
-            if np.isfinite(lo) and _qualifies(P, t, j, side, np.bool_(False), np.int64(2), lo, touch, ctx_on, limit,
-                                              raw_limit, expl, s_int, e):
+            if np.isfinite(lo) and _reaches(side, np.bool_(False), lo, touch):
                 return limit, KIND_LIMIT, CLS_INTRADAY
         elif side < 0:
             touch = limit + ex
-            if np.isfinite(o) and _qualifies(P, t, j, side, np.bool_(False), np.int64(0), o, limit, ctx_on, limit,
-                                             raw_limit, expl, s_int, e):
+            if np.isfinite(o) and _reaches(side, np.bool_(False), o, limit):
                 return o, KIND_LIMIT, CLS_OPEN
-            if np.isfinite(h) and _qualifies(P, t, j, side, np.bool_(False), np.int64(1), h, touch, ctx_on, limit,
-                                             raw_limit, expl, s_int, e):
+            if np.isfinite(h) and _reaches(side, np.bool_(False), h, touch):
                 return limit, KIND_LIMIT, CLS_INTRADAY
     return NAN, KIND_NONE, 0
 
@@ -2573,12 +2513,16 @@ def _commit_entry(P, St, W, t, si, j, sh, raw, ex, kind, qref_in, enforce, qty_r
 
 
 @njit(cache=True)
-def _part_leg_shares(P, si, t, j, total, pct):
+def _part_leg_shares(P, si, t, j, total, pct, kind):
     """W2-0b R1 (driver _part_leg_shares): a part ExitStop / ExitLimit sells whole lots of the strategy's entry
     step, rounded down; a whole leg (pct 1) is never rounded."""
     if pct <= 0.0 or pct >= 1.0 or total <= 0.0:
         return total * pct
-    return part_lots(total, pct, _qty_step(P, si, t, j))  # W2-0b M5: one rule
+    # an order that rests inside the bar or goes out at its open reads the step on the bar before, as its level; a
+    # shifted row holds that bar
+    when = P.XSTOP_T[si] if kind == KIND_STOP else P.XLIMIT_T[si]
+    row = t - 1 if (when == ET_INTRADAY or when == ET_NEXT_OPEN) and not P.ENTRY_SHIFTED[si] else t
+    return part_lots(total, pct, _qty_step(P, si, row, j))  # W2-0b M5: one rule
 
 
 @njit(cache=True)
@@ -2611,7 +2555,7 @@ def _close(P, St, W, t, si, j, raw, kind, mark_exited, pct_in, open_phase, route
     pct = pymax(0.0, pymin(1.0, pct_in))
     sh = total * pct
     if (kind == KIND_STOP or kind == KIND_LIMIT) and pct < 1.0 and sh > 0.0:
-        sh = _part_leg_shares(P, si, t, j, total, pct)
+        sh = _part_leg_shares(P, si, t, j, total, pct, kind)
         pct = sh / total if total > 0.0 else 0.0
     if sh <= 0.0:
         return False
@@ -3153,13 +3097,11 @@ def _open_exits(P, St, W, t):
                 if limit_on:
                     lpx = _exit_level(P, St, W, t, si, j, np.bool_(False), fb, bh_open,
                                       fe, W.open_pos[si], W.open_pend[si], np.bool_(True), _strat_cash(P, St, si))
-                    lq = (avail and np.isfinite(lpx) and np.isfinite(cp)
-                          and ((cp >= lpx) if side > 0 else (cp <= lpx)))
+                    lq = avail and _reaches(-side, np.bool_(False), cp, lpx)
                 if stop_on:
                     spx = _exit_level(P, St, W, t, si, j, np.bool_(True), fb, bh_open,
                                       fe, W.open_pos[si], W.open_pend[si], np.bool_(True), _strat_cash(P, St, si))
-                    sq = (avail and np.isfinite(spx) and np.isfinite(cp)
-                          and ((cp <= spx) if side > 0 else (cp >= spx)))
+                    sq = avail and _reaches(-side, np.bool_(True), cp, spx)
                 if St.AI[AI_STATUS] != ST_OK:
                     return
             kind = KIND_STOP if sq else (KIND_LIMIT if lq else (KIND_MARKET if (hit and avail) else KIND_NONE))
@@ -3307,35 +3249,16 @@ def _calculate_exit_level(P, St, W, t, si, j, is_stop, fb, bh, fill_eval, pos_cn
 
 
 @njit(cache=True)
-def _can_same_bar(entry_kind, exit_kind, amb, side, o, c, rt):
-    if entry_kind == KIND_LIMIT and exit_kind == KIND_STOP:
+def _reached_after_entry(entry_kind, exit_kind, level, amb, side, entry_px, o, c):
+    """exits.reached_after_entry: a level this bar touches was reached after the entry that filled inside it."""
+    is_stop = exit_kind == KIND_STOP
+    if entry_kind != exit_kind or _reaches(-side, is_stop, entry_px, level) or _reaches(-side, is_stop, c, level):
         return True
-    if entry_kind == KIND_STOP and exit_kind == KIND_LIMIT:
-        return True
-    if entry_kind == KIND_LIMIT and exit_kind == KIND_LIMIT:
-        if amb == AMB_TARGET:
-            return True
-        if amb != 0:
-            return False
-        if not (np.isfinite(o) and np.isfinite(c)) or o == c:
-            return False
-        if side > 0:
-            return c > o
-        if side < 0:
-            return c < o
+    if amb == AMB_STOP or amb == AMB_TARGET:
+        return (amb == AMB_STOP) == is_stop
+    if amb == AMB_NEITHER:
         return False
-    if entry_kind == KIND_STOP and exit_kind == KIND_STOP:
-        if amb == AMB_STOP:
-            return True
-        # the RealTest bar path: a stop exit after a stop entry when the bar turned against it
-        if not rt or amb != 0 or not (np.isfinite(o) and np.isfinite(c)) or o == c:
-            return False
-        if side > 0:
-            return c < o
-        if side < 0:
-            return c > o
-        return False
-    return False
+    return side * (c - o) <= 0.0 if is_stop else side * (c - o) > 0.0
 
 
 @njit(cache=True)
@@ -3648,28 +3571,31 @@ def _intrabar_exits(P, St, W, t):
             lo = float(P.PXL[t, j])
             stop_touched = False
             limit_touched = False
-            if np.isfinite(stop_px) and np.isfinite(lo) and np.isfinite(h):
-                market = lo if side > 0 else h
-                stop_touched = (market <= stop_px) if side > 0 else (market >= stop_px)
-            if np.isfinite(limit_px) and np.isfinite(lo) and np.isfinite(h):
-                market = h if side > 0 else lo
-                limit_touched = (market >= limit_px) if side > 0 else (market <= limit_px)
+            if np.isfinite(lo) and np.isfinite(h):
+                stop_touched = _reaches(-side, np.bool_(True), lo if side > 0 else h, stop_px)
+                limit_touched = _reaches(-side, np.bool_(False), h if side > 0 else lo, limit_px)
             # W2-0b R2: a leg sized to nothing does not rest, so it never takes the bar from the other leg
             held = F[F_SHARES, si, j]
             if P.HAS_EXEC_SRC[si]:
                 sq_, lq_ = F[F_SX_STOP_Q, si, j], F[F_SX_LIMIT_Q, si, j]
             else:
                 sq_, lq_ = LV[2, si, j], LV[3, si, j]
-            stop_touched = stop_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, sq_))) > 0.0
-            limit_touched = limit_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, lq_))) > 0.0
+            stop_touched = stop_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, sq_)),
+                                                              KIND_STOP) > 0.0
+            limit_touched = limit_touched and _part_leg_shares(P, si, t, j, held, pymax(0.0, pymin(1.0, lq_)),
+                                                                KIND_LIMIT) > 0.0
             o = float(P.PXO[t, j])
-            c = float(P.PXC[t, j])
+            # a Daily-only symbol's close is not published yet here: PXC is its last mark
+            c = NAN if P.COARSE and P.COARSE_COL[j] else float(P.PXC[t, j])
             if same_ib and not P.SAME_BAR_EXIT:
                 stop_touched = False
                 limit_touched = False
-            elif same_ib and P.RT_SAME_BAR:
-                stop_touched = stop_touched and _can_same_bar(ek, KIND_STOP, P.AMB, side, o, c, np.bool_(True))
-                limit_touched = limit_touched and _can_same_bar(ek, KIND_LIMIT, P.AMB, side, o, c, np.bool_(True))
+            # a limit or stop entry filled at the open holds the whole bar, as a market entry does
+            inside = same_ib and F[F_E_RAW, si, j] != float(P.PHO[t, j])
+            start = F[F_E_RAW, si, j] if inside else o  # a level the position starts at or beyond is due at once
+            if inside:
+                stop_touched = stop_touched and _reached_after_entry(ek, KIND_STOP, stop_px, P.AMB, side, start, o, c)
+                limit_touched = limit_touched and _reached_after_entry(ek, KIND_LIMIT, limit_px, P.AMB, side, start, o, c)
             px = NAN
             kind = KIND_NONE
             if stop_touched and limit_touched:
@@ -3679,47 +3605,38 @@ def _intrabar_exits(P, St, W, t):
                     px, kind = limit_px, KIND_LIMIT
                 elif P.AMB == AMB_NEITHER:
                     kind = KIND_NONE
-                elif np.isfinite(o) and ((side > 0 and o <= stop_px) or (side < 0 and o >= stop_px)):
+                elif _reaches(-side, np.bool_(True), start, stop_px):
                     px, kind = stop_px, KIND_STOP
-                elif np.isfinite(o) and ((side > 0 and o >= limit_px) or (side < 0 and o <= limit_px)):
+                elif _reaches(-side, np.bool_(False), start, limit_px):
                     px, kind = limit_px, KIND_LIMIT
                 elif not (np.isfinite(o) and np.isfinite(c)) or c == o:  # a doji takes the stop (Q8)
                     px, kind = stop_px, KIND_STOP
-                elif c > o:
-                    if side > 0:
-                        px, kind = stop_px, KIND_STOP
-                    else:
-                        px, kind = limit_px, KIND_LIMIT
+                elif (ek == KIND_LIMIT) if inside else ((c > o) == (side > 0)):  # the stop came first
+                    px, kind = stop_px, KIND_STOP
                 else:
-                    if side > 0:
-                        px, kind = limit_px, KIND_LIMIT
-                    else:
-                        px, kind = stop_px, KIND_STOP
+                    px, kind = limit_px, KIND_LIMIT
             elif stop_touched:
                 px, kind = stop_px, KIND_STOP
             elif limit_touched:
                 px, kind = limit_px, KIND_LIMIT
-            if (kind != KIND_NONE and same_ib and not P.RT_SAME_BAR
-                    and not _can_same_bar(ek, kind, P.AMB, side, o, c, np.bool_(False))):
-                kind = KIND_NONE
             if kind == KIND_NONE:
                 continue
             if np.isfinite(o):
                 # R1b: an exit attached to a limit/stop entry exists only from its fill: a level already
                 # through then fills at the entry's raw fill, never the earlier open
                 ref = F[F_E_RAW, si, j] if same_ib and np.isfinite(F[F_E_RAW, si, j]) else o
-                if kind == KIND_STOP:
-                    px = pymin(ref, px) if side > 0 else pymax(ref, px)
-                else:
-                    px = pymax(ref, px) if side > 0 else pymin(ref, px)
+                if _reaches(-side, kind == KIND_STOP, ref, px):
+                    px = ref
             if P.HAS_EXEC_SRC[si]:
                 qpct = F[F_SX_STOP_Q, si, j] if kind == KIND_STOP else F[F_SX_LIMIT_Q, si, j]
             else:  # The ExitQty evaluated when the order was placed this bar.
                 qpct = LV[2, si, j] if kind == KIND_STOP else LV[3, si, j]
             sh0 = F[F_SHARES, si, j]
-            cost_route = route_slippage_slot(-side, 2 if kind == KIND_STOP else 1, 0 if px == o else 1,
+            at_open = not inside and px == o  # after an entry inside the bar the open is past
+            cost_route = route_slippage_slot(-side, 2 if kind == KIND_STOP else 1, 0 if at_open else 1,
                                             px, stop_px if kind == KIND_STOP else limit_px)
-            if P.RT_COMPOUNDED.size and kind == KIND_STOP and not attached and px == o and px != stop_px:
+            if (P.RT_COMPOUNDED.size and kind == KIND_STOP and not attached and at_open
+                    and np.float32(px) != np.float32(stop_px)):
                 cost_route = -2
             _close(P, St, W, t, si, j, px, kind, np.bool_(True), qpct, np.bool_(False), cost_route)
             if St.AI[AI_STATUS] != ST_OK:
@@ -7339,8 +7256,7 @@ def _fill_creation_time(P, St, W, t, n_sched, reentry, sel, cap_phase=0, opening
         stop = _olevel(P, St, t, si, j, raw_stop, side, np.bool_(True)) if np.isfinite(raw_stop) else raw_stop
         limit = _olevel(P, St, t, si, j, raw_limit, side, np.bool_(False)) if np.isfinite(raw_limit) else raw_limit
         extra = _lx_row(P, si, t, j)
-        px, kind, cls = _resolve(P, St, t, si, j, side, stop, limit, extra, raw_stop, raw_limit,
-                                 P.ENTRY_TIME[si])
+        px, kind, cls = _resolve(P, St, t, si, j, side, stop, limit, extra, P.ENTRY_TIME[si])
         W.p_stop[k] = stop
         W.p_limit[k] = limit
         W.p_frozen[k] = 0.0
@@ -7429,7 +7345,7 @@ def _fill_creation_time(P, St, W, t, n_sched, reentry, sel, cap_phase=0, opening
             stop = F[F_P_STOP, si, j]
             limit = F[F_P_LIMIT, si, j]
             px, kind, cls = _resolve(P, St, t, si, j, P.SIDE[si], stop, limit,
-                                     F[F_P_EXTRA, si, j], stop, limit, P.ENTRY_TIME[si])
+                                     F[F_P_EXTRA, si, j], P.ENTRY_TIME[si])
             if kind == KIND_NONE and rem and not (np.isfinite(stop) or np.isfinite(limit)):
                 if (P.ENTRY_TIME[si] == ET_THIS_CLOSE or P.ENTRY_TIME[si] == ET_NEXT_CLOSE
                         or (P.POM_CLOSE and P.ENTRY_TIME[si] == ET_NONE)):
@@ -7944,11 +7860,11 @@ def _close_exits(P, St, W, t):
             if limit_on and lfb >= 0 and (not P.TGT_WEEKLY_CLOSE[si] or _decision_due(P, si, t, j)):
                 lpx = _exit_level(P, St, W, t, si, j, np.bool_(False), lfb, bh, fe, W.open_pos[si], pend,
                                   np.bool_(False), _strat_cash(P, St, si))
-                lq = np.isfinite(lpx) and (not P.TGT_WEEKLY_CLOSE[si] or lpx > 0.0) and ((c >= lpx) if side > 0 else (c <= lpx))
+                lq = (not P.TGT_WEEKLY_CLOSE[si] or lpx > 0.0) and _reaches(-side, np.bool_(False), c, lpx)
             if stop_on and sfb >= 0 and (not P.TGT_WEEKLY_CLOSE[si] or _decision_due(P, si, t, j)):
                 spx = _exit_level(P, St, W, t, si, j, np.bool_(True), sfb, bh, fe, W.open_pos[si], pend,
                                   np.bool_(False), _strat_cash(P, St, si))
-                sq = np.isfinite(spx) and (not P.TGT_WEEKLY_CLOSE[si] or spx > 0.0) and ((c <= spx) if side > 0 else (c >= spx))
+                sq = (not P.TGT_WEEKLY_CLOSE[si] or spx > 0.0) and _reaches(-side, np.bool_(True), c, spx)
             if St.AI[AI_STATUS] != ST_OK:
                 return
             kind = KIND_STOP if sq else (KIND_LIMIT if lq else (KIND_MARKET if hit else KIND_NONE))

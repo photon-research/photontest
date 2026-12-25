@@ -25,19 +25,11 @@ def _run(targets, opens, *, options=None, capital=100_000., mode="off", unit="we
     return run_simulation(portfolio, selector_mode="realtest", options=opts)
 
 
-def _dual(*args, **kwargs):
-    loop = _run(*args, **kwargs)
-    core = _run(*args, **kwargs, mode="auto")
-    assert core.core_path == "core"
-    assert _digest(core) == _digest(loop)
-    return core
-
-
 @pytest.mark.parametrize("n", [2, 5])
 @pytest.mark.parametrize("price", [101., 99.])
 def test_equal_targets_share_gap_cash_and_expire_shortfall(n, price):
     targets = [[1. / n] * n] + [[np.nan] * n] * 3
-    state = _dual(targets, [[100.] * n, [price] * n, [80.] * n, [80.] * n])
+    state = _run(targets, [[100.] * n, [price] * n, [80.] * n, [80.] * n])
     expected = np.floor(min(100_000. / n / price, 1000. / n))
     assert state.shares[0].tolist() == [expected] * n
     assert state.cash[0] == pytest.approx(100_000. - expected * n * price)
@@ -49,7 +41,7 @@ def test_equal_targets_share_gap_cash_and_expire_shortfall(n, price):
 
 def test_decrease_funds_two_increases_even_when_sell_symbol_sorts_last():
     targets = [[0., 0., 1.], [.5, .5, 0.], [np.nan] * 3, [np.nan] * 3]
-    state = _dual(targets, [[100.] * 3, [100.] * 3, [102., 102., 101.], [80.] * 3])
+    state = _run(targets, [[100.] * 3, [100.] * 3, [102., 102., 101.], [80.] * 3])
     assert state.shares[0].tolist() == [495., 495., 0.]
     assert state.cash[0] == 20.
     assert state.target_state.working_orders == {}
@@ -63,14 +55,14 @@ def test_decrease_funds_two_increases_even_when_sell_symbol_sorts_last():
     ({"slippage_bps": 100.}, 490.),
 ])
 def test_clip_uses_lots_fill_costs_and_cash_floor(options, expected):
-    state = _dual([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101., 101.]], options=options)
+    state = _run([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101., 101.]], options=options)
     assert state.shares[0].tolist() == [expected, expected]
     assert state.cash[0] >= options.get("min_free_cash", 0.)
     assert state.target_state.working_orders == {}
 
 
 def test_whole_contracts_use_point_value_once():
-    state = _dual([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101., 101.]],
+    state = _run([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101., 101.]],
                   options={"point_value": 50.})
     assert state.shares[0].tolist() == [9., 9.]
     assert state.cash[0] == 9100.
@@ -78,14 +70,14 @@ def test_whole_contracts_use_point_value_once():
 
 @pytest.mark.parametrize("lot, expected", [(10., 490.), (.5, 493.5)])
 def test_cash_clip_rounds_down_to_the_configured_lot(lot, expected):
-    state = _dual([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101.25, 101.25]],
+    state = _run([[.5, .5], [np.nan, np.nan]], [[100., 100.], [101.25, 101.25]],
                   options={"qty_lot_size": lot})
     assert state.shares[0].tolist() == [expected, expected]
     assert state.cash[0] == 100_000. - 2. * expected * 101.25
 
 
 def test_leveraged_buying_power_is_shared_at_fill():
-    state = _dual([[1., 1.], [np.nan, np.nan]], [[100., 100.], [101., 101.]],
+    state = _run([[1., 1.], [np.nan, np.nan]], [[100., 100.], [101., 101.]],
                   options={"enable_leverage": True, "max_leverage": 2.})
     assert state.shares[0].tolist() == [990., 990.]
     assert state.cash[0] == -99_980.
@@ -96,14 +88,14 @@ def test_two_owners_share_the_common_clip():
     strategies = [AdvancedStrategy(name=name, position_mode="target", side="long", entry_setup="", exit_rule="",
         quantity_expr="goal", qty_type="weight", entry_time="next_open", exit_time="next_open")
         for name in ("first", "second")]
-    state = _dual([[.5], [np.nan]], [[100.], [101.]], strategies=strategies)
+    state = _run([[.5], [np.nan]], [[100.], [101.]], strategies=strategies)
     assert state.shares[:, 0].tolist() == [495., 495.]
     assert state.cash[0] == 10.
     assert state.target_state.working_orders == {}
 
 
 def test_reversal_closes_fully_before_clipping_new_leg():
-    state = _dual([[-1.], [1.], [np.nan], [np.nan]], [[100.], [100.], [101.], [80.]])
+    state = _run([[-1.], [1.], [np.nan], [np.nan]], [[100.], [100.], [101.], [80.]])
     assert state.shares[0, 0] == 980.
     assert state.target_state.side(0, 0) == 1
     assert state.cash[0] == 20.
@@ -119,13 +111,13 @@ def test_reversal_closes_fully_before_clipping_new_leg():
 def test_close_boundaries_share_oversubscribed_targets(timing):
     strategies = [AdvancedStrategy(name="target", position_mode="target", side="long", entry_setup="", exit_rule="",
         quantity_expr="goal", qty_type="shares", entry_time=timing, exit_time=timing)]
-    state = _dual([[600., 600.], [np.nan, np.nan]], [[100., 100.]] * 2, strategies=strategies)
+    state = _run([[600., 600.], [np.nan, np.nan]], [[100., 100.]] * 2, strategies=strategies)
     assert state.shares[0].tolist() == [500., 500.]
     assert state.target_state.working_orders == {}
 
 
 def test_cash_clip_rechecks_volume_after_owner_netting():
-    from tests.test_step_inputs import _dual as frame_dual
+    from tests.test_step_inputs import _simulate as frame_run
     from tests.test_target_step_inputs import _small_target
     import dataclasses
     strategies, frame, options = _small_target()
@@ -140,8 +132,8 @@ def test_cash_clip_rechecks_volume_after_owner_netting():
     frame.loc[(dates[1], "AAA"), "V"] = 100.  # D8: bar 2's volume budget is bar 1's volume
     strategies[0].quantity_expr = "seller"
     strategies.append(dataclasses.replace(strategies[0], name="buyer", quantity_expr="buyer"))
-    _, state, _ = frame_dual(strategies, frame, dict(options, max_volume_participation=1.))
-    assert state.core_path == "core"
+    _, state, _ = frame_run(strategies, frame, dict(options, max_volume_participation=1.))
+    assert state.core_path is None
     external = [f for f in state.target_state.fills if f.get("record_type") == "target_external_fill" and f["bar_index"] == 2]
     assert all(abs(f["signed_quantity"]) <= 100. for f in external)
     assert state.cash[0] >= 0.
@@ -151,7 +143,7 @@ def test_cash_clip_rechecks_volume_after_owner_netting():
 
 
 def test_carried_short_valuation_limits_leveraged_buying_power():
-    from tests.test_step_inputs import _dual as frame_dual
+    from tests.test_step_inputs import _simulate as frame_run
     from tests.test_target_step_inputs import _small_target
     strategies, frame, options = _small_target(expr="goal")
     dates = frame.index.get_level_values(0).unique()
@@ -160,15 +152,15 @@ def test_carried_short_valuation_limits_leveraged_buying_power():
     frame.loc[(dates[0], "AAA"), "goal"] = -1000.
     frame.loc[(dates[1], "BBB"), "goal"] = 3000.
     frame.loc[(dates[2], "AAA"), list("OHLC")] = np.nan
-    _, state, _ = frame_dual(strategies, frame, dict(options, enable_leverage=True, max_leverage=2.,
+    _, state, _ = frame_run(strategies, frame, dict(options, enable_leverage=True, max_leverage=2.,
                                                   rt_source_lifecycle=True))
-    assert state.core_path == "core"
+    assert state.core_path is None
     assert state.shares[0, 1] == 2000.
 
 
 def test_cash_clip_rechecks_account_caps_after_owner_netting():
     import dataclasses
-    from tests.test_step_inputs import _dual as frame_dual
+    from tests.test_step_inputs import _simulate as frame_run
     from tests.test_target_step_inputs import _small_target
     strategies, frame, options = _small_target()
     dates = frame.index.get_level_values(0).unique()
@@ -184,8 +176,8 @@ def test_cash_clip_rechecks_account_caps_after_owner_netting():
     strategies[0].quantity_expr = "seller"
     strategies.extend([dataclasses.replace(strategies[0], name="buyer", quantity_expr="buyer"),
                        dataclasses.replace(strategies[0], name="short", quantity_expr="short")])
-    _, state, _ = frame_dual(strategies, frame, dict(options, max_short_invested=0.))
-    assert state.core_path == "core"
+    _, state, _ = frame_run(strategies, frame, dict(options, max_short_invested=0.))
+    assert state.core_path is None
     target = state.target_state
     net = sum(target.side(si, 0) * state.shares[si, 0] for si in range(3))
     assert net == 0.

@@ -107,7 +107,7 @@ def _entries(strategy, frame, options, bar_core, monkeypatch):
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest([strategy], frame, options={**OPTIONS, **options}, initial_capital=100_000.0)
     monkeypatch.setattr(run_module, "run_simulation", real)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     result = [result] if isinstance(result, dict) else result
     return sorted(pd.Timestamp(item["bar_dates"][int(t["entry_date"])])
                   for item in result if item["strategy_name"] != "PORTFOLIO" for t in item["trades"])
@@ -122,7 +122,7 @@ def _first_bar_strategy(setup: str) -> AdvancedStrategy:
                             quantity=10, max_positions=1)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_engine_enters_on_the_overnight_session_first_bar(bar_core, monkeypatch):
     strategy = _first_bar_strategy(f"BarsLeft == {CME_SLOTS - 1} and SessionBarNum == 1")
     entries = _entries(strategy, _frame(CME_TWO_DAYS, "start"), {"timeframe": "1h", "calendar": "CME_Equity"},
@@ -130,7 +130,7 @@ def test_engine_enters_on_the_overnight_session_first_bar(bar_core, monkeypatch)
     assert entries == [pd.Timestamp("2025-01-06 23:00", tz="UTC")]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_engine_reads_date_bars_without_a_bar_label(bar_core, monkeypatch):
     stamps = pd.DatetimeIndex([pd.Timestamp(f"2025-01-{d:02d} 09:30") + pd.Timedelta(hours=h)
                                for d in (6, 7) for h in range(7)])

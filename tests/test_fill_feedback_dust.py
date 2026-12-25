@@ -5,7 +5,7 @@ less the first order. Treat a fill below the dust fraction of the model's
 position size as a missed entry."""
 from __future__ import annotations
 
-from tests.test_step_inputs import (_bar_fills, _book_after, _digest, _dual, _entry_key, _mid_trade, _simulate,
+from tests.test_step_inputs import (_bar_fills, _book_after, _digest, _entry_key, _mid_trade, _simulate,
                                     _small_book)
 
 LINK_DUST = 3.552713678800501e-15
@@ -27,7 +27,7 @@ def test_a_dust_entry_fill_leaves_the_model_flat_like_a_missed_entry() -> None:
     missed = dict(options, fill_corrections=_bar_fills(base, portfolio, target, **{key: 0.0}))
     after = _book_after(strategies, frame, dust, target + 1)
     assert not bool(after["active"][si, j]) and float(after["shares"][si, j]) == 0.0
-    _, dusted, _ = _dual(strategies, frame, dust)
+    _, dusted, _ = _simulate(strategies, frame, dust)
     _, zeroed, _ = _simulate(strategies, frame, missed)
     assert _digest(dusted) == _digest(zeroed)
     assert not any(abs(float(r["shares"])) < 1e-6 for records in dusted.trades for r in records)
@@ -60,7 +60,7 @@ def test_a_dust_deferred_entry_adopts_nothing() -> None:
               "filled_quantity": 0., "average_fill_price": None}
     deferred = dict(order_key=order_key("trend", "XXX", good, "entry", "buy", "market"),
                     filled_quantity=LINK_DUST, average_fill_price=None, deferred_entry_ts=original)
-    _, dusted, portfolio = _dual(strategies, frame, dict(options, fill_corrections=(missed, deferred)))
+    _, dusted, portfolio = _simulate(strategies, frame, dict(options, fill_corrections=(missed, deferred)))
     _, plain, _ = _simulate(strategies, frame, dict(options, fill_corrections=(missed,)))
     assert not dusted.active[0, portfolio.symbols.index("XXX")]
     assert _digest(dusted) == _digest(plain)

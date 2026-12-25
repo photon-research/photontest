@@ -496,7 +496,7 @@ CORPUS += (CorpusCase(
 
 
 def _realtest_statistics(scope: str):
-    from photontest.engine.core.corpus import realtest_statistics_case
+    from tests.engine_cases import realtest_statistics_case
 
     strategies, frame, options, _ = realtest_statistics_case(0, scope)
     return strategies, frame, {**options, 'bar_core': 'auto'}
@@ -511,7 +511,7 @@ CORPUS += tuple(CorpusCase(
 
 
 def _realtest_intraday_winamt(scope: str):
-    from photontest.engine.core.corpus import realtest_intraday_winamt_case
+    from tests.engine_cases import realtest_intraday_winamt_case
 
     strategies, frame, options, _ = realtest_intraday_winamt_case(0, scope)
     return strategies, frame, {**options, 'bar_core': 'auto'}

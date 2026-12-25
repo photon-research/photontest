@@ -33,6 +33,31 @@ def engine_spelled_names() -> frozenset[str]:
     return frozenset(names)
 
 
+@lru_cache(maxsize=1)
+def formula_words() -> frozenset[str]:
+    """The words of formulas, RealTest's included: a known word outside them is only spelled somewhere, as a column that some data have."""
+    from photontest.app_services.services.expression_validator import AGGREGATE_FUNCTIONS, CALENDAR_IDENTIFIERS, VALID_FUNCTIONS
+    from photontest.engine.indicator_registry import INDICATOR_REGISTRY
+    from photontest.expr_parser import _FUNC_SYNONYMS
+    from photontest.rts_import import _RTS_RESERVED_ITEM_NAMES
+
+    return _RTS_RESERVED_ITEM_NAMES | {str(name).casefold() for words in (
+        CALENDAR_IDENTIFIERS, VALID_FUNCTIONS, AGGREGATE_FUNCTIONS, INDICATOR_REGISTRY, _FUNC_SYNONYMS, _FUNC_SYNONYMS.values()) for name in words}
+
+
+def known_word(name: str, words: frozenset[str] | None = None) -> bool:
+    """Whether an engine may read this word in a formula. It reads a word that the source spells, one of RealTest's words, or one
+    built from a pattern, so "no" is certain. "Yes" is not: the word may work in other places only, and then the run says so.
+    With ``words`` only these count in place of what the source spells."""
+    from photontest.dsl_field_contract import is_runtime_identifier
+    from photontest.engine.indicator_registry import indicator_name_to_request
+
+    folded = name.casefold().lstrip("?@$")
+    return (folded in (formula_words() if words is None else words) or words is None and folded in engine_spelled_names()
+            or folded.startswith(("_", "rt_", "stat_", "s.", "t.", "ta."))
+            or is_runtime_identifier(folded) or indicator_name_to_request(folded) is not None)
+
+
 def _text_tokens(value: Any, out: set[str], seen: set[int]) -> None:
     if isinstance(value, str):
         out.update(token.casefold() for token in _IDENTIFIER.findall(value))

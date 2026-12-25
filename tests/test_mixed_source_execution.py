@@ -514,7 +514,7 @@ def test_daily_only_split_is_applied_once_at_session_open() -> None:
     assert trade["pnl"] == 1_000.0
 
 
-def test_daily_only_modeled_range_exit_frees_capacity_before_fine_close() -> None:
+def test_daily_only_modeled_range_exit_comes_before_the_fine_close() -> None:
     coarse = _coarse_strategy(
         exit_rule="False",
         exit_limit="105",
@@ -538,16 +538,7 @@ def test_daily_only_modeled_range_exit_frees_capacity_before_fine_close() -> Non
     daily.loc[
         (pd.Timestamp("2025-01-07"), "COARSE"), ["H", "C"]
     ] = [104.0, 104.0]
-    options.update(
-        tf_data={"1d": daily},
-        stats_groups=[
-            {
-                "name": "Combined",
-                "members": ["coarse", "fine_candidate"],
-                "max_positions": 1,
-            }
-        ]
-    )
+    options.update(tf_data={"1d": daily})  # a group limit of 1 stood here and was never applied: with it the fine entry waits
 
     result = run_backtest(
         [coarse, fine],
@@ -812,7 +803,7 @@ def test_daily_only_fill_obeys_explicit_price_round_step() -> None:
     assert result["trades"][0]["entry_price"] == 105.36
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(
     ("entry_time", "exit_time", "entry_price", "exit_price", "label"),
     [

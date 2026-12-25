@@ -1,4 +1,5 @@
 """photontest robust: questions about one result, on cases planted so that the answer is known."""
+import html
 import json
 
 import numpy as np
@@ -61,9 +62,9 @@ def test_the_answers_read_the_run_test_shows(case):
     script, data = case
     plain = build_report(run_rts(script, data=data, engine_options=RUST).results)["book"]
     result = ask(script, data)
-    assert [answer["id"] for answer in result["answers"]] == ["settings", "costs", "best_trades", "timing", "resamples", "market", "money"]
+    assert [answer["id"] for answer in result["answers"]] == ["settings", "past", "best_trades", "resamples", "costs", "market", "money", "timing"]
     assert {key: result["book"][key] for key in plain} == plain  # 1x is the plain run, to the last digit
-    assert result["answers"][1]["numbers"]["steps"][0]["net_profit"] == plain["net_profit"]
+    assert answers(result)["costs"]["numbers"]["steps"][0]["net_profit"] == plain["net_profit"]
     text = json.dumps(result).casefold()
     for word in ("trust", '"yes', '"no"', "is robust", "grade"):
         assert word not in text
@@ -163,9 +164,26 @@ Strategy: Spike
     found = answers(ask(script, data, copies=50, vary=[name]))["settings"]
     assert found["numbers"]["rank"] == 1 and found["numbers"]["losing"] > 0
     assert "lose money" in found["look_closer"]
-    # Both numbers of the rule moved together: the fitted pair is the best of 51.
+    assert found["look_closer"].count("the middle one") == 1  # its numbers once, though two limits are met
+    # Both numbers of the rule moved together: the fitted pair is the best of the 49 that trade (one never does) and itself.
     both = answers(ask(script, data, copies=50, vary=[row["name"] for row in list_numbers(script) if row["value"] in (27.0, 40.0)]))
-    assert both["settings"]["numbers"]["rank"] == 1 and "best 5% (1 of 51)" in both["settings"]["look_closer"]
+    assert both["settings"]["numbers"]["rank"] == 1 and "this is the best of 50 nearby settings: " in both["settings"]["look_closer"]
+
+
+def test_a_neighbour_that_never_trades_does_not_lose(tmp_path):
+    """Asked for more falling days than it counts, a rule is never true: that says nothing about money, and its fall of 0% is no fall."""
+    rng = np.random.default_rng(5)
+    closes = 100 * np.cumprod(1 + rng.normal(0.004, 0.01, 400))
+    script = tmp_path / "falls.rts"
+    script.write_text(TREND.replace("C > Slow and C > MA(C, 5)", "CountTrue(C < C[1], 3) = 3").replace("C < Slow", "C > C[1]") % "")
+    from photontest.rts_variants import list_numbers
+    names = [row["name"] for row in list_numbers(script) if row["value"] == 3.0]
+    found = answers(ask(script, bars(tmp_path / "bars.csv", {"AAA": closes}), copies=50, vary=names))["settings"]
+    numbers = found["numbers"]
+    never = sum(count > length for length, count in numbers["tried"])
+    assert never == numbers["never_traded"] == 3
+    assert numbers["max_drawdown_pct"][0] > 0
+    assert f"{numbers['losing']} lose money, 3 never trade." in " ".join(found["notes"])
 
 
 @pytest.mark.parametrize("losing, said", [(4, False), (5, True)])
@@ -173,11 +191,63 @@ def test_losing_neighbours_are_look_closer_from_one_in_ten(losing, said):
     from photontest.research.robust import _settings
     days = pd.Series(0.0, index=pd.bdate_range("2024-01-01", periods=9))  # too short to cut in two
     row = lambda profit: {"status": "completed", "numbers": {"a": 1}, "facts": {"days": days, "base": days.index[0], "trades": [], "book": {
-        "net_profit": profit, "trades": 9, "annual_return_pct": profit, "max_drawdown_pct": 5.0}}}
+        "net_profit": profit, "trades": 9, "annual_return_pct": profit, "max_drawdown_pct": 5.0, "sharpe": profit}}}
     answer = _settings(row(1.0), [row(-1.0)] * losing + [row(2.0)] * (50 - losing), [{"name": "data.a@3:7", "value": 5.0, "line": 3, "_at": ("data", "a", "", 0, 0)}], 99, 0, set(),
                        (None, None), "")
     assert f"{losing} lose money" in " ".join(answer["notes"])
     assert (answer["look_closer"] is not None) is said
+
+
+@pytest.mark.parametrize("never, losing, of_ten, said", [
+    (45, 0, 5, ["45 of 50 nearby settings never trade"]),  # a rule that falls silent when a number moves is sensitive
+    (45, 1, 5, ["45 of 50 nearby settings never trade", "1 of 5 nearby settings lose money"]),
+    (4, 4, 46, []),
+    (5, 0, 45, ["5 of 50 nearby settings never trade"]),
+    (50, 0, 0, ["50 of 50 nearby settings never trade"]),
+])
+def test_neighbours_that_never_trade_are_look_closer_from_one_in_ten(never, losing, of_ten, said):
+    from photontest.research.robust import _settings
+    days = pd.Series(0.0, index=pd.bdate_range("2024-01-01", periods=9))
+    row = lambda profit, trades=9: {"status": "completed", "numbers": {"a": 1}, "facts": {"days": days, "base": days.index[0], "trades": [], "book": {
+        "net_profit": profit, "trades": trades, "annual_return_pct": profit if trades else None, "max_drawdown_pct": 5.0 if trades else 0.0, "sharpe": profit}}}
+    rows = [row(0.0, 0)] * never + [row(-1.0)] * losing + [row(2.0)] * (of_ten - losing)
+    moved = [{"name": "data.a@3:7", "value": 5.0, "line": 3, "_at": ("data", "a", "", 0, 0)}]
+    answer = _settings(row(1.0), rows, moved, 99, 0, set(), (None, None), "")
+    assert (answer["look_closer"] or "").split("; ") == (said or [""])
+    assert answer["numbers"]["max_drawdown_pct"] == ([5.0, 5.0, 5.0] if of_ten else None)
+
+
+@pytest.mark.parametrize("nearby, said", [(4.9, True), (5.0, False)])
+def test_a_middle_neighbour_that_makes_less_than_half_is_look_closer(nearby, said):
+    from photontest.research.robust import _settings
+    days = pd.Series(0.0, index=pd.bdate_range("2024-01-01", periods=9))
+    row = lambda annual: {"status": "completed", "numbers": {"a": 1}, "facts": {"days": days, "base": days.index[0], "book": {
+        "net_profit": 1.0, "trades": 9, "annual_return_pct": annual, "max_drawdown_pct": 5.0, "sharpe": annual / 10}}}
+    moved = [{"name": "data.a@3:7", "value": 5.0, "line": 3, "_at": ("data", "a", "", 0, 0)}]
+    answer = _settings(row(10.0), [row(11.0)] * 4 + [row(nearby)] * 46, moved, 99, 0, set(), (None, None), "")
+    assert (answer["look_closer"] is not None) is said
+    assert answer["line"] == f"The middle one of 50 nearby settings makes {nearby}% a year (Sharpe {nearby / 10:.2f}), this one 10.0% (1.00)."
+
+
+@pytest.mark.parametrize("best, said, line", [
+    (10.6, None, "Without the best five, 49% of the profit is left."),  # rules that trade rarely hang on fewer trades
+    (30.0, "nothing is left without the best five trades", "Nothing is left without the best five trades.")])
+def test_the_line_shows_what_is_left_and_only_nothing_is_look_closer(best, said, line):
+    from photontest.research.robust import _best_trades
+    days = pd.Series(0.001, index=pd.bdate_range("2024-01-01", periods=60))
+    trades = [(best, 0.01, "S", "AAA", "2024-01-02")] * 5 + [(10.0, 0.01, "S", "AAA", "2024-01-02")] * (10 if best < 30 else 0) + [
+        (-5.0, 0.01, "S", "AAA", "2024-01-02")] * (10 if best < 30 else 2)
+    answer = _best_trades({"trades": trades, "days": days, "compounded": True, "years": 0.25})
+    assert (answer["look_closer"], answer["line"]) == (said, line)
+
+
+def test_the_memory_of_the_past_is_said_for_many_symbols_only():
+    from types import SimpleNamespace as Row
+    from photontest.research.robust import _memory
+    index = Row(entries=[Row(section="data", key="a"), Row(section="data", key="b"), Row(section="strategy", key="quantity")])
+    frame = lambda symbols: pd.DataFrame({"C": 1.0}, index=pd.MultiIndex.from_product([range(1000), range(symbols)], names=["date", "symbol"]))
+    assert _memory(frame(1000), index, 20.0) == "" == _memory(None, index, 20.0)
+    assert " up to 3 GB of memory more" in _memory(frame(10000), index, 20.0)  # 10 million rows x 8 bytes x 2 items x 20 years
 
 
 def test_best_trades_on_one_basis(case):
@@ -255,8 +325,8 @@ def test_days_set_aside_are_left_out_and_neighbours_count_as_tries(case):
     result = ask(script, data, copies=6)
     assert result["period"]["end"] == "2021-05-31" and "set aside" in result["holdout_note"]
     assert answers(result)["market"]["numbers"]["end"] == "2021-05-31"
-    assert "tries of this script: 7" in result["tries"]
-    assert "tries of this script: 7" in ask(script, data, copies=6)["tries"]  # the same settings again
+    assert "tries of this script, with these questions: 7" in result["tries"]
+    assert "tries of this script, with these questions: 7" in ask(script, data, copies=6)["tries"]  # the same settings again
     assert default_registry_path().exists() and ask(script, data, trial_log=False)["tries"] is None
 
 
@@ -281,11 +351,16 @@ def test_command_line_and_python_give_the_same_numbers(case, tmp_path, capsys):
     printed = json.loads(capsys.readouterr().out)
     assert printed["answers"] == json.loads(json.dumps(ask(script, data)["answers"]))
     assert main([*argv, "--output", str(tmp_path / "out")]) == 0
+    short, page = capsys.readouterr().out, (tmp_path / "out" / "robust.html").read_text()
+    lines = [f"{row['answer']}  {row['question']}  {row['line']}" for row in printed["conclusion"]]
+    assert [" ".join(line.split()) for line in short.split("Does it hold up?\n")[1].split("\n", 1)[1].splitlines()[:len(lines)]] == [" ".join(line.split()) for line in lines]
+    assert all(html.escape(row["line"]) in page for row in printed["conclusion"]) and "Higher costs" not in short
+    assert main([*argv, "--tables"]) == 0
     text = capsys.readouterr().out
     assert "recommendation" not in (tmp_path / "out" / "robust.html").read_text()
     for title in ("Sensitivity to these settings", "Higher costs", "Without the best five trades",
                   "Resamples of this run", "Market exposure"):
-        assert title in text and title in (tmp_path / "out" / "robust.html").read_text()
+        assert title in text and title in page
     assert text.index("more runs") < text.index("Sensitivity")
     assert main(["robust", str(script), "--data", data, "--vary", "Nope"]) == 2
 
@@ -350,7 +425,7 @@ def test_the_start_of_day_balance_includes_that_days_deposit():
 def test_resamples_add_days_up_as_the_run_does():
     from photontest.research.robust import _resamples
     days = pd.Series([0.5, -0.4], index=pd.bdate_range("2024-01-01", periods=2))
-    facts = {"entered": days, "total_return": 0.1, "fall_of_start": False, "book": {"max_drawdown_pct": 40.0, "sharpe": 0.7}}
+    facts = {"entered": days, "total_return": 0.1, "fall_of_start": False, "years": 0.01, "book": {"max_drawdown_pct": 40.0, "sharpe": 0.7}}
     numbers = _resamples({**facts, "compounded": False})
     assert numbers["numbers"]["return"]["p95"] == pytest.approx(1.0)
     assert _resamples({**facts, "compounded": True})["numbers"]["return"]["p95"] == pytest.approx(1.25)
@@ -411,7 +486,7 @@ def test_how_much_money_fits_by_hand(flat):
     assert numbers["account"] == near(10_000) and numbers["first"] == {"THIN": near(10_000)}
     assert [row["one_in_twenty"] for row in numbers["by_account"][:2]] == [near(0.1), near(0.3)]
     assert answer["notes"][0] == "From $10,000 on, half of the THIN orders are more than 1% of what THIN usually trades in a day."
-    assert answer["look_closer"] == "the run's own account reached $100,000, more than that"
+    assert answer["look_closer"] == "its orders get large from an account of $10,000 on, and this one reached $100,000"
     wide = flat(("WIDE", PERCENT))
     assert wide["numbers"]["account"] == near(10_000_000) and wide["look_closer"] is None
     both = flat(("THIN", PERCENT), ("WIDE", PERCENT))
@@ -467,7 +542,7 @@ def test_a_symbol_that_trades_on_one_day_in_five_takes_no_money(flat, tmp_path):
     prices.to_csv(tmp_path / "rare.csv", index=False)
     answer = flat(("THIN", PERCENT), data=str(tmp_path / "rare.csv"))
     assert answer["numbers"]["account"] == 0 and answer["numbers"]["by_account"][0]["one_in_twenty"] is None
-    assert "or it hardly trades" in answer["notes"][0] and answer["look_closer"] is None
+    assert "or it hardly trades" in answer["notes"][0] and "large at any account" in answer["look_closer"]
     json.dumps(answer, allow_nan=False)
 
 

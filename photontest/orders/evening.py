@@ -47,8 +47,35 @@ def opens(day: Any) -> pd.Timestamp:
     return (pd.Timestamp(day).normalize() + pd.Timedelta(hours=9, minutes=30)).tz_localize("America/New_York")
 
 
+def waiting(old_prices: Mapping[str, Any], lacks: Mapping[str, int], symbols: int, *, last: pd.Timestamp, due: pd.Timestamp,
+            now: pd.Timestamp) -> str:
+    """Why the last session cannot be used yet, or "". ``old_prices``: the symbols without it; ``lacks``: how many sessions each
+    symbol that counts is behind."""
+    if last < due or len(old_prices) > max(1, symbols / 10):  # not one halted symbol: the download is broken
+        return (f"{', '.join(sorted(old_prices))}: no price of the last session yet. If one is no longer traded, take it out of "
+                "the script. Later:")
+    until = opens(due) + pd.Timedelta(hours=14.5)  # Yahoo is late for an hour or two, never for a night
+    if now < until and (late := ", ".join(sorted(symbol for symbol, sessions in lacks.items() if sessions == 1))):
+        return (f"{late}: no price of the last session yet. Run this again later; from {until:%H:%M} New York time on it goes on "
+                f"without {late}.")
+    return ""
+
+
+def unpriced(symbol: str, day: pd.Timestamp) -> str:
+    return f"{symbol} has no price since {day:%m/%d/%y}"
+
+
 def money(price: float) -> str:
     return f"{price:.2f}" if price >= 10 else f"{price:.4f}"
+
+
+def default_folder() -> Path:
+    return Path.home() / "PhotonTest" / "evening"
+
+
+def load(folder: Path) -> dict[str, Any]:
+    saved = folder / "book.json"
+    return json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {"scripts": {}, "yours": {}}
 
 
 def write(folder: Path, books: Mapping[str, Any]) -> None:
@@ -114,9 +141,8 @@ class Evening:
         for rows in self.bars.values():
             rows.index = pd.DatetimeIndex(rows.index).tz_localize(None).normalize()
         self.days = pd.DatetimeIndex(sorted(set().union(*(rows.index for rows in self.bars.values()))))
-        if self.last < due or len(old_prices) > max(1, len(self.bars) / 10):  # not one halted symbol: the download is broken
-            raise NoSheet("WAITING FOR PRICES", f"{', '.join(sorted(old_prices))}: no price of the last session yet. If one is no "
-                          "longer traded, take it out of the script. Later:", self.command)
+        if why := waiting(old_prices, {}, len(self.bars), last=self.last, due=due, now=now):
+            raise NoSheet("WAITING FOR PRICES", why, self.command)
         if now >= opens(order_date):
             raise NoSheet("EXPIRED", f"The open of {order_date:%m/%d/%y} is over. After today's close:", self.command)
         if fresh := self.book is None:
@@ -127,13 +153,11 @@ class Evening:
             raise NoSheet("CHECK THE ACCOUNT", "", self.command)  # ``main`` asks for all scripts at once
         held = {row["symbol"] for row in self.book["rows"]}
         lacks = {symbol: int((self.days > rows.index[-1]).sum()) for symbol, rows in self.bars.items() if symbol in held | {*old_prices}}
-        until = opens(due) + pd.Timedelta(hours=14.5)  # Yahoo is late for an hour or two, never for a night
-        if now < until and (late := ", ".join(sorted(symbol for symbol in held if lacks[symbol] == 1))):
-            raise NoSheet("WAITING FOR PRICES", f"{late}: no price of the last session yet. Run this again later; from {until:%H:%M} "
-                          f"New York time on it goes on without {late}.", self.command)
+        if why := waiting(old_prices, {symbol: lacks[symbol] for symbol in held}, len(self.bars), last=self.last, due=due, now=now):
+            raise NoSheet("WAITING FOR PRICES", why, self.command)
         self.halted = {symbol for symbol, sessions in lacks.items() if sessions}
         self.notes = [f"Nothing was run since {pd.Timestamp(self.book['missed']):%m/%d/%y}."] if self.book["missed"] else []
-        self.notes += [f"{symbol} has no price since {self.bars[symbol].index[-1]:%m/%d/%y}, so this sheet has no order for it."
+        self.notes += [f"{unpriced(symbol, self.bars[symbol].index[-1])}, so this sheet has no order for it."
                        + (" Your shares count at that price." if symbol in held else "") for symbol in sorted(self.halted)]
         return seed(last, [{**row, "day": self.session(row["day"])} for row in self.book["rows"]], self.book["cash"] + self.worth())
 
@@ -424,16 +448,32 @@ def ask(folder: Path, accounts: list[Evening], books: dict[str, Any], shows: str
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="photontest evening", description="Tomorrow's orders, from what your broker shows.")
-    parser.add_argument("scripts", nargs="*", help="a script to follow from now on")
+    parser.add_argument("scripts", nargs="*", help="a script to make sheets for from now on")
     parser.add_argument("--shows", metavar="ANSWER", help='what your broker shows: y, n, "1 40, 2 60 @ 511.80" or "value 98400"')
-    parser.add_argument("--drop", metavar="SCRIPT", help="stop following this script")
-    parser.add_argument("--folder", type=Path, default=Path.home() / "PhotonTest" / "evening", help=argparse.SUPPRESS)
+    parser.add_argument("--drop", metavar="SCRIPT", help="make no more sheets for this script")
+    parser.add_argument("--auto", action="store_true", help="start by itself every evening from now on")
+    parser.add_argument("--message", metavar="ADDRESS", help="with --auto: where a message goes when there is something to do, an ntfy "
+                        'topic (https://ntfy.sh/a-long-name-only-you-know) or the webhook of a chat; "" for none')
+    parser.add_argument("--stop", action="store_true", help="no longer start by itself")
+    parser.add_argument("--alone", action="store_true", help=argparse.SUPPRESS)  # what the scheduler starts
+    parser.add_argument("--folder", type=Path, default=default_folder(), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     folder = args.folder.expanduser()
     command = "photontest evening" + ("" if args.folder == parser.get_default("folder") else f' --folder "{folder}"')
-    saved = folder / "book.json"
-    books = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {"scripts": {}, "yours": {}}
+    books = load(folder)
     follows = books["scripts"]
+    if args.auto or args.message is not None or args.stop or args.alone:
+        from photontest.orders import evening_alone
+
+        if args.scripts or args.shows or args.drop:
+            parser.error(f"first the scripts and the answer, then {command} --auto")
+        if args.alone:
+            return evening_alone.alone(folder, command)
+        try:
+            print(evening_alone.switch(folder, not args.stop, args.message))
+        except (OSError, ValueError) as problem:
+            parser.error(str(problem))
+        return 0
     for script in (str(Path(script).expanduser().resolve()) for script in args.scripts):
         if script not in follows:
             if not Path(script).is_file():
@@ -441,24 +481,34 @@ def main(argv: list[str]) -> int:
             moved = next((old for old in follows if Path(old).name == Path(script).name and not Path(old).is_file()), None)
             follows[script] = follows.pop(moved, None)
     if args.drop and follows.pop(str(Path(args.drop).expanduser().resolve()), None) is None:
-        parser.error(f"{args.drop} is not followed. These are: {', '.join(follows)}")
-    if not follows and not args.drop:
+        parser.error(f"{args.drop} has no sheets. These have: {', '.join(follows)}")
+    if not follows and not args.drop and not any((folder / "follow").glob("*.json")):
         parser.error(f"the first evening needs a script: {command} dip.rts")
+    accounts, text, good = make(folder, command, books, args.shows, dropped=bool(args.drop))
+    print(f"{text}\nSaved as {folder / 'today.txt'}")
+    return 0 if good and all(account.ready for account in accounts) else 1
+
+
+def make(folder: Path, command: str, books: dict[str, Any], shows: str | None, *, dropped: bool = False
+         ) -> tuple[list[Evening], str, bool]:
+    """One evening: every script's side, the page as it is saved, and whether each frozen script went well."""
+    from photontest.research import follow
+
     (folder / "old").mkdir(parents=True, exist_ok=True)
     for page in folder.glob("today*"):  # an old sheet never stays under today's name
         page.replace(folder / "old" / f"{datetime.fromtimestamp(page.stat().st_mtime):%Y%m%d_%H%M%S_%f}_{page.name}")
     (folder / "today.txt").write_text(f"NO SHEET\n\nThis run did not come to its end.\n    {command}\n", encoding="utf-8")
     write(folder, books)
-    accounts = [Evening(folder, books, script, again=args.shows is not None, command=command + ("" if book else f' "{script}"'))
-                for script, book in follows.items()]
+    accounts = [Evening(folder, books, script, again=shows is not None, command=command + ("" if book else f' "{script}"'))
+                for script, book in books["scripts"].items()]
     for account in accounts:
         account.run()
     new = "".join(f' "{account.script}"' for account in accounts if account.asking and account.book["last"] is None)
-    question = ask(folder, accounts, books, args.shows, command + new) if any(account.asking for account in accounts) else ""
+    question = ask(folder, accounts, books, shows, command + new) if any(account.asking for account in accounts) else ""
     pages = [("Your answer", question)] * bool(question) + sorted(
         [(account.label, account.page) for account in accounts if not (question and account.asking)],
         key=lambda page: page[1].startswith(("ORDERS", "NOTHING")))
-    text = pages[0][1] if len(pages) == 1 else "No script is followed any more.\n" if not pages else "\n".join([
+    text = pages[0][1] if len(pages) == 1 else "No script has sheets any more.\n" * dropped if not pages else "\n".join([
         *(f"{label}: {page.splitlines()[0]}" for label, page in pages), "", *(f"======== {label} ========\n{page}" for label, page in pages)])
     if ready := [account for account in accounts if account.ready]:
         for account in ready:
@@ -472,6 +522,7 @@ def main(argv: list[str]) -> int:
                            f"    {command} --shows {how(lines, ready)[len(HOW) + 1:-1]}", ""])
         if not question:
             write(folder, books)
+    lines, good = follow.evening(folder / "follow")
+    text += ("\n*** FROZEN SCRIPTS ***\n\n" if text else "") + lines + "\n" if lines else ""
     (folder / "today.txt").write_text(text, encoding="utf-8")
-    print(f"{text}\nSaved as {folder / 'today.txt'}")
-    return 0 if all(account.ready for account in accounts) else 1
+    return accounts, text, good

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 
 from photondesk.models import (
     CodeExportOut,
+    CompareFileRequest,
     ExplainRequest,
     ProbeOut,
     ProbeRequest,
@@ -205,6 +206,18 @@ async def start_run(session_id: str, body: RunStart | None = None):
         raise HTTPException(status_code=400, detail="RTS runs need a session opened from an .rts file")
     if (body.open_holdout or body.reopen) and kind != "rts_test":
         raise HTTPException(status_code=400, detail="Only the Test of a script can open the days set aside")
+    if body.follow:
+        from photondesk.routes.script_reports import script_follows
+        from photontest.research.follow import KEPT_OPEN
+        frozen = script_follows(session).get(body.follow)
+        if kind != "rts_test" or frozen is None:
+            raise HTTPException(status_code=404, detail="This script has no such follow")
+        path, frozen = frozen
+        return await _get_run_manager().submit_run(
+            session_id, None, source={"source_text": frozen["text"], "source_format": "rts", "source_kind": "session"},
+            rts={"kind": kind, "origin_path": session.origin_path, "source_text": frozen["text"], "follow": str(path),
+                 "data": frozen["data"], "bindings": frozen["bindings"], "engine_options": {**frozen["options"], **KEPT_OPEN},
+                 **body.model_dump(include={"include_pnl_attribution", "include_refused_entries"}, exclude_none=True)})
     if not body.rerun and not body.open_holdout:
         # Nothing changed: show the earlier run at once (the user can still run it again).
         earlier = await _reusable_run(session, kind, body, portfolio_config)
@@ -355,6 +368,21 @@ def explain_run_trade(session_id: str, run_id: str, body: ExplainRequest) -> dic
         return explain_run_entry(run, strategy=body.strategy, symbol=body.symbol, date=body.date,
                                  trade_index=body.trade_index, refused=refused, **_script_source(session_id, run_id))
     except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{session_id}/runs/{run_id}/compare-file")
+def compare_run_with_file(session_id: str, run_id: str, body: CompareFileRequest) -> dict:
+    """Since when the trades in a CSV file differ from this run's, and why. The file is not kept."""
+    from photondesk.services.file_compare import compare_file
+
+    run = _get_run_store().get(run_id)
+    if run is None or run.session_id != session_id:
+        raise HTTPException(status_code=404, detail="Run not found")
+    strategies = _get_run_store().get_strategy_data(run_id).get("strategy_metrics") or []
+    try:
+        return compare_file(run, strategies, body.name, body.text, **_script_source(session_id, run_id))
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

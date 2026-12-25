@@ -14,11 +14,11 @@ def _run(strategy, matrices, mode, **options):
     state = run_simulation(portfolio, selector_mode='realtest',
                            options=dict(options, bar_core=mode))
     if mode == 'auto':
-        assert state.core_path == 'core'
+        assert state.core_path is None
     return state
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_local_latent_close_entry_fills_at_open_slot(mode):
     from tests.test_fill_latency import _strat, _mats
     strategy = _strat()
@@ -30,7 +30,7 @@ def test_local_latent_close_entry_fills_at_open_slot(mode):
     assert trade['entry_price'] == 102.  # bar1 raw open101 + OpenSlip1
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_local_rebalance_trim_uses_close_slot(mode):
     from tests.test_p5_rebalance import _strat, _mats
     state = _run(_strat(qty=100.), _mats([[100.]] * 5), mode,
@@ -40,7 +40,7 @@ def test_local_rebalance_trim_uses_close_slot(mode):
     assert trims and all(trade['exit_price'] == 97. for trade in trims)
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_local_exit_drain_uses_close_slot(mode):
     from tests.test_engine_exit_volume_cap import _strat, _mats
     strategy = _strat(exit_rule='bars_held == 2')
@@ -52,7 +52,7 @@ def test_local_exit_drain_uses_close_slot(mode):
     assert sum(trade['shares'] for trade in state.trades[0]) == 80.
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_local_pyramid_trailing_close_uses_close_slot(mode):
     from tests.test_p5_pyramiding import _strat, _mats
     state = _run(_strat(max_pyramid=1, qty=10.),
@@ -86,14 +86,14 @@ def _route_slip_run(frame, bar_core, **options):
     return [(t["entry_date"], t["shares"], t["entry_price"]) for t in result["trades"]]
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_a_frozen_order_repriced_by_its_route_formula_is_clipped_to_the_cash(mode):
     """The frozen 100 shares fit at 10; the OpenSlip formula that reads the fill size prices them at 10.20, so the
     order is cut to the cash there, floored to whole shares (98), as for a size-priced cost."""
     assert _route_slip_run(_route_slip_frame(), mode) == [(2, 98., 10.2)]
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 @pytest.mark.parametrize('delayed_open, expected', [(5., (3, 100., 5.2)), (12., (3, 81., 12.2))])
 def test_a_latent_market_order_is_clipped_at_its_delayed_execution(mode, delayed_open, expected):
     """fill_latency_bars=1: the order queued at 10 (10.20 with its size) fills a bar later at that bar's open. The
@@ -102,7 +102,7 @@ def test_a_latent_market_order_is_clipped_at_its_delayed_execution(mode, delayed
     assert _route_slip_run(_route_slip_frame(delayed_open), mode, fill_latency_bars=1) == [expected]
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 @pytest.mark.parametrize('leverage, reason', [(False, 'cash_exhausted'), (True, 'leverage_buying_power_exhausted')])
 def test_a_latent_order_cut_to_zero_names_its_binding_limit(mode, leverage, reason):
     """The delayed open (3,000) leaves no whole share: with a cash account the cash is the limit, under 2x leverage

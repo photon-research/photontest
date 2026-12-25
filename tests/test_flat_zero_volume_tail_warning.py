@@ -40,12 +40,12 @@ def _run(frame, bar_core, monkeypatch):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = run_module.run_backtest(strategy, frame, 100_000, {"bar_core": bar_core})
-    assert states[0].core_path == ("core" if bar_core == "auto" else None)
+    assert states[0].core_path == None
     events = [e for e in result.get("warning_events") or [] if e.get("handler") == "flat_zero_volume_tail"]
     return result, events, [str(w.message) for w in caught]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_flat_zero_volume_tail_is_reported_with_dates(bar_core, monkeypatch):
     result, events, messages = _run(_frame(flat_tail=3), bar_core, monkeypatch)
     assert [e["symbol"] for e in events] == ["DEAD"]
@@ -55,7 +55,7 @@ def test_flat_zero_volume_tail_is_reported_with_dates(bar_core, monkeypatch):
     assert any("DEAD: data ends in 3 flat zero-volume bars" in m for m in messages)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_warning_changes_no_results(bar_core, monkeypatch):
     flagged, events, _ = _run(_frame(flat_tail=3), bar_core, monkeypatch)
     assert events
@@ -68,7 +68,7 @@ def test_warning_changes_no_results(bar_core, monkeypatch):
     np.testing.assert_array_equal(flagged["portfolio_equity_curve"], clean["portfolio_equity_curve"])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_single_flat_zero_volume_bar_is_not_flagged(bar_core, monkeypatch):
     _, events, _ = _run(_frame(flat_tail=1), bar_core, monkeypatch)
     assert not events

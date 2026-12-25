@@ -171,14 +171,15 @@ def script_tool(name, args, roots):
             headings = list(re.finditer(r'^(#{1,6})\s+(.+)$', text, re.M))
             for index, heading in enumerate(headings):
                 title = heading.group(2).casefold()
-                if section not in {title, re.sub(r'^\d+\.\s*', '', title)}:
+                if section not in {title, re.sub(r'^\d+\.\s*|\s*\(photontest\)$', '', title)}:
                     continue
                 end = next((h.start() for h in headings[index + 1:]
                             if len(h.group(1)) <= len(heading.group(1))), len(text))
                 text = text[heading.start():end]
                 break
             else:
-                raise ValueError(f'Unknown language guide section: {args["section"]}')
+                raise ValueError(f'Unknown language guide section: {args["section"]}. The sections: '
+                                 + ', '.join(h.group(2) for h in headings if len(h.group(1)) in {2, 3}))
         return {'text': text}
     path = script_path(args['path'], roots)
     if name == 'read_script':

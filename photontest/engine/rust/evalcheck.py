@@ -37,10 +37,36 @@ def check_expressions(texts, frame, *, options=None, rel=1e-6, base_timeframe="1
     positions and infinities still agree); ``exact=None`` reads the
     ``PHOTON_RUST_COMPARE_EXACT`` switch.
     """
+    from photontest.engine.rust.compare import exact_from_env
+
+    if not np.isfinite(rel) or rel < 0:
+        raise ValueError("rel must be finite and non-negative")
+    if exact is None:
+        exact = exact_from_env()
+    reports = {}
+    for text, (oracle, actual) in expression_values(texts, frame, options=options, base_timeframe=base_timeframe)[1].items():
+        expected = oracle.ravel()
+        actual = actual.ravel()
+        nan_agree = bool(np.array_equal(np.isnan(expected), np.isnan(actual)))
+        finite = np.isfinite(expected) & np.isfinite(actual)
+        same_nonfinite = bool(np.array_equal(np.isposinf(expected), np.isposinf(actual))
+                              and np.array_equal(np.isneginf(expected), np.isneginf(actual)))
+        delta = np.abs(actual[finite] - expected[finite]) / np.maximum(1., np.abs(expected[finite]))
+        maximum = float(np.max(delta, initial=0.))
+        precision = np.finfo(oracle.dtype).eps if oracle.dtype.kind == "f" else 0.
+        tolerance = 0. if exact else max(float(rel), 8 * precision)
+        within = (bool(np.array_equal(actual[finite], expected[finite])) if exact
+                  else maximum <= tolerance)
+        reports[text] = ExpressionCheck(maximum, nan_agree, str(oracle.dtype), tolerance,
+                                        nan_agree and same_nonfinite and within)
+    return reports
+
+
+def expression_values(texts, frame, *, options=None, base_timeframe="1d"):
+    """``(symbols, {text: (Python's values, the Rust core's)})``, each a (symbols, rows) matrix over the union calendar."""
     import photon_rust_core
     from photontest import AdvancedStrategy
     from photontest.engine.run import run_backtest
-    from photontest.engine.rust.compare import exact_from_env
     from photontest.engine.rust.lower import canonical_clock, lower
     from photontest.engine.rust.spec import prepare_static_inputs
     from photontest.expr_ast import Variable, walk
@@ -49,11 +75,7 @@ def check_expressions(texts, frame, *, options=None, rel=1e-6, base_timeframe="1
 
     texts = list(texts)
     if not texts:
-        return {}
-    if not np.isfinite(rel) or rel < 0:
-        raise ValueError("rel must be finite and non-negative")
-    if exact is None:
-        exact = exact_from_env()
+        return [], {}
     clock = canonical_clock(base_timeframe)
     if clock not in {"1h", "1d"}:
         raise ValueError("evalcheck supports daily and hourly base_timeframe")
@@ -113,20 +135,5 @@ def check_expressions(texts, frame, *, options=None, rel=1e-6, base_timeframe="1
     rust_spec._CORE_CALLED = True  # starts the core's thread pool (research.forked)
     columns = photon_rust_core.evaluate(program.to_json(), nodes, offsets, t, *fields, bar_ms,
                                         symbol_names=captured["symbols"], extra_columns=extra_columns)
-    reports = {}
-    for text, oracle, column in zip(texts, reference, columns, strict=True):
-        expected = oracle.T.ravel()
-        actual = np.asarray(column)
-        nan_agree = bool(np.array_equal(np.isnan(expected), np.isnan(actual)))
-        finite = np.isfinite(expected) & np.isfinite(actual)
-        same_nonfinite = bool(np.array_equal(np.isposinf(expected), np.isposinf(actual))
-                              and np.array_equal(np.isneginf(expected), np.isneginf(actual)))
-        delta = np.abs(actual[finite] - expected[finite]) / np.maximum(1., np.abs(expected[finite]))
-        maximum = float(np.max(delta, initial=0.))
-        precision = np.finfo(oracle.dtype).eps if oracle.dtype.kind == "f" else 0.
-        tolerance = 0. if exact else max(float(rel), 8 * precision)
-        within = (bool(np.array_equal(actual[finite], expected[finite])) if exact
-                  else maximum <= tolerance)
-        reports[text] = ExpressionCheck(maximum, nan_agree, str(oracle.dtype), tolerance,
-                                        nan_agree and same_nonfinite and within)
-    return reports
+    return captured["symbols"], {text: (oracle.T, np.asarray(column).reshape(symbols, rows))
+                                 for text, oracle, column in zip(texts, reference, columns, strict=True)}

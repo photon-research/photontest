@@ -664,8 +664,13 @@ def _resolved_params(fn: Callable[..., Any], params: Mapping[str, Any], where: s
             resolved.update(value)
         else:
             resolved[pname] = value
-    if resolved.get("weight") == 1 and resolved["weight"] is not True and getattr(fn, "__photontest_tree__", None) is not None:
-        del resolved["weight"]  # a whole book is keyed as one without the parameter, so a live log keeps its key
+    tree = getattr(fn, "__photontest_tree__", None)
+    if tree is not None:  # a weight that is the tree's own is left out: a live log from before it was a parameter fits
+        from photontest.tree._book import own_weights
+
+        own = {**own_weights(tree), "weight": 1}
+        resolved = {name: value for name, value in resolved.items()
+                    if name not in own or isinstance(value, bool) or value != own[name]}
     return resolved
 
 
@@ -761,9 +766,12 @@ def script_column_provider(config: Mapping[str, Any]) -> Any:
     compute = _column_compute(alias, target, fn, out, info, params, resolved, warmups, causal_check,
                               _pass_identity(fn, info, target, resolved, warmups))
     tree = getattr(fn, "__photontest_tree__", None)
-    return FeatureProviderDefinition(name=alias, outputs=(alias,), compute=compute,
-                                     live_support="backtest_only" if tree is not None and tree.times else "supported",
-                                     history_bars_required=0)
+    one_event = tree is not None and len(tree.events) == 1
+    return FeatureProviderDefinition(
+        name=alias, outputs=(alias,), compute=compute, history_bars_required=0,
+        live_support="backtest_only" if one_event else "supported",
+        live_reason=("a weights book that trades at the next open alone (slot next_open, or decision times) runs in "
+                     "backtests only; live and paper take the slots close_to_close, overnight and day") if one_event else "")
 
 
 def _plain(value: Any) -> Any:
@@ -1307,6 +1315,7 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, i
                 raise FeatureProviderError(f"{where}: input {name!r} is made by a feature provider in this run; "
                                            "inputs must be columns of the loaded data")
         from photontest.causal_check import TESTS
+        from photontest.engine.rust.spec import _intraday_sessions
         from photontest.series import align, compose, read_series, series_specs
         from photontest.tree import _live
         from photontest.tree._book import FoldSettings, Lazy
@@ -1403,7 +1412,8 @@ def _column_compute(alias: str, target: str, fn: Callable[..., Any], out: str, i
             entry["outputs"] = _kept_outputs(shared, fn, info, out, resolved) if is_tree else info.outputs
             entry["settings"] = FoldSettings(live=entry["hold"], workers=int(options.get("fold_workers") or 1),
                                              keep=None if compared or not is_tree else frozenset(entry["outputs"]),
-                                             calendar=options.get("calendar") or None)
+                                             calendar=options.get("calendar") or None,
+                                             sessions=lambda rows: _intraday_sessions(options, rows, None))
             try:
                 entry["full"] = evaluate(load, index, names, entry["has"], entry["settings"], entry["clock"],
                                          entry["daily"])

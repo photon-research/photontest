@@ -76,20 +76,20 @@ def _run(tmp_path: Path, bar_core: str, *, bbb_setup: int, aaa_jan9_close: float
     return trades.assign(entry_day=trades["entry_date"].dt.strftime("%Y-%m-%d"))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_exit_on_the_same_bar_frees_the_slot_control(tmp_path, bar_core):
     trades = _run(tmp_path, bar_core, bbb_setup=209, aaa_jan9_close=99.0)
     assert list(zip(trades["symbol"], trades["entry_day"])) == [("AAA", "2024-01-04"), ("BBB", "2024-01-10")]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_next_bar_exit_signal_does_not_free_the_slot(tmp_path, bar_core):
     trades = _run(tmp_path, bar_core, bbb_setup=208, aaa_jan9_close=99.0)
     # native a_exit_lookahead: BBB is skipped (max positions) on Jan 9
     assert list(zip(trades["symbol"], trades["entry_day"])) == [("AAA", "2024-01-04")]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_jan9_open_decision_ignores_the_jan9_close(tmp_path, bar_core):
     # the two runs differ only in AAA's Jan 9 close, after BBB's Jan 9 open decision
     with_exit = _run(tmp_path / "exit", bar_core, bbb_setup=208, aaa_jan9_close=99.0)

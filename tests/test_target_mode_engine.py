@@ -524,7 +524,7 @@ def test_target_tracker_percent_uses_own_marked_equity() -> None:
     np.testing.assert_array_equal(state.equity_curves[:, 0], [1000., 1000.])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_target_nonpositive_equity_records_an_error_decision_and_continues(bar_core) -> None:
     # TGT-6: non-positive planning equity raised ValueError and ended the run. The decision
     # now records an error (as planner errors do), nothing trades, and the run continues.
@@ -537,7 +537,7 @@ def test_target_nonpositive_equity_records_an_error_decision_and_continues(bar_c
     state = run_simulation(compiled, selector_mode="realtest",
                            options={"liquidate_on_end": False, "bar_core": bar_core})
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
     decisions = state.target_state.decisions
     assert [d["status"] for d in decisions] == ["planned", "planned", "error", "error"]
     assert decisions[2]["error_type"] == "ValueError"

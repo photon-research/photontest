@@ -1,5 +1,428 @@
 # Changelog
 
+## 0.12.0
+
+Released 2026-12-25.
+
+### Scripts: one check for every command
+
+Every command now prepares a script in the same way. No script that a test ran stops now, and no result moves.
+
+- **A script that cannot run is named with its file and line everywhere**: in a test, a report and `photontest robust`, and also in
+  `load()` and the audit, which now refuse what `photontest -check` refuses: a bar to come (`C[-1]`), `Median(C * V, 5)`, or an item of
+  Library or Data that reads its own last value beside an average (`On: If(C > MA(C, 200), 1, On[1])`).
+- **Live refuses a rule that reads a bar to come** (`C > C[-1]`), as every test does. The live reader let it through.
+- **`check: ok` now says that prices and history are checked by the test.** The check of an Optimize reads the trials that will run, and
+  refuses a grid of more than 5,000 trials, as the run does.
+- **These run now:** a Parameter, a Data item or a column of a Scan with the name `WalkForward`; `Reduce:` with a word such as `SessionVWAP`;
+  the engine option `stats_groups` given as a list. A script with a `WalkForward:` section still stops, and the message says what to use.
+- From Python, `import_rts` no longer refuses a function that PhotonTest does not know, because you may supply its values yourself. The
+  check, `load()` and every run refuse it.
+
+### PhotonDesk and live trading
+
+- **"Can this script trade on paper?" in PhotonDesk is answered without PhotonLive too.** The window behind **Paper trade this** names
+  what is in the way, with the line and what to write instead, or says what the script may buy: the answer of
+  `photontest -check SCRIPT --live`.
+- **When PhotonLive does not run, every `photontest-live` command that needs it says so first, and how to start it**: also `enable`,
+  `disable`, `run`, `flatten` and `kill-switch activate` without `--yes`, and `photonoms`.
+
+### More scripts on the fast engine
+
+- **These ran on the Python engine and run on the Rust core now, with the same trades:** a Session of the whole day (`0:00 - 24:00`) beside
+  `Hour`, `BarTime` or a date; `Hour` and `BarTime` read on a daily clock; `Extern(~Daily, ...)` in a 4-Hour strategy, and any slower clock read
+  from another; `DailySetup` in a Daily or 4-Hour strategy.
+- `photon-rust-core` 0.1.6. **It runs on Python 3.10 and 3.11 too**, where PhotonTest had only the Python engine before.
+
+### One Python engine, nothing to prepare after an install
+
+- **The Python engine had two versions of itself:** a plain loop, and a compiled copy that took about 10 minutes and several GB to build after
+  each install. The copy is no longer used. Results do not change: both gave the same trades.
+- **A run the Rust core cannot take starts at once**, and is slower than the prepared copy was: 3 to 77 seconds for ten ordinary runs, where the
+  copy took up to 1.5. The run says that it uses the slower engine, and why. Of 853 ordinary scripts 14 still use it.
+- **A sweep that needs the slower engine says how long it will take**, after its first test: "About 2 hours for the 199 tests left: this strategy
+  uses the slower Python engine, because ...".
+- `Avg(C, 1 + 2)` in a rule on a position: the plain loop stopped at a count written as arithmetic, where the copy ran it. It runs it now.
+- `photontest warmup` stays as a command and has nothing to do. The option `bar_core` is accepted and has no effect.
+
+## 0.11.2
+
+Not released by itself: everything below came out with 0.12.0.
+
+### Check your old results: numbers in a column of type "object" or "category"
+
+- **Numbers stay numbers. Numbers move.** A column of your own that holds numbers but has the type `object` or `category`
+  (`df.dtypes`) was taken for text: each value became its place in the alphabetical list, 10 below 9. So a threshold or a
+  `#Rank` on it decided on wrong numbers, on both engines and live, without a word. Such a column comes from
+  `np.where(condition, 1.0, None)`, from a database that returns `Decimal`, from `pd.Categorical([9, 10])`, or from a merge
+  that mixes types.
+- **You are affected only if** a formula reads such a column. Text keeps its codes, also numbers written as text ("10") and a column that mixes
+  numbers and words. PhotonTest does not say so: turn it into numbers with `df["Signal"].astype(float)`.
+
+### Check your old results: limits of a StatsGroup in Python strategies
+
+- **A limit of a StatsGroup was left out without a word** in a strategy written in Python that did not set `selector_mode`, or set it to
+  `"turns"` or `"global"`. Two strategies in a group with `max_positions` 5 held up to 10. It concerns `max_positions`,
+  `max_new_positions`, `max_invested`, `max_long_invested`, `max_short_invested`, `max_long_exposure`, `max_short_exposure`,
+  `max_net_exposure`, `min_net_exposure` and `max_gross_exposure`. The default selector now keeps them, on the fast engine. **Numbers
+  move** for such a strategy: run its tests again. Where the Python engine runs it (`core="python"`, `"turns"`, `"global"`), the run stops,
+  names the limit and says what to set. Scripts (`.rts`) and `selector_mode="realtest"` were right.
+- **A misspelled limit in `stats_groups`** (`max_position`, `MaxSameSym`) was left out as well. The run stops now and names the right word.
+- **Live with `core: python` is not cured yet:** such a book is still switched on and trades past the limit without a word.
+  Set `selector_mode: realtest` under `portfolio_options`: then the limit is kept. `emit_next_bar_orders` leaves it out as
+  well, with the same way round. On the Rust core, the default, a live book with such a limit was refused when it was switched
+  on; it runs now and keeps the limit.
+
+### Check your old results: weight books sized by their own return (`t.vol_target`, `t.drawdown_ladder`, `t.drawdown_brake`, `t.vol_ratio`, `t.inverse_vol`, your own blocks)
+
+- **`t.drawdown_ladder` (`DrawdownLadder` in a script) added the night and the day up.** A stock held from 100 over an open at 110
+  to a close at 121 has earned 21 %, and the ladder counted 10 % and 10 %. So a step could come a day early or late. It now
+  counts the shares the account holds. In two of three made-up markets a book that trades at the close changed, by at most
+  1.4 % of its curve; one with all three slots changed in all three, by at most 1.7 %.
+- **A `day` part with `t.vol_target`, `t.drawdown_brake`, `t.vol_ratio` or `t.inverse_vol`** measured its day from the open, while
+  its shares are counted at the close before. In the same markets books with `t.vol_target` or `t.inverse_vol` changed by at most
+  0.08 % of the curve. A decision on a day without a bar no longer counts as a gain that the account did not have.
+- **A gain or a loss over a missing bar now counts in `t.vol_target`, `t.drawdown_brake`, `t.vol_ratio` and `t.drawdown_ladder`.**
+  They missed it, so a book of stocks and crypto in one run lost every Monday of its stocks. Check your old results if you hold
+  stocks beside crypto, or stocks with halts or holes in their data, with one of these blocks. On made-up markets the curves of
+  books beside crypto changed by 0.6 % to 4.6 % over four years, with the ladder by up to 5.9 %; with one day in 500 missing by at
+  most 1.0 %, with the ladder by up to 3.5 %. `day` parts do not change.
+- **The look-ahead check no longer raises a false alarm on such data.** A symbol that misses bars had too few of its own for its
+  warm-up in the short history the check gives it. The check now fills such bars for that one test. Up to 6 of 14 books beside
+  crypto were refused without reason. Data without missing bars is checked as before.
+- **If such a book trades live or on paper, it can buy or sell a little at its first event after the upgrade**, because
+  `t.vol_target`, `t.drawdown_brake`, `t.vol_ratio`, `t.drawdown_ladder`, a block of your own that reads `returns` and, in a
+  `day` part, `t.inverse_vol` then size it by the corrected numbers. The upgrade report does not show it: it repeats the days
+  already traded with the weights they were traded with.
+- **A block of your own that reads `returns` changes as `t.vol_target` does**: in a `day` part, and in every part when a
+  symbol misses bars. That is a function you give to `t.overlay(...)`, such as `kelly` or `var_cap` from our recipes. One that
+  does not read `returns` gives the same results as before.
+- Where every symbol has all its bars, `close_to_close` and `overnight` parts change only by the ladder. A book in which no
+  block reads the book's return does not change.
+
+### New
+
+- **"Can live read this script?" is answered by PhotonTest alone: `photontest -check SCRIPT --live`.** It needs no server,
+  account or keys. It reads the script as a live start would and names everything that is in the way, with the line and what
+  to write instead. The start still tests the script on today's prices and looks at the account. `photontest-live paper
+  SCRIPT`, and **Paper trade this** in PhotonDesk with PhotonLive, give the same answer. For `ExitStop`, `ExitLimit`,
+  `EntryLimit` and `EntryStop` they say what works today, such as `ExitRule: C < FillPrice * 0.95`. When PhotonLive does not
+  run, `photontest-live` says so and how to start it (`enable`, `disable`, `run` and `flatten` once you add `--yes`).
+- **Three short scripts that work as they are,** in the test and on a paper account: the 200-day line with a band, buy the dip,
+  and a monthly ETF rotation. `photontest quickstart` leaves them in your scripts folder, and **New script** in PhotonDesk offers
+  them. A new script starts with `AccountType: Cash`, and with `Calendar: NYSE` on Yahoo's prices of US symbols.
+- **"Does it hold up?" answers in one line per question.** `photontest robust SCRIPT`, the Robustness page of a run in
+  PhotonDesk and the agent tool ask up to eight questions and answer each with "fine" or "look closer" and the number that
+  says why. "No answer" gives the reason. `--tables` prints what stands behind each line; on the page a click opens it.
+- **New question: its numbers, chosen by the past.** The script runs once more, and each January its numbers change to those
+  of the nearby settings that were best until then. The line compares that result with the script as written. It needs about
+  six years of trades.
+- **PhotonDesk says when a saved result is out of date.** When a later version corrected something that the script or strategy
+  uses, the run says what, and the list of runs shows a small clock. Test again to see whether it changes: the saved result
+  stays in the list, and you can compare the two there. The list of corrections starts with 0.11.0.
+- **"Paper trade this" asks for a new test** when a later version corrected something that the last test of the script used.
+- **PhotonDesk says from which day a run and its benchmark count**, when the first trade comes after the first bar shown. Two
+  scripts on the same prices could otherwise show two numbers for SPY without a reason.
+- **Weights books: decide in the evening, trade at the next open.** `slot="next_open"` (in a script `Slot: NextOpen`) is the timing of
+  `pt.backtest_weights` for a whole book: decided at the close, bought at the next open, held until the open after that. It needs no
+  auction, so it runs on weekly, monthly and hourly bars, crypto and futures too. All parts of a book use it or none does;
+  backtests only for now. `examples/weight_books/next_open_book.py` and `next_open_book.rts` are a complete book, and
+  [the guide](docs/guides/WEIGHT_BOOKS.md#which-slot) has the four daily timings side by side.
+- **A volatility target over the whole weights book**: `event_overlays=[t.vol_target(0.10, lookback=60)]` (in a script
+  `EventOverlays: VolTarget(target = 0.10, lookback = 60)`) holds a book of several slots at one volatility.
+- **`t.vol_target` takes the bars in a year of your data**: `t.vol_target(0.10, 60, bars_per_year=365)` for crypto days, 52 for
+  weeks, 1764 for hourly stock bars; in a script `VolTarget(target = 0.10, lookback = 60, bars_per_year = 365)`. Without it the
+  block counts 252 as before, and the line in the run's notes now names the number to write.
+- **A part's weight is a parameter in Python too**, as it is in a script: `pt.weights("Core", book, trend__weight=0.5)`, in a sweep as
+  well. `trend__weight=0` makes that part hold nothing, which shows what it adds (the book still waits for its warm-up); it no longer needs a `t.scale(1)` on
+  every part.
+- **`pt.summary` names the slots of a weights book**, because one table of weights gives different results by timing.
+
+### Live trading
+
+- **`photontest-live status` says "last run" and "next run", in New York time.** `preview` right after a run says when to ask again,
+  and doubts the newest bar only until its close is final.
+- **`photontest-live setup` asks where your phone should ring** and sends a first message there: a topic of the free ntfy app, or a
+  chat's webhook. `validate` warns when there is no alert address. A webhook in your own configuration takes `format: text`.
+  A webhook that answers with a redirect no longer counts as delivered.
+
+### Smaller changes and fixes
+
+- `LogFile` in an `Import` section is a note and no longer stops the script. PhotonTest writes no import log.
+- `Year` and `Month` also work in a Python strategy with its own clock (`decision_timeframe`) on the slower Python engine.
+- When a formula names a column that the data does not have, the run says so. It said that the fast engine lacks the name.
+- `photontest -test` shows SPY, bought and held, from the first trade day on, as the account's yearly return counts and as
+  PhotonDesk shows it. It counted SPY from the first day of the prices, so the two lines stood for different years.
+- An option that is given as a table, such as `split_matrix`, stopped a run on the Rust core with "truth value of an array".
+  Now `core="rust"` says that the table is not supported yet and runs on the Python engine; `rust_only` refuses it by name.
+
+## 0.11.1
+
+Not released by itself: everything below came out with 0.12.0.
+
+### Check your old scripts: lines that did not count
+
+A script line that PhotonTest did not understand or use could be left out without a word, so the test was not the one you wrote.
+Such a line now stops the script, and the message gives its line number and what to write. Scripts without these forms give the
+same results. 0.11.0 and earlier have the faults. `photontest -check SCRIPT` names every line that
+stops now; the cases marked **Numbers move** run without an error.
+
+- **The first line of a section without its colon was left out.** `Side Short` as the first line under `Strategy: Dip` gave a long
+  strategy, and `MaxPositions 1` under a StatsGroup gave a group without the limit. Write `Side: Short`.
+- **Two `Using:` lines in a StatsGroup: only the last one counted**, so the limit missed the other strategies. The lines are one list
+  now, as in a Strategy. **Numbers move** for such a script.
+- **An item written twice in one block:** a limit of a StatsGroup, a column of Results and similar kept the last line without a word.
+  It stops now, as it did in a Strategy. Keep one. `MaxExposure` and `MaxGrossExp` are two names of one limit and count as one item.
+- **`QtyType: Percent` without `Quantity` bought far too much**, about 2,000 times an account of 100,000 at a price of 50. `QtyType: Value` without
+  `Quantity` bought almost nothing. Both now take 100% of the account, as RealTest does and as `Shares` did. **Numbers move** for such
+  a script. A script that writes `Quantity` was right.
+- **`Combined(Shares = 0)` in `EntrySetup` was always true**, and so was `Shares = 0` beside another condition in `Extern(@Name, ...)`. The
+  entry did not wait for the other strategies. It stops now. Write `Extern(@Name, Shares = 0)` as a condition of its own, with the name
+  of a strategy or a StatsGroup; that form was right.
+- **`DynamicSizing: True` ignored `MaxPositions`, `MaxSetups`, `Side: Short`, `AllowNoVolume: False`, `Compounded: False`, an `Allocation` other than the
+  account and a `QtyRound` other than 0 or 1.** Each stops now. To hold a few symbols only, give the others the target 0; a target below 0 is a
+  short; a factor belongs in `Quantity`.
+- **`DynamicSizing: True` over several symbols traded only one symbol a day** when `MaxPerTurn` was left out or 1. The others waited for the next
+  day, or the next month with a month-end rule. In RealTest all symbols that are due trade on one day, whatever `MaxPerTurn` says, and now they do here.
+  **Numbers move** for such a script; one with `MaxPerTurn: 0` was right. The order sheet had the same fault.
+- **A second `Combined:` or a second StatsGroup of the same name replaced the first**, also from an Include file. It stops now and names both lines. Put
+  the limits into one.
+- **A section without its colon** (`Settings`, `Strategy Dip`) lost its block, **and text beside a section that takes no name**
+  (`Combined: MaxPositions: 1`) was lost. Both stop now.
+- **An empty `Quantity:` hid the size written in a template.** An empty `Quantity`, `QtyType`, `Side`, `MaxPositions`, `MaxSetups` or `AllowNoVolume` stops
+  now. Give it a value or remove the line.
+
+### Check your old results: walk-forward tests, fixed
+
+Three faults in how a walk-forward test cut its windows. **Old walk-forward numbers change, and another setting can win:
+run them again and choose again.** Ordinary tests, `-optimize`, live books and orders are not touched.
+
+- **Walk-forward of an imported script: the numbers of a test window also counted the warm-up days before it.** One window
+  showed a profit of 12,003 where its own days made 2,628. Sharpe, profit, worst fall and walk-forward efficiency were wrong; the
+  window's curve and its return were right. The validation scores of cross-validation had the same fault.
+  - **You were affected only if** you ran `walk_forward_optimize_portfolio`, `cross_validated_optimize_portfolio` or their agent
+    tools on a script loaded into Python, or a walk-forward optimization on a portfolio saved from one.
+- **A long average was tested as a shorter one.** A test window read only 60 days before it, and a rolling training window none, so
+  `MA(C, 200)` was an average of 60 days at first. Short settings won too easily. Every window now reads all earlier bars, so an
+  indicator has the value it has in one long run. Trading starts where it did: at the training window, and `warmup_bars` before
+  the test window. Validation runs of a cross-validation do the same; its training runs still read only their own days, so held-out
+  prices cannot move the choice.
+  - **You were affected only if** a formula looks back further than 60 bars, or the training window was rolling (not anchored).
+  - **It takes longer,** because every window reads all earlier bars: about a tenth longer with anchored windows, a third with rolling ones.
+  - With `use_available_bars: False` an early window trades as soon as its entry rule has its values. A stop or a size that needs
+    more days than there are yet is missing until then.
+- **PhotonDesk, Robustness, fixed walk-forward: the first day of every window was lost**, from its return, Sharpe and worst fall and
+  from the joined curve. With 21-day windows that was one day in 21. The app works an old answer out again when you ask for it.
+- **Agents, `run_rolling_oos_test`: the first day of the run was missing** from its first window and from the whole-run Sharpe that the
+  windows are compared with.
+- **A training window counts its first day too**, as a test window does, so its score moves a little. `walk_forward_script` did so for all
+  but the first day of the data; its windows were right otherwise.
+- A walk-forward that was stopped in an older version cannot be resumed: start it again into a new output.
+- `MetricsCalculator(...).table()` of a cut result showed its first return twice and left out the last one.
+
+### Changed results and defaults
+
+- **Three faults of stops, targets and sales in parts are fixed**, two of them known issues of 0.11.0:
+  - A script that sells a part (`ExitQty`, `ExitLimitQty`, `ExitStopQty`) rounds to the nearest lot, as RealTest does. The last share
+    used to stay and keep its place, which could make a result look much too good. Remove a `+ 0.5` that you added for it. `ExitNum`
+    is 1 at the first exit, as in RealTest; it was 0.
+  - A stop or limit exactly at a bar's high or low counts as reached.
+  - On the bar of a limit or stop entry, a stop or target counts when the bar reached it after the entry. One that is already due at
+    the entry price comes first, the stop before the target. `rt_same_bar_entry_exit_policy` chose the earlier rule and is dropped.
+  - A stop or limit exit on the bar of its entry pays `StopSlip` or `LimitSlip`, also when its price is that bar's open. A bar that
+    opens exactly at a level costs the same at every cent price; 9.79 paid another slip than 9.75.
+  - `StopSlip` and `LimitSlip` formulas that read market data, such as `StopSlip: C * 0.001`, read the bar before the fill, as RealTest
+    does. For an exit inside a bar they read that bar's own close, which was not known yet. **Numbers move** for such a script. On the
+    day after a missing bar such a formula finds no value and charges nothing, so that result looks a little better than it is. Use a
+    fixed slip, or data without holes (known bug).
+  - A Python strategy with a `qty_round` formula and a part of a stop or limit exit no longer reads the formula on the bar it fills
+    inside. It could read that bar's close. Use a number as `qty_round` there all the same (known bug).
+  - **If you trade live:** orders for a part can have another size, and a target or stop touched exactly that the broker did not fill
+    is now sold at that day's close.
+- **Trade import: a cell that is no number is left out and counted.** `photontest import-trades` read an unreadable profit as 0 and
+  counted it as a trade, took a missing side as long, and lost a symbol named NA. One reader for every format now leaves such a
+  cell empty; the import leaves out a trade without a profit and says how many. `normalize_realtest_trades` refuses an
+  unreadable profit.
+- **The agent tool `run_regime_analysis` labels a day by the close of the day before.** It used the day's own close, so a fall made
+  its own day a bear day: SPY itself read -115% a year in bear markets, and +30% with the new label. Ask again where you used its
+  numbers. `detect_volatility_regimes` had the same fault.
+- **31 formulas on the Rust core, which used the slower Python engine before:** `BBMid`, `BBWidth`, `BBPct`, `BBTrend`, `Variance`,
+  `BBTopF`, `BBBotF`, `BBPctF`, `BBWidthF`, `MinN`, `MaxN`, `Stoc`, `TR` and `TrueRange`, `WMA`, `HMA`, `DEMA`, `TEMA`, `VWMA`, `WillR`, `CMF`, `CMO`, `PPO`, `UO`, `MFI`, `SumSQ`, `KCMid`,
+  `Slope` and `LinReg` in scripts, and `Beta` and `StdErr` of two series in a Library or Data item. The values are the same, on the same bars, with two exceptions, both for the better:
+  - On a day when a symbol has no bar and others trade, these formulas count the symbol's own bars. The Python engine counted the
+    empty day in some (`BBWidth`, `Stoc`, `MFI`) and gave no value for the next bars in others (`WillR`, `HMA`, `UO`).
+  - `MFI` of a symbol that lists later than others waits for its own bars. The Python engine counted the days before its listing.
+  Some places still use the Python engine, and the run says so: `WMA`, `HMA`, `BBTopF` and the like on a clock slower than the test's
+  bars, and `Beta` and `StdErr` of two series outside a Library or Data item.
+- **Cost files for stocks: auction orders no longer pay a spread.** `write_cost_library` charged half a spread for orders in the
+  opening and closing auction, about 28 bps at the open in a mid-sized stock. An auction order gets the official price: it now
+  pays about 1 bp at the open and 0.3 at the close, plus a part that grows with the order's share of the auction. Stop orders cost
+  1.1 times a midday market order, before 1.6 times. Write your `costs.rts` again to get the new numbers; an old file keeps its own.
+
+### New
+
+- **Since when do these trades differ, and why?** `photontest import-trades FILE --against SCRIPT`, `pt.compare_trades(result, FILE)`
+  and **Compare with a file** beside a run's Export in PhotonDesk read a trade list of RealTest or PhotonTest, Alpaca's account
+  activities, or any table with a day, a symbol, buy or sell, shares and a price. The answer is one sentence about the first
+  order that differs, with the cause when it explains 19 of 20 such orders, and both sides' orders around that day. In the app
+  nothing runs again and the file is not kept.
+- **`photontest follow SCRIPT` freezes a script and watches it on new days.** `photontest evening` tests the frozen text again and
+  adds each new day after your order sheets: the day, the result so far and the largest fall. A day that an old price changed is
+  named with both values. In PhotonDesk, **Freeze and follow** stands under a Test's numbers.
+- **The evening run starts by itself.** `photontest evening --auto`, or the switch in PhotonDesk's settings, lets the
+  computer's own scheduler start it each hour (Linux, macOS and Windows). It works from 45 minutes after the US market has
+  closed: until then Yahoo's closes can still move, by up to 0.044% on the day we measured. It makes the order sheets without
+  a question when no order of yours can have filled since your last answer, and asks otherwise. With `--message ADDRESS` your
+  phone gets one message when there are orders, a question or missing prices. `photontest evening --stop` ends it.
+- **The signal report compares dated events with symbols that have none nearby.** Earnings come in seasons, so on the day of
+  one the other symbols are full of events of their own, and against them a rise after the event looked like a fall. A
+  condition that is true only on the days of an event file (`EventListFile`) is now compared with symbols without an event
+  around those bars, and each column says how many days it compares. A price condition keeps its comparison.
+- **Compare: how alike are these runs?** **Correlation** beside the equity chart shows how closely the daily returns of the chosen
+  runs move together, and names the closest pair above 0.7. The guide
+  [How much of each finished run](docs/guides/PORTFOLIO_BOOKS.md#how-much-of-each-finished-run) blends them in a few lines of Python.
+- **The report of a Python run stands beside any symbol.** `pt.write_report(result, "results", data=data, benchmark="QQQ")`; SPY stays
+  the default. A run without a trade says so in one sentence, a script's too.
+- **The look-ahead check of a script runs everywhere.** `photontest -test SCRIPT --check-columns` runs it, and PhotonDesk
+  and the agent tools take the run option `check_columns`; they refused it before. A run whose check passed says so in one
+  line.
+- **PhotonDesk: a tracker is no part of the account.** It trades beside the account, but its trades counted in the
+  Account row of the Strategies tab, in the trade numbers of a chosen period, in the longest winning and losing streaks
+  and in the shuffled trades of the Monte Carlo test; its profit had a share in "Contrib %" and in the stacked chart. It
+  is left out of all of these now, for stored runs too, and shown as `Name (tracker)`. A shared page no longer lists it
+  among the strategies. The agent tools' `n_trades` and HTML report count the account's trades alone too.
+- **`pt.summary` says how long a weights book waits before its first trade** (its longest warm-up), and whether the yearly
+  return and the Sharpe count those bars: a script's count from the first trade, a Python run's from the first bar, so the
+  same book can show two numbers. It says so when the wait is at least 2 % of the run.
+- **Weight books say what the account does with them**, each in one line of `pt.summary`, a script's too, with the way out:
+  - the longs and the shorts add up to more than the account (150 % long with 150 % short runs at 300 %: only their difference is
+    limited);
+  - an account cap such as `max_gross_exposure: 1.0` is one *dollar* when the option `exposure_mode: "weight"` is missing. The
+    example on the page about target positions had this mistake and bought nothing;
+  - the book asks for a symbol on a day when it is not in the universe (`is_in_universe`);
+  - `t.vol_target` counts 252 bars a year, also on crypto days, hours and weeks: with a target of 10 % such books ran at 12.4 %,
+    14.7 % and 4.6 %. The line names the factor to multiply your target by. Nothing is computed differently.
+  `pt.summary` also repeats that a backtest decides on the final close, and that trades at the close fill at that same close.
+- **The order sheet of a weights book that trades at the close shows numbers.** `-orders` said only "unable to generate
+  orders"; it now lists each symbol's part of the account and its shares at the last close, as `pt.latest_weights` gives
+  them, marked `PROVISIONAL, no orders`: the next close decides anew. With `--json`: `weights_at_last_close`.
+- **Weights books: clearer messages.** An error inside a leaf names the leaf and its node. `pt.run_backtest(book, data)`
+  says to name the book with `pt.weights`. `pt.run_rts` takes `options` too, the name it has in `pt.run_backtest`. The
+  agent's `language_guide` finds "Nodes" without its "(PhotonTest)" and lists the sections when it does not know one.
+- **PhotonDesk: dates and settings you delete from a portfolio script no longer apply to its run.** Run pressed while the
+  script is being saved runs your edit, and closing a tab or the page keeps the last thing you typed. A cloned script has a
+  file of its own. Changing a date or the data right after typing in the script keeps what you typed.
+- **Agent tools refuse an argument they do not know** and name it.
+- **PhotonDesk: the Runs page leaves out runs without an equity curve** and says how many lines of a script differ. Results on made-up
+  prices say so beside the numbers. Open file takes the pasted path of any script. Getting Started, the evening page and yellow notes
+  are readable in the Light and Paper themes, and the report shows a loss in red.
+- **Robustness counts nearby settings that never trade on their own, not as losers,** and asks to look closer when 1 in 10 or more never
+  trade.
+- **Scripts: `BBTop` and `BBBot` work in Data.** A `Benchmark:` no longer stops a script whose Data item reads its own earlier
+  value. An average beside a self-reference is named, with what to write instead.
+
+### Live trading
+
+- **`photontest-live setup`.** It asks for the two keys of your Alpaca paper account, checks them and saves them in one file only you
+  can read. After that `photontest-live start`, the other commands and PhotonDesk need no variables, no `sudo` and no `--config`.
+  A variable you set still wins, and without the file nothing changes. `photontest doctor` says whether it is set up.
+- **The Live page in PhotonDesk: Today, Positions, Problems and Log.** What is wrong now is on every tab in plain words, a missing
+  stop first, with what PhotonLive does and what you do. When PhotonLive does not answer, the page keeps the last data and says
+  since when. Older links open the tab that shows the same now.
+- **The next event of a book, and its orders.** Today shows the day and time of the next event, and **Show the next orders** lists what
+  the book would buy and sell: a daily book that trades at the open, from 20 minutes after the close. Nothing is sent. A preview
+  now counts the fills since the last event; before, it showed a buy again on the evening after it.
+  Each order says why: its strategy's rule, part by part, with the day's numbers. Name a symbol under **Why not?** to read what
+  its rule lacks, or which limit keeps it out.
+- **A book's trades as a file.** `photontest-live trades DEPLOYMENT_ID`, or **Trades as CSV** on the book's page, writes one row per
+  round trip, first in, first out within a strategy, and what is still open. The result is after fees and, for a perpetual,
+  funding; what is not known is empty and named. The file goes as it is into `photontest import-trades` and **Compare with a
+  file**.
+- **Live on a phone.** Below 768 pixels the bottom bar has Live: the books of every server, and of one book Today and Problems. The
+  link in a message opens its book there. It reads, and it can halt a book.
+- **PhotonDesk on your computer, PhotonLive on a server.** "Paper trade this", `photontest-live paper` and the agent tool send the
+  script with its Includes as text, so the two need no common files.
+- **A new version of a running script is approved in the app.** "Paper trade this" on a changed script shows what changes and what
+  each strategy holds, and replaces it only after you approve exactly that list. On the command line:
+  `photontest-live deploy DEPLOYMENT_ID --portfolio book.rts`.
+- **A script may decide on weekly or monthly bars** (`BarSize: Weekly` in a strategy). `EntryTradeValue` and `ExitTradeValue` are notes
+  in the test's trade list, and live leaves them out; a rule that reads one back is refused by name.
+- **The phone rings when a person is needed.** The example settings for a new user send only critical faults, and the daily summary
+  without a sound; fills and what PhotonLive settles by itself are in the summary and in PhotonDesk. Critical now: a
+  book whose last two events decided nothing (`engine_not_stepping`, after 15 minutes) and, on a live deployment, a position without
+  its stop, an order nobody can confirm, a close that could not be booked and a run before the close that was lost. PhotonDesk shows
+  the same level as the phone. Your own routes stay as they are; only the summary loses its sound for everyone.
+- **A start that finds no prices says why.** It names the symbols and the day Yahoo has not listed yet, a symbol Yahoo does not know
+  or no longer prices, a refusal, or a missing internet connection, and what to do. Before, it told you to change your
+  portfolio.
+- **A new book waits when Yahoo lacks a day of much of it.** When Yahoo's list has no price of a day in the last two weeks for half of
+  the symbols, or for one that the rules name, `photontest-live paper`, `validate` and the first `enable` name the day and the
+  symbols, and say from which session on it starts without that day. Fewer symbols may not have traded: the book starts, and
+  the list says which day it starts without. A book that runs goes on.
+- **`deploy`, `rollback`, `flatten` and `preview` say what happened and what comes next.** A deploy of a script lists what changes in
+  words (`Dip: Quantity 25 became 20`), as PhotonDesk does now, the orders the switch itself sends and what it leaves out,
+  and says when nothing changed. `--json` gives the whole answer.
+- **A symbol held because the broker and the book differ says what to do.** `photontest-live status` and Problems in PhotonDesk
+  name both numbers and where to look first. A trade is named only for the case that somebody traded by hand, and never while an
+  order of the book is open or filled late. Where the numbers look like a split (broker 200, book 100), it says not to
+  trade, and to `flatten` and enable the book.
+- **The guide is four pages:** Start (the install and your first script on paper), Daily use, Problems (every fault code) and
+  Reference. Old links lead to the new places.
+- **Live: the loss from the peak that stops buying is a setting of the deployment.** It was 25 % for every book. Now
+  `peak_loss_limit: 0.60` in the deployment's `risk` block allows no new or larger position at 60 % below the highest value;
+  without the line it stays 25 %. Exits go on as before, and `enable` starts it again. To change it, change the config file
+  and restart the daemon: the version and the peak stay. `validate`, a deploy's report and PhotonDesk show it. A wrong value
+  in the `risk` block is refused at the daemon's start, as a misspelled name is. How to choose it: "Loss from the peak" in
+  `docs/live/REFERENCE.md`.
+- **Live: a deploy acts on the report that was approved, also while it works.** Shares bought by hand while its first sale filled
+  were sold with the second one, and an order placed meanwhile was cancelled. Now such an order is left to the next event and
+  named, and a sale larger than the report showed, or beside an order it did not name, is refused.
+- **Live: a deploy keeps the start money of a fixed Allocation.** A strategy with a fixed `Allocation` counts its trades from the
+  money its book started with. Every deploy, also of a changed comment, counted it anew from the account's value of that day, so
+  a book that had grown bought more from then on. Now the amount goes on through deploys, rollbacks, upgrades and history
+  repairs, and the report shows it. `--start-money AMOUNT` sets another one. Strategies sized in percent of the account trade
+  the same as before.
+- **Live: after a history repair a script can be deployed again.** Where the order of its symbols differed from its
+  configuration, the next deploy or enable said the configuration was not installed yet, until the daemon was restarted.
+- **Live: `photontest-live backup` also copies the bars of each close decision** (`close_bars/`). It left them out, and no other file
+  has them.
+- **Live: flatten waits for its sales to be booked.** It looked at the account once, right after the last sale was accepted. A
+  broker that books the fill a moment later still showed the shares, so flatten said `flatten_incomplete` and halted a book
+  that was sold, and after the kill switch `enable` was refused. Now it looks again until everything is gone, for at most 10
+  seconds, and puts a stop back only after the last look. A refused or unanswered sale is still reported at once.
+- **Live: a run that failed is told.** When a run raised an error, or could not start because the database was locked or the
+  disk was full, `photontest-live status` and PhotonDesk could go on saying that all is well. Now they say which run decided
+  nothing, one message goes out, and the second such run in a row is critical. The next run that works clears it. When the
+  lost run was the one before the close, they say that its planned sales may not have been sent, to look at the open orders
+  first, and to flatten a book that had to sell today. Still open: a "Resolved" for an order nobody could confirm, or for a
+  close that could not be booked, can come too early, so look at the order at the broker.
+- **Live: a stock that waits after a split rings once, then once for each later day**, and the message says what ends it:
+  `flatten`, then enable. A live book keeps its three-hour critical reminder; a stock without a stop on a live book rings
+  every three hours until it is covered. `disable` says so when a waiting stock has no stop.
+- **Live: `validate`, `enable` and a deploy warn of a known bug.** When a strategy with a stop lists its own symbols, and
+  another strategy buys one of them at the close, those shares can be sold at the next open. The warning names both
+  strategies. Leave `symbols` off the one with the stop.
+
+### Smaller changes and fixes
+
+- Weight book pages: "weight" and "rebalance" explained first, what cannot go live, walk-forward, a recipe for the members of an
+  index, one way to trade a book in Python and one in a script. The page about target positions said that all buys share one
+  factor under an account exposure cap; they are filled one symbol after another, and it says so now. `llms.txt` names the pages.
+- Yahoo is asked again for a close it has not listed yet after 50 minutes instead of an hour.
+- A stored run of a weights book or another target strategy keeps the bar its fills count from, so a trade file can be compared
+  with it later.
+- The sales of a `flatten` are in the book's trades. A book that was then left off had none of them, as only an event read them.
+- `photontest-live enable` with an unknown deployment says so; it asked for `--yes`.
+- `photontest-live preview` and `flatten` print sentences; a program that read their answer adds `--json`.
+- `tools/step_check.py` rehearses the upgrade of a live book on Yahoo prices again; it stopped with an error.
+- PhotonDesk: **New script** reads Yahoo prices of SPY when you have set no default data, so its Test can run at once.
+- A data column of your own named `Year`, `Month`, `Day`, `DayOfWeek`, `DateYear` or `DateMonth` is read as your column on the Rust core
+  too. It read the calendar instead, while the Python engine read your column. **Numbers move** for a strategy that reads such a column.
+- `Year` and `Month` work in Python strategies on the slower Python engine too, as they do on the Rust core.
+- Plainer errors: a Test whose dates lie outside the data, an `Extern` symbol that the data do not hold (the symbols it holds are
+  named), and `Peak`, `Trough`, `Top` or `Ref` in a place where they do not work. `photontest quickstart` ends with the command that
+  runs your changed copy.
+
 ## 0.11.0.post1
 
 Released 2026-12-24.

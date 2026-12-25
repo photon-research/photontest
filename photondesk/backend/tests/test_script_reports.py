@@ -246,3 +246,29 @@ async def test_a_report_that_cannot_even_start_is_over_and_says_so(book, monkeyp
     await client.post(url, json={})
     failed = await wait(client, url)
     assert failed["status"] == "failed" and failed["error"]
+
+
+async def test_a_run_is_frozen_and_shown_on_new_days(book, monkeypatch, tmp_path):
+    client, base, path, bars = book
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    whole = bars.read_text().splitlines(keepends=True)
+    bars.write_text("".join(line for line in whole if line[:10] < "2023-02-22" or line.startswith("Date")))  # three days are still to come
+    run = await run_test(client, base)
+    assert (await client.get(base + "/follow")).json() is None
+    started = await client.post(f"{base}/runs/{run['id']}/follow")
+    assert started.status_code == 201, started.text
+    frozen = started.json()
+    assert frozen["unseen"].startswith("every day from") and not frozen["changed"]
+
+    edited = SCRIPT.replace("Quantity: 20", "Quantity: 10")
+    path.write_text(edited)
+    await client.put(base + "/source", json={"source_text": edited, "source_format": "rts"})
+    assert (await client.get(base + "/follow")).json()["changed"]
+    bars.write_text("".join(whole))
+    shown = await run_test(client, base, follow=frozen["name"])
+    first = shown["rts"]["follow"]["unseen"]
+    assert sum(day[:10] >= first for day in shown["equity_series"]["dates"]) == 3
+    assert "3 new days" in shown["rts"]["follow"]["lines"][0] and "So far 3 unseen days" in shown["rts"]["follow"]["lines"][0]
+    source = main._run_store.get_source(shown["id"])["source_text"]
+    assert "Quantity: 20" in source and (await client.get(base + "/follow")).json()["unseen"].startswith("3 unseen days")
+    assert (await client.post(base + "/run", json={"kind": "rts_test", "follow": "other"})).status_code == 404

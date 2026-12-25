@@ -8,6 +8,7 @@ import type { DayPosition, DayReport, DayStrategy, DayTrade, LiveDays, LiveState
 import LiveVsBacktestChart from "./LiveVsBacktestChart";
 import PaperResultsPanel from "./PaperResultsPanel";
 import SleevePnlPanel from "./SleevePnlPanel";
+import ReconciliationPanel from "./ReconciliationPanel";
 import { DASH, LEVEL_BADGE, PnlCell, errorText, fmtNum, fmtPnl, fmtTime } from "./liveFormat";
 
 const POLL_MS = 300_000; // the report runs a few times a day
@@ -71,8 +72,10 @@ function firstDay(active: boolean, state: LiveState | null): string {
     state?.next_cycle_due_at ? `, which is due ${fmtTime(state.next_cycle_due_at)}` : ""}.`;
 }
 
-export default function TodayPanel({ deploymentId, active, liveState, linkedDay = null }: {
+export default function TodayPanel({ deploymentId, active, liveState, linkedDay = null, brief = false }: {
   deploymentId: string; active: boolean; liveState: LiveState | null; linkedDay?: string | null;
+  /** The word, the sentence and the strategies only, for a phone. */
+  brief?: boolean;
 }) {
   const [list, setList] = useState<LiveDays | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -107,6 +110,8 @@ export default function TodayPanel({ deploymentId, active, liveState, linkedDay 
 
   const full = loaded?.date === date ? loaded : null;
   const day = full ?? days.find((row) => row.date === date);
+  // The server's sentence begins with its day ("Wed 16 Dec."): the word is about that finished day, not about now.
+  const [, when, said] = /^(\w{3} \d{1,2} \w{3})\. (.*)$/s.exec(day?.sentence ?? "") ?? [null, day?.date, day?.sentence];
   const strategy = full?.strategies.find((row) => row.owner === owner);
   const positions = full?.positions.filter((row) => row.owner === owner) ?? [];
   const strategyColumns: DataColumn<DayStrategy>[] = [
@@ -122,11 +127,11 @@ export default function TodayPanel({ deploymentId, active, liveState, linkedDay 
       {list && days.length === 0 && <div className="text-tiny text-slate-300">{firstDay(active, liveState)}</div>}
       {date && (
         <div className="flex flex-wrap items-start gap-2">
-          {day && <span className={`rounded border px-2 py-0.5 text-snug font-semibold ${LEVEL_BADGE[WORD_LEVEL[day.word]]}`}>{day.word}</span>}
-          <p className="min-w-0 flex-1 basis-60 text-snug text-slate-100">{day?.sentence}</p>
+          {day && <span className={`rounded border px-2 py-0.5 text-snug font-semibold ${LEVEL_BADGE[WORD_LEVEL[day.word]]}`}>{when}: {day.word}</span>}
+          <p className="min-w-0 flex-1 basis-60 text-snug text-slate-100">{said}</p>
           <label className="text-mini text-slate-400">Day{" "}
             <select value={date} onChange={(e) => pick(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200">
+              className={`rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200 ${brief ? "min-h-[40px]" : ""}`}>
               {!days.some((row) => row.date === date) && <option value={date}>{date}</option>}
               {[...days].reverse().map((row) => <option key={row.date} value={row.date}>{row.date} · {row.word}</option>)}
             </select>
@@ -143,14 +148,14 @@ export default function TodayPanel({ deploymentId, active, liveState, linkedDay 
               {full?.notes.map((line) => <li key={line} className="text-slate-400">Note: {line}</li>)}
             </ul>
           )}
-          <dl aria-label="What made the gap" className="grid grid-cols-3 gap-px overflow-hidden rounded border border-slate-800 bg-slate-800 @lg:grid-cols-6">
+          {!brief && <dl aria-label="What made the gap" className="grid grid-cols-3 gap-px overflow-hidden rounded border border-slate-800 bg-slate-800 @lg:grid-cols-6">
             {PARTS.map(([key, label, title]) => (
               <div key={key} title={title} className="bg-slate-900 px-2 py-1">
                 <dt className="text-micro text-slate-400">{label}</dt>
                 <dd className="text-tiny"><Money value={day[key]} /></dd>
               </div>
             ))}
-          </dl>
+          </dl>}
         </>
       )}
       {full && (
@@ -172,22 +177,23 @@ export default function TodayPanel({ deploymentId, active, liveState, linkedDay 
           <div className="text-micro text-slate-400">Amounts in {full.currency ?? "the account's currency"}. {full.not_counted}</div>
         </div>
       )}
-      {list && days.length > 0 && (list.since_start.some((row) => row.compared) ? (
+      {!brief && list && days.length > 0 && (list.since_start.some((row) => row.compared) ? (
         <LiveVsBacktestChart title="Live and backtest since the start" filename={`live-days-${deploymentId}`}
           yTitle={full?.currency ?? "Profit"} selected={date} onPick={pick}
           points={list.since_start.map((row) => ({ ts: row.date, live: row.live, backtest: row.backtest, compared: row.compared }))} />
       ) : (
         <div className="text-mini text-slate-400">The chart starts with the first day that has both a live and a backtest result.</div>
       ))}
-      <details onToggle={(e) => setDetails(e.currentTarget.open)} className="border-t border-slate-800 pt-2">
+      {!brief && <details onToggle={(e) => setDetails(e.currentTarget.open)} className="border-t border-slate-800 pt-2">
         <summary className="cursor-pointer text-mini font-semibold text-slate-400">Details</summary>
         {details && (
           <div className="mt-2 space-y-4">
             <PaperResultsPanel deploymentId={deploymentId} />
             <SleevePnlPanel deploymentId={deploymentId} />
+            <ReconciliationPanel deploymentId={deploymentId} />
           </div>
         )}
-      </details>
+      </details>}
     </section>
   );
 }

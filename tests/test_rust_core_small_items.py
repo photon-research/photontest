@@ -166,7 +166,6 @@ def test_same_close_exit_proceeds_size_the_released_entries(quantity, commission
     assert [t[3] for t in trades(reference)[1:]] == ([b_python] if b_python else [])
 
 
-
 def test_same_close_exit_proceeds_not_projected_under_sqrt_impact():
     # Codex fix check: with sqrt_impact the exit's price depends on its own fill size, so the projected proceeds could
     # overstate the cash; Rust keeps the pre-exit budget there, as [PY] does (B is clipped to the cash before A's exit)
@@ -187,7 +186,7 @@ def test_same_close_exit_proceeds_not_projected_under_sqrt_impact():
 
 def test_a_daily_source_missing_one_day_runs_on_rust():
     # KNOWN_BUGS Daily-Source-Gap-1: Python refuses it (no live or paper reach: live takes no Daily clock beside a daily input)
-    from photontest.engine.core import corpus
+    from tests import engine_cases as corpus
 
     def case():
         strategies, frame, options, capital = corpus.coarse_case(0, "open")

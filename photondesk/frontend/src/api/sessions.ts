@@ -1,4 +1,4 @@
-import { apiGet, apiPost, apiPut, apiDelete } from "./client";
+import { apiGet, apiPost, apiPut, apiDelete, type RequestOptions } from "./client";
 import type { Session, SessionSummary, SessionCreate, SessionUpdate, SessionSourceUpdate } from "@/types/session";
 import type { RtsFileSaveResult, RtsFileStatus, RtsLineDiff } from "@/types/rts";
 
@@ -19,12 +19,24 @@ export async function createSession(data: SessionCreate = {}): Promise<Session> 
   return apiPost<Session>("/sessions", data);
 }
 
+// The saves of each session on their way. Opened again meanwhile it waits for them, else it shows the text before the last edit.
+const saving = new Map<string, Promise<unknown>>();
+
+function save(id: string, request: Promise<Session>): Promise<Session> {
+  const done = Promise.allSettled([saving.get(id), request]).then(() => {
+    if (saving.get(id) === done) saving.delete(id);
+  });
+  saving.set(id, done);
+  return request;
+}
+
 export async function getSession(id: string): Promise<Session> {
+  await saving.get(id);
   return apiGet<Session>(`/sessions/${id}`);
 }
 
-export async function updateSession(id: string, data: SessionUpdate): Promise<Session> {
-  return apiPut<Session>(`/sessions/${id}`, data);
+export async function updateSession(id: string, data: SessionUpdate, options?: RequestOptions): Promise<Session> {
+  return save(id, apiPut<Session>(`/sessions/${id}`, data, options));
 }
 
 export async function deleteSession(id: string): Promise<void> {
@@ -35,8 +47,8 @@ export async function cloneSession(id: string): Promise<Session> {
   return apiPost<Session>(`/sessions/${id}/clone`);
 }
 
-export async function updateSessionSource(id: string, data: SessionSourceUpdate): Promise<Session> {
-  return apiPut<Session>(`/sessions/${id}/source`, data);
+export async function updateSessionSource(id: string, data: SessionSourceUpdate, options?: RequestOptions): Promise<Session> {
+  return save(id, apiPut<Session>(`/sessions/${id}/source`, data, options));
 }
 
 export async function regenerateSessionSource(id: string): Promise<Session> {

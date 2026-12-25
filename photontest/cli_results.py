@@ -160,16 +160,17 @@ def _number(value: float | None, pattern: str) -> str:
 
 
 def held_line(report: Mapping[str, Any], spy: pd.Series | None) -> str | None:
-    """SPY bought and held over the days of a Test, for the line under its numbers; None when the data hold no SPY."""
+    """SPY bought and held over the days of a Test, for the line under its numbers; None when the data hold no SPY. From the first
+    trade day on, as the account's yearly return counts and as PhotonDesk buys its benchmark."""
     from photontest.research.robust import _yearly
 
     period = report.get("period")
-    closes = None if spy is None or not period else spy.loc[period["start"]:period["end"]].astype(float).dropna()
+    closes = None if spy is None or not period else spy.loc[period.get("first_trade") or period["start"]:period["end"]].astype(float).dropna()
     if closes is None or len(closes) < 2 or closes.index[-1] == closes.index[0]:
         return None
     years = (closes.index[-1] - closes.index[0]).days / 365.25
     return (f"SPY, bought and held: {_yearly(closes.pct_change().iloc[1:].to_numpy(), years):.2f}% a year, "
-            f"max drawdown {-(closes / closes.cummax() - 1).min() * 100:.2f}%")
+            f"max drawdown {abs((closes / closes.cummax() - 1).min()) * 100:.2f}%")
 
 
 def report_lines(report: Mapping[str, Any], spy: pd.Series | None = None) -> list[str]:
@@ -423,13 +424,25 @@ _OURS = {"summary.csv": "result,role,", "trades.csv": "strategy,symbol,side,", "
          "strategy_equity.csv": "time,", "report.html": ": PhotonTest report</title>"}
 
 
-def write_report(result: Any, output: str | Path, *, title: str | None = None, data: pd.DataFrame | None = None) -> dict[str, str]:
+class ReportFiles(dict):
+    """The path of each file ``write_report`` wrote. It shows as the report page's path, and ``open`` and ``Path`` take it as that."""
+
+    def __repr__(self) -> str:
+        return self["report"]
+
+    __fspath__ = __repr__
+
+
+def write_report(result: Any, output: str | Path, *, title: str | None = None, data: pd.DataFrame | None = None,
+                 benchmark: str | None = None) -> ReportFiles:
     """Write the report page of a finished run, with its tables, into the folder ``output``: report.html, summary.csv, trades.csv and
-    equity.csv, as ``photontest -test --output`` does for a script. Returns the path of each.
+    equity.csv, as ``photontest -test --output`` does for a script. Returns the page's path; ``["trades"]`` and the other names
+    give the tables' paths.
 
     ``result`` is what ``pt.run_backtest``, ``pt.backtest_weights`` or ``pt.run_rts`` returned. ``title`` is the strategies' names
-    unless given. With ``data``, the prices of the run, the page draws SPY beside the account when they hold it. A file of the same
-    name that is no such export is left alone, and the new one gets another name."""
+    unless given. With ``data``, the prices of the run, the page draws ``benchmark``, bought and held, beside the account: SPY when
+    the prices hold it, or the symbol you name. A file of the same name that is no such export is left alone, and the new one gets
+    another name."""
     rows = getattr(result, "results", result)
     rows = [rows] if isinstance(rows, Mapping) else list(rows or [])
     book = _book_row(rows)
@@ -437,17 +450,22 @@ def write_report(result: Any, output: str | Path, *, title: str | None = None, d
     if book is None or absent:
         raise ValueError("write_report needs the result of a finished run" + (
             f"; this one has no {', '.join(absent)}" if absent else ": this one has no row for the whole account (PORTFOLIO)"))
-    names = [_name(row) for row in rows if result_row_kind(row) == "strategy"] or [_name(book)]
-    title = title or ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
-    others = [path for name, mark in _OURS.items() if (path := Path(output).expanduser() / name).is_file()
-              and mark not in path.read_text(encoding="utf-8", errors="replace")[:1000]]
+    symbol, held = benchmark or "SPY", None if benchmark else getattr(result, "spy", None)
     data = read_frame(data)  # in the shapes run_backtest takes
     if data is not None and "symbol" not in data.index.names:
         from photontest.shared_cache import single_symbol_panel
         data = single_symbol_panel(data)  # one symbol by date only, as load_yfinance("SPY") gives it
-    held = data is not None and "SPY" in data.index.unique("symbol")
-    return write_result_files(build_report(rows), rows, output, others, page={
-        "title": title, "script": "", "core": book.get("core_path"), "data": "", "spy": data["C"].xs("SPY", level="symbol") if held else None})
+    if data is not None and symbol in data.index.unique("symbol"):
+        held = data["C"].xs(symbol, level="symbol").rename(symbol)
+    elif benchmark:
+        raise ValueError(f"benchmark={benchmark!r} needs " + (
+            "the prices of the run: data=" if data is None else "prices that hold it; these do not"))
+    names = [_name(row) for row in rows if result_row_kind(row) == "strategy"] or [_name(book)]
+    title = title or ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    others = [path for name, mark in _OURS.items() if (path := Path(output).expanduser() / name).is_file()
+              and mark not in path.read_text(encoding="utf-8", errors="replace")[:1000]]
+    return ReportFiles(write_result_files(build_report(rows), rows, output, others, page={
+        "title": title, "script": "", "core": book.get("core_path"), "data": "", "held": held}))
 
 
 def write_offset_result_files(results: Sequence[Mapping[str, Any]], output: str | Path,

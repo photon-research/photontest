@@ -129,6 +129,13 @@ def test_server_reuses_agent_session_data_roots(tmp_path):
     assert call(server, 'list_scripts')['roots'] == [str(tmp_path)]
 
 
+def test_language_guide_finds_a_photontest_section_and_lists_them_for_an_unknown_one(server):
+    assert call(server, 'language_guide', section='Nodes')['text'].startswith('### Nodes (PhotonTest)')
+    answer = server.handle_tool_call('language_guide', {'section': 'Weights'})
+    assert not answer['success'] and 'Unknown language guide section: Weights. The sections: ' in str(answer)
+    assert '7. Formulas' in str(answer) and 'Nodes (PhotonTest)' in str(answer)
+
+
 def test_language_guide_reads_packaged_resource(server, tmp_path, monkeypatch):
     from photontest_mcp import script_tools
     package = tmp_path / 'site-packages/photontest_mcp'

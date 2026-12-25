@@ -828,6 +828,15 @@ impl<'a> SymbolEval<'a> {
                         return Ok(read);
                     }
                 }
+                // One slower clock read from another (~Daily in a 4-Hour strategy): what the test's bars see of it, then
+                // the last of those bars in each period
+                let seen: Vec<f64>;
+                let (from, a) = if from != to && from != Clock::Base && to != Clock::Base {
+                    seen = self.sym.clock_read_on_base(from, a).unwrap_or_else(|| self.sym.published_on_base(from, a));
+                    (Clock::Base, &seen[..])
+                } else {
+                    (from, a)
+                };
                 // `column`: a data column (lowering's mark), read where the symbol has a real bar (all of OHLCV)
                 let base = &self.sym.base;
                 let real = |i: usize| base.complete_ohlcv(i);
@@ -836,33 +845,21 @@ impl<'a> SymbolEval<'a> {
                     // [PY] broadcast_completed_period_values: a row reads its published period's value only where
                     // the symbol has that period's bar (period_end_validity); a symbol with a hole took the branch
                     // above (weekly_grid and a native clock's `available` mask the same way)
-                    (Clock::Daily, Clock::Base) => {
-                        out.extend(self.sym.base_to_daily.iter()
-                            .map(|&d| if d >= 0 && self.sym.daily.c(d as usize).is_finite() { a[d as usize] } else { f64::NAN }));
-                        out
-                    }
-                    (Clock::Weekly, Clock::Base) => {
-                        out.extend(self.sym.base_to_weekly.iter()
-                            .map(|&w| if w >= 0 { a[w as usize] } else { f64::NAN }));
-                        out
-                    }
-                    (Clock::Named(k), Clock::Base) => {
-                        out.extend(self.sym.named[k].available.iter()
-                            .map(|&p| if p >= 0 { a[p as usize] } else { f64::NAN }));
-                        out
-                    }
+                    (_, Clock::Base) => { out.extend(self.sym.published_on_base(from, a)); out }
                     // [PY] expression_preparation (strategy-clock data columns): a data column's period value is
                     // the one at the symbol's last real bar of the period, the bar its period close comes from
                     // (data::build_symbol, strategy_clock aggregate); a period without the symbol's bar has none
-                    (Clock::Base, Clock::Daily) if column => {
+                    (Clock::Base, Clock::Daily) => {
                         let daily = &self.sym.daily;
                         out.resize(daily.len(), f64::NAN);
                         // the daily bar each real bar was aggregated into, so the value and the close share a bar
                         for (i, &d) in self.sym.base_day.iter().enumerate() {
                             if d >= 0 { out[d as usize] = a[i]; }
                         }
-                        for (i, value) in out.iter_mut().enumerate() {
-                            if !daily.c(i).is_finite() { *value = f64::NAN; }
+                        if column {
+                            for (i, value) in out.iter_mut().enumerate() {
+                                if !daily.c(i).is_finite() { *value = f64::NAN; }
+                            }
                         }
                         out
                     },

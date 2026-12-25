@@ -76,7 +76,7 @@ Edit strategy  -->  Run backtest  -->  Inspect results  -->  Iterate
   An example opens as your own copy. Files in the scripts folder also show under the open scripts.
 - **Data explorer** — Type symbols and press Get for free daily prices, browse datasets, preview rows, see what looks wrong in the prices.
 - **RealTest audit** — Pre-execution support-class findings for pasted RealTest source.
-- **Command palette** — Ctrl+K for quick navigation and actions, and **Open file** for a script on disk.
+- **Command palette** — Ctrl+K for quick navigation and actions, and **Open file** for a script of your library folders, or any other by its pasted path.
 
 ### Reading a run
 
@@ -111,6 +111,9 @@ Edit strategy  -->  Run backtest  -->  Inspect results  -->  Iterate
 - **To record more on the next Test**, tick the box where its answer is shown: P&L breakdown on Breakdown, refused entries on
   Trades, Refused entries, best and worst point (MAE and MFE) on Trades. **...** beside Test holds the script's history, run on
   save and the engine options.
+- **Compare with a file** (beside Export): drop a trade list of RealTest, PhotonTest or your broker and read since when it
+  differs from the shown run, and why. The orders around that day stand below; the file is not kept.
+  [What it reads and compares](../docs/guides/COMPARE_WITH_NATIVE_REALTEST.md#4-compare-the-trades).
 - **Enlarge**: the button beside a chart's export button fills the window with that chart. Escape or the button goes back.
 - **Benchmark** (key numbers, Overview and Periods): SPY shows by itself when the run's own data hold it. Pick
   None, QQQ, DIA, IWM or type a symbol; the run does not run again, and each script remembers its choice.

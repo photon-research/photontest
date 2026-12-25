@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -616,6 +616,14 @@ def run_calendar(dates: Any, options: Any, read: Any, data: Any) -> dict[str, np
         **{key: options.get(key) for key in ("analysis_start", "analysis_end", "start_date", "end_date")})
 
 
+def formula_names(calendar: dict[str, np.ndarray], own: Iterable[str] = ()) -> dict[str, np.ndarray]:
+    """A calendar with the short names a formula may use, as on the Rust core: every place that gives a formula its calendar asks here.
+    A data column of that name (``own``) wins."""
+    taken = {str(name).casefold() for name in own}
+    return {**calendar, **{short: calendar[name] for short, name in (("Month", "DateMonth"), ("Year", "DateYear"))
+                           if name in calendar and short.casefold() not in taken}}
+
+
 def calendar_matrices(calendar: dict[str, np.ndarray], shape: tuple[int, int]) -> dict[str, np.ndarray]:
     """The formula names of ``build_bar_context_vectors`` as read-only (bars, symbols) matrices."""
     matrices = {}
@@ -627,7 +635,7 @@ def calendar_matrices(calendar: dict[str, np.ndarray], shape: tuple[int, int]) -
             kind = (bool if values.dtype == np.bool_ else np.int32 if np.issubdtype(values.dtype, np.integer)
                     else np.float32)
             matrices[name] = np.broadcast_to(np.asarray(values, dtype=kind)[:, np.newaxis], shape)
-    return matrices
+    return formula_names(matrices)
 
 
 def realtest_week_numbers(all_dates: Any) -> np.ndarray:

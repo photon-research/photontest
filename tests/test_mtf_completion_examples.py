@@ -55,7 +55,6 @@ def test_mixed_source_example_covers_known_open_and_modeled_range() -> None:
 
     modeled = example.run_modeled_range_example()
     modeled_coarse = _strategy_result(modeled, "coarse")["trades"][0]
-    modeled_fine = _strategy_result(modeled, "fine_candidate")["trades"][0]
     modeled_portfolio = _strategy_result(modeled, "PORTFOLIO")
 
     assert modeled_coarse["entry_timestamp"] == pd.Timestamp("2025-01-07 08:00Z")
@@ -65,7 +64,8 @@ def test_mixed_source_example_covers_known_open_and_modeled_range() -> None:
     assert modeled_coarse["exit_timing_basis"] == (
         "modeled_daily_range_first_fine_event"
     )
-    assert modeled_fine["entry_timestamp"] == modeled_coarse["exit_timestamp"]
+    # an exit inside a bar frees the group's one place for the next bar, not for this bar's close
+    assert not _strategy_result(modeled, "fine_candidate")["trades"]
     assert modeled_portfolio["final_equity"] == pytest.approx(100_400.0)
     assert (
         modeled_portfolio["execution_sources"]["symbols"]["COARSE"]["range_timing"]

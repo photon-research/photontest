@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
-const api = vi.hoisted(() => ({ getDaysAside: vi.fn(), setDaysAside: vi.fn() }));
-vi.mock("@/api/scriptReports", () => ({ getDaysAside: api.getDaysAside, setDaysAside: api.setDaysAside }));
+const api = vi.hoisted(() => ({ getDaysAside: vi.fn(), setDaysAside: vi.fn(), getFollow: vi.fn(), startFollow: vi.fn() }));
+vi.mock("@/api/scriptReports", () => api);
 
 import HonestyLine, { yearBefore } from "../HonestyLine";
 import { RecordContext } from "../RecordBox";
@@ -23,6 +23,8 @@ describe("HonestyLine", () => {
   beforeEach(() => {
     api.getDaysAside.mockReset().mockResolvedValue(NONE);
     api.setDaysAside.mockReset();
+    api.getFollow.mockReset().mockResolvedValue(null);
+    api.startFollow.mockReset();
   });
 
   it("says the four facts, with the backend's own sentence about the tries", async () => {
@@ -69,6 +71,34 @@ describe("HonestyLine", () => {
     await show({ ...RUN, shows_days_set_aside: true, rts: { ...RUN.rts!, tries: null, has_costs: false } });
     expect(text()).toContain("not counted in this run");
     expect(text()).toContain("costs paid: none in the script");
+  });
+
+  it("freezes this run's script once, shows a refusal, and then shows the follow", async () => {
+    const showFollow = vi.fn();
+    await show(RUN, { showFollow });
+    fireEvent.click(screen.getByRole("button", { name: "Freeze and follow" }));
+    const confirm = screen.getAllByRole("button", { name: "Freeze and follow" }).at(-1)!;
+    api.startFollow.mockRejectedValueOnce(new Error('400: {"detail":"Set EndDate: Latest."}'));
+    fireEvent.click(confirm);
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toBe("Set EndDate: Latest.");
+    api.startFollow.mockResolvedValueOnce({ name: "dip_2026-12-23", frozen: "2026-12-23", unseen: "14 unseen days, +1.2%", changed: false });
+    fireEvent.click(confirm);
+    await act(async () => {});
+    expect(api.startFollow).toHaveBeenLastCalledWith("s1", "r1");
+    expect(text()).toContain("followed since 2026-12-23: 14 unseen days, +1.2%");
+    expect(screen.queryByRole("button", { name: /follow/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(showFollow).toHaveBeenCalledWith("dip_2026-12-23");
+  });
+
+  it("offers a second follow when the script is another one now, but not on the frozen script's own run", async () => {
+    api.getFollow.mockResolvedValue({ name: "dip_2026-12-23", frozen: "2026-12-23", unseen: "3 unseen days", changed: true });
+    await show(RUN, { showFollow: vi.fn() });
+    expect(screen.getByRole("button", { name: "Follow this version too" })).toBeTruthy();
+    document.body.innerHTML = "";
+    await show({ ...RUN, rts: { ...RUN.rts!, follow: { unseen: "2026-12-24", lines: [] } } }, { showFollow: vi.fn() });
+    expect(screen.queryByRole("button", { name: "Follow this version too" })).toBeNull();
   });
 
   it("starts the last twelve months a day after", () => {

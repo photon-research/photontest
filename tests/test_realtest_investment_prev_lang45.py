@@ -25,18 +25,14 @@ def _previous_case(family):
 
 
 @pytest.mark.parametrize('family',['stop','limit'])
-@pytest.mark.parametrize('core',['off','auto'])
+@pytest.mark.parametrize('core',["off"])
 def test_native_prior_exit_recurrence_advances_once_per_formula_row(family,core):
     from photontest.engine.run import run_backtest
-    from photontest.engine.core.harness import run_parity
     strategy, frame = _previous_case(family)
     result = run_backtest(strategy,frame,100000,{'bar_core':core,'liquidate_on_end':False})
     trade = result['trades'][0]
     assert trade['value_out'] == 100
     assert trade['exit_kind'] == family
-    if core == 'auto':
-        report = run_parity(lambda: ([strategy],frame,{'liquidate_on_end':False},100000),rewind_splits=3)
-        assert report.ok, report.mismatch
 
 
 def test_previous_exit_scope_is_a_named_unsettled_refusal():
@@ -47,7 +43,7 @@ def test_previous_exit_scope_is_a_named_unsettled_refusal():
         run_backtest(strategy,frame,options={'bar_core':'off'})
 
 
-@pytest.mark.parametrize('core',['off','auto'])
+@pytest.mark.parametrize('core',["off"])
 def test_native_previous_exit_levels_survive_partial_close(core):
     from photontest.engine.run import run_backtest
     strategy, frame = _previous_case('stop')

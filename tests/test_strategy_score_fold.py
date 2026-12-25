@@ -1,6 +1,6 @@
 """Wave E E2: a constant IIF StrategyScore is folded to its number, and a strategy without a candidate does not
 evaluate its StrategyScore (it used to read symbol 0's missing bar on a daily clock: NaN, a strategy_score_eval
-warning and score 0), on the Python loop and the Numba core."""
+warning and score 0)."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -21,26 +21,22 @@ def _frame():
     return frame
 
 
-def _run(score, bar_core):
+def _run(score):
     strategies = [
         AdvancedStrategy(name="D", side="long", symbols=["BBB"], entry_setup="C > C[1]", exit_rule="BarsHeld >= 2",
                          strategy_score=score, decision_timeframe="1d", qty_type="shares", quantity=1.),
         AdvancedStrategy(name="H", side="long", symbols=["BBB"], entry_setup="C > C[1]", exit_rule="BarsHeld >= 2",
                          strategy_score=score, qty_type="shares", quantity=1.)]
     options = dict(timeframe="1h", bar_label="start", allocator_mode="realtest", selector_mode="realtest",
-                   liquidate_on_end=True, time_index_guard="off", core="python", bar_core=bar_core)
-    result, state, _ = _simulate(strategies, _frame(), options, 10_000.)
-    return (result if isinstance(result, list) else [result]), state.core_path
+                   liquidate_on_end=True, time_index_guard="off", core="python")
+    result, _, _ = _simulate(strategies, _frame(), options, 10_000.)
+    return result if isinstance(result, list) else [result]
 
 
 @pytest.mark.parametrize("score", ["IIF(1 > 0, 5, 6)", "IIF(0, 0, 1000) - StratNum", "IIF(C > 0, 1000, 0) - StratNum"])
 def test_strategy_score_without_candidate_or_with_constant_iif_does_not_warn(score):
-    (loop, _), (core, core_path) = _run(score, "off"), _run(score, "auto")
-    assert core_path == "core"
-    for rows in (loop, core):
-        assert [w for w in rows[0]["warning_events"] if w["handler"] == "strategy_score_eval"] == []
-    assert [r["trades"] for r in core] == [r["trades"] for r in loop]
-    assert [list(r["equity_curve"]) for r in core] == [list(r["equity_curve"]) for r in loop]
+    rows = _run(score)
+    assert [w for w in rows[0]["warning_events"] if w["handler"] == "strategy_score_eval"] == []
 
 
 def test_a_constant_iif_score_is_folded_to_a_static_number():

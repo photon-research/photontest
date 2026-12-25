@@ -103,24 +103,6 @@ def test_daily_hedge_allowance_reads_the_book(library):
     assert capped and len(capped) < len(uncapped)
 
 
-def test_bar_core_refuses_the_book_rule():
-    """ORDER 551: no bar-core port; the Numba bar core refuses the form (the loop runs it). The module's carry
-    fixture keeps every run on the loop, so this reads the bar core's census of the locals run_core would get."""
-    from photontest.engine.core import program as prog
-
-    def reasons(options):
-        loc = {}
-        run_module.run_backtest(_book(), _daily_frame(), CAPITAL, {
-            **options, "core": "python", "bar_core": "auto", "_setup_locals_sink": loc.update})
-        return [reason for reason in prog.census(loc) if "MaxEntries" in reason]
-
-    book = reasons(_hedge_options())
-    assert book and all(reason.startswith("StatsGroup 0 MaxEntries") for reason in book), book
-    # the scalar control compiles in the bar core
-    assert reasons({**RT, "stats_groups": {"HedgeCap": {"strategies": ["Hedge"],
-                                                        "max_entries": "Max(0, 2 - S.Positions)"}}}) == []
-
-
 # ---- (2) hourly bars, Daily member clocks (the budget owner's period reset) ----------------------------------------
 
 def _hourly_daily():
@@ -278,6 +260,3 @@ def test_order_sum_rule_is_refused_on_rust():
     assert compare_results(reference, candidate, kind="case", exact=True).passed
     with pytest.raises(RustFallbackRefused):
         run_module.run_backtest(_book(), frame, CAPITAL, {**options, "core": "rust_only"})
-
-
-

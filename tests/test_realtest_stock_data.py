@@ -111,7 +111,7 @@ def _run(config, frame, monkeypatch, mode, *, options=None):
         scoped.setattr(run_module, "run_simulation", capture)
         result = adapter.run_backtest(_spec(config, mode=mode, options=options), frame,
                                       portfolio_config=config)
-    assert paths == (["core"] if mode == "auto" else [None]), paths
+    assert paths == [None], paths
     dates = frame.index.get_level_values("date").unique().sort_values()
     for trade in result["trades"]:
         for key in ("entry_date", "exit_date"):
@@ -158,7 +158,7 @@ def test_latest_events_bind_before_managed_date_crop_and_carry_zero(tmp_path):
     assert "_rt_event_7_0" not in frame
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_explicit_metadata_group_and_numbers_use_managed_loader(tmp_path, monkeypatch, mode):
     source, _bars, _events, _dates = _inputs(
         tmp_path, entry='?Currency = "usd" and InfoFloat >= 0 and InfoGICS > 0',
@@ -193,7 +193,7 @@ def test_requested_numeric_info_survives_float32_cache_exactly(tmp_path):
         assert np.all(matrix[:, aaa] == expected)
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 @pytest.mark.parametrize("directive", ["BySect", "ByIndu"])
 def test_native_case_insensitive_groups_rank_together_in_loop_and_core(tmp_path, monkeypatch, mode, directive):
     source, _bars, _events, _dates = _inputs(tmp_path, entry=f"#Rank #{directive} C = 2", score="C")
@@ -211,7 +211,7 @@ def test_bindings_run_managed_and_direct_with_identical_loop_and_actual_core_tra
     managed, direct = adapter.load_data(_spec(config)), _direct_frame(config, bars)
     baseline = None
     for frame in (managed, direct):
-        for mode in ("off", "auto"):
+        for mode in ("off",):
             trades = _trade_tuples(_run(config, frame, monkeypatch, mode))
             assert trades, "feature fixture must actually trade"
             if baseline is None:
@@ -223,7 +223,7 @@ def test_bindings_run_managed_and_direct_with_identical_loop_and_actual_core_tra
                for row in baseline), baseline
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_frozen_manifest_path_uses_stock_bindings_and_actual_core(tmp_path, monkeypatch, mode):
     import photontest.engine.run as run_module
     from photontest.realtest_artifacts import FIXTURE_MANIFEST_SCHEMA_VERSION, file_identity, write_json_artifact
@@ -247,13 +247,13 @@ def test_frozen_manifest_path_uses_stock_bindings_and_actual_core(tmp_path, monk
     monkeypatch.setattr(run_module, "run_simulation", capture)
     result = run_realtest_imported_case(RealTestExecutionRequest(source, manifest, tmp_path / "output"))
     assert result.status == "completed", result.blocked_reasons
-    assert paths == (["core"] if mode == "auto" else [None])
+    assert paths == [None]
     artifact = json.loads(result.artifact_paths["source-import.json"].read_text())
     assert not artifact["data_requirements"]["missing_columns"]
     assert {"_rt_event_7_0", "_rt_meta_0", "InfoShares"} <= set(artifact["data_requirements"]["present_columns"])
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_future_event_perturbation_does_not_change_earlier_trades(tmp_path, monkeypatch, mode):
     source, _bars, events, dates = _inputs(tmp_path)
     config = _persisted_config(source)
@@ -283,7 +283,7 @@ def test_dividend_and_event_alias_have_one_authoritative_series_with_native_cash
     assert frame["dividend"].sum() == .5
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 @pytest.mark.parametrize("read_aliases", [False, True])
 def test_authored_dividend_credits_cash_once_unless_ignored(tmp_path, monkeypatch, mode, read_aliases):
     source, _bars, _events, _dates = _inputs(
@@ -324,7 +324,7 @@ def test_conflicting_supplied_dividend_sources_refuse(tmp_path):
         bind_realtest_stock_data(supplied, config)
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_ordered_membership_survives_import_and_config_roundtrip(tmp_path, monkeypatch, mode):
     source, _bars, _events, _dates = _inputs(tmp_path, entry="C > 0", score="C",
                                           extra_imports='    IncludeList: AAA {"First"}\n    IncludeList: AAA, BBB {"Second"}\n')
@@ -346,7 +346,7 @@ def test_ordered_membership_survives_import_and_config_roundtrip(tmp_path, monke
     assert result["trades"] and {row["symbol"] for row in result["trades"]} == {"AAA"}
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_supplied_flexdata_membership_managed_roundtrip_preserves_holdings_and_history(tmp_path, monkeypatch, mode):
     import sys
     from types import SimpleNamespace
@@ -395,7 +395,7 @@ def test_unproved_metadata_and_fundamental_forms_refuse_precisely(tmp_path, expr
         load(source)
 
 
-@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("mode", ["off"])
 def test_native_settled_info_delist_reaches_loop_and_core(tmp_path, monkeypatch, mode):
     source, bars, _events, _dates = _inputs(tmp_path, entry="InfoDelist = 20250121", score="C")
     (tmp_path / "info_first.csv").write_text("Symbol,DelistDate\nAAA,2025-01-21\nBBB,\n")

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from photontest.engine.exits import can_same_bar_exit_after_intrabar_entry, resolve_ambiguity
+from photontest.engine.exits import reached_after_entry, resolve_ambiguity
 
 
 def test_ambiguity_stop_mode_prefers_stop():
@@ -94,88 +94,22 @@ def test_ambiguity_default_matches_explicit_default_spelling():
     assert (explicit_px, explicit_kind) == (implicit_px, implicit_kind)
 
 
-def test_same_bar_entry_exit_matrix_of_cases():
-    assert can_same_bar_exit_after_intrabar_entry("limit", "stop", "default") is True
-    assert can_same_bar_exit_after_intrabar_entry("stop", "limit", "default") is True
-    assert can_same_bar_exit_after_intrabar_entry("limit", "limit", "default") is False
-    assert (
-        can_same_bar_exit_after_intrabar_entry(
-            "limit",
-            "limit",
-            "default",
-            side=1,
-            open_price=100,
-            close_price=106,
-        )
-        is True
-    )
-    assert (
-        can_same_bar_exit_after_intrabar_entry(
-            "limit",
-            "limit",
-            "default",
-            side=1,
-            open_price=100,
-            close_price=94,
-        )
-        is False
-    )
-    assert (
-        can_same_bar_exit_after_intrabar_entry(
-            "limit",
-            "limit",
-            "default",
-            side=-1,
-            open_price=100,
-            close_price=94,
-        )
-        is True
-    )
-    assert (
-        can_same_bar_exit_after_intrabar_entry(
-            "limit",
-            "limit",
-            "default",
-            side=-1,
-            open_price=100,
-            close_price=106,
-        )
-        is False
-    )
-    assert can_same_bar_exit_after_intrabar_entry("limit", "limit", "target") is True
-    # Native RealTest probes show a more nuanced stop->stop Default truth
-    # table. Keep the legacy helper conservative until that semantic is split
-    # behind a safe gate and validated against the current-best crypto book context.
-    assert can_same_bar_exit_after_intrabar_entry("stop", "stop", "default") is False
-    assert can_same_bar_exit_after_intrabar_entry("stop", "stop", "stop") is True
-    assert can_same_bar_exit_after_intrabar_entry("market", "stop", "default") is False
-
-
-@pytest.mark.parametrize(
-    ("side", "open_", "close", "expected"),
-    [
-        (1, 100, 94, True),
-        (1, 100, 106, False),
-        (-1, 100, 106, True),
-        (-1, 100, 94, False),
-        (1, 100, 100, False),
-    ],
-)
-def test_same_bar_stop_entry_stop_exit_default_bar_shape_gate(
-    side: int,
-    open_: float,
-    close: float,
-    expected: bool,
-) -> None:
-    assert (
-        can_same_bar_exit_after_intrabar_entry(
-            "stop",
-            "stop",
-            "default",
-            side=side,
-            open_price=open_,
-            close_price=close,
-            stop_stop_default_bar_shape=True,
-        )
-        is expected
-    )
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("entry,exit_,mode,rising,falling,doji", [
+    # the level the order was moving towards is always after the entry
+    ("limit", "stop", "default", True, True, True), ("stop", "limit", "neither", True, True, True),
+    # the other one: Default follows the shape, a doji counts the stop only
+    ("limit", "limit", "default", True, False, False), ("stop", "stop", "default", False, True, True),
+    ("limit", "limit", "target", True, True, True), ("stop", "stop", "target", False, False, False),
+    ("limit", "limit", "stop", False, False, False), ("stop", "stop", "stop", True, True, True),
+    ("limit", "limit", "neither", False, False, False), ("stop", "stop", "neither", False, False, False),
+])
+def test_a_touched_level_counts_when_it_was_reached_after_the_entry(entry, exit_, mode, rising, falling, doji, side):
+    level = 100 + side * (3 if exit_ == "limit" else -3)
+    for move, expected in ((1, rising), (-1, falling), (0, doji)):
+        assert reached_after_entry(entry, exit_, level, mode, side=side, entry_price=100., open_price=100.,
+                                   close_price=100. + side * move) is expected, move
+    # a close at or beyond the level is after the entry too, whatever the mode; an unknown close proves nothing
+    assert reached_after_entry(entry, exit_, level, mode, side=side, entry_price=100., open_price=100., close_price=level)
+    if entry == exit_ and mode in {"default", "neither"}:
+        assert not reached_after_entry(entry, exit_, level, mode, side=side, entry_price=100., open_price=100., close_price=float("nan"))

@@ -136,7 +136,7 @@ def test_spill_remainder_not_blocked_by_category_cap():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_market_remainder_skips_a_missing_open(bar_core):
     # SPILL-2: a carried market remainder on a bar with a NaN open filled at NaN; cash went
     # NaN and the accounting audit raised. It now waits for the next priced bar.
@@ -152,7 +152,7 @@ def test_spill_market_remainder_skips_a_missing_open(bar_core):
     assert np.all(np.isfinite(st.equity_curves))
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_close_phase_remainder_carries_on_its_bar(bar_core):
     # SPILL-3: a ThisClose fill's spill remainder is created in the close phase, after the
     # bar's carry, so for one bar it was neither pending nor filled: 250 shares at 100 a bar
@@ -172,7 +172,7 @@ def test_spill_close_phase_remainder_carries_on_its_bar(bar_core):
     assert float(st.shares[0, 0]) == 200.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_this_close_remainder_fills_in_the_close_phase(bar_core):
     # SPILL-4: under the RealTest ThisClose deferral a ThisClose remainder used to fill in
     # the pre-allocation resting pass at the bar's close price, so that bar's intrabar stop
@@ -196,7 +196,7 @@ def test_spill_this_close_remainder_fills_in_the_close_phase(bar_core):
     assert not bool(st.pend_entry[0, 0])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_clocked_spill_remainder_keeps_its_limit_price(bar_core):
     # SPILL-8: a clocked limit order's spill remainder lost its stored prices (fill_time
     # stored none on the scheduled fill; the resting pass cleared them after a slice), so
@@ -227,7 +227,7 @@ def test_clocked_spill_remainder_keeps_its_limit_price(bar_core):
     assert [(float(t["qty_in"]), float(t["entry_price"])) for t in result["trades"]] == [(100.0, 100.0)]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_remainder_rounds_at_its_own_order_bar(bar_core):
     # SPILL-7: a remainder kept the slot's stale order metadata: its QtyRound row came from
     # the slot's last pending order (row 0 here, step 1000), so the 150-share remainder
@@ -248,7 +248,7 @@ def test_spill_remainder_rounds_at_its_own_order_bar(bar_core):
     assert float(st.shares[0, 0]) == 250.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_remainder_takes_no_fill_on_a_zero_volume_bar(bar_core):
     # SPILL-10: a zero-volume bar is a zero participation budget; it used to lift the cap,
     # so the 800-share remainder filled in full (RealTest takes no fill there). D8: the budget is the
@@ -262,7 +262,7 @@ def test_spill_remainder_takes_no_fill_on_a_zero_volume_bar(bar_core):
     assert float(st.shares[0, 0]) == 400.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_spill_limit_remainder_keeps_its_creation_limit_when_the_limit_row_goes_nan(bar_core):
     # SPILL-9: a limit order's remainder is the same working order: it keeps the limit it was
     # created with (150) and never turns into a market order, so a later NaN limit row does not
@@ -277,4 +277,3 @@ def test_spill_limit_remainder_keeps_its_creation_limit_when_the_limit_row_goes_
         "volume_overflow": "spill", "bar_core": bar_core})
     assert st.shares[0, 0] == pytest.approx(1000.0)
     assert {t["entry_kind"] for t in st.trades[0]} <= {"limit"}
-    assert st.core_path == ("core" if bar_core == "auto" else "loop") or bar_core == "off"

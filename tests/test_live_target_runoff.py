@@ -9,7 +9,7 @@ from tests.test_step_inputs import _simulate
 from tests.test_target_step_inputs import _orders, _small_target
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("timing", ["next_open", "next_close", "this_close"])
 @pytest.mark.parametrize("sign", [1, -1])
 @pytest.mark.parametrize("requested, remaining", [(15., 10.), (4., 4.), (-7., 0.)],
@@ -53,7 +53,7 @@ def test_target_runoff_cannot_reenter_after_flat(sign):
     assert all(item.open_quantity == 0. for item in state.target_state.adjustments)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("decision_timeframe", [None, "1d"])
 def test_flat_target_runoff_never_enters(bar_core, decision_timeframe):
     strategies, frame, options = _small_target(expr="10")

@@ -1,0 +1,27 @@
+// Buy the dip: buy SPY or QQQ after a short fall inside a long rise, and sell when it closes above its 5-day average.
+// Decided at the close, traded at the next open. Fewer, deeper dips: lower the 10.
+
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ
+    StartDate: 2000-01-03
+    EndDate: Latest
+
+Settings:
+    AccountSize: 100000
+    AccountType: Cash
+    Calendar: NYSE
+    StartDate: Earliest
+    EndDate: Latest
+    BarSize: Daily
+
+Strategy: Dip
+    Side: Long
+    EntrySetup: C > MA(C, 200) and RSI(C, 2) < 10
+    ExitRule: C > MA(C, 5)
+    EntryTime: NextOpen
+    ExitTime: NextOpen
+    QtyType: Percent
+    Quantity: 48
+    MaxPositions: 2
+    Slippage: 0.0001 * FillPrice

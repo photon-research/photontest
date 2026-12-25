@@ -25,6 +25,8 @@ interface LiveState {
   /** Disabled deployments are hidden unless asked for. */
   showDisabled: boolean;
   status: LiveStatus | null;
+  /** When this daemon answered last. */
+  answeredAt: number | null;
   deployments: DeploymentSummary[];
   selectedDeploymentId: string | null;
   loading: boolean;
@@ -63,6 +65,9 @@ interface LiveState {
   deleteDeployment: (id: string) => Promise<void>;
 }
 
+/** Since when it does not answer, as after the connection to its server closed: the pages keep the last data. */
+export const lostSince = (s: LiveState) => s.error !== null || !s.status?.available ? s.answeredAt : null;
+
 export const useLiveStore = create<LiveState>((set, get) => ({
   daemons: [],
   selectedDaemon: null,
@@ -71,6 +76,7 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   overviewError: null,
   showDisabled: false,
   status: null,
+  answeredAt: null,
   deployments: [],
   selectedDeploymentId: null,
   loading: false,
@@ -105,7 +111,7 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   selectDaemon: (name) => {
     if (name !== get().selectedDaemon) {
       api.setLiveDaemon(name);
-      set({ selectedDaemon: name, selectedDeploymentId: null, status: null, deployments: [],
+      set({ selectedDaemon: name, selectedDeploymentId: null, status: null, answeredAt: null, deployments: [],
             error: null, accountStateDate: null, requestedTab: null });
       void get().fetchStatus();
       void get().fetchDeployments();
@@ -125,7 +131,8 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   fetchStatus: async () => {
     try {
       const status = await api.getLiveStatus();
-      set({ status });
+      set((s) => status.available ? { status, answeredAt: Date.now() }
+        : { status: s.answeredAt !== null && s.status ? { ...s.status, available: false } : status });
     } catch (e) {
       set({ error: (e as Error).message });
     }

@@ -28,7 +28,7 @@ result = run_backtest(strategies, data, initial_capital=100000.0)
 
 ## V3 feature summary
 
-The V3 path has a Python bar loop, compiled expression and indicator kernels, and a compiled bar core for eligible simulations. These implementations share the V3 engine contract; code availability and targeted parity coverage do not establish universal loop/core parity or deployed use.
+The V3 path has the Rust core, which runs by default, and a Python bar loop with compiled expression and indicator kernels, the slow reference. Both share the V3 engine contract.
 Its current surface includes:
 
 - DSL compilation, FlatExpr evaluation, cross-sectional operators, multi-timeframe
@@ -143,27 +143,6 @@ CLI parquet artifacts and PhotonDesk run/result rows remain separate output surf
 resume journal schema and validation code are shared. `TrialRegistry` remains a distinct cross-run
 multiple-testing-count store, not a checkpoint implementation.
 
-## Compiled bar core
-
-`photontest/engine/core/` is a Numba kernel that runs whole bars of the V3 loop. It
-reads the same compiled program the Python loop builds (`run_simulation`'s setup
-locals) and keeps every carried value in flat arrays, so it can stop and resume at
-any bar boundary.
-
-- `bridge.run_core` is called right before the bar loop. When the program is inside
-  the core's features it runs the bars and writes the outcome back; otherwise
-  `program.build_program` raises `Unsupported` and the Python loop runs as before.
-- `kernel.py` runs bars; `exprs.py` evaluates SetupSkip/EntrySkip and exit-level
-  expressions as bytecode with `expr_eval` semantics; `target_plan.py` is the
-  target-position planner on arrays; `numerics.py` holds bit-exact sums;
-  `layout.py`/`structs.py` define the arrays; `warmup.py` (`photontest warmup`)
-  compiles the kernel once after install.
-- The `bar_core` option (`"auto"` default, `"off"`) selects it. Both paths are
-  meant to give identical results; `harness.py` and `corpus.py` check the kernel
-  bit for bit against the loop on seeded portfolios.
-- The kernel's numba cache is dropped whenever a source listed in
-  `engine/core/__init__.py::_CORE_SOURCES` changes.
-
 ## Numeric precision
 
 Float32 is the contract (decided 2026-11-18, finish plan stage 5).
@@ -179,12 +158,16 @@ Float32 is the contract (decided 2026-11-18, finish plan stage 5).
   and a flat runtime form of one test decide a tie alike. AST-family runtime formulas (PositionSum, OrderSum, SetupSum,
   trade aliases, source statistics, calendar reads) compute in float64 with no float32 rounding (`eval_scalar`,
   `core/exprs`) in all three cores, so an exact tie such as `V*C > MA(V*C,5)` can decide differently inside one. Money values (prices filled, fees, quantities, equity) are float64.
+- `Exp` and `pow` of a price stay in single precision too, on the Python engine: `Exp(C)` has no usable value from a price of 89 on. A later
+  wish: both in double precision.
 - Stop and limit ties: a stop or limit level that rounds to the same float32 value as the bar's float32 price counts
-  as that price (`driver_fill_math` trigger-equivalence proof, kernel `_equiv`). The Rust core follows all three
-  rules (`round32` nodes in `rust/lower.py`, float32 rounding in `funcs.rs` and `window.rs`).
+  as that price: a stop at 9.79 is touched by a bar at 9.79, never by the next float32 price. One rule decides it for
+  entries, exits, `LimitExtra`, an open at the level, close-judged levels and the `Barrier` label
+  (`driver_fill_math.price_reaches`, kernel `_reaches`, engine.rs `reaches`), with or without a price step. The Rust
+  core follows all three rules (`round32` nodes in `rust/lower.py`, float32 rounding in `funcs.rs` and `window.rs`).
 - Native RealTest is float64 math on prices rounded to 7 significant digits at import (on a control
   case, PhotonTest's float64 indicator values match native within 5e-11). Ordinary results agree to rounding; exact-tie cases can differ
-  from native: a flat price against its moving average, a limit touched at the same float32 value.
+  from native: a flat price against its moving average.
 
 Measured alternative (branch `exp/float64`, not merged; Python core, 2026-11-18):
 
@@ -282,8 +265,7 @@ photontest/
 |   |-- target_execution.py       target-position execution
 |   |-- indicator_registry.py     indicator name to request mapping
 |   |-- numba_cache.py            numba cache staleness stamps
-|   |-- python_portfolio.py       Python strategies on the engine (`run_backtest_protocol`)
-|   `-- core/                     compiled bar core (see above)
+|   `-- python_portfolio.py       Python strategies on the engine (`run_backtest_protocol`)
 |-- engine_advanced_fast.py       `pt.run_backtest`, which routes to V3
 |-- indicators_v2.py              retained shared indicator library only
 |-- advanced_strategy.py           DSL strategy object
@@ -309,6 +291,6 @@ feeds the `compile_*` matrices in as reserved columns and the driver asks the st
 (`on_exit`/`evaluate_exit`, exit stop and limit, quantity, slippage, `on_entry`) for the
 position-dependent decisions, with the book, equity and cash at the decision close. Fills,
 sizing, costs, cash and results are the engine's. Python hooks run on the Python loop only (the
-compiled core and the Rust glue refuse them). The second Python order engine
+Rust glue refuses them). The second Python order engine
 (`engine_protocol.py`) was removed on 2026-11-18; the retired close-fill reference runner is not
 part of the public API.

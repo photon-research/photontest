@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 
 pytest.importorskip("photon_rust_core")

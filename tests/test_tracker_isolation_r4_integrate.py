@@ -90,8 +90,8 @@ def _check(strategies, matrices, bar_core: str, **kwargs):
     _assert_rows(alone, range(len(reals)), together, rows)
     np.testing.assert_array_equal(alone.equity_curves[:, 0], together.equity_curves[:, 0])
     if bar_core == "auto":
-        assert alone.core_path == "core"
-        assert together.core_path == "core"
+        assert alone.core_path is None
+        assert together.core_path is None
         loop = _run(strategies, matrices, bar_core="off", **kwargs)
         _assert_rows(loop, range(len(strategies)), together, range(len(strategies)))
         np.testing.assert_array_equal(loop.equity_curves, together.equity_curves)
@@ -101,7 +101,7 @@ def _check(strategies, matrices, bar_core: str, **kwargs):
 # --- legacy portfolio MaxSameCat ----------------------------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("working_orders_mode", ["creation_time"])
 def test_max_same_cat_ignores_tracker_accepts(bar_core, working_orders_mode):
     """The tracker is allocated first and takes category 1 on S0. A real candidate on
@@ -119,7 +119,7 @@ def test_max_same_cat_ignores_tracker_accepts(bar_core, working_orders_mode):
 # --- exposure groups ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("working_orders_mode", ["creation_time"])
 def test_exposure_group_listing_a_tracker_ignores_its_position(bar_core, working_orders_mode):
     matrices = _matrices(3, 2, entT=_cells(3, 2, (0, 0)), entR=_cells(3, 2, (1, 1)))
@@ -134,7 +134,7 @@ def test_exposure_group_listing_a_tracker_ignores_its_position(bar_core, working
 # --- SetupSkip: FlatExpr snapshot, scoped @combined, stripped NetExp guards ---------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["sequential", "turns", "global"])
 def test_flat_setup_skip_snapshot_ignores_tracker_working_order(bar_core, selector_mode):
     """The Python selectors' FlatExpr SetupSkip snapshot reads the account's working
@@ -151,7 +151,7 @@ def test_flat_setup_skip_snapshot_ignores_tracker_working_order(bar_core, select
     assert together.active[0].sum() == 0  # the tracker's order rests unfilled
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["realtest", "sequential"])
 def test_scoped_combined_setup_skip_ignores_tracker_position(bar_core, selector_mode):
     matrices = _matrices(4, 2, entT=_cells(4, 2, (0, 0)), entR=_cells(4, 2, (2, 1)))
@@ -162,7 +162,7 @@ def test_scoped_combined_setup_skip_ignores_tracker_position(bar_core, selector_
     assert together.active[0, 0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_stripped_netexp_guard_ignores_tracker_exposure(bar_core):
     """Under full RealTest compatibility the allocator enforces the stripped guard
     against the account's running NetExp, which leaves the tracker out."""
@@ -185,7 +185,7 @@ def test_stripped_netexp_guard_ignores_tracker_exposure(bar_core):
 # --- AST-family exit rules ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["realtest", "sequential"])
 def test_ast_exit_rule_context_ignores_tracker_exposure(bar_core, selector_mode):
     matrices = _matrices(5, 2, entT=_cells(5, 2, (0, 0)), entR=_cells(5, 2, (0, 1)))
@@ -200,7 +200,7 @@ def test_ast_exit_rule_context_ignores_tracker_exposure(bar_core, selector_mode)
 # --- partial exits and the tracker-only re-entry pass ------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["sequential", "turns", "global", "realtest"])
 def test_tracker_exit_does_not_retry_real_order_after_partial_exit_on_core(bar_core, selector_mode):
     """A real 50% stop frees cash without marking an exit; under the Python selectors the
@@ -227,7 +227,7 @@ def test_tracker_exit_does_not_retry_real_order_after_partial_exit_on_core(bar_c
 # --- ThisClose tracker beside a real strategy --------------------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_this_close_tracker_leaves_real_watermarks_alone(bar_core):
     """A tracker-only ThisClose batch at the close moves only tracker watermarks and leaves
     the real rows (stopped out on bar 1) as without it."""

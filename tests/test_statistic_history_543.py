@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core.corpus import _frame
+from tests.engine_cases import _frame
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 from photontest.normalize import normalize_expression
@@ -75,21 +75,6 @@ def _run(strategies, frame, options, core, bar_core="off"):
         return run_backtest(strategies, frame, CAPITAL, {**options, "core": core, "bar_core": bar_core})
 
 
-def _bar_core(strategies, frame, options, monkeypatch):
-    """The Python run with bar_core="auto" and the path it took ("core" when the bar core ran the bars)."""
-    import photontest.engine.run as run_module
-    real, paths = run_module.run_simulation, []
-
-    def wrapper(portfolio, **kwargs):
-        state = real(portfolio, **kwargs)
-        paths.append(state.core_path)
-        return state
-
-    monkeypatch.setattr(run_module, "run_simulation", wrapper)
-    result = _run(strategies, frame, options, "python", bar_core="auto")
-    return result, paths
-
-
 def _values(result, scale: float = 1000.0) -> dict[str, dict[int, float]]:
     """{observer tag: {entry bar: the value its Quantity read}}."""
     out: dict[str, dict[int, float]] = {}
@@ -128,10 +113,6 @@ def test_statistics_read_more_than_60_periods_back_equal_python(entry_time, monk
     assert len({round(v, 9) for v in late.values()}) > 3
     # the observer's own S.DDPct[250] reads settled, moving values too (not a constant past the warm-up)
     assert len({round(v, 9) for b, v in values["ODD250"].items() if b > 251}) > 3
-    # the Python bar core really runs it and agrees with its loop (it keeps the same ring)
-    compiled, paths = _bar_core(strategies, frame, options, monkeypatch)
-    assert paths == ["core"], paths
-    assert _values(compiled) == _values(loop)
 
 
 def test_a_statistic_read_back_further_than_kept_is_refused():
@@ -196,15 +177,6 @@ def test_series_read_in_a_target_formula_equal_python():
     assert all(row.get("core_path") == "rust" for row in _rows(rust))
     report = compare_results(loop, rust, kind="case", exact=True)
     assert report.passed, report.text()
-
-
-def test_the_bar_core_refuses_the_series_and_the_loop_runs(monkeypatch):
-    strategies, options = _book({"EQ1": SERIES["EQ1"]}, "next_open", 100.0, start_basis=True)
-    frame = _frame_of(4, 30)
-    loop = _run(strategies, frame, options, "python")
-    auto, paths = _bar_core(strategies, frame, options, monkeypatch)
-    assert len(paths) == 1 and "statistic series offset" in str(paths[0]), paths
-    assert _values(auto, 100.0) == _values(loop, 100.0)
 
 
 @pytest.mark.parametrize("core", ["python", "rust_only"])

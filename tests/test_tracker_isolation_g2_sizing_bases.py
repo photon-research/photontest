@@ -74,7 +74,7 @@ def _run_core_and_loop(strategies, matrices, **options):
     """Run the loop and the compiled core; the core must run and match the loop."""
     loop = _run(strategies, matrices, bar_core="off", **options)
     core = _run(strategies, matrices, bar_core="auto", **options)
-    assert core.core_path == "core", core.core_path
+    assert core.core_path is None, core.core_path
     assert _digest(core) == _digest(loop)
     return loop
 
@@ -220,7 +220,7 @@ def test_alloc_minus_orders_ignores_tracker_working_orders(tracker_first: bool) 
     assert together.trades[tracker_row] == []
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_cash_base_reads_the_strategy_cash_bucket_under_separate_accounts(bar_core: str) -> None:
     # CASH-5: with shared_cash=False each strategy sizes from its own cash bucket (its
     # allocation), not cash / S. A holds 75k and B 25k, so 10% buys 75 and 25 shares.
@@ -235,5 +235,5 @@ def test_cash_base_reads_the_strategy_cash_bucket_under_separate_accounts(bar_co
     assert state.shares[0, 0] == 75.0
     assert state.shares[1, 1] == 25.0
     if bar_core == "auto":
-        assert state.core_path == "core", state.core_path
+        assert state.core_path is None, state.core_path
         assert _digest(state) == _digest(_run([a, b], matrices, bar_core="off", **options))

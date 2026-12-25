@@ -89,21 +89,21 @@ def _strategy(qty: str = "5000", qty_type: str = "Shares", extra: str = "") -> s
 {extra}"""
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("extra", ["", "    Compounded: False\n"])
 def test_default_account_is_margin(tmp_path, bar_core, extra):
     trades = _run(tmp_path, _strategy(extra=extra), bar_core)
     assert _fills(trades) == [("AAA", "2024-01-05", 5000.0, 100.0)]  # d_default_market, d_default_uncompounded
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_default_account_percent_gap_up(tmp_path, bar_core):
     gap = {("2024-01-05", "AAA"): {"O": 110.0, "H": 111.0, "L": 109.0, "C": 110.0}}
     trades = _run(tmp_path, _strategy("100", "Percent"), bar_core, bars=gap)
     assert _fills(trades) == [("AAA", "2024-01-05", 1000.0, 110.0)]  # d_pct100_gapup
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("reduce", [False, True])
 def test_min_free_cash_zero_matches_native_skip_or_reduce(tmp_path, bar_core, reduce):
     # native: d_minfreecash0 skips the oversized setup ("min free cash");

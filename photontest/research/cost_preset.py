@@ -1,9 +1,11 @@
 """Measured trading costs for RTS scripts (B14): panel columns plus a generated Commission Library.
 
 The cost model is the workspace's measured US stock/ETF model (``equity_formula.json`` and
-``equity_costs_by_symbol.csv`` in a model folder). PhotonTest holds none of its numbers: they are
-read from ``model_dir`` when the columns and the Library are built, and land only in the
-generated ``.rts`` file.
+``equity_costs_by_symbol.csv`` in a model folder). PhotonTest holds none of its spread numbers: they
+are read from ``model_dir`` when the columns and the Library are built, and land only in the
+generated ``.rts`` file. Auction orders pay no spread, so their cost does not come from the model:
+it is a small fixed part plus what the order itself moves the auction (``AUCTION_FIXED``,
+``AUCTION_PUSH``, ``AUCTION_SHARE``).
 
 1. ``cost_columns(panel, model_dir=...)`` returns one row per (date, symbol) of the panel with
    ``cm_price`` (raw close), ``cm_adv20`` (20-day median of C x V on days with volume),
@@ -12,11 +14,12 @@ generated ``.rts`` file.
    symbol was not measured). Every value uses data through that bar's close only. Merge the
    columns into the ``Settings: DataFile`` parquet.
 2. ``write_cost_library(model_dir, out_path)`` writes an include file with four Library items
-   that return the commission in dollars for one fill, mirroring the model's ``equity_cost_bps``:
-   ``CostOpen`` (open auction proxy), ``CostClose`` (close auction proxy), ``CostMarket``
-   (midday market order) and ``CostStop`` (midday x the stop multiplier), each plus the
-   per-share fee ``commission_per_share * FillValue / cm_price``. The bps per bar are Data
-   items ``CmBpsOpen``, ``CmBpsClose``, ``CmBpsMarket``, ``CmBpsStop`` (prepared once per run).
+   that return the commission in dollars for one fill: ``CostOpen`` (opening auction order),
+   ``CostClose`` (closing auction order), ``CostMarket`` (midday market order) and ``CostStop``
+   (midday x the stop multiplier), each plus the per-share fee
+   ``commission_per_share * FillValue / cm_price``. The bps per bar are Data items ``CmBpsOpen``,
+   ``CmBpsClose``, ``CmBpsMarket``, ``CmBpsStop``; ``CmPushOpen`` and ``CmPushClose`` are the bps
+   each dollar of an auction order adds (all prepared once per run).
 
 - ``CostOpen``: NextOpen entries and exits. Their Commission formula reads the prior completed
   bar, so the item reads the columns as they are.
@@ -47,14 +50,23 @@ import pandas as pd
 
 FORMULA_FILE = "equity_formula.json"
 SYMBOL_FILE = "equity_costs_by_symbol.csv"
-# The model's stop-market multiplier (cost_model.STOP_MULT); it is a code constant there, not in the JSON.
-STOP_MULT = 1.6
+# Stop orders fill at any hour, and a daily bar does not say when. 1.1 x the midday cost gives about what 5,700 real
+# stop triggers of 2018-23 cost on average, from the largest stocks (3 bps) to small ones (40 bps); 1.6 was too much.
+STOP_MULT = 1.1
+# An auction order gets the official opening or closing print and pays no spread. What is left, bps per side:
+# (default, conservative and stress). The fixed part is measured on live orders (stock and ETF opens, closes).
+AUCTION_FIXED = {"moo": (1.1, 3.0), "moo_etf": (0.4, 1.0), "moc": (0.3, 1.0)}
+# The order's own push: bps per 1% of daily volatility per 1% of the auction. Right within a factor of two.
+# Openings of Nasdaq names pay about twice this; the columns do not hold the exchange, so it is not modelled.
+AUCTION_PUSH = (0.25, 0.50)
+# The usual auction as a share of the day's dollar volume.
+AUCTION_SHARE = {"moo": 0.007, "moc": 0.08}
 # Adjustment column -> the model bucket it measures.
 ADJ_BUCKETS = {"cm_adj_open": "open_30m", "cm_adj_close": "close_10m", "cm_adj_mid": "midday"}
-# Item -> (bucket, adjustment column, kind). Buckets and order kinds follow cost_model.equity_cost_bps.
+# Item -> (bucket, adjustment column, kind). Auction orders pay no spread, so they have no bucket.
 ITEMS = {
-    "CostOpen": ("open_30m", "cm_adj_open", "moo"),
-    "CostClose": ("close_10m", "cm_adj_close", "moc"),
+    "CostOpen": (None, None, "moo"),
+    "CostClose": (None, None, "moc"),
     "CostMarket": ("midday", "cm_adj_mid", "market"),
     "CostStop": ("midday", "cm_adj_mid", "stop"),
 }
@@ -108,19 +120,35 @@ def _bps(spec: dict, bucket: str, adjust: str, kind: str, mult: float, cps: floa
             f" * {_num(spec['effective_mult'])}")
     if kind == "stop":
         half += f" * {_num(STOP_MULT)}"
-    if kind in ("moo", "moc"):
-        half += f" * {_num(spec['auction_fraction'])}"
     return f"{half} + {_num(cps)} / cm_price * 10000"
+
+
+def _auction_bps(kind: str, level: str, cps: float) -> str:
+    """The part of an auction order's cost that does not depend on its size, in bps."""
+    i = int(level != "default")
+    fixed = _num(AUCTION_FIXED[kind][i])
+    if kind == "moo":
+        fixed = f"If(cm_etf = 1, {_num(AUCTION_FIXED['moo_etf'][i])}, {fixed})"
+    return f"{fixed} + {_num(cps)} / cm_price * 10000"
+
+
+def _auction_push(kind: str, level: str) -> str:
+    """The bps each dollar of an auction order adds: push x daily volatility in % x order in % of the auction."""
+    push = AUCTION_PUSH[int(level != "default")]
+    return f"{_num(push)} * (cm_vol20 * 100 / Sqr(252)) * (100 / (cm_adv20 * {_num(AUCTION_SHARE[kind])}))"
 
 
 def write_cost_library(model_dir: Path, out_path: Path, *, level: str = "default",
                        commission_per_share: float = 0.0035, fill_kind: bool = False) -> Path:
     """Write an RTS include file: Data items ``CmBps<Item>`` and the Library items of ``ITEMS`` (dollars per fill).
 
-    Each Data item is ``cost_model.equity_cost_bps`` on that bar's columns, step by step: fitted
-    formula, smear, 50/price floor, symbol adjustment, level, 50/price floor again, effective
-    multiplier, then the stop multiplier or the auction fraction, plus the per-share fee. Each
-    Library item reads its Data item with the timing described above and multiplies by FillValue / 1e4.
+    ``CmBpsMarket`` and ``CmBpsStop`` are the model's spread cost on that bar's columns, step by step:
+    fitted formula, smear, 50/price floor, symbol adjustment, level, 50/price floor again, effective
+    multiplier, then the stop multiplier, plus the per-share fee. ``CmBpsOpen`` and ``CmBpsClose`` are
+    the fixed auction cost plus the fee, and ``CmPushOpen`` and ``CmPushClose`` the bps one more dollar
+    of the order adds. The auction size is estimated from the day's volume, so keep orders under about
+    5% of it. "conservative" and "stress" give the same auction cost. Each Library item reads its
+    Data items with the timing described above and multiplies by FillValue / 1e4.
     Include the file in a script and set ``Commission:`` to the item that matches the strategy's
     fill timing. The default ``CostMarket`` and ``CostStop`` lag all exits by ``[1]``, one bar
     early for NextOpen and resting stop and limit exits. With ``fill_kind=True``, only stop and
@@ -134,7 +162,7 @@ def write_cost_library(model_dir: Path, out_path: Path, *, level: str = "default
     mult = 1.0 if level == "default" else float(spec["level_mult"][level])
     data = [
         "Data:",
-        f"    // Generated by photontest.research.cost_preset from {model_dir / FORMULA_FILE}.",
+        f"    // Generated by photontest.research.cost_preset from {model_dir / FORMULA_FILE}. Auction costs: cost_preset.",
         f"    // Level {level}, commission {_num(commission_per_share)} dollars per share. Per-side cost in bps",
         "    // of the traded value from this bar's cost columns (cost_columns).",
     ]
@@ -146,12 +174,16 @@ def write_cost_library(model_dir: Path, out_path: Path, *, level: str = "default
     ]
     for name, (bucket, adjust, kind) in ITEMS.items():
         bps = f"CmBps{name[4:]}"
+        if kind in AUCTION_SHARE:
+            push = f"CmPush{name[4:]}"
+            data.append(f"    {bps}: {_auction_bps(kind, level, commission_per_share)}")
+            data.append(f"    {push}: {_auction_push(kind, level)}")
+            lag = "[1]" if name == "CostClose" else ""  # a ThisClose fill's formula reads the fill bar
+            read = f"({bps}{lag} + {push}{lag} * FillValue)"
+            library.append(f"    {name}: {read} * FillValue / 10000")
+            continue
         data.append(f"    {bps}: {_bps(spec, bucket, adjust, kind, mult, commission_per_share)}")
-        if name == "CostClose":  # a ThisClose fill's formula reads the fill bar
-            read = f"{bps}[1]"
-        elif name == "CostOpen":
-            read = bps
-        elif fill_kind:
+        if fill_kind:
             read = f"If(IsExit and IsStopLimitFill, {bps}[1], {bps})"
         else:  # apply the explicit lag on all exits
             read = f"If(IsExit, {bps}[1], {bps})"

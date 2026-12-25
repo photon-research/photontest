@@ -82,7 +82,7 @@ def test_roll_cost_bps_scales_roll_cash_flow():
     assert (base - doubled) == pytest.approx(40.0, abs=1e-6)  # extra $40 charged
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_roll_cost_bps_zero_switches_rolls_off_and_none_is_identity(bar_core):
     """ROLL-3: an unset or None roll_cost_bps is the identity scale (1x); an explicit 0 charges no
     roll cost; a positive value is bps (10000 == 1x)."""

@@ -56,6 +56,30 @@ describe("getSession", () => {
   });
 });
 
+describe("a session opened again while its last edit is on its way", () => {
+  it.each([false, true])("is read after that save (it failed: %s)", async (failed) => {
+    let answer: () => void = () => {};
+    mockFetch.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      answer = () => (failed ? reject(new TypeError("offline")) : resolve({ ok: true, status: 200, json: async () => ({}) }));
+    }));
+    const save = updateSessionSource("abc", { source_text: "x", source_format: "rts" }, { keepalive: true }).catch(() => {});
+    mockResponse({ id: "abc" });
+    const opened = getSession("abc");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(mockFetch.mock.calls.map(([, init]) => [init.method, init.keepalive])).toEqual([["PUT", true]]);
+    answer();
+    await save;
+    expect((await opened).id).toBe("abc");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("a script too large for a page that goes is sent as usual", async () => {
+    mockResponse({});
+    await updateSessionSource("abc", { source_text: "x".repeat(70_000), source_format: "rts" }, { keepalive: true });
+    expect(mockFetch.mock.calls[0][1].keepalive).toBe(false);
+  });
+});
+
 describe("updateSession", () => {
   it("updates session", async () => {
     mockResponse({ id: "abc", name: "Renamed" });

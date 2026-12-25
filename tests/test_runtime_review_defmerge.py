@@ -17,16 +17,7 @@ def _matrices():
             'entry': np.array([[False], [False], [True], [False]])}
 
 
-@pytest.mark.parametrize('name', ['RTNumber', 'RTWinAmt', 'EntryDate', 'RTBarDate'])
-def test_group_rule_bytecode_refuses_strategy_rt_and_calendar_names(name):
-    from photontest.engine.core.exprs import ExprTable, MODE_GROUP_RULE, Unsupported, compile_expression
-    from photontest.expr_parser import parse_expression
-    table = ExprTable({}, 4, 1, {'A': 0}, {}, np.zeros((0, 1), dtype=bool), 1)
-    with pytest.raises(Unsupported, match='RealTest|calendar'):
-        compile_expression(parse_expression(name), table, MODE_GROUP_RULE)
-
-
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_calendar_runtime_reads_refuse_integer_bar_dates(core):
     strategy = AdvancedStrategy(name='A', side='long', entry_setup='false', exit_rule='EntryDate > 0')
     opts = {'bar_core': core}
@@ -36,7 +27,7 @@ def test_calendar_runtime_reads_refuse_integer_bar_dates(core):
         run_simulation(portfolio, options=opts)
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_intraday_statistic_refusal_applies_to_integer_bar_dates(core):
     strategy = AdvancedStrategy(name='A', side='long', entry_setup='entry', exit_rule='false', quantity_expr='1+RTExits', qty_type='shares')
     opts = {'bar_core': core, 'timeframe': '1h', 'time_index_guard': 'off'}
@@ -62,7 +53,7 @@ def test_empty_runtime_scope_seeds_all_trade_period_values():
     assert read
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 @pytest.mark.parametrize('flow', [2000., -2000.])
 def test_isolated_rt_returns_exclude_external_deposits_and_withdrawals(core, flow):
     strategies = [AdvancedStrategy(name=name, side='long', entry_setup='entry', entry_time='this_close',
@@ -79,7 +70,7 @@ def test_isolated_rt_returns_exclude_external_deposits_and_withdrawals(core, flo
     assert state.shares[:, 0] == pytest.approx([1., 1.])
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 @pytest.mark.parametrize('scope', ['RTExposure', 'Extern(@combined,RTExposure)'])
 def test_exposure_uses_account_equity_mark_when_a_held_close_is_missing(core, scope):
     dates = pd.bdate_range('2024-09-02', periods=4)
@@ -96,7 +87,7 @@ def test_exposure_uses_account_equity_mark_when_a_held_close_is_missing(core, sc
     assert [trade['shares'] for trade in result['trades']] == pytest.approx([1., 1.001])
 
 
-@pytest.mark.parametrize('core', ['off', 'auto'])
+@pytest.mark.parametrize('core', ["off"])
 def test_external_flow_correction_keeps_fees_and_excludes_tracker_accounts(core):
     strategies = [AdvancedStrategy(name=name, side='long', entry_setup='entry', entry_time='this_close',
         exit_rule='false', qty_type='shares', quantity_expr='1+RTPrevNetPct*100', qty_round=0,
@@ -115,8 +106,7 @@ def test_external_flow_correction_keeps_fees_and_excludes_tracker_accounts(core)
 
 @pytest.mark.parametrize('sparse', [False, True])
 def test_weekly_reverse_cap_uses_the_effective_missing_close_adjustment(sparse):
-    from photontest.engine.core.corpus import _missing_target_build
-    from photontest.engine.core.harness import run_parity
+    from tests.engine_cases import _missing_target_build
     def build():
         strategies, frame, options, capital = _missing_target_build('reverse', sparse)
         options['stats_groups'] = [{'name': 'Limited', 'strategies': ['Target'],
@@ -130,5 +120,3 @@ def test_weekly_reverse_cap_uses_the_effective_missing_close_adjustment(sparse):
     assert len(closes) == 1
     assert closes[0]['closed_quantity'] == 10.
     assert closes[0]['opened_quantity'] == 0.
-    report = run_parity(build, check_bars=True, rewind_splits=2)
-    assert report.ok and report.loop_error is None, report

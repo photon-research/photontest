@@ -1,12 +1,12 @@
 // Phone layout (G7, under 768 px): one view at a time and a bottom bar
-// Scripts / Edit / Results / Runs: pick a workspace and a script, edit, save
+// Scripts / Edit / Results / Runs, and Live in a copy with the live part: pick a workspace and a script, edit, save
 // and Test an RTS script (with the live check), and read a run's results as
 // one scrolling page that opens on the key numbers.
 // Other script formats are read-only here. Touch targets are at least 40 px;
 // nothing needs hover.
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ChartLine, FileCode, FolderOpen, History } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChartLine, FileCode, FolderOpen, History, Zap } from "lucide-react";
 import { getSession, updateSessionSource } from "@/api/sessions";
 import { listRecentRuns, listRuns, startRun } from "@/api/runs";
 import { useRunProgress } from "@/hooks/useRunProgress";
@@ -18,6 +18,7 @@ import { metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
 import { ALL_PERIOD, periodFromUrl, periodToUrl, resolveWindow, type ResultPeriod } from "@/utils/resultPeriod";
 import { readUrlView, writeUrlView } from "@/utils/urlView";
 import BenchmarkPicker from "@/components/results/BenchmarkPicker";
+import CompareFile from "@/components/results/CompareFile";
 import OverviewTab from "@/components/results/OverviewTab";
 import HonestyLine from "@/components/results/HonestyLine";
 import ExposureChart from "@/components/results/ExposureChart";
@@ -25,12 +26,15 @@ import ReturnSpread from "@/components/results/ReturnSpread";
 import PeriodBar from "@/components/results/PeriodBar";
 import { KeyStrip } from "@/components/results/StatCards";
 import PhoneScriptEditor from "./PhoneScriptEditor";
+import { parseLiveLink } from "@/components/live/liveLink";
 import { FollowSwitch } from "@/components/agent/AgentConnectDialog";
 import type { SessionSummary, Session } from "@/types/session";
 import { TERMINAL_RUN_STATUSES, type RunListItem, type RunResult, type RunSummary } from "@/types/run";
 import { UNTITLED_SCRIPT } from "@/constants/words";
 
-export type PhoneView = "files" | "script" | "results" | "runs";
+const PhoneLive = lazy(() => import("@/components/live/PhoneLive"));
+
+export type PhoneView = "files" | "script" | "results" | "runs" | "live";
 
 interface Props {
   sessions: SessionSummary[];
@@ -41,6 +45,8 @@ interface Props {
   workspaceNames?: string[];
   activeWorkspace?: number;
   onWorkspaceChange?: (index: number) => void;
+  /** This copy has the live part. */
+  hasLive?: boolean;
 }
 
 /** A Test started on the phone, followed until it ends. */
@@ -54,6 +60,7 @@ const TABS: { id: PhoneView; label: string; icon: ReactNode }[] = [
   { id: "script", label: "Edit", icon: <FileCode size={20} aria-hidden="true" /> },
   { id: "results", label: "Results", icon: <ChartLine size={20} aria-hidden="true" /> },
   { id: "runs", label: "Runs", icon: <History size={20} aria-hidden="true" /> },
+  { id: "live", label: "Live", icon: <Zap size={20} aria-hidden="true" /> },
 ];
 
 const row = "flex min-h-[48px] w-full items-center gap-2 border-b border-slate-800 px-4 py-2 text-left active:bg-slate-800 cursor-pointer";
@@ -182,13 +189,14 @@ function Results({ sessionId, runId, onRun, period, onPeriod }: {
         <>
           {win && run.equity_series && (
             <div className="border-b border-slate-800 px-3 py-1">
-              <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} onChange={onPeriod}>
+              <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen} onChange={onPeriod}>
                 {picker && <BenchmarkPicker {...picker} />}
               </PeriodBar>
             </div>
           )}
           <KeyStrip run={run} window={win} benchmarkMetrics={benchmarkMetrics} />
           {run.kind === "rts_test" && <HonestyLine run={run} />}
+          <CompareFile key={run.id} run={run} className="mx-3 my-1 min-h-[40px] rounded border border-slate-700 px-3 text-slate-200" />
           <OverviewTab
             run={shown}
             benchmarkMetrics={benchmarkMetrics}
@@ -269,10 +277,11 @@ function WorkspacePicker({ names, active, onChange }: { names: string[]; active:
 }
 
 export default function PhoneShell({
-  sessions, loading, activeSessionId, onSelectSession, workspaceNames, activeWorkspace, onWorkspaceChange,
+  sessions, loading, activeSessionId, onSelectSession, workspaceNames, activeWorkspace, onWorkspaceChange, hasLive = false,
 }: Props) {
   const [initial] = useState(() => readUrlView());
-  const [view, setView] = useState<PhoneView>(initial.session || activeSessionId ? "results" : "files");
+  const [view, setView] = useState<PhoneView>(
+    () => parseLiveLink(window.location.search) ? "live" : initial.session || activeSessionId ? "results" : "files"); // a message links to its book
   const [sessionId, setSessionId] = useState<string | null>(initial.session ?? activeSessionId);
   const [runId, setRunId] = useState<string | null>(initial.run);
   // Kept here, so it stays when the section or the run changes.
@@ -340,10 +349,11 @@ export default function PhoneShell({
         {view === "files" && <Files sessions={sessions} loading={loading} activeSessionId={sessionId} onPick={(id) => pick(id, null, "results")} />}
         {view === "script" && <Script sessionId={sessionId} onTest={(session, text) => { void runTest(session, text); }} testing={!!test} />}
         {view === "results" && <Results key={sessionId} sessionId={sessionId} runId={runId} onRun={setRunId} period={period} onPeriod={setPeriod} />}
+        {view === "live" && (hasLive ? <Suspense fallback={<Empty>Loading…</Empty>}><PhoneLive /></Suspense> : <Empty>Connecting to PhotonLive…</Empty>)}
         {view === "runs" && <Runs onPick={(r) => pick(r.session_id, r.id, "results")} />}
       </main>
-      <nav aria-label="Phone sections" className="grid grid-cols-4 border-t border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)]">
-        {TABS.map((t) => (
+      <nav aria-label="Phone sections" className="grid auto-cols-fr grid-flow-col border-t border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)]">
+        {TABS.filter((t) => t.id !== "live" || hasLive).map((t) => (
           <button
             key={t.id}
             type="button"

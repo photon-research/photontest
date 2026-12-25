@@ -28,11 +28,11 @@ def _run(*, mode, bar_core, symbols, timing="next_open", expression="0.25"):
     )
     portfolio.symbols = ["AAA", "BBB"]
     state = run_simulation(portfolio, selector_mode="realtest", options=options)
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     return state
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("timing", ["next_open", "this_close", "next_close"])
 @pytest.mark.parametrize("expression", ["0.25", "0.25 + Shares * 0", "Round(Equity / 400) / 100"])
 def test_target_honours_strategy_symbols(bar_core, timing, expression):
@@ -44,14 +44,14 @@ def test_target_honours_strategy_symbols(bar_core, timing, expression):
     assert {item.symbol for item in state.target_state.adjustments} == {"AAA"}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_ordinary_strategy_symbols_control(bar_core):
     state = _run(mode="orders", bar_core=bar_core, symbols=["AAA"])
 
     assert state.shares[0].tolist() == [25.0, 0.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("mode", ["target", "orders"])
 @pytest.mark.parametrize("symbols", [None, ["BBB"], ["MISSING"]])
 def test_symbol_scope_preserves_unrestricted_and_other_scopes(bar_core, mode, symbols):
@@ -65,7 +65,7 @@ def test_symbol_scope_preserves_unrestricted_and_other_scopes(bar_core, mode, sy
     assert state.shares[0].tolist() == expected
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_target_scoped_formula_still_sees_the_full_panel(bar_core):
     state = _run(mode="target", bar_core=bar_core, symbols=["AAA"],
                  expression="0.50 / #Sum(C > 0)")

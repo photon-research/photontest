@@ -97,7 +97,7 @@ def test_owner_carry_core_and_resume_match_loop(carry):
     snapshots = []
     core = run_simulation(portfolio, selector_mode="realtest", options=dict(options, bar_core="auto"),
                           snapshot_row=2, snapshot_sink=snapshots.append)
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert "tracker_analytic_carry" in snapshots[0].payload["carry"]
     resumed = run_simulation(portfolio, selector_mode="realtest", options=options, resume=snapshots[0])
     for state in (core, resumed):
@@ -106,7 +106,7 @@ def test_owner_carry_core_and_resume_match_loop(carry):
         assert state_digest(state.trades) == state_digest(loop.trades)
 
 
-@pytest.mark.parametrize("core", ["off", "auto"])
+@pytest.mark.parametrize("core", ["off"])
 @pytest.mark.parametrize("entry_time", ["next_open", "next_close"])
 def test_reporting_carry_reaches_runtime_allocation_and_statistics(core, entry_time):
     """543 X1 + D1: the funding a shared strategy pays is part of its net equity, so its statistics (X1) and its

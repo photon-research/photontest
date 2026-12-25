@@ -468,6 +468,20 @@ impl<'a> Symbol<'a> {
         self.map_on_base(clock, column, |visible, close| crate::own::read_map_buf(visible, close, &self.base.c))
     }
 
+    /// A slower clock's values on the test's bars: each bar reads the last published period, where the symbol has that
+    /// period's bar.
+    pub fn published_on_base(&self, clock: crate::ir::Clock, column: &[f64]) -> Vec<f64> {
+        use crate::ir::Clock;
+        let read = |p: i32| if p >= 0 { column[p as usize] } else { f64::NAN };
+        match clock {
+            Clock::Base => column.to_vec(),
+            Clock::Daily => self.base_to_daily.iter()
+                .map(|&d| if d >= 0 && self.daily.c(d as usize).is_finite() { read(d) } else { f64::NAN }).collect(),
+            Clock::Weekly => self.base_to_weekly.iter().map(|&w| read(w)).collect(),
+            Clock::Named(k) => self.named[k].available.iter().map(|&p| read(p)).collect(),
+        }
+    }
+
     fn map_on_base(&self, clock: crate::ir::Clock, column: &[f64],
                    map_periods: impl FnOnce(&[i32], &FloatBuf<'_>) -> Option<Vec<i32>>) -> Option<Vec<f64>> {
         use crate::ir::Clock;

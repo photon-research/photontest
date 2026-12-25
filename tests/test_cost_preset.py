@@ -1,9 +1,8 @@
 """B14: measured-cost columns and the generated Commission Library (photontest.research.cost_preset).
 
-Every fill's commission must equal the cost model's ``equity_cost_bps`` (reimplemented below as ``_oracle``, and
-checked against the private model when it is present) on the row selected by the preset, times
-FillValue / 1e4. A small synthetic model in ``tmp_path`` drives the engine tests; only the private-model
-comparisons skip when the private model folder is absent.
+Every fill's commission must equal ``_oracle`` on the row selected by the preset, times FillValue / 1e4: the
+cost model's spread for market and stop orders, a fixed part plus the order's own push for auction orders.
+A small synthetic model in ``tmp_path`` drives the engine tests.
 """
 from __future__ import annotations
 
@@ -36,13 +35,26 @@ SPEC = {
 # AAA measured (adjustment per bucket), MID measured at 0.5 (the second 50/price floor binds), LOW and ETF1 not
 ADJUST = [("AAA", "open_30m", 0.8), ("AAA", "close_10m", 1.25), ("AAA", "midday", 1.1),
           ("MID", "open_30m", 0.5), ("MID", "close_10m", 0.5), ("MID", "midday", 0.5)]
-BUCKET = {"moo": "open_30m", "moc": "close_10m", "market": "midday", "stop": "midday"}
+BUCKET = {"market": "midday", "stop": "midday"}
 CPS = 0.0035
 
 
-def _oracle(spec, look, price, adv, vol, order, etf, symbol, level="default", cps=CPS, floors=None):
-    """cost_model.equity_cost_bps (2026-11), with the spec and per-symbol table passed in.
+def _auction(order, value, adv, vol, etf, level):
+    """Bps of an auction order of ``value`` dollars: no spread, a fixed part and the push by its share of the auction."""
+    high = level != "default"
+    if order == "moo":
+        fixed = (1.0 if high else 0.4) if etf else (3.0 if high else 1.1)
+    else:
+        fixed = 1.0 if high else 0.3
+    share = value / (adv * {"moo": 0.007, "moc": 0.08}[order])
+    return fixed + (0.50 if high else 0.25) * (vol / np.sqrt(252) * 100) * (share * 100)
+
+
+def _oracle(spec, look, price, adv, vol, order, etf, symbol, level="default", cps=CPS, floors=None, value=0.0):
+    """The cost of one fill in bps, with the spec and per-symbol table passed in.
     ``floors`` (a list) collects which 50/price floor bound: "first", "second" or None."""
+    if order in ("moo", "moc"):
+        return float(_auction(order, value, adv, vol, etf, level) + cps / price * 1e4)
     c = spec["coef"]
     b = BUCKET[order]
     la = np.log(adv) - np.log(1e8)
@@ -59,8 +71,6 @@ def _oracle(spec, look, price, adv, vol, order, etf, symbol, level="default", cp
     half = max(half * mult, 50.0 / price) * spec["effective_mult"]
     if order == "stop":
         half *= STOP_MULT
-    if order in ("moc", "moo"):
-        half *= spec["auction_fraction"]
     return float(half + cps / price * 1e4)
 
 
@@ -180,13 +190,12 @@ def _run(script, core, monkeypatch, **options):
         return state
     monkeypatch.setattr(module, "run_simulation", wrapped)
     engine = {"rust": {"core": "rust_only"},
-              "loop": {"core": "python", "bar_core": "off"},
-              "numba": {"core": "python", "bar_core": "auto"}}[core]
+              "loop": {"core": "python", "bar_core": "off"}}[core]
     result = run_rts(script, engine_options={**engine, **options})
     if core == "rust":
         assert result.core_path == "rust"
     else:
-        assert paths == (["core"] if core == "numba" else [None])
+        assert paths == [None]
     return result
 
 
@@ -236,7 +245,7 @@ def _expected(fills, columns, level="default", spec=SPEC, *, fill_kind=False):
         row = _features(columns, bar, f.symbol)
         order = ORDER[f.strategy][f.side == "exit"]
         bps = _oracle(spec, _row_look(row, f.symbol), row.cm_price, row.cm_adv20, row.cm_vol20, order, row.cm_etf,
-                      f.symbol, level)
+                      f.symbol, level, value=f.value)
         out.append(bps * f.value / 1e4)
     return np.array(out)
 
@@ -250,7 +259,7 @@ def _check_raw(result, columns, level="default"):
     return fills
 
 
-@pytest.mark.parametrize("core", ["loop", "numba", "rust"])
+@pytest.mark.parametrize("core", ["loop", "rust"])
 def test_library_matches_oracle(tmp_path, monkeypatch, core):
     script, _, columns = _setup(tmp_path)
     _check_raw(_run(script, core, monkeypatch, realtest_cost_semantics=False), columns)
@@ -360,10 +369,10 @@ def test_columns_values(tmp_path):
     assert q.cm_adv20.iloc[t] == pytest.approx(np.median(dv_q))
 
 
-# The default output of the synthetic model with its folder path replaced by <MODEL> (main 0ea82f43b): regenerating an
-# existing preset must keep its behaviour, so the default library stays byte for byte as it was.
-DEFAULT_SHA = {"default": "5b60080b03305633d36dbba3eb4d650a308af0bb19fb07a3b6bba8ab2dfbbcbe",
-               "stress": "325e949e50fbaffc8298868539c6ddfcd458ed00eead43e184a4117a82585927"}
+# The default output of the synthetic model with its folder path replaced by <MODEL>: regenerating an existing preset must
+# keep its behaviour. Changed on purpose on 2026-12-24, when auction orders stopped paying a spread and stops went to 1.1.
+DEFAULT_SHA = {"default": "801b26e08bf21247a8fce05056b3a3a1a3fb9ee9ff401688e51570f1afaaed20",
+               "stress": "fe3535f6a42ef29d2a6b69a3352bf4cba83df7e7a7c127ea313a942092a2ec1e"}
 
 
 def _library_sha(model, path):
@@ -414,7 +423,7 @@ Strategy: {name}
 """
 
 
-@pytest.mark.parametrize("core", ["loop", "numba", "rust"])
+@pytest.mark.parametrize("core", ["loop", "rust"])
 @pytest.mark.parametrize("item", ["CostStop", "CostMarket"])
 def test_fill_kind_mixed_market_and_stop_exits(tmp_path, monkeypatch, core, item):
     """NextOpen reads bar-1 with fill_kind. Resting stop and limit exits read bar-2 in both modes."""
@@ -458,7 +467,7 @@ def test_fill_kind_mixed_market_and_stop_exits(tmp_path, monkeypatch, core, item
     pd.testing.assert_frame_equal(default, after)
 
 
-@pytest.mark.parametrize("core", ["loop", "numba"])
+@pytest.mark.parametrize("core", ["loop"])
 @pytest.mark.parametrize("timing", ["ThisClose", "NextClose"])
 def test_fill_kind_close_timed_limit_uses_previous_bar(tmp_path, monkeypatch, core, timing):
     model = _model(tmp_path)
@@ -483,6 +492,15 @@ def test_fill_kind_close_timed_limit_uses_previous_bar(tmp_path, monkeypatch, co
     panel.join(_wild_unused_features(columns, read)).to_parquet(data)
     after = _fills(_run(script, core, monkeypatch, realtest_cost_semantics=False))
     pd.testing.assert_frame_equal(before, after)
+
+
+def test_auction_orders_pay_no_spread():
+    """A $2,000 order in a mid-sized stock costs about 1 bp at the open; 10% of an opening auction costs about 5 bps more."""
+    small = dict(adv=40e6, vol=0.32, etf=0, level="default")
+    assert _auction("moo", 2_000, **small) == pytest.approx(1.1, abs=0.4)
+    assert _auction("moc", 2_000, **small) == pytest.approx(0.3, abs=0.1)
+    tenth = 0.1 * 0.007 * 40e6
+    assert _auction("moo", tenth, **small) - 1.1 == pytest.approx(5.0, abs=0.1)
 
 
 def test_bad_level_refused(tmp_path):

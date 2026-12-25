@@ -3,6 +3,7 @@
 
 import { useMemo } from "react";
 import MetricHelp from "@/components/common/MetricHelp";
+import OldResult from "./OldResult";
 import { BENCHMARK_METRIC_KEYS, benchmarkComparison, benchmarkName, finiteOrNull } from "@/utils/benchmarkStats";
 import { metricDelta, money, normalizeDisplayMetrics } from "@/utils/metricFormat";
 import { FALLBACK_REGISTRY, metricMeta, useMetricRegistry } from "@/utils/metricRegistry";
@@ -103,6 +104,9 @@ export default function StatCards({ metrics, metricStates, baseline, benchmarkMe
   );
 }
 
+/** The prices PhotonTest makes up itself: the first script's, `quickstart --offline` and the demo data of a portfolio. */
+const MADE_UP = /(^demo_etf|^demo_intraday|(^|[\\/])(demo_data[\\/]demo_daily\.csv|quickstart_made_up\.parquet))$/;
+
 /** The strip of a run for the chosen period, with the baseline's numbers for the same dates. */
 export function KeyStrip({ run, baseline, window: win, benchmarkMetrics }: {
   run: RunResult; baseline?: BaselineRef | null; window?: ResultWindow | null; benchmarkMetrics?: BenchmarkMetrics | null;
@@ -138,6 +142,12 @@ export function KeyStrip({ run, baseline, window: win, benchmarkMetrics }: {
           benchmarkMetrics={benchmarkMetrics !== undefined ? benchmarkMetrics : request ? null : run.benchmark_metrics}
         />
       )}
+      {MADE_UP.test(String(run.rts?.data_used?.source ?? run.portfolio_config?.data_source ?? "")) && (
+        <div className="pt-1 text-mini text-warning" role="note">
+          Made-up prices, also where it says SPY: these numbers say nothing about real markets.
+        </div>
+      )}
+      <OldResult key={run.id} run={run} />
     </div>
   );
 }

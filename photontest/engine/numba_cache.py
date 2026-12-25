@@ -20,7 +20,7 @@ from pathlib import Path
 ENGINE_CACHES = {
     "allocator.py": ("allocator.py", "target_execution.py", "types.py", "codes.py",
                      "../step_rounding.py"),
-    "exits.py": ("exits.py", "codes.py", "../expr_eval.py", "../realtest_math.py",
+    "exits.py": ("exits.py", "codes.py", "driver_fill_math.py", "../expr_eval.py", "../realtest_math.py",
                  "../realtest_indicators.py", "../expr_constants.py", "../own_bars.py"),
     "static_percent_sizing.py": ("static_percent_sizing.py", "target_execution.py",
                                  "../step_rounding.py"),

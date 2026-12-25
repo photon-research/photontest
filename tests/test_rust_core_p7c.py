@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from photontest.engine.core import corpus
+from tests import engine_cases as corpus
 from photontest.engine.run import run_backtest
 from photontest.engine.rust.compare import compare_results
 
@@ -179,7 +179,6 @@ def _book(seed):
 def test_resting_orders_share_caps_reservations_and_reentry_with_python(seed):
     build, frame, options = _book(seed)
     _strict(build, frame, options, capital=100_000.)
-
 
 
 GROSS_LONG = dict(max_gross_exposure=1.0, max_long_net_exposure=1.0, exposure_mode="weight")

@@ -65,3 +65,35 @@ def put_default_data(body: DefaultDataUpdate) -> dict:
     temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     os.replace(temp, target)
     return _default_data_state()
+
+
+class EveningUpdate(BaseModel):
+    on: bool
+    # Where messages go: an ntfy topic or a chat's webhook. "" for none; null keeps the one there is, which is never shown.
+    address: str | None = None
+
+
+@router.get("/evening")
+def get_evening() -> dict:
+    """The evening run by itself: {on, next start, host its messages go to, unsent, ready: a script was given, page}."""
+    from urllib.parse import urlsplit
+
+    from photontest.orders import evening, evening_alone
+
+    folder = evening.default_folder()
+    state, page = evening_alone.read(folder), folder / "today.txt"
+    return {"on": state["on"], "next": evening_alone.next_start(folder) if state["on"] else None,
+            "host": urlsplit(state["address"] or "").hostname, "unsent": bool(state["unsent"]),
+            "ready": bool(evening.load(folder)["scripts"]) or any((folder / "follow").glob("*.json")),
+            "page": page.read_text(encoding="utf-8") if page.is_file() else None}
+
+
+@router.put("/evening")
+def put_evening(body: EveningUpdate) -> dict:
+    from photontest.orders import evening, evening_alone
+
+    try:
+        said = evening_alone.switch(evening.default_folder(), body.on, body.address)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**get_evening(), "said": said}

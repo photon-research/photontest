@@ -1,5 +1,5 @@
-// Status tab: cycle and fault level, the deployment identity pin, the 25% peak
-// loss limit and protection per symbol. Everything comes from the daemon's
+// Status tab: cycle and fault level, the deployment identity pin, the loss
+// limit from the peak and protection per symbol. Everything comes from the daemon's
 // stored records (GET /deployments/{id}/live-state); the broker is not asked.
 
 import DataTable, { type DataColumn } from "@/components/common/DataTable";
@@ -15,7 +15,7 @@ const AUTHORITY_TEXT: Record<string, string> = {
 
 export const STATUS_TEXT: Record<string, { text: string; cls: string }> = {
   working: { text: "Stop working", cls: "text-green-400" },
-  pending: { text: "Re-derive after fill", cls: "text-amber-300" },
+  pending: { text: "Set again after the fill", cls: "text-amber-300" },
   missing: { text: "Stop missing", cls: "text-red-400 font-semibold" },
   containing: { text: "Being closed", cls: "text-orange-400" },
   contained: { text: "Closed (contained)", cls: "text-slate-400" },
@@ -100,9 +100,9 @@ export const PROTECTION_COLUMNS: DataColumn<SymbolProtection>[] = [
     text: (r) => (r.order_mode === "plain" ? "Plain" : r.order_mode === "reduce_only" ? "Reduce-only" : DASH),
   },
   { key: "stop", label: "Stop price", align: "right", value: stopPrice, text: (r) => fmtNum(stopPrice(r), 6) },
-  { key: "owner", label: "Model qty", align: "right", value: (r) => r.owner_quantity, text: (r) => fmtNum(r.owner_quantity, 6) },
-  { key: "broker", label: "Broker qty", align: "right", value: (r) => r.broker_quantity, text: (r) => fmtNum(r.broker_quantity, 6) },
-  { align: "left", key: "owners", label: "Owners", text: (r) => r.owners.map((o) => o.strategy_id).join(", ") || DASH, className: "text-slate-400" },
+  { key: "owner", label: "The book counts", align: "right", value: (r) => r.owner_quantity, text: (r) => fmtNum(r.owner_quantity, 6) },
+  { key: "broker", label: "The broker holds", align: "right", value: (r) => r.broker_quantity, text: (r) => fmtNum(r.broker_quantity, 6) },
+  { align: "left", key: "owners", label: "Strategies", text: (r) => r.owners.map((o) => o.strategy_id).join(", ") || DASH, className: "text-slate-400" },
 ];
 
 export default function LiveStatusPanel({ state }: { state: LiveState }) {
@@ -112,24 +112,14 @@ export default function LiveStatusPanel({ state }: { state: LiveState }) {
   return (
     <div className="space-y-3">
       <div className="grid gap-3 md:grid-cols-2">
-        <Card title="Cycle and faults">
+        <Card title="Runs">
           <Row label="State" value={<span className={halted ? "text-red-400 font-semibold" : state.state === "active" ? "text-green-400" : "text-slate-400"}>{state.state.toUpperCase()}{state.reason ? ` · ${state.reason}` : ""}</span>} />
-          <Row label="Fault level" value={<LevelBadge level={state.level} />} />
+          <Row label="Level" value={<LevelBadge level={state.level} />} />
           <Row label="Last cycle" value={fmtTime(state.last_cycle_completed_at)} />
           <Row label="Next cycle due" value={fmtTime(state.next_cycle_due_at)} />
           <Row label="Kill switch" value={state.kill_switch_active ? <span className="text-red-400 font-semibold">ON</span> : "off"} />
-          <div className="mt-2 text-mini text-slate-500">Active faults (latest event)</div>
-          {state.faults.length === 0 ? (
-            <div className="text-mini text-slate-400">None</div>
-          ) : (
-            <ul className="mt-0.5 space-y-0.5">
-              {state.faults.map((reason) => (
-                <li key={reason} className="text-mini font-mono text-slate-200">{reason}</li>
-              ))}
-            </ul>
-          )}
         </Card>
-        <Card title="Deployment identity pin">
+        <Card title="Version">
           {state.identity ? (
             <>
               <Row label="Engine release" value={state.identity.engine_release} mono />

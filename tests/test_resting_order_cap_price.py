@@ -48,7 +48,7 @@ def _trades(result, name):
 def test_a_resting_order_counts_at_its_order_price_on_every_engine():
     loop_result, loop, _ = _simulate(_strategies(), _frame(), {**OPTIONS, "bar_core": "off"}, 10000.0)
     _, core, _ = _simulate(_strategies(), _frame(), {**OPTIONS, "bar_core": "auto"}, 10000.0)
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     assert len(_trades(loop_result, "Buy")) == 1 and not _trades(loop_result, "Rest")
 
@@ -107,7 +107,7 @@ def test_a_dead_order_frees_its_order_price_value_for_the_close(days, buy_shares
     frame = _frame(bbb_day=days)
     loop_result, loop, _ = _simulate(_close_strategies(buy_shares), frame, {**options, "bar_core": "off"}, 10000.0)
     _, core, _ = _simulate(_close_strategies(buy_shares), frame, {**options, "bar_core": "auto"}, 10000.0)
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     assert len(_trades(loop_result, "Buy")) == buys and not _trades(loop_result, "Rest")
     if days != 1:
@@ -130,6 +130,6 @@ def test_a_dead_order_frees_its_order_price_value_in_the_bounded_books(buy_share
     frame = _frame()
     loop_result, loop, _ = _simulate(_close_strategies(buy_shares), frame, {**options, "bar_core": "off"}, 10000.0)
     _, core, _ = _simulate(_close_strategies(buy_shares), frame, {**options, "bar_core": "auto"}, 10000.0)
-    assert core.core_path == "core"
+    assert core.core_path is None
     assert _digest(core) == _digest(loop)
     assert len(_trades(loop_result, "Buy")) == buys and not _trades(loop_result, "Rest")

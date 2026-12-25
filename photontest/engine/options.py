@@ -91,7 +91,6 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "event_realism_spread_slippage_factor",
     "event_realism_participation_bps",
     "same_bar_entry_exit",
-    "rt_same_bar_entry_exit_policy",
     "price_on_market",
     "block_same_bar_reentry",
     "entry_require_flat_prev_close",
@@ -357,7 +356,9 @@ REMOVED_OPTIONS: dict[str, Any] = {
     'evaluated_working_order_selector_path': None,
     'setupscore_bottom_for_shorts': False,
     'max_same_symbol_mode': 'any',
-    'rt_intraday_entry_exit_model_v2': False,
+    # 2026-12-22: one rule for exits on the bar of a limit or stop entry (exits.reached_after_entry)
+    'rt_intraday_entry_exit_model_v2': _ANY_VALUE,
+    'rt_same_bar_entry_exit_policy': _ANY_VALUE,
     'defer_intraday_exit_fills': True,
 
     # resting entry orders hold their reservation from creation (native F1b q1); fill_time
@@ -413,7 +414,6 @@ def drop_removed_engine_options(options: dict[str, Any]) -> tuple[dict[str, Any]
             "(the same RealTest bundle)."
         )
     replacements = {
-        "rt_intraday_entry_exit_model_v2": "rt_same_bar_entry_exit_policy",
         "defer_intraday_exit_fills": "exit_before_alloc",
     }
     for key, kept in REMOVED_OPTIONS.items():
@@ -478,37 +478,6 @@ DEFAULT_PHOTON_CACHE_VALIDATION_MODE = "strict"  # P1.4: native/live default fai
 DEFAULT_PHOTON_SYMBOL_SKIP_MODE = "warn"
 DEFAULT_PHOTON_USE_LIBRARY_DATA_BLOCK = False
 PHASE_TIMING_FLUSH_POLICY_VALUES = frozenset({"incremental", "final"})
-RT_SAME_BAR_ENTRY_EXIT_POLICY_VALUES = frozenset(
-    {"blocked", "realtest_bar_path"}
-)
-
-
-def _normalize_rt_same_bar_entry_exit_policy(opts: dict[str, Any]) -> None:
-    """Validate the canonical policy."""
-    key = 'rt_same_bar_entry_exit_policy'
-    if key in opts:
-        raw = opts[key]
-        if not isinstance(raw, str) or not raw.strip():
-            raise TypeError(f"options[{key!r}] must be a nonempty string")
-        policy = raw.strip().lower()
-        if policy not in RT_SAME_BAR_ENTRY_EXIT_POLICY_VALUES:
-            raise ValueError(f"options[{key!r}] must be one of {sorted(RT_SAME_BAR_ENTRY_EXIT_POLICY_VALUES)}")
-    else:
-        policy = 'blocked'
-    opts[key] = policy
-
-
-def resolve_rt_same_bar_entry_exit_policy(
-    options: Mapping[str, Any] | None,
-) -> str:
-    """Resolve the same-bar policy at direct execution seams as well as run.py."""
-    clean, errors = drop_removed_engine_options(dict(options or {}))
-    if errors:
-        raise ValueError("; ".join(errors))
-    keys = {"rt_same_bar_entry_exit_policy"}
-    selected = {key: value for key, value in clean.items() if key in keys}
-    _normalize_rt_same_bar_entry_exit_policy(selected)
-    return str(selected["rt_same_bar_entry_exit_policy"])
 
 
 def resolve_cache_build_options(
@@ -580,6 +549,14 @@ def realtest_bundle_active(options: Mapping[str, Any] | None) -> bool:
     return bool(opts.get("full_rt_compatibility", False)) or alloc_mode == "realtest"
 
 
+def resolved_selector(options: Mapping[str, Any] | None) -> str:
+    """The selector a run uses. ``allocator_mode`` chooses it only when ``selector_mode`` is not written: written as ``None`` it is the
+    default, ``"sequential"``."""
+    opts = options or {}
+    mapped = _ALLOCATOR_MODE_TO_SELECTOR_MODE.get(str(opts.get("allocator_mode", "") or "").strip().lower())
+    return str(opts.get("selector_mode", mapped) or "sequential").strip().lower()
+
+
 def realtest_allocator_enforces_setup_skip_exposure_guards(
     options: Mapping[str, Any] | None,
     *,
@@ -594,12 +571,9 @@ def realtest_allocator_enforces_setup_skip_exposure_guards(
     resolves it from the options (``allocator_mode`` aliases included)."""
     opts = options or {}
     if selector_mode is None:
-        if "selector_mode" in opts:
-            selector_mode = str(opts.get("selector_mode") or "sequential")
-        else:
+        if "selector_mode" not in opts:
             realtest_bundle_active(opts)  # removed allocator_mode spellings are an error
-            alloc_mode = str(opts.get("allocator_mode", "") or "").strip().lower()
-            selector_mode = _ALLOCATOR_MODE_TO_SELECTOR_MODE.get(alloc_mode, "sequential")
+        selector_mode = resolved_selector(opts)
     if str(selector_mode).strip().lower() != "realtest":
         return False
     exposure_mode = str(opts.get("exposure_mode", "absolute") or "absolute").strip().lower()
@@ -773,7 +747,6 @@ def validate_photon_options(
     setup_options(opts_in)
     if not isinstance(opts_in.get("incremental_preparation", False), (bool, np.bool_)):
         raise ValueError("options['incremental_preparation'] must be a boolean")
-    _normalize_rt_same_bar_entry_exit_policy(opts_in)
     # P2.1: money/control coercion fails closed when EITHER the explicit strict
     # param is set OR the caller asked for strict_exceptions in the options dict.
     # The run boundary calls validate_photon_options(options) without strict=,
@@ -923,12 +896,10 @@ def validate_photon_options(
             opts_in.get("entry_order_price_requires_full_lookback", False)
         )
     # Map V1-style allocator_mode to Photon's selector_mode when not explicitly set.
-    if "selector_mode" not in opts_in and alloc_mode:
-        mapped = _ALLOCATOR_MODE_TO_SELECTOR_MODE.get(alloc_mode)
-        if mapped:
-            opts_in["selector_mode"] = mapped
-            if mapped == "realtest":
-                realtest_bundle["selector_mode"] = "realtest"
+    if "selector_mode" not in opts_in and alloc_mode in _ALLOCATOR_MODE_TO_SELECTOR_MODE:
+        opts_in["selector_mode"] = resolved_selector(opts_in)
+        if opts_in["selector_mode"] == "realtest":
+            realtest_bundle["selector_mode"] = "realtest"
     reject_unknown_photon_options(opts_in)
     core = opts_in.get("core")
     if core is not None and str(core).strip().lower() not in {"python", "rust", "rust_only"}:
@@ -981,9 +952,7 @@ def validate_photon_options(
             trading_days_per_year=int(trading_days_per_year or 252),
             strict=True,
         )
-    selector_mode = (
-        str(opts_in.get("selector_mode", "sequential") or "sequential").strip().lower()
-    )
+    selector_mode = resolved_selector(opts_in)
     rt_selection_mode = (
         str(opts_in.get("rt_selection_mode", "default") or "default").strip().lower()
     )
@@ -1617,7 +1586,6 @@ __all__ = [
     "drop_removed_engine_options",
     "realtest_bundle_active",
     "reject_unknown_photon_options",
-    "resolve_rt_same_bar_entry_exit_policy",
     "resolve_backtest_point_value",
     "validate_photon_options",
 ]

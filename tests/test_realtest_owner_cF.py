@@ -38,7 +38,7 @@ def test_retired_cross_strategy_mode_always_errors(strict, strict_exceptions):
                                  "strict_exceptions": strict_exceptions}, strict=strict)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_direct_driver_rejects_retired_mode(bar_core):
     with pytest.raises(ValueError, match="statsgroup_exited_this_bar_mode.*free.*blocked"):
         run_simulation(_portfolio(), options={"bar_core": bar_core,
@@ -62,7 +62,7 @@ def test_zero_count_guidance_qualifies_runtime_and_gated_signals():
     assert zero_trade_guidance(trade_count=1, entry_signal_matches=0) is None
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("kind", ["stop", "limit"])
 @pytest.mark.parametrize("override", [False, True])
 def test_exit_qty_warning_uses_the_field_whose_ast_was_evaluated(monkeypatch, bar_core, kind, override):
@@ -73,7 +73,6 @@ def test_exit_qty_warning_uses_the_field_whose_ast_was_evaluated(monkeypatch, ba
     # CompiledStrategy intentionally carries no formula source. Observe just the chosen
     # diagnostic field; this does not introduce formula retention into production.
     monkeypatch.setattr("photontest.engine.driver.runtime_expression_text", lambda obj, attr: attr)
-    monkeypatch.setattr("photontest.engine.core.program.runtime_expression_text", lambda obj, attr: attr)
     collector = _BuildWarningCollector()
     st = run_simulation(p, selector_mode="realtest", options={
         "bar_core": bar_core, "_warning_sink": collector.emit})
@@ -83,7 +82,7 @@ def test_exit_qty_warning_uses_the_field_whose_ast_was_evaluated(monkeypatch, ba
     assert {w["expression"] for w in qty_warnings} == {expected}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("snapshot_only", [False, True])
 def test_warning_publication_deduplicates_without_muting_snapshot(bar_core, snapshot_only):
     n = 2 if snapshot_only else 10

@@ -72,7 +72,7 @@ def _run(strategies, frame, bar_core, monkeypatch, *, options=None):
     monkeypatch.setattr(run_module, "run_simulation", forced)
     result = run_backtest(strategies, frame, options={**OPTIONS, **(options or {})},
                           initial_capital=1_000_000.0)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     items = result if isinstance(result, list) else [result]
     out: dict[tuple[str, str], list[float]] = {}
     for item in items:
@@ -81,7 +81,7 @@ def _run(strategies, frame, bar_core, monkeypatch, *, options=None):
     return out
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("margin", [False, True], ids=["cash", "margin"])
 def test_shared_account_own_and_start_allocations(bar_core, margin, monkeypatch) -> None:
     """Job 58f025ed (no StartPercent): Loser loses 100,000 open on 1/7; OwnW makes 30,000 on
@@ -117,7 +117,7 @@ def test_shared_account_own_and_start_allocations(bar_core, margin, monkeypatch)
     assert shares[("StartW", "SL")] == [1000.0, 2000.0 if margin else 675.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_start_percent_sleeve_allocations(bar_core, monkeypatch) -> None:
     """Job 7ee2a9f5 (StartPercent 20/20/20/15/15, 10% idle): at the 1/8 close Loser's sleeve
     is 100,000, A2's 160,000 after a 40,000 loss, the account 860,000. RealTest S.Alloc /
@@ -140,7 +140,7 @@ def test_start_percent_sleeve_allocations(bar_core, monkeypatch) -> None:
     assert shares[("A2", "SL")] == [1000.0, 400.0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_scaled_allocations_size_percent_entries(bar_core, monkeypatch) -> None:
     """Job e85502d4 (S5-1 shared data: the account is 1,000,000 at the end of 1/7 and
     1,080,000 at the end of 1/8): Percent 1 NextOpen with Combined(S.Equity) * 0.5 -> 54,
@@ -270,7 +270,7 @@ def test_allocation_basis_refuses_unsupported_combinations(change, options, reas
                      initial_capital=1_000_000.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_percent_group_cap_divides_by_the_allocation_formula(bar_core, monkeypatch) -> None:
     """CASH-8 alloc1 (job 7a53770b): one shared account of 100,000, C with
     ``Allocation: Combined(S.Equity) * 0.1``, Combined MaxExposure 50; B holds $12,000, so
@@ -305,7 +305,7 @@ def test_percent_group_cap_divides_by_the_allocation_formula(bar_core, monkeypat
         "allocator_mode": "realtest", "selector_mode": "realtest", "rt_group_caps": True,
         "liquidate_on_end": True, "qty_round_step": 1.0,
         "stats_groups": {"Combined": {"strategies": ["ALL"], "max_gross_exposure": 0.5}}})
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     entered = {item["strategy_name"]: trade["shares"] for item in results
                if item.get("strategy_name") in {"B", "C"} for trade in item["trades"]}
     assert entered == {"B": 120.0}

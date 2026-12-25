@@ -35,8 +35,8 @@ def test_readme_documents_python_version_split():
     assert root_project["requires-python"] == ">=3.10"
     assert desk_project["requires-python"] == root_project["requires-python"]
     assert 'requires-python = ">=3.10"' in desk_lock
-    assert "The prebuilt Rust core needs Python 3.12 or newer" in readme
-    assert "On Python 3.10 or 3.11, PhotonTest installs without it" in readme
+    assert "PhotonTest and its Rust core run on Python 3.10 and newer" in readme
+    assert _project("rust_core/pyproject.toml")["requires-python"] == ">=3.10" and "abi3-py310" in _read("rust_core/Cargo.toml")
 
 
 def test_readme_documents_public_data_route_without_private_install():

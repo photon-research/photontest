@@ -131,6 +131,11 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
         <div className="px-3 py-4 text-tiny text-slate-500" data-testid="no-equity">This run was saved without its equity curve, so there are no charts.</div>
       ) : (
       <>
+      {run.rts?.follow && (
+        <div className="px-3 pt-1 text-mini text-slate-300" role="note" data-testid="follow-lines">
+          {run.rts.follow.lines.map((line) => <div key={line}>{line}</div>)}
+        </div>
+      )}
       <div className="relative" data-enlarge-root>
         <div className="absolute top-1 right-2 z-10 flex gap-1">
           {chartFalls.length > 0 && (
@@ -169,6 +174,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
           onRangeChange={onRangeChange}
           falls={showFalls ? chartFalls : undefined}
           onPickFall={pickFall}
+          unseenFrom={run.rts?.follow?.unseen}
         />
       </div>
       <ExposureLine run={run} window={win} onOpen={onOpenExposure} />

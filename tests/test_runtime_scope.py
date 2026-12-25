@@ -401,7 +401,7 @@ def test_bars_per_period_over_one_strategy_reads_that_strategy():
     assert not bool(state.active[1, 1])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_combined_ordersum_mod_counts_working_orders(bar_core):
     matrices = _matrices()
     matrices["sig"] = np.asarray([[True, False], [False, True], [False, False], [False, False]])
@@ -415,12 +415,12 @@ def test_combined_ordersum_mod_counts_working_orders(bar_core):
     state = run_simulation(portfolio, selector_mode="sequential", options={
         "fee_bps": 0.0, "slippage_bps": 0.0, "entry_order_days": 5, "bar_core": bar_core})
     if bar_core == "auto":
-        assert state.core_path == "core"
+        assert state.core_path is None
     assert bool(state.pend_entry[0, 0])
     assert not bool(state.pend_entry[0, 1])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_python_selector_setup_skip_ordersum_counts_working_orders(bar_core):
     # SEL-2: under the Python selectors OrderSum inside an AST SetupSkip read no orders
     # (always 0), so "skip while a working order rests" never skipped. It now counts the
@@ -437,7 +437,7 @@ def test_python_selector_setup_skip_ordersum_counts_working_orders(bar_core):
     assert not bool(state.pend_entry[0, 1])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_ast_setup_skip_reads_order_net_exposure(bar_core):
     # SSG-5: an AST-family SetupSkip (here forced by Combined) read OrderNetExp as 0.0
     # while the FlatExpr form reads the exposure RealTest's allocation has scheduled so

@@ -47,7 +47,7 @@ class ScriptReportService:
             return asyncio.run_coroutine_threadsafe(save(**fields), loop).result()
 
         def make(run):
-            from photontest.research.robust import robust
+            from photontest.research.robust import conclusion, robust
             from photontest.research.signal_report import signal
 
             inputs = script_inputs(run, **source)
@@ -59,7 +59,7 @@ class ScriptReportService:
             else:
                 ready = []
                 report = robust(source['origin_path'], **inputs, **request, say=lambda line: tell(message=line),
-                                on_answer=lambda answer: (ready.append(answer), tell(report={'answers': ready})),
+                                on_answer=lambda answer: (ready.append(answer), tell(report={'answers': ready, 'conclusion': conclusion(ready)})),
                                 cancelled=tell)
             if same_prices(used, report['data_used']):
                 return report, []

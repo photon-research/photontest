@@ -9,6 +9,7 @@ export const TAB_TYPES = {
   RECENT_RUNS: "recent-runs",
   TEMPLATE_GALLERY: "template-gallery",
   RECONCILIATION: "reconciliation",
+  EVENING: "evening",
 } as const;
 
 export type TabType = (typeof TAB_TYPES)[keyof typeof TAB_TYPES];

@@ -170,14 +170,15 @@ def test_vol_target_scales_by_realized_volatility_of_the_model_returns():
 
 
 def test_vol_target_on_a_day_node_uses_open_to_close_returns():
-    # Opens 100 every day, closes 100, 101, 99, 101: the day returns C/O - 1 are 0, +1 %, -1 %, +1 % (the overnight
-    # returns O/C(t-1) - 1 would be 0, 0, +1.0101 %, -0.9901 %). Weight 1, lookback 2, target 0.10: the same scales
-    # as above, and the day weight shows at the open only.
+    # Opens 100 every day, closes 100, 101, 99, 101. The shares are counted at the close before, so the day returns
+    # (C(t) - O(t)) / C(t-1) are 0, +1/100, -1/101, +1/99 (the overnight returns O/C(t-1) - 1 would be 0, 0,
+    # -0.9901 %, +1.0101 %). Weight 1, lookback 2, target 0.10; the day weight shows at the open only.
     bars = _bars({"X": [100.0, 101.0, 99.0, 101.0]}, open_={"X": [100.0] * 4})
     out = _fold(t.node("gap", t.leaf(_const({"X": 1.0})), slot="day", overlays=[t.vol_target(0.10, lookback=2)]),
                 bars=bars)
-    calm, swing = 0.1 / (0.01 / math.sqrt(2) * math.sqrt(252)), 0.1 / (0.01 * math.sqrt(2) * math.sqrt(252))
-    np.testing.assert_allclose(out["book_open"]["X"].fillna(0.0), [0.0, calm, swing, swing], rtol=1e-9)
+    moves = [0.0, 1 / 100, -1 / 101, 1 / 99]
+    scales = [0.1 / (abs(b - a) / math.sqrt(2) * math.sqrt(252)) for a, b in zip(moves, moves[1:])]
+    np.testing.assert_allclose(out["book_open"]["X"].fillna(0.0), [0.0, *scales], rtol=1e-9)
     _assert(out["book_close"], "X", [0.0] * 4)
 
 
@@ -332,7 +333,7 @@ def test_parameters_reach_the_leaves_and_overlays_by_node_name():
     assert list(inspect.signature(fn).parameters) == [
         "bars", "trend__lookback", "trend__vol_target__lookback", "trend__vol_target__max_scale",
         "trend__vol_target__target", "interval_cap__day", "interval_cap__margin", "interval_cap__overnight",
-        "interval_cap__separate", "weight"]
+        "interval_cap__separate", "trend__weight", "weight"]
     fn(_bars(FLAT))
     fn(_bars(FLAT), trend__lookback=7)
     assert seen == [3, 7]

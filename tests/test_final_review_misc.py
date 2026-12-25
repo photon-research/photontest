@@ -32,7 +32,7 @@ def _both(strategies, frame, options, capital=10_000.):
     """Loop and core of the same inputs: same state, the core really ran."""
     _, loop, _ = _simulate(strategies, frame, dict(options, bar_core='off'), capital)
     _, core, portfolio = _simulate(strategies, frame, dict(options, bar_core='auto'), capital)
-    assert core.core_path == 'core'
+    assert core.core_path is None
     return loop, core, portfolio
 
 
@@ -104,14 +104,7 @@ def test_scoped_exposure_carries_a_gap_on_the_core_as_on_the_loop(entry_time):
                          symbols=['BBB'])
     a = AdvancedStrategy('A', 'long', 'a and Extern(@B, LongExp) > .05', '0', entry_time=entry_time,
                          quantity=1., qty_type='shares', symbols=['AAA'])
-    if entry_time == 'next_open':
-        # 8b A: a NextOpen EntrySetup reads a scope's exposure from the decision-close book, so the core hands it to
-        # the loop (the scope view values the gap at the same carried mark)
-        _, loop, portfolio = _simulate([b, a], frame, {'liquidate_on_end': False, 'bar_core': 'off'}, 10_000.)
-        _, core, _ = _simulate([b, a], frame, {'liquidate_on_end': False, 'bar_core': 'auto'}, 10_000.)
-        assert "read the book at the formula bar's close" in core.core_path
-    else:
-        loop, core, portfolio = _both([b, a], frame, {'liquidate_on_end': False})
+    loop, core, portfolio = _both([b, a], frame, {'liquidate_on_end': False})
     aaa = portfolio.symbols.index('AAA')
     for state in (loop, core):
         assert bool(state.active[1, aaa])

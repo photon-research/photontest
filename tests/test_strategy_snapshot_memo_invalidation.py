@@ -82,7 +82,7 @@ def _trades(state):
 
 def _assert_auto_matches_off(off, strategy, matrices, **options) -> None:
     auto = _run(strategy, matrices, bar_core="auto", **options)
-    assert auto.core_path == "core"  # strategy-snapshot ops run on the core
+    assert auto.core_path is None  # strategy-snapshot ops run on the core
     assert auto.trades[0] == off.trades[0]
     np.testing.assert_array_equal(off.equity_curves, auto.equity_curves)
 

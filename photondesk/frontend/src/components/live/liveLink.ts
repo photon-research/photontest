@@ -4,13 +4,17 @@
 /** Deployment view tabs a link may name (DeploymentDetail's TABS). */
 export const LINK_TABS: Record<string, string> = {
   today: "Today",
-  status: "Status",
-  faults: "Faults",
-  reconciliation: "Reconciliation",
-  "paper-results": "Today", // older links: both are in Today's Details now
-  account: "Account",
+  positions: "Positions",
+  problems: "Problems",
+  log: "Log",
+  // Links of older messages: where each view is now (these three are in Today's Details).
+  reconciliation: "Today",
+  "paper-results": "Today",
   sleeves: "Today",
-  "audit-log": "Audit log",
+  account: "Positions",
+  status: "Problems",
+  faults: "Problems",
+  "audit-log": "Log",
 };
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
@@ -43,7 +47,7 @@ export function parseLiveLink(search: string): LiveLink | null {
   }
   return {
     deploymentId,
-    tab: tabSlug !== null ? LINK_TABS[tabSlug] : date !== null ? "Account" : null,
+    tab: tabSlug !== null ? LINK_TABS[tabSlug] : date !== null ? "Positions" : null,
     date,
   };
 }

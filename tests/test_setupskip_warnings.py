@@ -17,7 +17,7 @@ def _mats(d, n, **extra):
 
 
 @pytest.mark.parametrize("n", [10, 70])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector", ["sequential", "realtest"])
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf], ids=["missing", "inf", "neg_inf"])
 def test_batch_setup_skip_snapshot_warns_like_the_per_candidate_path(n, bar_core, selector, value):
@@ -47,7 +47,7 @@ def test_batch_setup_skip_snapshot_warns_like_the_per_candidate_path(n, bar_core
     assert not st.trades[0]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("value", [np.nan, np.inf], ids=["missing", "inf"])
 def test_entry_skip_missing_is_silent_and_infinity_still_warns(bar_core, value):
     class S:
@@ -71,7 +71,7 @@ def test_entry_skip_missing_is_silent_and_infinity_still_warns(bar_core, value):
         assert caught
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("n", [1, 2])
 def test_exposure_cap_warning_names_no_symbol(n, bar_core):
     # SSG-9: the invalid-cap warning named the symbol only in a one-symbol portfolio; the

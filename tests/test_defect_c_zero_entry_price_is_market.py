@@ -112,14 +112,14 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_zero_is_market_and_negative_is_a_literal_price(tmp_path, bar_core, case):
     side, prices, native = CASES[case]
     assert _fills(_run(tmp_path, _ranked(side, prices), bar_core)) == native
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("legs,native", [
     ("    EntryStop: 100.5\n    EntryLimit: 0", [("AAA", "2024-01-05", 10.0, 100.5)]),  # c_stoplimit_limit0_long
     ("    EntryStop: 0\n    EntryLimit: 99.5", [("AAA", "2024-01-05", 10.0, 99.5)]),   # c_stoplimit_stop0_long
@@ -134,14 +134,14 @@ def _alone(side: str, prices: str) -> str:
         "Quantity: 10\n    QtyType: Shares", "Quantity: 30\n    QtyType: Percent")
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_zero_limit_market_order_sizes_from_the_decision_close(tmp_path, bar_core):
     gap = {("2024-01-05", "AAA"): {"O": 110.0, "H": 111.0, "L": 109.0, "C": 110.0}}
     trades = _run(tmp_path, _alone("Long", "    EntryLimit: 0"), bar_core, bars=gap)
     assert _fills(trades) == [("AAA", "2024-01-05", 300.0, 110.0)]  # c_limit0_pct_long
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_negative_price_with_percent_quantity_is_a_zero_quantity_skip_control(tmp_path, bar_core):
     trades = _run(tmp_path, _alone("Short", "    EntryLimit: -1"), bar_core)
     assert _fills(trades) == []  # c_limitneg_pct_short: Skip Short, zero quantity

@@ -573,6 +573,115 @@ describe("SessionTab", () => {
     );
   });
 
+  it("an emptied date is taken out of the portfolio, not left as it was", async () => {
+    render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "" } });
+    fireEvent.click(await waitForReadyRunButton());
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled());
+    const sent = JSON.parse(JSON.stringify(mockUpdateSession.mock.calls[0][1]));
+    expect(sent).toMatchObject({ start_date: null, end_date: "2024-01-01", data_source: "demo_etf" });
+    expect("start_date" in sent.portfolio_config).toBe(false);
+  });
+
+  // What the server makes of an edited script: one position at most.
+  const edited = { ...sessionFixture, portfolio_config: { ...sessionFixture.portfolio_config, engine_options: { max_positions: 1 } } };
+  const ranWith = () => mockUpdateSession.mock.calls[0][1].engine_options;
+
+  it("Run while the automatic save is on its way runs the edit and does not wipe it", async () => {
+    let answer: (session: unknown) => void = () => {};
+    mockUpdateSessionSource.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    await waitFor(() => expect(mockUpdateSessionSource).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await act(async () => {});
+    expect(mockUpdateSession).not.toHaveBeenCalled(); // it waits for that save
+    await act(async () => { answer(edited); });
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled());
+    expect(ranWith()).toEqual({ max_positions: 1 });
+    expect(mockUpdateSessionSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("Run after an automatic save that failed sends the edit again", async () => {
+    mockUpdateSessionSource.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(edited);
+    render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    await waitFor(() => expect(mockUpdateSessionSource).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled());
+    expect(mockUpdateSessionSource).toHaveBeenCalledTimes(2);
+    expect(ranWith()).toEqual({ max_positions: 1 });
+  });
+
+  it("a date changed within a second of typing keeps the typing", async () => {
+    mockUpdateSessionSource.mockResolvedValue(edited);
+    render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    for (const value of ["2021-01-0", "2021-01-02"]) fireEvent.change(screen.getByLabelText("Start date"), { target: { value } });
+    expect(screen.getByLabelText("Start date")).toHaveProperty("value", "2021-01-02"); // shown at once
+    await waitFor(() => expect(mockUpdateSession).toHaveBeenCalled(), { timeout: 2000 });
+    expect(mockUpdateSessionSource).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSession).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSession.mock.calls[0][1]).toMatchObject({ start_date: "2021-01-02", engine_options: { max_positions: 1 } });
+  });
+
+  it("a script whose save failed is not sent over a later edit in the form", async () => {
+    mockUpdateSessionSource.mockRejectedValue(new Error("offline"));
+    render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    await waitFor(() => expect(mockUpdateSessionSource).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    fireEvent.change(screen.getByDisplayValue("100000"), { target: { value: "150000" } });
+    await waitFor(() => expect(mockUpdateSessionSource).toHaveBeenCalledTimes(2)); // tried once more, before the edit
+    fireEvent.click(await waitForReadyRunButton());
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled());
+    expect(mockUpdateSessionSource).toHaveBeenCalledTimes(2);
+    expect(mockUpdateSession.mock.calls[0][1].portfolio_config.initial_capital).toBe(150000);
+  });
+
+  it("a script typed just before going back to the last runnable version is not sent after it", async () => {
+    mockGetSession.mockResolvedValue({ ...sessionFixture, source_sync_status: "invalid", source_diagnostics: [] });
+    const page = render(<SessionTab sessionId="s001" name="Test" />);
+    const back = await screen.findByRole("button", { name: /Revert to Last Runnable/i });
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    fireEvent.click(back);
+    await waitFor(() => expect(mockRegenerateSessionSource).toHaveBeenCalled());
+    page.unmount();
+    expect(mockUpdateSessionSource).not.toHaveBeenCalled();
+  });
+
+  it.each(["closing the tab", "leaving the page"])("the last second of typing is kept on %s", async (how) => {
+    const keep = how === "leaving the page" ? { keepalive: true } : undefined;
+    const go = () => { if (keep) window.dispatchEvent(new Event("pagehide")); else page.unmount(); };
+    let page = render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    go();
+    expect(mockUpdateSessionSource.mock.calls).toEqual([
+      ["s001", { source_text: "Portfolio: Test\n\n# pending edit", source_format: "pts" }, keep]]);
+    page.unmount();
+
+    page = render(<SessionTab sessionId="s001" name="Test" />); // and in the guided form
+    await waitForReadyRunButton();
+    fireEvent.change(screen.getByDisplayValue("100000"), { target: { value: "150000" } });
+    go();
+    expect(mockUpdateSession.mock.calls).toEqual([
+      ["s001", expect.objectContaining({ portfolio_config: expect.objectContaining({ initial_capital: 150000 }) }), keep]]);
+  });
+
+  it("a page left without an edit sends nothing", async () => {
+    const page = render(<SessionTab sessionId="s001" name="Test" />);
+    await waitForReadyRunButton();
+    window.dispatchEvent(new Event("pagehide"));
+    page.unmount();
+    expect(mockUpdateSessionSource).not.toHaveBeenCalled();
+    expect(mockUpdateSession).not.toHaveBeenCalled();
+  });
+
   it("revert to last runnable calls regenerate-source for PTS", async () => {
     mockGetSession.mockResolvedValue({
       ...sessionFixture,
@@ -1149,7 +1258,7 @@ describe("SessionTab with an authored RTS script", () => {
     expect(mockUpdateSessionSource).toHaveBeenCalledWith("s002", {
       source_text: `${rtsSession.source_text}\n# pending edit`,
       source_format: "rts",
-    });
+    }, undefined);
     expect(mockUpdateSessionSource.mock.invocationCallOrder[0]).toBeLessThan(mockStartRun.mock.invocationCallOrder[0]);
     expect(mockValidateSession).not.toHaveBeenCalled();
     expect(mockUpdateSession).not.toHaveBeenCalled();

@@ -103,6 +103,17 @@ def test_resolve_library_supports_filtered_bollinger_family():
     np.testing.assert_allclose(out["trend"], _bbtrendf_2d(spread, 3, 5, 2.0, np.float64, use_available_bars=True), equal_nan=True)
 
 
+def test_a_library_item_reads_the_prepared_outer_bands():
+    library = {"top": "BBTop(3, 2)", "below": "C < BBBot(3, 2)"}
+    requests, parsed, classifications = preprocess_library(library)
+    assert requests == {"bb": {(3, 2.0)}}
+    mats = _base_mats()
+    mats["bbtop_3_2.0"], mats["bbbot_3_2.0"] = mats["C"] + 1.0, mats["C"] + 2.0
+    out = resolve_library(library, mats, parsed_asts=parsed, classifications=classifications, dtype=np.float64)
+    np.testing.assert_array_equal(out["top"], mats["bbtop_3_2.0"])
+    assert out["below"].all()
+
+
 def test_run_backtest_photon_supports_filtered_bollinger_block():
     df = make_ohlcv(n_bars=96, symbols=("AAA", "BBB"), seed=52)
     strat = AdvancedStrategy(

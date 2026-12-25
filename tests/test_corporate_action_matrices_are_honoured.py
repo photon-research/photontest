@@ -208,63 +208,7 @@ def test_the_emitted_split_ratio_matrix_is_actually_applied() -> None:
     )
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
-def test_absent_economic_grids_have_no_dense_backing(bar_core):
-    from photontest.engine.core.program import capture_setup, build_program
-    from tests.test_engine_futures_roll import _mats, _strat
-
-    mats, _, _ = _mats(n=2)
-    portfolio = compile_portfolio([_strat()], mats, initial_capital=CAPITAL,
-                                  options={"use_prev_bar_for_entries": False})
-    loc = capture_setup(portfolio, {"bar_core": bar_core}, "realtest")
-    assert loc["div_matrix"].shape == loc["roll_cost_matrix"].shape == (0, 0)
-    assert loc["div_matrix"].dtype == loc["roll_cost_matrix"].dtype == np.float64
-    assert loc["roll_event_id_matrix"] is None
-    program = build_program(loc)
-    assert not program.DIV and not program.ROLL
-    assert program.DIV_M.size == program.ROLL_M.size == 0
-    state = run_simulation(portfolio, options={"bar_core": bar_core})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
-
-
-@pytest.mark.parametrize("side", ["long", "short"])
-@pytest.mark.parametrize("tracker", [False, True])
-@pytest.mark.parametrize("mode", ["absent", "zero", "nonfinite", "nonzero"])
-def test_optional_dividends_keep_bitwise_core_loop_results(side, tracker, mode):
-    from photontest.engine.core.program import capture_setup
-    from photontest.engine.results import build_results
-    from photontest.engine.state_digest import state_digest
-    from tests.test_engine_futures_roll import _mats, _strat
-
-    digests = []
-    for bar_core in ("off", "auto"):
-        mats, d, n = _mats(n=2)
-        if mode != "absent":
-            dividend = np.zeros((d, n), np.float64)
-            if mode == "nonfinite":
-                dividend[3] = [np.nan, np.inf]
-            elif mode == "nonzero":
-                dividend[3] = [1., -0.5]
-                dividend[4] = [np.nan, -np.inf]
-            mats["dividend"] = dividend
-        portfolio = compile_portfolio([_strat(side=side, tracker=tracker)], mats,
-                                      initial_capital=CAPITAL,
-                                      options={"use_prev_bar_for_entries": False})
-        options = {"bar_core": bar_core, "corporate_action_policy": "separate_actions",
-                   "liquidate_on_end": True, "account_ledger_audit": True}
-        loc = capture_setup(portfolio, options, "realtest")
-        if mode != "absent":
-            assert loc["div_matrix"].shape == (d, n)
-            assert np.isfinite(loc["div_matrix"]).all()
-            assert "dividend" in portfolio.matrices
-        state = run_simulation(portfolio, selector_mode="realtest", options=options)
-        assert state.core_path == ("core" if bar_core == "auto" else None)
-        digests.append(state_digest(build_results(state, portfolio), state.account_ledger_events,
-                                    state.account_ledger_evidence_hash))
-    assert digests[0] == digests[1]
-
-
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_supplied_zero_dividend_shape_is_still_validated(bar_core):
     mats = _simple_mats(5, 1)
     mats["entry"] = np.zeros((5, 1), np.bool_)

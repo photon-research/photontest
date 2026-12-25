@@ -27,8 +27,7 @@ same summary as JSON. Through MCP the `run_quickstart` tool does the same inside
 ## Install, including the Rust core
 
 PhotonTest has two backtest cores. The Rust core is the fast one; use it for all research. The
-Python engine is the slow reference. The Rust core needs Python 3.12 or newer. On Python 3.10 or
-3.11 there is no Rust core: do not do research there.
+Python engine is the slow reference. Both run on Python 3.10 and newer.
 
 Windows 10/11 (x64; ARM PCs run the x64 build), macOS (Apple Silicon and Intel) and Linux
 x86-64, with Python 3.12, are the supported installs. To install for a user, run the one-line

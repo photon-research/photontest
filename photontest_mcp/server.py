@@ -14,6 +14,7 @@ Gotchas / invariants:
 """
 from __future__ import annotations
 import contextlib
+import difflib
 import json
 import os
 import hashlib
@@ -27,6 +28,7 @@ from typing import Any, Dict, List, Optional
 from photontest_agent import AgentSession, AgentSessionConfig
 from photontest.app_services.domain.settings import normalize_metric_aliases, resolve_metric_key
 from photontest.app_services.domain.portfolio_config import PortfolioConfig
+from photontest.app_services.services.analytics import account_trades
 from photontest.diagnostics import build_diagnostic, redact_diagnostic_text
 from photontest.local_security import LocalCapabilityPolicy, resolve_within_roots
 from photontest.result_helpers import strategy_answer
@@ -134,7 +136,9 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
         "parameters": {
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "default": "*", "description": "Glob pattern to filter files"}
+                "pattern": {"type": "string", "default": "*", "description": "Glob pattern to filter files"},
+                "limit": {"type": "integer", "default": 100, "description": "Max files to return (max 1000)"},
+                "offset": {"type": "integer", "default": 0, "description": "Skip so many files, for the next page"},
             }
         },
     },
@@ -950,7 +954,7 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
         "description": (
             "Research-grade in-process TRUE walk-forward optimization: for each OOS window, "
             "optimize param_space on the in-sample history, freeze the winner, run it forward on the "
-            "out-of-sample window (with warmup), and score only within-window OOS bars; per-window "
+            "out-of-sample window (trading from warmup_bars before it), and score only within-window OOS bars; per-window "
             "windows reset holdings, cash, orders and switching costs. Non-overlap returns only a "
             "hypothetical independent-window index; overlap has no aggregate. Distinct from run_rolling_oos_test, "
             "which keeps fixed parameters. Returns per-window "
@@ -972,8 +976,8 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
                 "anchored": {"type": "boolean", "default": True,
                              "description": "anchored (expanding) IS vs rolling (previous-window-only) IS"},
                 "warmup_bars": {"type": "integer", "default": 60,
-                                "description": "pre-window bars so indicators are warm at OOS start "
-                                               "(default 60 avoids cold-indicator OOS bias; 0 = cold)"},
+                                "description": "bars the winner trades before each OOS window, so it opens with the "
+                                               "positions it would hold (0 = flat); indicators read all earlier bars"},
                 "data_source": {"type": "string"},
                 "start_date": {"type": "string"},
                 "end_date": {"type": "string"},
@@ -1008,7 +1012,7 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
         "name": "run_regime_analysis",
         "description": (
             "How a completed run did while a benchmark was rising (bull), falling (bear) or flat (sideways): P&L, "
-            "Sharpe, drawdown and trades per regime."
+            "Sharpe, drawdown and trades per regime. A day's regime comes from the benchmark's close of the day before."
         ),
         "parameters": {
             "type": "object",
@@ -1238,7 +1242,7 @@ PARAMETER_DESCRIPTIONS = {
     "run_rts_script.wait_s": "Desk only: longest wait in seconds",
     "live_trigger_run.execution_boundary": "Which session boundary the run trades at: open, close or intraday",
     "live_create_deployment.broker_ref": "A broker name from live_list_brokers",
-    "live_prepare_paper.script": "Absolute path of the .rts file on the computer PhotonLive runs on",
+    "live_prepare_paper.script": "An .rts script inside the data roots; PhotonLive gets its text",
     "live_prepare_paper.broker_ref": "Which paper account, when live_list_brokers shows more than one",
     "live_prepare_paper.create": "Create the disabled deployment when nothing is in the way (default: only check)",
     "live_create_deployment.account_ref": "The account reference configured for that broker",
@@ -1283,7 +1287,7 @@ Script loop:
 7. Change the script, run again, and compare_runs(run_id_a, run_id_b).
 To share a result by link: share_preview(run_id | results_dir | script_path) returns what the page would show; show the user that list and ask. The user then publishes it with `photontest share PATH` or in PhotonDesk; share_upload(digest), after a clear yes, is there only when the user started this server with --enable-sharing (link-only unless public). share_delete(id) removes it.
 To vary numbers: list_numbers(path) gives each number's name (item@line:col, e.g. data.slowavg@10:20); sweep_script(path, numbers=[...], mode="list", values={name: [...]}) returns one row per variant with its own run_id and names the best variant (highest Sharpe unless best_by says otherwise).
-Before building on a formula: signal_report(path, item="Score") shows what prices did after it. Before believing a result: robustness_report(path) asks questions about it; read every look_closer.
+Before building on a formula: signal_report(path, item="Score") shows what prices did after it. Before believing a result: robustness_report(path) asks questions about it; its conclusion has one line for each.
 
 Rules:
 - Every path (scripts, data, outputs, bindings, the files a script names) must be inside the server's --data-root folders.
@@ -1550,6 +1554,22 @@ class PhotonTestMCPServer:
         # Default: allow everything for write_safe (current default).
         return self.permissions in ("write_safe", "destructive")
     
+    # Older names of an argument: not listed, but they still work.
+    _OLDER_ARGUMENTS = {"validate_portfolio": {"portfolio_json"}, "probe_signals": {"portfolio_json"},
+                        "audit_realtest_script": {"path"}}
+
+    def _refuse_unknown_arguments(self, tool_name: str, arguments: Optional[Dict[str, Any]]) -> None:
+        """An argument the tool does not have would be dropped, and the answer be one to another question."""
+        tool = next((tool for tool in TOOL_DEFINITIONS if tool["name"] == tool_name), None)
+        if tool is None:
+            return  # _dispatch says so
+        known = list((tool.get("parameters") or {}).get("properties") or {})
+        unknown = sorted(set(arguments or ()) - set(known) - self._OLDER_ARGUMENTS.get(tool_name, set()))
+        if unknown:
+            near = {name: difflib.get_close_matches(name, known, n=1) for name in unknown}
+            named = ", ".join(name + (f" (did you mean {near[name][0]}?)" if near[name] else "") for name in unknown)
+            raise ValueError(f"{tool_name} has no argument {named}. It takes {', '.join(known) or 'none'}. Nothing was run.")
+
     def handle_tool_call(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatch a tool call to the appropriate method."""
         # Older names are not listed, but still answer.
@@ -1566,6 +1586,7 @@ class PhotonTestMCPServer:
             if not self._is_tool_allowed(tool_name):
                 raise PermissionError(
                     f"Tool not available with permissions={self.permissions}, profile={self.profile}: {tool_name}")
+            self._refuse_unknown_arguments(tool_name, arguments)
             dispatch_started = True
             result = self._dispatch(tool_name, arguments)
             if tool_name in SCRIPT_TEXT_TOOLS:
@@ -2033,7 +2054,7 @@ class PhotonTestMCPServer:
                         "run_id": result.run_id,
                         "truncated": True,
                         "reason": "Result too large for a single MCP payload",
-                        "n_trades": n_trades,
+                        "n_trades": len(account_trades(result.trades or [])),
                         "n_equity_points": n_dates,
                         "total_series_points": total_points,
                         "equity_curves": sorted(list(equity_curves.keys())),
@@ -2086,7 +2107,7 @@ class PhotonTestMCPServer:
             return {
                 "run_id": result.run_id,
                 "metrics": metrics,
-                "n_trades": len(result.trades or []),
+                "n_trades": len(account_trades(result.trades or [])),
                 **target_counts(result),
                 "n_equity_points": len(result.equity_dates or []),
                 "equity_curves": sorted(list((result.equity_curves or {}).keys())),
@@ -2337,7 +2358,7 @@ class PhotonTestMCPServer:
                 direction=args.get("direction") or None,
                 n_windows=int(args.get("n_windows", 3) or 3),
                 anchored=bool(args.get("anchored", True)),
-                # P2.4: default 60 (warm OOS) when omitted; an explicit 0 is honored (cold run).
+                # Default 60 when omitted; an explicit 0 is honored: the window opens flat.
                 warmup_bars=int(60 if args.get("warmup_bars") is None else args.get("warmup_bars")),
                 data_source=args.get("data_source"),
                 start_date=args.get("start_date"),
@@ -2428,7 +2449,7 @@ class PhotonTestMCPServer:
         elif tool_name == "live_prepare_paper":
             from photontest_agent import live as _live
             return _live.prepare_paper(
-                args["script"],
+                resolve_within_roots(args["script"], self.session._data_catalog.list_directories()),
                 broker_ref=args.get("broker_ref") or "",
                 create=args.get("create") is True,
                 session_permissions=self.permissions,
@@ -2765,7 +2786,7 @@ class PhotonTestMCPServer:
                     rows = json.loads(testlist.to_json(orient="records", date_format="iso"))
                     summary["testlist"] = rows[0] if len(rows) == 1 else rows
                     summary["testlist_note"] = TESTLIST_NOTE
-                summary["n_trades"] = len(model.trades or [])
+                summary["n_trades"] = len(account_trades(model.trades or []))
                 summary.update(target_counts(model))
                 if model.learn:
                     summary["learn"] = model.learn

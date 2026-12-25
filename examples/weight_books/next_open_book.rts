@@ -1,0 +1,26 @@
+// next_open_book.rts: the book of next_open_book.py as a script. It decides after the close and trades at the next open.
+// Guide: docs/guides/WEIGHT_BOOKS.md ("Which slot?"). First: python next_open_book.py (it writes the made-up prices),
+// and trust the module of the leaves:
+//   export PHOTONTEST_TRUSTED_COLUMN_MODULES=next_open_book PYTHONPATH=$PWD/examples/weight_books
+
+Settings:
+    DataFile: next_open_demo.csv
+    BarSize: Daily
+    // with real US prices add  Calendar: XNYS  for the last session of the month
+    AccountSize: 1000000
+
+Node: Average
+    Slot: NextOpen
+    Parts: Leaf("next_open_book:above_average", days = 200)
+
+Node: Strongest
+    Slot: NextOpen
+    Parts: Leaf("next_open_book:strongest", days = 126, top = 1)
+    Overlays: Rebalance(when = "month_end")
+
+Node: Evening
+    Parts: 0.6 * Average, 0.4 * Strongest
+
+Strategy: Core
+    Weights: Evening
+    Commission: 0.0002 * Shares * FillPrice

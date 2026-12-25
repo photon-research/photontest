@@ -47,7 +47,7 @@ test.describe("Product boundary walkthrough", () => {
     }
 
     await liveEntry.click();
-    await expect(page.getByText("Dedicated-account scheduled execution")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText("Select a deployment")).toBeVisible({ timeout: 60_000 });
     await page.getByRole("button", { name: "+ New Deployment" }).click();
 
     await expect(page.getByRole("heading", { name: "New dedicated-account deployment" })).toBeVisible();

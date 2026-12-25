@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from photontest import AdvancedStrategy
-from tests.test_core_handoff import _run
+from tests.loop_runs import _run
 
 
 def _daily(closes, **columns):
@@ -25,12 +25,12 @@ def _details(result):
 
 
 def _path(bar_core):
-    return 'core' if bar_core == 'auto' else None
+    return None
 
 
 # D13: alloc_uses_prev_close_equity only changes alloc_base_mode='cash'; elsewhere it does nothing, and says so.
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('extra', [{}, {'strict_exceptions': True}], ids=['default', 'strict'])
 def test_d13_prev_close_equity_outside_cash_mode_warns(bar_core, extra):
     frame = _daily(100 + np.sin(np.arange(30) / 3) * 5)
@@ -50,7 +50,7 @@ def test_d13_prev_close_equity_outside_cash_mode_warns(bar_core, extra):
 
 # D10: a data column named like an indicator is the user's data; the computed indicator must not replace it.
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('column', ['ATR_5', 'RSI_5', 'EMA_200', 'MA_20'])
 def test_d10_data_column_named_like_an_indicator_wins(bar_core, column):
     closes = 100 + np.sin(np.arange(60) / 2) * 5
@@ -66,7 +66,7 @@ def test_d10_data_column_named_like_an_indicator_wins(bar_core, column):
     assert column.lower() in note[0]['message']
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 def test_d10_indicator_without_a_same_named_column_is_unchanged(bar_core):
     frame = _daily(100 + np.sin(np.arange(60) / 2) * 5, SMA_20=200.)
     strategy = AdvancedStrategy('S', 'long', '(C > MA_20) & (C < C[1])', 'BarsHeld >= 1',
@@ -89,7 +89,7 @@ def _hourly(drop=()):
     return frame
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('drop', [(), ('2025-01-07 13:00',)], ids=['trailing_only', 'interior_gap'])
 def test_d7_trailing_day_is_info_and_interior_gap_warns(bar_core, drop):
     strategy = AdvancedStrategy('m', 'long', 'False', 'BarsHeld >= 1', qty_type='shares', quantity=1,
@@ -130,7 +130,7 @@ def _fill_bar_case(quantity_expr, timing):
     return lambda: ([strategy], frame, options, 100000.), opens
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 def test_d5_fill_bar_quantity_reading_the_fill_bar_open_runs(bar_core):
     build, opens = _fill_bar_case('if(O > C[1], 10, 20)', 'fill_bar')
     result, info = _run(build, bar_core)
@@ -146,7 +146,7 @@ def test_d5_fill_bar_quantity_reading_the_fill_bar_open_runs(bar_core):
     assert [t['shares'] for t in setup['trades']] != [t['shares'] for t in trades]
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize('quantity_expr', ['if(C > O, 10, 20)', 'H - L', '10 + 0 * V', 'MA(C, 2)'])
 def test_d5_fill_bar_quantity_reading_later_fill_bar_data_is_refused(bar_core, quantity_expr):
     build, _ = _fill_bar_case(quantity_expr, 'fill_bar')
@@ -174,7 +174,7 @@ def test_d16_ema_seed_is_the_running_mean_of_the_first_values():
     np.testing.assert_array_equal(ema_2d(values, 20), shared.astype(np.float32))
 
 
-@pytest.mark.parametrize('bar_core', ['off', 'auto'])
+@pytest.mark.parametrize('bar_core', ["off"])
 @pytest.mark.parametrize(('threshold', 'trades'), [(103., 0), (102.5, 1)])
 def test_d16_engine_ema_reads_the_mean_seeded_value(bar_core, threshold, trades):
     # Five closes of 100, then 110. EMA(10) on bar 6 (BarNum 7): mean seed (500 + 220) / 7 = 102.86;

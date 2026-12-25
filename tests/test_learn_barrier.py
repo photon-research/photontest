@@ -247,11 +247,11 @@ def test_an_exact_touch_of_either_level_counts():
     assert _label(names, O, H, L, text="Barrier(0.1, 0.1, 3)").y[0, 0] == 1   # a near miss of the stop is no stop
 
 
-@pytest.mark.parametrize("dtype, profit", [(np.float32, [0, 0, 0, 1, 1]), (np.float64, [1, 0, 0, 1, 1])])
-def test_levels_are_rounded_to_the_tick_and_compared_exactly_at_the_input_precision(dtype, profit):
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_levels_are_rounded_to_the_tick_and_compared_at_the_input_precision(dtype):
     # Barrier(0.1, 0.1, 1), as the engine's bracket FillPrice * 1.1 and FillPrice * 0.9 (Codex M2 fix check 1): each
-    # level is rounded to the default tick, 0.01. 10.10 -> 11.11 is reached at a High of 11.11 on 64-bit prices but
-    # not on 32-bit ones (the engine's storage; 11.11 as 32 bits is below 11.11); 9.99 -> 8.991 rounds to a stop of
+    # level is rounded to the default tick, 0.01. 10.10 -> 11.11 is reached at a High of 11.11, also on 32-bit prices
+    # (the engine's storage, where 11.11 reads below 11.11); 9.99 -> 8.991 rounds to a stop of
     # 8.99, which a Low of 8.991 misses; 100,000 -> 110,000 is missed at 109,999.95 and the stop 90,000 at 90,000.05;
     # 100.04 -> 110.044 rounds to 110.04, which a High of 110.04 reaches.
     O = np.tile([10.10, 9.99, 100000, 100000, 100.04], (2, 1)).astype(dtype)
@@ -259,7 +259,7 @@ def test_levels_are_rounded_to_the_tick_and_compared_exactly_at_the_input_precis
     H[1] = [11.11, 9.99, 109999.95, 110001, 110.04]
     L[1] = [10.10, 8.991, 100000, 90000.05, 100.04]
     names = ["profit", "missed_stop", "missed_profit", "profit_past_a_missed_stop", "rounded_profit"]
-    np.testing.assert_array_equal(_label(names, O, H, L, text="Barrier(0.1, 0.1, 1)").y[0], profit)
+    np.testing.assert_array_equal(_label(names, O, H, L, text="Barrier(0.1, 0.1, 1)").y[0], [1, 0, 0, 1, 1])
 
 
 def test_a_level_reached_before_a_delisting_does_not_wait_for_the_delisting_day():
@@ -353,9 +353,9 @@ def test_short_barrier_labels_on_hand_built_bars():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_short_levels_are_rounded_to_the_tick_and_compared_exactly(dtype):
-    # Barrier(0.1, 0.1, 1, side = short): 10.10 -> 9.09 is the profit level, reached at a Low of 9.09 on 64-bit
-    # prices only (9.09 as 32 bits is above 9.09); 9.99 -> 10.989 rounds to a stop of 10.99, which a High of 10.989
+def test_short_levels_are_rounded_to_the_tick_and_compared_at_the_input_precision(dtype):
+    # Barrier(0.1, 0.1, 1, side = short): 10.10 -> 9.09 is the profit level, reached at a Low of 9.09 also on
+    # 32-bit prices (where 9.09 reads above 9.09); 9.99 -> 10.989 rounds to a stop of 10.99, which a High of 10.989
     # misses; 100,000 -> 90,000 is missed at 90,000.05 and the stop 110,000 at 109,999.95;
     # 100.04 -> 110.044 rounds to a stop of 110.04, which a High of 110.04 reaches.
     O = np.tile([10.10, 9.99, 100000, 100000, 100.04], (2, 1)).astype(dtype)
@@ -364,7 +364,7 @@ def test_short_levels_are_rounded_to_the_tick_and_compared_exactly(dtype):
     L[1] = [9.09, 9.99, 90000.05, 89999, 100.04]
     names = ["profit", "missed_stop", "missed_profit", "profit_past_a_missed_stop", "rounded_stop"]
     out = _label(names, O, H, L, text="Barrier(0.1, 0.1, 1, side = short)")
-    np.testing.assert_array_equal(out.y[0], [float(dtype == np.float64), 0, 0, 1, 0])
+    np.testing.assert_array_equal(out.y[0], [1, 0, 0, 1, 0])
 
 
 def test_a_short_barrier_is_a_long_barrier_on_inverted_prices():

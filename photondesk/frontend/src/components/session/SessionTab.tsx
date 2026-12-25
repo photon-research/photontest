@@ -38,8 +38,8 @@ import { useShortcutStore } from "@/stores/shortcutStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { PortfolioConfig, StrategyConfig } from "@/types/portfolio";
 import { defaultPortfolioConfig } from "@/types/portfolio";
-import type { RunSummary, RunResult, ProbeResult, RtsRunKind } from "@/types/run";
-import type { Session, SessionDiagnostic, SessionSourceSyncStatus } from "@/types/session";
+import { hasCurve, type RunSummary, type RunResult, type ProbeResult, type RtsRunKind } from "@/types/run";
+import type { Session, SessionDiagnostic, SessionSourceSyncStatus, SessionSourceUpdate } from "@/types/session";
 import { applyPresetEngineOptions } from "@/constants/dataPresets";
 import { structuralEqual } from "@/utils/structuralEqual";
 import { insertIntoFocusedEditor } from "@/codemirror/focusedEditor";
@@ -100,7 +100,7 @@ function previousCompletedRunId(runs: RunSummary[], currentRunId: string): strin
   const idx = runs.findIndex((r) => r.id === currentRunId);
   if (idx <= 0) return null;
   for (let i = idx - 1; i >= 0; i--) {
-    if (runs[i].status === "completed") return runs[i].id;
+    if (hasCurve(runs[i])) return runs[i].id;
   }
   return null;
 }
@@ -180,7 +180,9 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   const guidedIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sourceSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runInFlightRef = useRef(false);
-  const sourceSaveVersionRef = useRef(0);
+  // What was typed and the server does not have yet; null when it has everything.
+  const unsavedSource = useRef<SessionSourceUpdate | null>(null);
+  const sourceSaveOnItsWay = useRef<Promise<void>>(Promise.resolve());
   const guidedSaveVersionRef = useRef(0);
 
   const [resultsViewReset, setResultsViewReset] = useState(0);
@@ -221,8 +223,6 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   // Source authoring state
   const [sourceFormat, setSourceFormat] = useState<SourceViewMode>("pts");
   const [sourceText, setSourceText] = useState("");
-  const sourceTextRef = useRef(sourceText);
-  sourceTextRef.current = sourceText;
   const sourceFormatRef = useRef(sourceFormat);
   sourceFormatRef.current = sourceFormat;
   // Authored RTS: the script runs as written through Test/Optimize/Scan.
@@ -306,11 +306,14 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
 
   const toSessionUpdate = useCallback(
     (newConfig: PortfolioConfig) => ({
-      portfolio_config: newConfig as unknown as Record<string, unknown>,
-      data_source: newConfig.data_source || undefined,
-      start_date: newConfig.start_date || undefined,
-      end_date: newConfig.end_date || undefined,
-      engine_options: (newConfig.engine_options as Record<string, unknown>) || undefined,
+      // An emptied date is taken out (null), not left as it was.
+      portfolio_config: {
+        ...newConfig, start_date: newConfig.start_date || undefined, end_date: newConfig.end_date || undefined,
+      } as unknown as Record<string, unknown>,
+      data_source: newConfig.data_source || null,
+      start_date: newConfig.start_date || null,
+      end_date: newConfig.end_date || null,
+      engine_options: (newConfig.engine_options as Record<string, unknown>) || null,
     }),
     [],
   );
@@ -426,9 +429,19 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     return () => { cancelled = true; };
   }, [progress.done, runningId, sessionId]);
 
+  // The editor's text is replaced by another one: what was typed before is not sent over it.
+  const dropUnsavedSource = useCallback(() => {
+    if (sourceSaveTimer.current) clearTimeout(sourceSaveTimer.current);
+    sourceSaveTimer.current = null;
+    unsavedSource.current = null;
+    setSourceSaveState("idle");
+  }, []);
+
   // Debounced guided-mode save
   const saveConfig = useCallback(
     (newConfig: PortfolioConfig) => {
+      // This edit is the later one: a script whose save failed is not sent over it.
+      if (!sourceSaveTimer.current) unsavedSource.current = null;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // Capture the version so stale save responses cannot clobber newer edits.
       const version = ++guidedSaveVersionRef.current;
@@ -456,81 +469,79 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     [sessionId, toSessionUpdate],
   );
 
+  // Send what was typed, if the server does not have it yet, and take over what it makes of it.
+  const sendSource = useCallback(
+    async (options?: { keepalive: boolean }) => {
+      if (sourceSaveTimer.current) clearTimeout(sourceSaveTimer.current);
+      sourceSaveTimer.current = null;
+      const typed = unsavedSource.current;
+      if (!typed) return;
+      try {
+        const updated = await updateSessionSource(sessionId, typed, options);
+        // Typed on, restored or loaded from the file meanwhile: this answer is old.
+        if (unsavedSource.current !== typed) return;
+        unsavedSource.current = null;
+        setSourceSyncStatus(updated.source_sync_status as SessionSourceSyncStatus);
+        setSourceDiagnostics(updated.source_diagnostics ?? []);
+        if (updated.source_sync_status === "synced" && updated.portfolio_config) {
+          configRef.current = buildConfigFromSession(updated);
+          setConfig(configRef.current);
+          if (updated.name) setSessionName(updated.name);
+        }
+      } finally {
+        if (!unsavedSource.current || unsavedSource.current === typed) setSourceSaveState("idle");
+      }
+    },
+    [buildConfigFromSession, sessionId],
+  );
+
   // Debounced source save
   const saveSource = useCallback(
     (text: string, fmt: SourceViewMode) => {
       if (sourceSaveTimer.current) clearTimeout(sourceSaveTimer.current);
-      const version = ++sourceSaveVersionRef.current;
+      unsavedSource.current = { source_text: text, source_format: fmt };
       setSourceSaveState("saving");
       sourceSaveTimer.current = setTimeout(() => {
-        sourceSaveTimer.current = null;
-        updateSessionSource(sessionId, { source_text: text, source_format: fmt })
-          .then((updated) => {
-            if (version !== sourceSaveVersionRef.current) return;
-            setSourceSyncStatus(updated.source_sync_status as SessionSourceSyncStatus);
-            setSourceDiagnostics(updated.source_diagnostics ?? []);
-            if (updated.source_sync_status === "synced" && updated.portfolio_config) {
-              const built = buildConfigFromSession(updated);
-              setConfig(built);
-              if (updated.name) setSessionName(updated.name);
-            }
-            setSourceSaveState("idle");
-          })
-          .catch(() => {
-            if (version === sourceSaveVersionRef.current) setSourceSaveState("idle");
-          });
+        sourceSaveOnItsWay.current = sendSource().catch(() => {});
       }, 1000);
     },
-    [buildConfigFromSession, sessionId],
+    [sendSource],
   );
 
-  // Flush pending source save immediately; returns the updated config or current config if nothing pending
+  // Save what was typed, also when its save is on its way or has failed; resolves to the config that then stands.
   const saveSourceNow = useCallback(
     async (): Promise<PortfolioConfig> => {
-      if (!sourceSaveTimer.current) return configRef.current;
-      clearTimeout(sourceSaveTimer.current);
-      sourceSaveTimer.current = null;
-      const text = sourceTextRef.current;
-      const fmt = sourceFormatRef.current;
-      const version = ++sourceSaveVersionRef.current;
-      try {
-        const updated = await updateSessionSource(sessionId, { source_text: text, source_format: fmt });
-        if (version !== sourceSaveVersionRef.current) return configRef.current;
-        setSourceSyncStatus(updated.source_sync_status as SessionSourceSyncStatus);
-        setSourceDiagnostics(updated.source_diagnostics ?? []);
-        setSourceSaveState("idle");
-        if (updated.source_sync_status === "synced" && updated.portfolio_config) {
-          const built = buildConfigFromSession(updated);
-          setConfig(built);
-          if (updated.name) setSessionName(updated.name);
-          return built;
-        }
-      } catch (error) {
-        setSourceSaveState("idle");
-        throw error;
-      }
+      const sent = sourceSaveOnItsWay.current.then(() => sendSource());
+      sourceSaveOnItsWay.current = sent.catch(() => {});
+      await sent;
       return configRef.current;
     },
-    [buildConfigFromSession, sessionId],
+    [sendSource],
   );
 
+  // The tab closes, the layout is built anew or the page goes: what waits for its save is sent on the way out.
   useEffect(() => {
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      if (guidedIdleTimerRef.current) clearTimeout(guidedIdleTimerRef.current);
-      if (sourceSaveTimer.current) clearTimeout(sourceSaveTimer.current);
+    const sendUnsaved = (options?: { keepalive: boolean }) => {
+      sendSource(options).catch(() => {});
+      if (!saveTimer.current) return;
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+      updateSession(sessionId, toSessionUpdate(configRef.current), options).catch(() => {});
     };
-  }, []);
+    const leavePage = () => sendUnsaved({ keepalive: true });
+    window.addEventListener("pagehide", leavePage);
+    return () => {
+      window.removeEventListener("pagehide", leavePage);
+      if (guidedIdleTimerRef.current) clearTimeout(guidedIdleTimerRef.current);
+      sendUnsaved();
+    };
+  }, [sendSource, sessionId, toSessionUpdate]);
 
   // An RTS script opened from a file: save it back, see outside edits.
   const handleFileLoaded = useCallback((session: Session) => {
-    // The file's text replaces the editor's: a pending buffer save is stale.
-    if (sourceSaveTimer.current) clearTimeout(sourceSaveTimer.current);
-    sourceSaveTimer.current = null;
-    ++sourceSaveVersionRef.current;
-    setSourceSaveState("idle");
+    dropUnsavedSource();
     setSourceText(session.source_text ?? "");
-  }, []);
+  }, [dropUnsavedSource]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
   const closePaper = useCallback(() => setPaperOpen(false), []);
@@ -562,21 +573,28 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   );
 
   const handleConfigChange = useCallback(
-    (newConfig: PortfolioConfig) => {
+    (change: (config: PortfolioConfig) => PortfolioConfig) => {
+      const newConfig = change(configRef.current);
       setConfig(newConfig);
       if (newConfig.name && newConfig.name !== sessionNameRef.current) {
         setSessionName(newConfig.name);
       }
-      saveConfig(newConfig);
+      if (!unsavedSource.current) return saveConfig(newConfig);
+      // A script typed just before is saved first, and the change is made to what it says.
+      void saveSourceNow().catch(() => {}).then(() => {
+        configRef.current = change(configRef.current);
+        setConfig(configRef.current);
+        saveConfig(configRef.current);
+      });
     },
-    [saveConfig],
+    [saveConfig, saveSourceNow],
   );
 
   const handleStrategiesChange = useCallback(
     (strategies: StrategyConfig[]) => {
-      handleConfigChange({ ...config, strategies });
+      handleConfigChange((config) => ({ ...config, strategies }));
     },
-    [config, handleConfigChange],
+    [handleConfigChange],
   );
 
   const handleFieldChange = useCallback(
@@ -589,18 +607,20 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         benchmarkSource: "benchmark_source",
       };
       const key = fieldMap[field] ?? field;
-      handleConfigChange({ ...config, [key]: value });
+      handleConfigChange((config) => ({ ...config, [key]: value }));
     },
-    [config, handleConfigChange],
+    [handleConfigChange],
   );
 
   const handleEngineOptionChange = useCallback(
     (key: string, value: unknown) => {
-      const newOptions = { ...config.engine_options, [key]: value };
-      if (value === undefined || value === "" || value === null) delete newOptions[key];
-      handleConfigChange({ ...config, engine_options: newOptions });
+      handleConfigChange((config) => {
+        const newOptions = { ...config.engine_options, [key]: value };
+        if (value === undefined || value === "" || value === null) delete newOptions[key];
+        return { ...config, engine_options: newOptions };
+      });
     },
-    [config, handleConfigChange],
+    [handleConfigChange],
   );
 
   // RTS engine options belong to the authored script session. Persist only
@@ -621,13 +641,15 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   // options (`{}` clears universe selection for plain files/paths).
   const handleDataSourceChange = useCallback(
     (dataSource: string, opts?: Record<string, unknown>) => {
-      const next = applyPresetEngineOptions(
-        config.engine_options as Record<string, unknown> | undefined,
-        { dataSource, engineOptions: opts ?? {} },
-      );
-      handleConfigChange({ ...config, data_source: dataSource, engine_options: next });
+      handleConfigChange((config) => {
+        const next = applyPresetEngineOptions(
+          config.engine_options as Record<string, unknown> | undefined,
+          { dataSource, engineOptions: opts ?? {} },
+        );
+        return { ...config, data_source: dataSource, engine_options: next };
+      });
     },
-    [config, handleConfigChange],
+    [handleConfigChange],
   );
 
   const handleSourceTextChange = useCallback(
@@ -690,6 +712,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
   }, [lastRunConfig, saveConfig]);
 
   const handleRevert = useCallback(() => {
+    dropUnsavedSource();
     setFormatSwitchBlocked(false);
     setSourceSyncStatus("synced");
     setSourceDiagnostics([]);
@@ -708,7 +731,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         setSourceFormat("json");
         updateSessionSource(sessionId, { source_text: text, source_format: "json" }).catch(() => {});
       });
-  }, [config, sessionId]);
+  }, [config, dropUnsavedSource, sessionId]);
 
   // Start a run of the saved session and follow it; `kind` picks an RTS operation.
   const submitRun = useCallback(async (
@@ -1099,13 +1122,12 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ sessionId?: string; runId?: string }>).detail;
       if (detail?.sessionId !== sessionId) return;
-      for (const timer of [saveTimer, sourceSaveTimer, guidedIdleTimerRef]) {
+      for (const timer of [saveTimer, guidedIdleTimerRef]) {
         if (timer.current) clearTimeout(timer.current);
         timer.current = null;
       }
       ++guidedSaveVersionRef.current;
-      ++sourceSaveVersionRef.current;
-      setSourceSaveState("idle");
+      dropUnsavedSource();
       setGuidedSaveState("idle");
       setValidationResult(null);
       setViewing(null);
@@ -1119,7 +1141,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     };
     window.addEventListener("photondesk:session-restored", handler as EventListener);
     return () => window.removeEventListener("photondesk:session-restored", handler as EventListener);
-  }, [sessionId, applySession, runs]);
+  }, [sessionId, applySession, dropUnsavedSource, runs]);
 
   const handleRestoreViewed = useCallback(async () => {
     setConfirmRestore(false);
@@ -1240,6 +1262,7 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
       else setRecordOptions((options) => ({ ...options, [key]: on }));
     },
     openDays: (reason: string, again: boolean) => { void handleRtsRun("rts_test", false, { open_holdout: reason, ...(again ? { reopen: true } : {}) }); },
+    showFollow: (name: string) => { void handleRtsRun("rts_test", false, { follow: name }); },
     refresh: () => { listRuns(sessionId).then(setRuns).catch(() => {}); },
   } : null, [isRts, recordOptions, config.engine_options, handleRtsEngineOptionChange, handleRtsRun, sessionId]);
 

@@ -7,7 +7,7 @@ from photontest.engine.compiler import compile_portfolio
 from photontest.engine.driver import run_simulation
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_reentry_block_same_bar_reentry_blocks_or_allows_reentry(bar_core):
     d, n = 3, 1
     o = np.asarray([[10.0], [10.0], [10.0]], dtype=np.float64)
@@ -48,7 +48,7 @@ def test_reentry_block_same_bar_reentry_blocks_or_allows_reentry(bar_core):
     assert bool(st_allowed.active[0, 0]) is True
 
     if bar_core == "auto":
-        assert st_blocked.core_path == st_allowed.core_path == "core"
+        assert st_blocked.core_path == st_allowed.core_path is None
 
 
 def test_reentry_entry_require_flat_prev_close_blocks_when_enabled():

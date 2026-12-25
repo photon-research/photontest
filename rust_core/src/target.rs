@@ -16,7 +16,7 @@ use super::*;
 use crate::strat::{StatsGroupSpec, TargetPortfolio};
 use std::collections::VecDeque;
 
-// engine/core/layout.py
+// engine/record_layout.py
 const TD_BAR: usize = 0;
 const TD_BND: usize = 1;
 const TD_TRK: usize = 2;

@@ -59,9 +59,11 @@ def test_order_hooks_run_on_the_python_loop(monkeypatch):
         return state
 
     monkeypatch.setattr(driver, "run_simulation", capture)
-    run_backtest_protocol(_Recorder(), _frame([100.0, 101.0, 102.0, 103.0]), 100_000.0)
-    # The compiled core refuses the hooks (it would trade the placeholder without them).
-    assert paths == ["unsupported: Python hooks"]
+    strategy = _Recorder()
+    run_backtest_protocol(strategy, _frame([100.0, 101.0, 102.0, 103.0]), 100_000.0)
+    # One run of the Python loop, and it asked the hook at each close with a position (the Rust core has no hooks).
+    assert paths == [None]
+    assert [bar for bar, *_ in strategy.seen] == [1, 2]
 
 
 def test_hooks_see_the_book_at_the_decision_close():

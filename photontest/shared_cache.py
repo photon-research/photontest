@@ -7,6 +7,8 @@ Designed for use by engine_advanced_fast and other fast paths.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from decimal import Decimal
+from numbers import Real
 import os
 import pickle
 import sys
@@ -87,23 +89,23 @@ def _materialize_symbol(
         matrix[rows, column] = values[name][positions]
 
 
-def _bool_values(series: pd.Series) -> pd.Series:
-    return series.map(lambda value: np.nan if pd.isna(value) else float(bool(value))).astype(np.float64)
+def _number_values(series: pd.Series) -> pd.Series:
+    return series.map(lambda value: np.nan if pd.isna(value) else float(value)).astype(np.float64)
 
 
 def encode_categorical_column(series: pd.Series) -> tuple[pd.Series | None, dict[str, Any] | None]:
-    """The float64 values the cache stores for a bool or text input column (bools 0/1; text: codes 1..n of its
-    sorted labels, with the labels and codes), or (None, None) for a numeric or an all-missing column, kept as
-    given. The Rust glue encodes its input columns with the same function."""
+    """The float64 values the cache stores for an input column of bools (0/1), of numbers in an object column (as they
+    are) or of text (codes 1..n of its sorted labels, with the labels and codes), or (None, None) for a numeric or an
+    all-missing column, kept as given. The Rust glue encodes its input columns with the same function."""
     if pd.api.types.is_bool_dtype(series):
-        return _bool_values(series), None
+        return _number_values(series), None
     if pd.api.types.is_numeric_dtype(series):
         return None, None
     non_null = series.dropna()
     if non_null.empty:
         return None, None
-    if non_null.map(lambda value: isinstance(value, (bool, np.bool_))).all():
-        return _bool_values(series), None
+    if non_null.map(lambda value: isinstance(value, (Real, Decimal, np.bool_))).all():
+        return _number_values(series), None
     labels = sorted({str(value) for value in non_null.tolist()})
     code_map = {label: float(idx + 1) for idx, label in enumerate(labels)}
     encoded = pd.Series(np.nan, index=series.index, dtype=np.float64)

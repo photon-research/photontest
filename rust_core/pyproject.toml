@@ -4,10 +4,10 @@ build-backend = "maturin"
 
 [project]
 name = "photon-rust-core"
-version = "0.1.4"
+version = "0.1.6"
 description = "The fast Rust backtest core for PhotonTest"
 readme = "PYPI.md"  # not README.md: cargo would add it to the packaged Cargo.toml and so change the digest
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 license = "MIT"
 authors = [{name = "Photon Research", email = "photonresearchhq@gmail.com"}]
 classifiers = [

@@ -48,7 +48,7 @@ def browse_root(root_id: str):
         raise HTTPException(status_code=404, detail=str(exc))
 
 @router.get("/load", response_model=LibraryLoadResult)
-def load_file(root_id: str = Query(...), path: str = Query(...)):
+def load_file(root_id: str | None = Query(None), path: str = Query(...)):
     try:
         loaded = _get_service().load(root_id, path)
         if loaded.get("source_format") == "rts":

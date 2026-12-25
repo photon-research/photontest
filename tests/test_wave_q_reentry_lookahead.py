@@ -41,7 +41,7 @@ def _run(low_bar1: float, *, bar_core: str, follower: dict | None = None, close_
         "working_orders_mode": "creation_time", "allow_multi_strategy_same_symbol": True,
         "entry_order_days": 5, "bar_core": bar_core})
     paths.append(state.core_path)
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     return state
 
 
@@ -50,7 +50,7 @@ def _follower_trades(state):
         [("open", 1)] if bool(state.active[1, 0]) else [])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_open_entry_does_not_use_capacity_freed_by_a_later_intrabar_stop(bar_core):
     # bar 1 opens at 100; the follower's market order is for that open. The leader's stop at
     # 90 is touched only later in the bar (low 80) or not at all (low 95). The follower's
@@ -62,7 +62,7 @@ def test_open_entry_does_not_use_capacity_freed_by_a_later_intrabar_stop(bar_cor
     assert not bool(miss.active[1, 0]) and not miss.trades[1]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_new_price_order_does_not_use_an_earlier_touch_after_a_later_exit(bar_core):
     # A follower buy limit at 99 is touched at the open-side range before the stop; with the
     # freed slot known only after the stop, it may rest but not fill on this bar.
@@ -72,14 +72,14 @@ def test_new_price_order_does_not_use_an_earlier_touch_after_a_later_exit(bar_co
     assert not (bool(hit.active[1, 0]) and int(hit.entry_bar_idx[1, 0]) == 1)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_close_entry_may_use_capacity_freed_by_an_intrabar_stop(bar_core):
     # A ThisClose follower executes after the stop: the re-entry pass still admits it.
     hit = _run(80.0, bar_core=bar_core, follower={"entry_time": "this_close"})
     assert bool(hit.active[1, 0]) or hit.trades[1]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_discarded_opening_candidate_does_not_take_the_close_entrys_capacity(bar_core):
     # After the leader's intrabar stop frees MaxSameSym, the re-entry pass can use only the
     # ThisClose entry. The opening market candidate listed before it would fill at the open,
@@ -112,7 +112,7 @@ def test_discarded_opening_candidate_does_not_take_the_close_entrys_capacity(bar
         "statsgroup_exited_this_bar_mode": "blocked", "block_same_bar_reentry": True,
         "working_orders_mode": "creation_time", "allow_multi_strategy_same_symbol": True,
         "entry_order_days": 5, "bar_core": bar_core})
-    assert state.core_path == ("core" if bar_core == "auto" else None)
+    assert state.core_path == None
     assert [(t["exit_date"], t["exit_kind"]) for t in state.trades[0]] == [(1, "stop")]
     assert not state.trades[1] and not bool(state.active[1, 0])
     entries = [t["entry_date"] for t in state.trades[2]] + (

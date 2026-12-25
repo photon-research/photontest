@@ -244,7 +244,7 @@ def test_rebalance_with_trade_values_on_rust(fields):
 def test_rebalance_with_coarse_symbols_refuses(seed, family):
     # [PY] trims a Daily-only symbol on any fine row at its carried published mark (seed 0: at 08:30 at the day's
     # open, where the core would trim at the Daily close): a narrow, named refusal
-    from photontest.engine.core import corpus
+    from tests import engine_cases as corpus
     from tests.test_rust_core_target import _assert_refused
 
     strategies, frame, options, capital = corpus.coarse_case(seed, family)

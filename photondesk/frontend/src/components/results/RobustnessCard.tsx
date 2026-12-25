@@ -127,7 +127,7 @@ export default function RobustnessCard({ run, onOpenAnalysis, onOpenOptimize, on
                   ))
                 : <div className="text-slate-500">Risk of ruin unavailable</div>}
             </div>
-          ) : <Missing action="Run Monte Carlo" onClick={onOpenAnalysis} />}
+          ) : <Missing action={rts ? undefined : "Run Monte Carlo"} onClick={onOpenAnalysis} />}
         </div>
 
         <div className="rounded border border-slate-800 bg-slate-950/30 px-2.5 py-2">

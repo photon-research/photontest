@@ -24,8 +24,8 @@ Targets, for a signal on panel bar ``t``:
   Low came first; below it: the High; equal or missing: the stop). The levels are those of the bracket order a
   strategy without its own PriceRound trades: rounded to the symbol's tick (SymInfo ``tick_size``, else in an RTS
   run RealTest's default 0.01, 0.0001 below a price of 1), and from the second bar on based on the entry booked at
-  the tick; prices are compared with them exactly (``_barrier_labels``). ``k = bars`` (complete at the close of
-  ``t+bars``, even when a level was reached earlier).
+  the tick; a price reaches a level as in the engine (``driver_fill_math.price_reaches``). ``k = bars`` (complete
+  at the close of ``t+bars``, even when a level was reached earlier).
   ``up`` (above 0) and ``down`` (above 0, below 1) are fractions (0.05 is 5%) or Parameters names, ``bars`` a whole
   number from 1. Missing when the entry open, or the High or Low of a bar scanned before the outcome is known, is
   missing. A Barrier is the whole target: it is not joined with ``and``, ``or`` or ``not``.
@@ -518,10 +518,10 @@ def _barrier_labels(O: np.ndarray, H: np.ndarray, L: np.ndarray, C: np.ndarray, 
     the Python engine agrees): the entry fills at ``O[t+1]`` and is booked at that price rounded to the tick. Each
     level is ``FillPrice`` times its factor rounded to the tick, where ``FillPrice`` is the unrounded open on the
     entry bar and the booked entry later. A High at or above the upper level reaches it and a Low at or below the
-    lower one reaches it, compared exactly at the precision the prices came in (32-bit prices as the engine stores
-    them). The short side mirrors this: its profit level is below the entry and a Low reaches it, its stop above and
-    a High reaches it. A bar that touches both levels is decided by the engine's default same-bar rule (``ambiguity``;
-    the module docstring), so label, payoff and a backtest of the bracket agree.
+    lower one reaches it, by the engine's own rule (``driver_fill_math.price_reaches``). The short side mirrors this:
+    its profit level is below the entry and a Low reaches it, its stop above and a High reaches it. A bar that
+    touches both levels is decided by the engine's default same-bar rule (``ambiguity``; the module docstring), so
+    label, payoff and a backtest of the bracket agree.
 
     A level array's row with a level that is not finite, at most 0, or not below 1 where the side needs it below 1
     (long ``down``, short ``up``) gives no label and is True in the bad-level mask.
@@ -535,6 +535,8 @@ def _barrier_labels(O: np.ndarray, H: np.ndarray, L: np.ndarray, C: np.ndarray, 
     gap rule), rounded to the tick; with neither, the close of ``t + bars`` (or of a delisting's last bar), rounded to
     the tick too. It is meaningful only where the label is finite.
     """
+    from photontest.engine.driver_fill_math import price_reaches
+
     d, width = O.shape
     y = np.full(O.shape, np.nan)
     valued = np.zeros(O.shape, dtype=bool)
@@ -584,11 +586,11 @@ def _barrier_labels(O: np.ndarray, H: np.ndarray, L: np.ndarray, C: np.ndarray, 
         o, c = O[step:rows + step], C[step:rows + step]
         with np.errstate(invalid="ignore"):
             if side == "long":
-                stop, reached = live & bar & (l_ <= low), live & bar & (h >= high)
-                open_stop, open_target = o <= low, o >= high
+                stop, reached = live & bar & price_reaches(l_, low, False), live & bar & price_reaches(h, high, True)
+                open_stop, open_target = price_reaches(o, low, False), price_reaches(o, high, True)
             else:
-                stop, reached = live & bar & (h >= high), live & bar & (l_ <= low)
-                open_stop, open_target = o >= high, o <= low
+                stop, reached = live & bar & price_reaches(h, high, True), live & bar & price_reaches(l_, low, False)
+                open_stop, open_target = price_reaches(o, high, True), price_reaches(o, low, False)
             # The bar shape: a close above the open puts the Low first (the engine's guess when both are touched).
             stop_first = ~(np.isfinite(o) & np.isfinite(c)) | (c == o) | ((c > o) == (side == "long"))
         # The level the bracket exits at on that bar (label and payoff), as the engine's default same-bar rule
@@ -654,8 +656,8 @@ def labels(target: Target, O: np.ndarray, C: np.ndarray, member: np.ndarray, dat
     """Labels for every (row, symbol) on arrays already cut at the test end.
 
     ``member`` is a boolean (D, N) matrix; ``meta`` is ``instrument_metadata_by_symbol``. ``H`` and ``L`` (the same
-    shape) are needed by a Barrier target only, which compares them with its levels exactly at the precision they
-    come in, as the engine does (``_barrier_labels``). ``default_tick``: a Barrier rounds its levels and fills to
+    shape) are needed by a Barrier target only, which compares them with its levels as the engine does
+    (``_barrier_labels``). ``default_tick``: a Barrier rounds its levels and fills to
     RealTest's default tick where a symbol has no SymInfo tick, as an RTS run of a strategy without its own
     PriceRound does (engine option ``rt_default_tick``); False leaves them unrounded, as the engine then does.
     ``levels`` ({"up": (D, N), "down": (D, N)}) holds the values of a Barrier's formula levels on each signal row,

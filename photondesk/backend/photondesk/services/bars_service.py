@@ -111,6 +111,16 @@ def _config_panel(config: dict, data_source: str | None, start: str | None, end:
     ))
 
 
+def load_run_panel(run, start: str | None = None, end: str | None = None, *, source_text: str | None = None,
+                   origin_path: str | None = None) -> pd.DataFrame:
+    """Every bar of the data the run read. ``source_text`` and ``origin_path`` are a script run's own text and file."""
+    if run.portfolio_config:
+        return _config_panel(run.portfolio_config, run.data_source, start, end)
+    if run.kind == "rts_test":
+        return _script_panel(run, source_text or "", origin_path or "", start, end)
+    raise ValueError("This run has no prices to draw")
+
+
 def load_run_bars(run, symbol: str, start: str | None = None, end: str | None = None, *,
                   source_text: str | None = None, origin_path: str | None = None) -> tuple[list[dict], str | None]:
     """One symbol's daily candles ``{time: 'YYYY-MM-DD', open, high, low, close, volume}`` from the data the run read,
@@ -124,12 +134,7 @@ def load_run_bars(run, symbol: str, start: str | None = None, end: str | None = 
         note = "The price file changed after this run. The chart shows the file as it is now."
     elif run.kind == "rts_test" and used.get("size") is None:
         note = f"Read again from {used.get('source')}. Prices updated after this run may differ."
-    if run.portfolio_config:
-        panel = _config_panel(run.portfolio_config, run.data_source, start, end)
-    elif run.kind == "rts_test":
-        panel = _script_panel(run, source_text or "", origin_path or "", start, end)
-    else:
-        raise ValueError("This run has no prices to draw")
+    panel = load_run_panel(run, start, end, source_text=source_text, origin_path=origin_path)
     bars = [] if panel is None or panel.empty else _candles(panel, symbol, start, end)
     if note is None:
         return bars, None

@@ -184,7 +184,6 @@ CASES["dynamic_offset_stops_mixed"] = lambda: [
 ]
 EXTRA = {
     "analysis_window": ("two_turns", {"analysis_start": "2024-01-10", "analysis_end": "2024-01-20"}),
-    "stops_barpath": ("stops", {"rt_same_bar_entry_exit_policy": "realtest_bar_path"}),
     "group_same_symbol": ("group_book", {"allow_opposite_same_sym": True, "stats_groups": {
         "Pair": {"strategies": ["A", "B"], "max_same_symbol": 1},
         "Combined": {"members": ["ALL"], "max_same_symbol": 2}}}),
@@ -490,7 +489,7 @@ def test_group_numeric_reservations_survive_intrabar_close(cap: str) -> None:
         group["max_symbol_exposure"] = 0.15
     elif cap == "positions":
         group["max_positions"] = 1
-    options = {**OPTIONS, "rt_group_caps": True, "rt_same_bar_entry_exit_policy": "realtest_bar_path",
+    options = {**OPTIONS, "rt_group_caps": True,
                "stats_groups": {"Combined": group}}
     reference = run_backtest(build(), frame, 100_000., dict(options))
     candidate = run_backtest(build(), frame, 100_000., {**options, "core": "rust"})

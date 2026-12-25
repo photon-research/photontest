@@ -33,6 +33,8 @@ export interface RequestOptions {
   retries?: number;
   /** Base backoff in ms (doubled each attempt). Default 300. */
   retryBaseMs?: number;
+  /** The request goes on when the page goes. A browser takes 64 KB that way; a larger one is sent as usual. */
+  keepalive?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -123,6 +125,7 @@ async function apiFetch<T>(
   const init: RequestInit = {
     ...options,
     headers: { "Content-Type": "application/json", ...options.headers },
+    keepalive: reqOpts.keepalive && new Blob([String(options.body)]).size < 60_000,
   };
 
   let attempt = 0;
@@ -222,18 +225,9 @@ export async function apiDelete(
   await apiFetch<void>(path, { method: "DELETE" }, reqOpts, false);
 }
 
-export interface EngineWarmup {
-  /** idle | running | done | failed | off */
-  state: string;
-  seconds: number | null;
-  detail: string | null;
-}
-
 export interface HealthResponse {
   status: string;
   version: string;
-  /** Startup compile of the Python engine (`photontest warmup`); off when the Rust core is installed. */
-  engine_warmup?: EngineWarmup;
   /** False when the backend serves no live routes (no launcher capability). */
   live_routes?: boolean;
 }

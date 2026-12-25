@@ -104,7 +104,7 @@ def _names(results) -> list[str]:
 @pytest.mark.parametrize("tracker_first", [False, True])
 @pytest.mark.parametrize("tracker_kind", sorted(TRACKERS))
 @pytest.mark.parametrize("real_kind", sorted(REALS))
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_dense_solo_real_row_ignores_tracker(bar_core, real_kind, tracker_kind, tracker_first):
     real_strategy, tracker = REALS[real_kind], TRACKERS[tracker_kind]
     alone_state, alone = _dense([real_strategy], bar_core)
@@ -112,7 +112,7 @@ def test_dense_solo_real_row_ignores_tracker(bar_core, real_kind, tracker_kind, 
         [tracker, real_strategy] if tracker_first else [real_strategy, tracker], bar_core
     )
     if bar_core == "auto":
-        assert together_state.core_path == "core"
+        assert together_state.core_path is None
     # The simulation is already tracker-free; only the result layer is under test.
     np.testing.assert_array_equal(alone_state.equity_curves[:, 0], together_state.equity_curves[:, 0])
     alone_rows = {row["strategy_name"]: row for row in alone}
@@ -137,12 +137,12 @@ def test_dense_results_core_matches_loop(tracker_kind, tracker_first):
     strategies = [tracker, REAL] if tracker_first else [REAL, tracker]
     _, loop = _dense(strategies, "off")
     core_state, core = _dense(strategies, "auto")
-    assert core_state.core_path == "core"
+    assert core_state.core_path is None
     assert core == loop
 
 
 @pytest.mark.parametrize("tracker_first", [False, True])
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_public_run_solo_real_row_ignores_tracker(bar_core, tracker_first):
     data = build_m2_demo_data(symbols=["ALPHA", "BETA"])
     options = {

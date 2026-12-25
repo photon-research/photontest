@@ -1,5 +1,5 @@
 # sample_book_paper.yaml: the sample weights book on a PhotonOMS paper account (PhotonLive Pro).
-# Guide: docs/guides/WEIGHT_BOOKS.md, "Trade it live or on paper"; config reference: photontest_live/README.md.
+# Guide: docs/guides/WEIGHT_BOOKS.md, "Trade it live or on paper"; config reference: docs/live/REFERENCE.md.
 # -----------------------------------------------------------------------
 # A teaching example on paper only, not a recommended strategy. Before you start:
 #   - put sample_book.py where the daemon can import it (the portfolio and its book) and trust it:

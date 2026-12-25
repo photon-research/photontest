@@ -57,11 +57,11 @@ CASES = [({(8, 9)}, (pd.Timestamp("2025-01-08 09:00"), 80.1)),
          ({(8, 9), (8, 10), (8, 11)}, (pd.Timestamp("2025-01-09 08:00"), 90.09))]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("missing,fill", CASES)
 def test_late_daily_decision_reads_the_decided_day_bar(missing, fill, bar_core, monkeypatch):
     trades, paths, _ = _run(missing, monkeypatch, bar_core=bar_core)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     assert trades == {"A": (pd.Timestamp("2025-01-08 09:00"), 80.1), "GAP": fill}
 
 
@@ -76,13 +76,13 @@ MISSING_LAST_BAR = [
 ]
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("declared", [False, True], ids=["late", "declared"])
 @pytest.mark.parametrize("missing,fill", MISSING_LAST_BAR)
 def test_daily_allow_missing_bar_decides_without_the_days_last_bar(missing, fill, declared, bar_core, monkeypatch):
     options = {"bar_core": bar_core, **({"bars_per_session": 3} if declared else {})}
     trades, paths, _ = _run(missing, monkeypatch, **options)
-    assert paths == (["core"] if bar_core == "auto" else [None])
+    assert paths == [None]
     kind = "declared" if declared else "late"
     assert trades["A"] == {"late": (pd.Timestamp("2025-01-08 09:00"), 80.1),
                            "declared": (pd.Timestamp("2025-01-08 08:00"), 80.09)}[kind]

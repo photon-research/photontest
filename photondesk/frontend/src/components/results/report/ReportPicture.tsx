@@ -38,7 +38,7 @@ export function reportBars({ id, numbers }: ReportAnswer): Bars | null {
   }
   if (id === "path") {
     const steps = Object.entries(n).sort((a, b) => Number(a[0]) - Number(b[0]));
-    return { labels: steps.map(([step]) => (Number(step) < 0 ? `before ${-Number(step)}` : `after ${step}`)), series: [{ name: "difference", values: steps.map(([, v]) => pct(v)) }] };
+    return { labels: steps.map(([step]) => (step === "0" ? "day 0" : Number(step) < 0 ? `before ${-Number(step)}` : `after ${step}`)), series: [{ name: "difference", values: steps.map(([, v]) => pct(v)) }] };
   }
   if (id === "years") {
     const years = [...new Set(Object.values(n).flatMap((v) => Object.keys(rec(v))))].sort();

@@ -24,9 +24,11 @@ interface Props {
   saved: string | null;
   /** The numbers of the shown period. */
   state: BenchmarkAnswer;
+  /** The first trade day, when it comes after the first bar shown: the run's numbers and the symbol's count from there. */
+  since?: string | null;
 }
 
-export default function BenchmarkPicker({ sessionId, symbol, saved, state }: Props) {
+export default function BenchmarkPicker({ sessionId, symbol, saved, state, since }: Props) {
   const setSymbol = (next: string | null | undefined) => useBenchmarkStore.getState().setSymbol(sessionId, next);
   // The symbol box: null while it is closed.
   const [text, setText] = useState<string | null>(null);
@@ -92,7 +94,8 @@ export default function BenchmarkPicker({ sessionId, symbol, saved, state }: Pro
           : !symbol ? null
             : state.loading ? `Loading ${symbol}...`
               : state.error ? <span className="text-negative">Could not load {symbol}: {state.error}</span>
-                : metrics?.diagnostic || (metrics?.status === "unavailable" ? `No numbers for ${symbol} in this period.` : null)}
+                : metrics?.diagnostic || (metrics?.status === "unavailable" ? `No numbers for ${symbol} in this period.`
+                  : metrics && since ? <span title={`The numbers of the run and of ${symbol} count from the first trade day`}>both since {since}</span> : null)}
       </span>
     </div>
   );

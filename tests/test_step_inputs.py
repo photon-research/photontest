@@ -26,7 +26,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.core_corpus_inputs import is_a_loop_path
 
 import photontest.engine.run as run_module
 from photontest import AdvancedStrategy
@@ -70,12 +69,7 @@ def _digest(state) -> str:
         state.core_path = path
 
 
-def _dual(strategies, frame, options, capital=CAPITAL):
-    """Loop and core runs of the same inputs must give the same state."""
-    _, looped, _ = _simulate(strategies, frame, dict(options, bar_core="off"), capital)
-    result, cored, portfolio = _simulate(strategies, frame, dict(options, bar_core="auto"), capital)
-    assert _digest(cored) == _digest(looped)
-    return result, cored, portfolio
+
 
 
 def _book(state, portfolio):
@@ -237,7 +231,7 @@ def test_missed_entry_removes_exactly_that_position_on_loop_and_core() -> None:
     j, target = int(record["symbol_idx"]), int(record["entry_date"])
     fills = _bar_fills(base, portfolio, target, **{_entry_key(portfolio, si, record): 0.0})
     corrected_options = dict(options, fill_corrections=fills)
-    _dual(strategies, frame, corrected_options)
+    _simulate(strategies, frame, corrected_options)
     before = _book_after(strategies, frame, options, target + 1)
     after = _book_after(strategies, frame, corrected_options, target + 1)
     assert bool(before["active"][si, j]) and not bool(after["active"][si, j])
@@ -257,7 +251,7 @@ def test_partial_entry_keeps_the_filled_part() -> None:
     j, target = int(record["symbol_idx"]), int(record["entry_date"])
     corrected_options = dict(options, fill_corrections=_bar_fills(
         base, portfolio, target, **{_entry_key(portfolio, si, record): 4.0}))
-    _dual(strategies, frame, corrected_options)
+    _simulate(strategies, frame, corrected_options)
     after = _book_after(strategies, frame, corrected_options, target + 1)
     assert float(after["shares"][si, j]) == 4.0
     _only_slot_differs(_book_after(strategies, frame, options, target + 1), after, si, j)
@@ -287,7 +281,7 @@ def test_unexpected_stop_exit_closes_the_position_at_the_fill_price() -> None:
     fills = [{"order_key": key, "filled_quantity": half, "average_fill_price": price - 0.5},
              {"order_key": market, "filled_quantity": half, "average_fill_price": price + 0.5}]
     corrected_options = dict(options, fill_corrections=[*fills, *_bar_fills(base, portfolio, stopped)])
-    _, corrected, _ = _dual(strategies, frame, corrected_options)
+    _, corrected, _ = _simulate(strategies, frame, corrected_options)
     picked = ("dip", j, entry)
     changed = {row for row in _trades(corrected, portfolio) if row[:3] == picked}
     assert changed == {("dip", j, entry, stopped, float(record["shares"]), float(record["entry_price"]),
@@ -327,7 +321,7 @@ def test_exit_fills_compare_totals_across_exit_kinds() -> None:
     fills = [{"order_key": stop, "filled_quantity": half, "average_fill_price": 1.0},
              {"order_key": market, "filled_quantity": half, "average_fill_price": 3.0},
              *_bar_fills(base, portfolio, row)]
-    _, corrected, _ = _dual(strategies, frame, dict(options, fill_corrections=fills))
+    _, corrected, _ = _simulate(strategies, frame, dict(options, fill_corrections=fills))
     assert _digest(corrected) == _digest(base)
 
 
@@ -399,7 +393,7 @@ def test_seed_with_the_backtests_own_book_reproduces_it(name: str) -> None:
     case = _CASES[name]
     strategies, frame, options, base, _, _, seed = _seed_inputs(case.build)
     assert seed["positions"], "the seed bar should hold positions"
-    _, seeded, _ = _dual(strategies, frame, dict(options, seed=seed), case.initial_capital)
+    _, seeded, _ = _simulate(strategies, frame, dict(options, seed=seed), case.initial_capital)
     assert _digest(seeded) == _digest(base)
 
 
@@ -438,7 +432,7 @@ def test_seed_creates_and_removes_positions_and_keeps_equity() -> None:
                                        "entry_ts": portfolio.bar_dates[entry_row], "entry_price": price}]}
     holding = {int(r["exit_date"]) - int(r["entry_date"]) for r in base.trades[di] if r["exit_kind"] == "market"}
     assert len(holding) == 1
-    _, seeded, _ = _dual(strategies, frame, dict(options, seed=seed))
+    _, seeded, _ = _simulate(strategies, frame, dict(options, seed=seed))
     # Equity is kept at the seed bar; no trade is recorded for the replaced book.
     assert float(seeded.equity_curves[row, 0]) == pytest.approx(float(base.equity_curves[row, 0]), abs=1e-6)
     exits_at_seed = [r for records in seeded.trades for r in records if int(r["exit_date"]) == row]
@@ -455,7 +449,7 @@ def test_seed_creates_and_removes_positions_and_keeps_equity() -> None:
                        and int(r["entry_date"]) <= row for r in seeded.trades[si])
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_seed_position_with_a_broker_timestamp_uses_the_bar_calendar_date(bar_core) -> None:
     """A held position's entry time from the broker is tz-aware; the daily bars are naive dates.
     The entry maps to its New York session date, exactly as the naive bar label would."""
@@ -492,7 +486,7 @@ def test_seed_rebuilds_marks_like_the_engine() -> None:
     strategies, frame, options, base, portfolio, row, seed = _seed_inputs(case.build)
     positions = [dict(position) for position in seed["positions"]]
     positions[0]["quantity"] *= 0.5
-    _, seeded, _ = _dual(strategies, frame, dict(options, seed=dict(seed, positions=positions)),
+    _, seeded, _ = _simulate(strategies, frame, dict(options, seed=dict(seed, positions=positions)),
                          case.initial_capital)
     si = [s.name for s in portfolio.strategies].index(positions[0]["owner_key"])
     j = portfolio.symbols.index(positions[0]["symbol"])
@@ -519,7 +513,7 @@ def test_account_value_splits_over_start_percent_sleeves() -> None:
     _, base, portfolio = _simulate(strategies, frame, options)
     row = 40
     target = 1.25 * float(base.equity_curves[row, 0])
-    _, scaled, _ = _dual(strategies, frame,
+    _, scaled, _ = _simulate(strategies, frame,
                          dict(options, account_value={portfolio.bar_dates[row]: target}))
     assert float(scaled.equity_curves[row, 0]) == pytest.approx(target, rel=1e-12)
     before = base.equity_curves[row, 1:]
@@ -540,7 +534,7 @@ def test_own_account_value_changes_nothing() -> None:
     strategies, frame, options = _small_book()
     _, base, portfolio = _simulate(strategies, frame, options)
     values = {portfolio.bar_dates[row]: float(base.equity_curves[row, 0]) for row in (20, 40, 60)}
-    _, same, _ = _dual(strategies, frame, dict(options, account_value=values))
+    _, same, _ = _simulate(strategies, frame, dict(options, account_value=values))
     assert _digest(same) == _digest(base)
 
 
@@ -549,7 +543,7 @@ def test_own_account_value_changes_nothing() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("split_on_stale_bar", [False, True])
 def test_step_session_stale_tail_keeps_book_and_last_finite_mark(bar_core, split_on_stale_bar):
     """E5 (094ea761) must not treat declared live feed gaps as historical endings."""
@@ -605,7 +599,7 @@ def test_step_session_stale_tail_keeps_book_and_last_finite_mark(bar_core, split
         assert item["equity_curve"][-1] == pytest.approx(10010.0)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_daily_clock_step_stale_tail_does_not_settle_the_completed_day(bar_core):
     """E5 (094ea761): declared stale bars also suppress native Daily source settlement."""
     dates = pd.date_range("2025-01-06 01:00", periods=72, freq="h")
@@ -686,59 +680,6 @@ def test_orders_session_with_own_account_value_equals_plain_orders_runs(name: st
     assert session.reports[-1].resumed_from is not None
 
 
-@pytest.mark.parametrize("inputs", ["seed", "account_value"])
-@pytest.mark.parametrize("name", ["daily_lifecycle_fill_time", "hourly_first_observed_daily_clocks"])
-def test_resumed_orders_cycles_continue_on_the_core(name: str, inputs: str) -> None:
-    """L2c: a resumed live cycle (an Orders run with step inputs) runs the bars from its
-    snapshot to its first input on the core, and its orders and state equal the loop
-    session's. A seed lies before every resume row, so each resumed cycle runs its bars on
-    the core; a cycle's account value acts at the next cycle's resume row, so those cycles
-    run on the loop from there."""
-    case = _CASES[name]
-    _, frame, _, _, _, _, seed = _seed_inputs(case.build, 0.5)
-    dates = pd.DatetimeIndex(sorted(set(frame.index.get_level_values(0))))
-    base = int(len(dates) * 0.6)
-    runs = {}
-    for core in ("off", "auto"):
-        accounts: dict = {}
-        states: list = []
-
-        def cycle(end, core=core, accounts=accounts, states=states):
-            strategies, frame_, options = case.build()
-            data = frame_[frame_.index.get_level_values(0) <= end].copy()
-            step = {"seed": seed} if inputs == "seed" else {"account_value": dict(accounts)}
-
-            def wrapper(portfolio, **kwargs):
-                states.append(_REAL(portfolio, **kwargs))
-                return states[-1]
-
-            run_module.run_simulation = wrapper
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    return emit_next_bar_orders(strategies, data, case.initial_capital,
-                                                dict(options, bar_core=core, **step))
-            finally:
-                run_module.run_simulation = _REAL
-
-        session = StepSession(cycle)
-        out = []
-        for index in range(base, base + 18, 3):
-            report = session.advance(dates[index])
-            state = states[-1]
-            out.append((session.result, _digest(state), report.resumed_from, state.core_path))
-            accounts[dates[index]] = float(state.equity_curves[-2, 0])
-        runs[core] = out
-    for (loop_result, loop_digest, _, _), (core_result, core_digest, _, _) in zip(runs["off"], runs["auto"]):
-        assert core_digest == loop_digest
-        for field in ("orders", "positions", "targets"):
-            pd.testing.assert_frame_equal(getattr(core_result, field), getattr(loop_result, field))
-    paths = [(resumed, path) for _, _, resumed, path in runs["auto"][1:]]
-    assert all(resumed is not None and path in ("core", None) for resumed, path in paths), paths
-    if inputs == "seed":
-        assert all(path == "core" for _, path in paths), paths
-
-
 def test_session_resumes_while_older_inputs_are_unchanged() -> None:
     strategies, frame, options = _small_book()
     dates = pd.DatetimeIndex(sorted(set(frame.index.get_level_values(0))))
@@ -802,7 +743,7 @@ def test_deferred_entry_adopts_once_with_seed_cash_and_lifecycle(broker_price) -
                 "filled_quantity": 10., "average_fill_price": broker_price,
                 "client_order_id": "actual-entry" if broker_price is not None else "",
                 "deferred_entry_ts": original}
-    _, actual, portfolio = _dual(strategies, frame, dict(options, fill_corrections=(missed, deferred)))
+    _, actual, portfolio = _simulate(strategies, frame, dict(options, fill_corrections=(missed, deferred)))
     price = float(frame.loc[(good, "XXX"), "O"])
     seed = {"bar": good, "positions": [{"owner_key": "trend", "symbol": "XXX",
         "quantity": 10., "entry_ts": original, "entry_price": price}]}
@@ -910,102 +851,9 @@ def test_targets_keep_owners_through_a_cross_strategy_flip() -> None:
 
 
 def _family_builders():
-    from tests.test_core_handoff import _BUILDERS
+    from tests.loop_runs import _BUILDERS
 
     return _BUILDERS
-
-
-@pytest.mark.parametrize("seed", seeds(11, "STEP_INPUT_SEEDS"))
-@pytest.mark.parametrize("builder", _family_builders(), ids=lambda item: item[0])
-def test_all_inputs_loop_equals_core(builder, seed: int) -> None:
-    strategies, frame, options, capital = builder[1](seed)
-    original_symbols = tuple(sorted(set(frame.index.get_level_values("symbol"))))
-    strategies = [
-        dataclasses.replace(strategy, symbols=original_symbols)
-        if strategy.symbols is None else strategy
-        for strategy in strategies
-    ]
-    # Target planners manage the whole panel, independently of entry scopes.
-    # Keep the auxiliary ticker flat without changing any original target.
-    if any(strategy.position_mode == "target" for strategy in strategies):
-        frame = frame.assign(e3_original_symbol=1.0)
-        strategies = [
-            dataclasses.replace(strategy, quantity_expr=(
-                f"If(e3_original_symbol > 0, ({strategy.quantity_expr}), 0)"
-            )) if strategy.position_mode == "target" else strategy
-            for strategy in strategies
-        ]
-    # Give stale_symbols a real primary-panel symbol with an early source row,
-    # absent at the handoff bar. Keep unrestricted strategies on the original
-    # universe so the auxiliary ticker cannot generate candidates.
-    stale_symbol = "E3_STALE"
-    assert stale_symbol not in original_symbols
-    options = dict(options)
-    metadata = options.get("instrument_metadata_by_symbol")
-    if metadata:
-        template = next(iter(metadata.values()))
-        options["instrument_metadata_by_symbol"] = {
-            **metadata,
-            stale_symbol: dict(template),
-        }
-    aux = frame.iloc[[0]].copy()
-    if "e3_original_symbol" in aux.columns:
-        aux["e3_original_symbol"] = 0.0
-    aux.index = pd.MultiIndex.from_arrays(
-        [[aux.index.get_level_values(0)[0]], [stale_symbol]],
-        names=frame.index.names,
-    )
-    attrs = frame.attrs.copy()
-    frame = pd.concat([frame, aux]).sort_index()
-    frame.attrs = attrs
-    _, base, portfolio = _simulate(strategies, frame, dict(options, bar_core="off"), capital)
-    start, d = int(portfolio.start_idx), len(portfolio.bar_dates)
-    row = start + (d - start) // 2
-    if not start < row < d - 3:
-        pytest.skip("too few bars")
-    # Account adjustments require positive real-sleeve equity. An unallocated
-    # cash reserve can keep Combined positive after the sleeves are insolvent.
-    real = [si + 1 for si, strategy in enumerate(portfolio.strategies) if not strategy.is_tracker]
-    sleeve_equity = np.sum(base.equity_curves[:, real], axis=1)
-    if sleeve_equity[row] <= 0.0 or sleeve_equity[row + 1] <= 0.0:
-        eligible = [t for t in range(start + 1, d - 3)
-                    if sleeve_equity[t] > 0.0 and sleeve_equity[t + 1] > 0.0]
-        assert eligible, "no valid row for the account adjustment fixture"
-        row = min(eligible, key=lambda t: abs(t - row))
-    snaps = []
-    _simulate(strategies, frame, dict(options, bar_core="off"), capital, snapshot_row=row + 1,
-              snapshot_sink=snaps.append)
-    positions = _book(snaps[0].payload["state"], portfolio)
-    if positions:  # one position rebuilt at half size, one removed
-        positions[0] = dict(positions[0], quantity=positions[0]["quantity"] / 2)
-        positions = positions[:-1] if len(positions) > 1 else positions
-    fills = []
-    for si, records in enumerate(base.trades):
-        strategy = portfolio.strategies[si]
-        if strategy.is_tracker or strategy.position_mode == "target":
-            continue
-        later = [r for r in records if row < int(r["entry_date"]) < d - 1]
-        if later:
-            fills.append({"order_key": _entry_key(portfolio, si, later[0]), "filled_quantity": 0.0,
-                          "average_fill_price": None})
-    equity = float(base.equity_curves[row + 1, 0])
-    inputs = {
-        "seed": {"bar": portfolio.bar_dates[row], "positions": positions},
-        "account_value": {portfolio.bar_dates[row + 1]: 1.05 * equity} if equity > 0.0 else {},
-        "fill_corrections": fills,
-    }
-    stale_bar = portfolio.bar_dates[row + 1]
-    inputs["stale_symbols"] = {stale_bar: [stale_symbol]}
-    try:
-        _, cored, _ = _dual(strategies, frame, dict(options, **inputs), capital)
-    except ValueError as exc:
-        if not ("not supported" in str(exc) or "splits between" in str(exc) or "no close" in str(exc)):
-            raise
-        # A refused seed (Daily-only symbols): the other inputs still run.
-        del inputs["seed"]
-        _, cored, _ = _dual(strategies, frame, dict(options, **inputs), capital)
-    # 8b A: a scope-account EntrySetup runs on the loop (_dual still compares it with the loop run)
-    assert cored.core_path == "core" or is_a_loop_path(cored.core_path)
 
 
 @pytest.mark.parametrize("seed", seeds(2, "STEP_INPUT_SEEDS"))
@@ -1144,33 +992,3 @@ def test_seed_rebuild_equals_the_engines_own_marks(builder, seed: int) -> None:
     )
     if not checked:
         pytest.skip("no position held at the snapshot")
-
-
-@pytest.mark.parametrize("case", [case for case in CORPUS if case.name != "daily_extern_skip_pyramid_costs"],
-                         ids=lambda case: case.name)
-def test_orders_runs_on_the_core_equal_the_loop(case) -> None:
-    """The core runs every bar before the synthetic Orders bar; orders and state match the loop."""
-    strategies, frame, options = case.build()
-    dates = pd.DatetimeIndex(sorted(set(frame.index.get_level_values(0))))
-    data = frame[frame.index.get_level_values(0) <= dates[int(len(dates) * 0.6)]].copy()
-    runs = {}
-    for core in ("off", "auto"):
-        captured = {}
-
-        def wrapper(portfolio, **kwargs):
-            captured["state"] = _REAL(portfolio, **kwargs)
-            return captured["state"]
-
-        run_module.run_simulation = wrapper
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                orders = emit_next_bar_orders(strategies, data, case.initial_capital, dict(options, bar_core=core))
-        finally:
-            run_module.run_simulation = _REAL
-        runs[core] = (captured["state"], orders)
-    (looped, loop_orders), (cored, core_orders) = runs["off"], runs["auto"]
-    assert cored.core_path == "core"
-    assert _digest(cored) == _digest(looped)
-    for field in ("orders", "positions", "targets"):
-        pd.testing.assert_frame_equal(getattr(core_orders, field), getattr(loop_orders, field))

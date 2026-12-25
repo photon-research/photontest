@@ -78,6 +78,12 @@ def test_check_of_an_optimize_refuses_a_date_read_only_a_candidate_keeps(rts_fol
     assert len(found) == 1 and "UseDate" in found[0] and "reads ?EndDate" in found[0], found
     with pytest.raises(RuntimeError, match=r"reads \?EndDate"):   # what Optimize itself does with it
         run_rts(path, mode="optimize", engine_options={"core": "python"})
+    # A sequential search tries every value of its first parameter, whatever the scores.
+    ordered = _write(rts_folder, text.replace("OptKeepNoTrades: True\n", "OptKeepNoTrades: True\n    OptimizeMode: Sequential\n"))
+    assert any("UseDate" in item.message for item in check_rts(ordered, mode="optimize") if item.severity == "error")
+    # A candidate that Optimize leaves out refuses nothing.
+    skipped = _write(rts_folder, text.replace("OptKeepNoTrades: True\n", "OptKeepNoTrades: True\n    SkipTestIf: UseDate = 1\n"))
+    assert not [item.message for item in check_rts(skipped, mode="optimize") if item.severity == "error"]
     # Without the date read in any candidate the check passes, and a grid of a parameter no Learn input reads is
     # not imported again for each value.
     plain = text.replace(level, "IF(UseDate, 0.02, ATR(5) / C)").replace(

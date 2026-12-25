@@ -101,8 +101,7 @@ def test_tracker_context_expression_keeps_real_daily_indicator_warmup(
     """The real's MA(C, 5) keeps compute_indicators' strict per-symbol warmup for the
     late-listed symbol; the inert context tracker must not reroute it."""
     frame = _late_listing_frame()
-    results = {}
-    for bar_core in ("off", "auto"):
+    for bar_core in ("off",):
         alone = _backtest([_daily_real()], frame, bar_core)
         tracker = _context_tracker(tracker_setup)
         together = _backtest(
@@ -116,11 +115,6 @@ def test_tracker_context_expression_keeps_real_daily_indicator_warmup(
             _account_equity(together, "Real"), _account_equity(alone, "Real")
         )
         assert together["Shadow"]["trades"] == []
-        results[bar_core] = together
-    _assert_same_trades(results["auto"]["Real"]["trades"], results["off"]["Real"]["trades"])
-    np.testing.assert_array_equal(
-        _account_equity(results["auto"], "Real"), _account_equity(results["off"], "Real")
-    )
 
 
 def test_real_with_own_context_expression_is_still_prepared_on_the_clock_path() -> None:
@@ -201,7 +195,7 @@ _CATEGORY_CAP = dict(category="cat", max_same_cat=1)
 _PYRAMID = dict(allow_pyramid=True, max_pyramid=1)
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize("selector_mode", ["sequential", "realtest"])
 @pytest.mark.parametrize(
     "real_settings,tracker_settings",

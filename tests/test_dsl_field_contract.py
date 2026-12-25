@@ -297,7 +297,7 @@ def _exit_qty_mats(d: int = 30) -> dict[str, np.ndarray]:
             "is_in_universe": np.ones((d, 1), dtype=bool), "entry": np.ones((d, 1), dtype=bool)}
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 @pytest.mark.parametrize(
     ("field", "formula", "name"),
     [

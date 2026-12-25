@@ -18,7 +18,7 @@ DEFINITIONS = [
          'run_id': {'type': 'string'},
          'tab': {'type': 'string', 'description': 'Results tab or view: overview, trades, refused, strategies, symbols, breakdown, '
                                                   'correlation, rebalance (weights), alone, periods (years, months, falls), exposure, '
-                                                  'robustness, signal, sweep, analysis (Monte Carlo), walkforward, runs, journal'}}}},
+                                                  'robustness, signal, sweep, analysis (Monte Carlo) and walkforward (portfolios), runs, journal'}}}},
     {'name': 'view_run',
      'description': "A PNG of a completed run's charts (equity and drawdown), drawn by an open Desk window. "
                     'Returns the PNG path. Needs Desk open in a browser.',

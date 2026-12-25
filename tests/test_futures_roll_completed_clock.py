@@ -66,11 +66,11 @@ def _run(strategies, mats, dates, mode, *, completed_rows=None):
     state = run_simulation(portfolio, selector_mode='realtest', options={
         'bar_core': mode, 'timeframe': '1h', 'point_value': 50,
         'liquidate_on_end': True, 'account_ledger_audit': True})
-    assert state.core_path == ('core' if mode == 'auto' else None)
+    assert state.core_path == None
     return state
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_completed_roll_stat_excludes_later_same_day_exit(mode):
     mats, dates = _hourly_matrices([
         '2026-03-19T09:00Z', '2026-03-19T10:00Z', '2026-03-19T11:00Z',
@@ -90,7 +90,7 @@ def test_completed_roll_stat_excludes_later_same_day_exit(mode):
     assert state.equity_curves[-1, 0] == 100099
 
 
-@pytest.mark.parametrize('mode', ['off', 'auto'])
+@pytest.mark.parametrize('mode', ["off"])
 def test_intraday_roll_stat_keeps_earlier_closed_piece_in_current_day(mode):
     mats, dates = _hourly_matrices([
         '2026-03-18T15:00Z', '2026-03-19T09:00Z', '2026-03-19T10:00Z',

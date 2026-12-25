@@ -113,6 +113,36 @@ def test_store_round_trips_strategy_data(stores):
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [{"period": "full"}, {"period": "oos", "split_date": "2021-01-01"}])
+@pytest.mark.parametrize("named", [True, False], ids=["named in its metrics", "stored before that"])
+async def test_a_tracker_adds_nothing_to_the_account(client, stores, window, named):
+    session_store, run_store = stores
+    plain, a, b, book = _two_strategy_run(session_store, run_store)
+    beside = [2 * x for x in a]
+    beside_trade = {"strategy_name": "Part", "entry_date_idx": 300, "exit_date_idx": 310, "pnl": 5000.0, "bars_held": 10,
+                    "shares": 10, "entry_price": 1000.0, "is_tracker": True, "account_participating": False}
+    run = run_store.create_run(plain.session_id, {}, "demo_etf")
+    data = run_store.get_strategy_data(plain.id)
+    data["strategy_metrics"].append({"name": "Part", "NetProfit": beside[-1] - beside[0], "Initial Capital": beside[0],
+                                     **({"is_tracker": True} if named else {})})
+    series = {**plain.equity_series, "curves": {**plain.equity_series["curves"], strategy_curve_key("Part"): beside}}
+    run_store.complete_run(run.id, metrics=plain.metrics, equity_series=series, trades=[*plain.trades, beside_trade],
+                           duration_ms=1, strategy_data=data)
+
+    async def rows(run_id):
+        answer = await client.post("/api/stats", json={"run_ids": [run_id], "scope": "strategies", **window})
+        return {("Account" if row["is_portfolio"] else row["strategy"]): row for row in answer.json()["rows"]}
+
+    before, after = await rows(plain.id), await rows(run.id)
+    part = after.pop("Part")
+    assert (part["is_tracker"], part["contribution"]) == (True, None) and part["metrics"]["NetProfit"] > 0
+    assert "is_tracker" not in part["metrics"]
+    assert after["Account"]["metrics"] == before["Account"]["metrics"]
+    assert {name: row["contribution"] for name, row in after.items()} == {
+        name: row["contribution"] for name, row in before.items()}
+
+
 def _run_with_leftover_cash(session_store, run_store, older):
     """Two strategies in a book that also paid 300 of interest, spread over 2021. An ``older`` run stored that money as
     one more strategy."""

@@ -110,7 +110,7 @@ def test_off_byte_identical_equity():
 import pytest
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_uncapped_partial_exit_keeps_its_remainder(bar_core):
     # SPILL-1: with the exit volume cap on, every partial exit was flagged for the forced
     # drain, even when the cap did not cut it, so an ExitQty 0.25 exit closed the whole
@@ -124,7 +124,7 @@ def test_uncapped_partial_exit_keeps_its_remainder(bar_core):
     assert float(st.shares[0, 0]) == 75.0
 
 
-@pytest.mark.parametrize("bar_core", ["off", "auto"])
+@pytest.mark.parametrize("bar_core", ["off"])
 def test_uncut_partial_exit_under_the_cap_equals_the_uncapped_run(bar_core):
     # SPILL-13: an exit the cap does not cut keeps its own fraction; recomputing it as
     # shares / total (0.30000000000000004 / 3) moved the pro-rated entry commission in

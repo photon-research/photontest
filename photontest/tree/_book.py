@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple
 import numpy as np
 import pandas as pd
 
+from photontest.engine.driver_runtime import stale_close_table
 from photontest.tree._times import Plan, Times, check_blocks
 
 if TYPE_CHECKING:
@@ -25,6 +26,13 @@ if TYPE_CHECKING:
 #: close_to_close: from the close of t to the close of t+1 (and on); overnight: from the close of t to the open of
 #: t+1; day: from the open of t+1 to the close of t+1.
 SLOTS = ("close_to_close", "overnight", "day")
+#: The slot of a whole book that trades at the next open alone: decided at the close of row t, held from the open of t+1
+#: to the open of t+2 (and on). In the fold it stands in ``close_to_close``, held over the night and the day.
+NEXT_OPEN = "next_open"
+#: What a run's notes say of each slot.
+SLOT_WORDS = {"close_to_close": "decided and traded at the close", "overnight": "bought at the close, sold at the next open",
+              "day": "decided at the close, bought at the next open, sold at that day's close",
+              NEXT_OPEN: "decided at the close, traded at the next open"}
 
 
 class Event(NamedTuple):
@@ -53,7 +61,14 @@ _WORD = r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*"
 _NAME = re.compile(rf"{_WORD}(?:__{_WORD})*")
 _RESERVED = ("book",)
 #: Where a part fits (``Part.kind``).
-KIND_WORDS = {"leaf": "a leaf", "combiner": "a combiner", "overlay": "a node overlay", "event": "an event overlay"}
+KIND_WORDS = {"leaf": "a leaf", "combiner": "a combiner", "overlay": "a node overlay", "event": "an event overlay",
+              "size": "an overlay"}
+
+
+def fits(kind: str, place: str) -> bool:
+    """Whether a part of ``kind`` may stand at ``place`` (a kind too). ``size``: a node overlay that sizes by the returns
+    alone, so it may also stand over the whole book, among the event overlays."""
+    return kind in ("", place) or kind == "size" and place in ("overlay", "event")
 
 
 @dataclass(frozen=True)
@@ -135,13 +150,23 @@ class Book:
     @property
     def times(self) -> tuple[Times, ...]:
         """The slots of its nodes when they are decision times (``t.times``), else none."""
-        return tuple(slot for item in self.nodes if isinstance(item, Node)
-                     and isinstance(slot := _resolve_slot(item, None), Times))
+        return tuple(slot for slot in self.slots if isinstance(slot, Times))
 
     @property
     def events(self) -> tuple[Event, ...]:
-        """The events it trades at: the open and the close, or with decision times the next bar's open alone."""
-        return EVENTS[:1] if self.times else EVENTS
+        """The events it trades at: the open and the close, or with decision times or the slot ``next_open`` the next
+        bar's open alone."""
+        return EVENTS[:1] if self.times or self.next_open else EVENTS
+
+    @property
+    def slots(self) -> tuple[str | Times, ...]:
+        """The slots of its nodes, each once."""
+        return tuple(dict.fromkeys(_resolve_slot(item, None) for item in self.nodes if isinstance(item, Node)))
+
+    @property
+    def next_open(self) -> bool:
+        """Whether its parts have the slot ``next_open`` (all or none: ``book``)."""
+        return NEXT_OPEN in self.slots
 
     def __deepcopy__(self, memo: Any) -> Book:
         """The record itself: it is frozen, and the open and close columns of one book must keep sharing it (one fold)
@@ -156,7 +181,7 @@ def _label(part: Part) -> str:
 def _part(where: str, fn: Any, kind: str) -> Part:
     """The combiner or overlay ``fn`` as a ``Part`` of ``kind``; one made for another place is refused by name."""
     if isinstance(fn, Part):
-        if fn.kind not in ("", kind):
+        if not fits(fn.kind, kind):
             raise TypeError(f"{where}: {_label(fn)} is {KIND_WORDS[fn.kind]}, not {KIND_WORDS[kind]}")
         return fn
     if not callable(fn):
@@ -199,7 +224,8 @@ def leaf(fn: Callable[..., Any], *, weight: float = 1.0, warmup: int | Callable[
 def overlay(fn: Callable[..., Any], *, warmup: int | Callable[..., int] = 0, inputs: Any = (),
             full_history: bool = False, name: str | None = None, **params: Any) -> Part:
     """A node overlay ``fn(weights, returns, bars, **params) -> DataFrame`` (``warmup``: returns it needs; one that
-    names a ``slot`` parameter gets the node's slot) or an event overlay ``fn(slots, bars, **params) -> dict``. ``name`` (default: the function's name) prefixes its
+    names a ``slot`` parameter gets the node's slot) or an event overlay ``fn(slots, bars, **params) -> dict`` (one that
+    names ``returns`` gets the whole book's model return). ``name`` (default: the function's name) prefixes its
     parameters."""
     if not callable(fn):
         raise TypeError(f"t.overlay needs a function, not {fn!r}")
@@ -229,8 +255,9 @@ def node(name: str, *children: Any, slot: str | Times | None = None, weight: flo
             raise TypeError(f"node {name!r}: a child must be a t.leaf(...) or a t.node(...), not {child!r}")
         if isinstance(child, Part) and child.kind not in ("", "leaf"):
             raise TypeError(f"node {name!r}: {_label(child)} is {KIND_WORDS[child.kind]}, not a leaf")
-    if slot is not None and slot not in SLOTS and not isinstance(slot, Times):
-        raise ValueError(f"node {name!r}: slot must be one of {', '.join(SLOTS)} or t.times(...), not {slot!r}")
+    if slot is not None and slot not in (*SLOTS, NEXT_OPEN) and not isinstance(slot, Times):
+        raise ValueError(f"node {name!r}: slot must be one of {', '.join((*SLOTS, NEXT_OPEN))} or t.times(...), not "
+                         f"{slot!r}")
     combiner = _part(f"node {name!r}", combine, "combiner")
     if params:
         merged = dict(combiner.params)
@@ -326,6 +353,13 @@ def _parameters(tree: Book) -> dict[str, tuple[Part, str, Any]]:
     return found
 
 
+def own_weights(tree: Book) -> dict[str, float]:
+    """The weight of each node and script part as a parameter of the book, ``<node>__weight``, with the tree's own as its
+    default. A combiner or script part that has a parameter of that name keeps it, and that weight stays fixed."""
+    taken = _parameters(tree)
+    return {name: item.weight for item in _walk(tree.nodes) if (name := f"{item.name}__weight") not in taken}
+
+
 def book(*nodes: Node, event_overlays: Any = ()) -> Book:
     """The root of a weights tree; checks names, slots and parameter names. A tuple of nodes (``t.script`` of a
     weights script) stands for its nodes."""
@@ -354,8 +388,22 @@ def book(*nodes: Node, event_overlays: Any = ()) -> Book:
             _resolve_slot(item, None)
     if tree.times:
         _check_times(tree)
+    elif tree.next_open:
+        _check_next_open(tree)
     _parameters(tree)
     return tree
+
+
+def _check_next_open(tree: Book) -> None:
+    """A book trades at the next open with all its parts or with none: its owner has one event or two."""
+    slots = [(item, NEXT_OPEN if isinstance(item, Script) else _resolve_slot(item, None)) for item in tree.nodes]
+    late = next(item.name for item, slot in slots if slot == NEXT_OPEN and isinstance(item, Node))
+    for item, slot in slots:
+        if isinstance(item, Script) or slot != NEXT_OPEN:
+            other = (f"script part {item.name!r} trades at opens and closes" if isinstance(item, Script)
+                     else f"node {item.name!r} {slot}")
+            raise ValueError(f"node {late!r} has slot {NEXT_OPEN} and {other}: a book trades at the next open with all "
+                             "its parts or with none; give every part one timing, or make two books")
 
 
 def _check_times(tree: Book) -> None:
@@ -396,18 +444,71 @@ def _frame(where: str, value: Any, like: pd.DataFrame, unready: Any = None) -> p
 
 
 def slot_moves(slot: str, bars: Any) -> pd.DataFrame:
-    """Row t: each symbol's return over the slot that ends on row t (missing without its prices)."""
-    close = bars.C
-    if slot == "close_to_close":
-        return close / close.shift(1) - 1.0
+    """Row t: what a weight of 1 decided on row t-1 earns over the slot that ends on row t, as a part of the equity at the
+    close of t-1, at which its shares are counted (missing without its prices); for ``next_open`` the day's whole move, on
+    a holding that stays."""
+    close, before = bars.C, bars.C.shift(1)
+    if slot in ("close_to_close", NEXT_OPEN):
+        return close / before - 1.0
     if slot == "overnight":
-        return bars.O / close.shift(1) - 1.0
-    return close / bars.O - 1.0
+        return bars.O / before - 1.0
+    return (close - bars.O) / before
 
 
-def _model_returns(weights: pd.DataFrame, slot: str, bars: Any) -> pd.Series:
-    """Row t: sum over symbols of w(t-1) * r(t), r by slot; a missing price counts as no return."""
-    return (weights.shift(1) * slot_moves(slot, bars)).sum(axis=1, min_count=0).fillna(0.0)
+def model_legs(slots: Mapping[str, pd.DataFrame], next_open: bool, bars: Any) -> tuple[np.ndarray, dict]:
+    """What the shares of each decision earn, as a part of the equity at that decision: per row t those of row t-1, and
+    ``{t: {row: earned}}`` those of older rows. Older shares are held through the night of a ``next_open`` book and,
+    in every slot, over the rows on which a symbol has no bar: it keeps what it held after its last trade, earns the whole
+    move when its price comes back and trades again at that close, unless the account has closed it at its last price in
+    between (``stale_close_table``: five sessions without a bar). That is what the account does."""
+    def earned(weights: pd.DataFrame, moves: pd.DataFrame) -> np.ndarray:
+        return (weights * moves).sum(axis=1, min_count=0).fillna(0.0).to_numpy()
+
+    new = sum(earned(weights.shift(1), slot_moves("day" if next_open else name, bars)) for name, weights in slots.items())
+    older: dict[int, dict[int, float]] = {}
+    if next_open:
+        night = (bars.O - bars.C.shift(1)) / bars.C.shift(2)
+        older = {row: {row - 2: move} for row, move in enumerate(earned(slots["close_to_close"].shift(2), night)) if move}
+    close, has = bars.C.to_numpy(dtype=float), bars.C.notna().to_numpy()
+    begins = has[:1].sum() + (has[1:] & ~has[:-1]).sum()
+    if begins == has.any(axis=0).sum():  # no symbol comes back
+        return new, older
+    rows = np.arange(len(has))[:, None]
+    own = np.maximum.accumulate(np.where(has, rows, -1), axis=0)
+    last = np.vstack([np.full((1, has.shape[1]), -1), own[:-1]])  # the row of its newest bar before each row
+    back = has & (last >= 0) & (last < rows - 1)
+    closed, sessions = np.full(has.shape, -1), FOLD.get().sessions
+    at, column = stale_close_table(has, sessions(bars.C.index) if sessions else None)
+    closed[at, column] = at
+    ended = back & (np.maximum.accumulate(closed, axis=0) > last)
+    held = sum((table.to_numpy() for name, table in slots.items() if name != "day"), np.zeros(has.shape))
+    decided, at = last, back & ~ended
+    if next_open:  # its orders fill on the row after the decision, if both have a bar
+        filled = np.maximum.accumulate(np.where((has & (last == rows - 1) & (rows > 0)) | ended, rows, 0), axis=0)
+        newest = np.take_along_axis(filled, np.maximum(last, 0), axis=0)
+        decided = np.where(np.take_along_axis(ended, newest, axis=0), -1, newest - 1)
+        at = has & (last >= 0) & ~ended & (decided >= 0) & (back | (decided < rows - 2))
+    row, column = np.nonzero(at)
+    start, until = decided[row, column], np.where(back, close, bars.O.to_numpy(dtype=float))[row, column]
+    moves = held[start, column] * (until - close[last[row, column], column]) / close[start, column]
+    pairs, place = np.unique(row * len(has) + start, return_inverse=True)
+    for pair, total in zip(pairs.tolist(), np.bincount(place, weights=np.nan_to_num(moves)).tolist()):
+        found = older.setdefault(pair // len(has), {})
+        found[pair % len(has)] = found.get(pair % len(has), 0.0) + total
+    return new, older
+
+
+def model_returns(legs: tuple[np.ndarray, dict], size: Callable[[int, float], float] = lambda row, move: 1.0) -> np.ndarray:
+    """Row t: the model return, before costs, as a part of the equity at the close of t-1: the account's own on the
+    shares its ``legs`` hold. ``size(t, return)``: the part of the book it decides to hold at the close of t (the ladder)."""
+    new, older = legs
+    out, sizes, equity = np.zeros(len(new)), np.ones(len(new) + 1), np.ones(len(new) + 1)  # [-1]: before the first row
+    for row, move in enumerate(new):
+        out[row] = sizes[row - 1] * move
+        if row in older and equity[row - 1] > 0:
+            out[row] += sum(sizes[start] * equity[start] * earned for start, earned in older[row].items()) / equity[row - 1]
+        equity[row], sizes[row] = equity[row - 1] * (1.0 + out[row]), size(row, out[row])
+    return out
 
 
 def to_slots(close: pd.DataFrame, open_: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -482,6 +583,8 @@ class FoldSettings:
     rerun: bool = False
     #: the run's exchange calendar (run option ``calendar``), for a block that counts sessions; None: it has none
     calendar: str | None = None
+    #: the session of each of these rows as the account counts them, or None where a row is a session (days and longer)
+    sessions: Callable[[pd.DatetimeIndex], np.ndarray | None] | None = None
 
 
 FOLD: ContextVar[FoldSettings] = ContextVar("photontest_tree_fold", default=FoldSettings())
@@ -499,7 +602,7 @@ def _missing_inputs(where: str, parts: Any, live: Hold | None) -> None:
 
 
 def _asked(part: Part, **given: Any) -> dict[str, Any]:
-    """The entries of ``given`` (``bars``, the node's ``slot`` and ``node_share``) that a combiner's or overlay's
+    """The entries of ``given`` (``bars``, the node's ``slot`` and ``node_share``, the book's ``returns`` and ``legs``) that a combiner's or overlay's
     function names as parameters, but for its own settings."""
     try:
         names = set(inspect.signature(part.fn).parameters) - {key for key, _value in part.params}
@@ -536,7 +639,7 @@ def _fold(tree: Book, bars: Any, values: Mapping[str, Any]) -> Mapping[str, pd.D
 
 def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[bool]) -> Mapping[str, pd.DataFrame]:
     like = bars.C
-    times = tree.times
+    times, next_open, sized = tree.times, tree.next_open, own_weights(tree)
     weight = values.get("weight", 1.0)
     plan = Plan(times, bars.clock(), like) if times else None
     if plan is None:
@@ -561,12 +664,29 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
         frame = pd.DataFrame(np.tile(series.to_numpy(), (len(like.index), 1)), index=like.index, columns=like.columns)
         return frame.where(own_bars > 0, 0.0)
 
+    def size(item: Node | Script) -> float:
+        """The item's weight in its parent: its parameter ``<node>__weight``."""
+        name = f"{item.name}__weight"
+        return float(values.get(name, item.weight)) if name in sized else item.weight
+
+    def stands(slot: str) -> str:
+        return "close_to_close" if slot == NEXT_OPEN else slot
+
+    def targets(slots: Mapping[str, pd.DataFrame]) -> tuple[pd.DataFrame, ...]:
+        """The targets of the slots, one table per event (``Book.events``)."""
+        return (slots["close_to_close"].where(has_bar),) if next_open else _events(slots, has_bar)
+
     def leaf(item: Node, child: Part) -> pd.DataFrame:
         """A leaf's frame: its result on the bars' labels, zero within its warm-up."""
         where = f"leaf {_label(child)!r} of node {item.name!r}"
         own_args = _args(item.name, child, values)
         unready = own_bars <= child.bars_needed(own_args) if plan is None else plan.bars <= child.bars_needed(own_args)
-        value = child.fn(bars, **own_args)
+        try:
+            value = child.fn(bars, **own_args)
+        except Exception as exc:
+            if live is not None:  # a live step holds the node and logs why under its name
+                raise
+            raise RuntimeError(f"{where}: {type(exc).__name__}: {exc}") from exc
         marks = getattr(child.fn, "__photontest_column__", None)
         if marks is not None and isinstance(value, Mapping):  # a column may return its one output by name
             value = value.get(marks.outputs[0], value)
@@ -582,7 +702,7 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
         for position, child in enumerate(item.children):
             if isinstance(child, Node):
                 frames.append(nodes[position])
-                weights.append(child.weight)
+                weights.append(size(child))
             else:
                 given = pool.take((item.name, position)) if pool is not None else None
                 frames.append(leaf(item, child) if given is None else
@@ -592,7 +712,8 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
                              item.combine.fn(frames, weights, **_asked(item.combine, bars=bars, slot=slot),
                                              **_args(item.name, item.combine, values)), like)
         for part in item.overlays:
-            returns = _model_returns(weights_now, slot, bars) if plan is None else None
+            returns = None if plan is not None else pd.Series(
+                model_returns(model_legs({stands(slot): weights_now}, next_open, bars)), index=like.index)
             weights_now = _frame(f"overlay {part.name!r} of node {item.name!r}",
                                  part.fn(weights_now, returns, bars, **_asked(part, slot=slot, node_share=share),
                                          **_args(f"{item.name}__{part.name}", part, values)), like)
@@ -603,7 +724,7 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
         under a combiner that is no plain sum a weight is no such share and counts as 1)."""
         plain = item.combine.fn is weighted_sum
         # child nodes always compute: a failed node holds only its own result (live)
-        nodes = {position: run(child, slot, share * child.weight if plain else share)
+        nodes = {position: run(child, slot, share * size(child) if plain else share)
                  for position, child in enumerate(item.children) if isinstance(child, Node)}
         if live is not None and live.force is not None and item.name in live.force:
             weights_now = held(item.name)
@@ -619,7 +740,7 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
         if keep is None or keep.intersection(event_outputs(item.name)):
             table = _packed(weights_now)
             standing[item.name] = (
-                (lambda: _events({name: table() if name == slot else zero for name in SLOTS}, has_bar)) if plan is None
+                (lambda: targets({name: table() if name == stands(slot) else zero for name in SLOTS})) if plan is None
                 else lambda: (plan.place(plan.standing(slot, table()), [slot]),))
         return weights_now
 
@@ -655,10 +776,22 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
     def event_overlays(slots: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
         for part in tree.event_overlays:
             _missing_inputs(f"event overlay {part.name!r}", [part], live)
-            result = part.fn(dict(slots), bars, **_args(part.name, part, values))
+            args, given = _args(part.name, part, values), _asked(part, returns=None, legs=None)
+            if given:  # it reads what the book itself earned
+                legs = model_legs(slots, next_open, bars)
+                given = _asked(part, returns=pd.Series(model_returns(legs), index=like.index), legs=legs)
+            if part.kind == "size":  # a node overlay over the whole book: one scale for every slot
+                result = {name: part.fn(table, bars=bars, **given, **args) for name, table in slots.items()}
+            else:
+                result = part.fn(dict(slots), bars, **given, **args)
             if not isinstance(result, Mapping) or set(result) != set(SLOTS):
                 raise ValueError(f"event overlay {part.name!r} must return a dict of the slots {', '.join(SLOTS)}")
             slots = {name: _frame(f"event overlay {part.name!r}", result[name], like) for name in SLOTS}
+            split = next((name for name in ("overnight", "day") if next_open and slots[name].to_numpy().any()), None)
+            if split:
+                raise ValueError(f"event overlay {part.name!r} puts weights into the slot {split}, but this book trades "
+                                 f"at the next open alone (slot {NEXT_OPEN}): one holding for the night and the day, in "
+                                 "close_to_close")
         return slots if weight == 1.0 else {name: table * weight for name, table in slots.items()}
 
     def leaf_pool() -> Any:
@@ -713,15 +846,15 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
                 # both is close to close, the rest is overnight (close only) or day (open only).
                 parts = to_slots(*script_part(item))
                 for name in SLOTS:
-                    slots[name] = slots[name] + parts[name] * item.weight
+                    slots[name] = slots[name] + parts[name] * size(item)
                 if keep is None or keep.intersection(event_outputs(item.name)):
                     standing[item.name] = lambda parts=parts: _events(parts, has_bar)
                 continue
             slot = _resolve_slot(item, None)
-            made = run(item, slot, item.weight * weight)
+            made = run(item, slot, size(item) * weight)
             if plan is not None:  # what each part holds, one sum
                 slot, made = "close_to_close", plan.standing(slot, made)
-            slots[slot] = slots[slot] + made * item.weight
+            slots[stands(slot)] = slots[stands(slot)] + made * size(item)
     finally:
         run = None  # it calls itself: only a full collection would free it and every frame it reaches
         if pool is not None:
@@ -735,7 +868,7 @@ def _fold_run(tree: Book, bars: Any, values: Mapping[str, Any], pooled: list[boo
         continuing = event_overlays({name: slots[name] if name == "close_to_close" else zero for name in SLOTS})
         live.continuing = continuing["close_to_close"].where(has_bar)
     slots = event_overlays(slots)
-    made = _events(slots, has_bar) if plan is None else (plan.place(slots["close_to_close"], times),)
+    made = targets(slots) if plan is None else (plan.place(slots["close_to_close"], times),)
     given = dict(zip(event_outputs("book", tree.events), made))
     owner = {name: part for part in standing for name in event_outputs(part, tree.events)}
 
@@ -778,11 +911,12 @@ def compare_order(tree: Book) -> list[str]:
 
 def _warmups(tree: Book, values: Mapping[str, Any]) -> dict[str, int]:
     """Per output, the largest sum along a path of the leaf's warm-up and the combiners' and overlays' above it (each
-    node overlay adds one bar for the return lag); the book adds its event overlays."""
+    node overlay adds the return's lag); the book adds its event overlays (a ``size`` one with that lag)."""
     def need(prefix: str, part: Part) -> int:
         return part.bars_needed(_args(prefix, part, values))
 
     per_node: dict[str, int] = {}
+    lag = 3 if tree.next_open else 1  # its return reads the decision before too, and the equity between the two
 
     def path(item: Node | Script) -> int:
         if isinstance(item, Script):  # a model from its own start: warm-up 0, full history
@@ -790,12 +924,12 @@ def _warmups(tree: Book, values: Mapping[str, Any]) -> dict[str, int]:
             return 0
         longest = max(path(child) if isinstance(child, Node) else need(item.name, child) for child in item.children)
         lags = [need(f"{item.name}__{part.name}", part) for part in item.overlays]
-        total = longest + need(item.name, item.combine) + sum(bars + 1 for bars in lags)
+        total = longest + need(item.name, item.combine) + sum(bars + lag for bars in lags)
         per_node[item.name] = total
         return total
 
     book_bars = (max(path(item) for item in tree.nodes)
-                 + sum(need(part.name, part) for part in tree.event_overlays))
+                 + sum(need(part.name, part) + lag * (part.kind == "size") for part in tree.event_overlays))
     return {name: bars for part, bars in {"book": book_bars, **per_node}.items()
             for name in event_outputs(part, tree.events)}
 
@@ -912,8 +1046,8 @@ def column(tree: Book) -> Callable[..., Any]:
 
     Outputs: ``book_open``, ``book_close`` and ``<node>_open``, ``<node>_close`` per node and script part. Parameters:
     every leaf, combiner and overlay parameter (``<node>__<param>``, ``<node>__<overlay>__<param>``,
-    ``<overlay>__<param>``) and script part parameter (``<script>__<param>``) with the tree's defaults. Warm-ups are
-    per output; outputs over a ``full_history`` part are marked. ``weight`` (1) is the part of the account the book
+    ``<overlay>__<param>``), script part parameter (``<script>__<param>``) and the weight of every node and script part
+    (``<node>__weight``) with the tree's defaults. Warm-ups are per output; outputs over a ``full_history`` part are marked. ``weight`` (1) is the part of the account the book
     trades: a factor on its two targets after the event overlays, not on the node outputs.
     """
     return weighted_column(tree, 1.0)
@@ -925,7 +1059,8 @@ def weighted_column(tree: Book, weight: float) -> Callable[..., Any]:
 
     if not isinstance(tree, Book):
         raise TypeError(f"t.column needs a t.book(...), not {tree!r}")
-    defaults = {**{name: default for name, (_part, _key, default) in _parameters(tree).items()}, "weight": weight}
+    sizes = own_weights(tree)
+    defaults = {**{name: default for name, (_part, _key, default) in _parameters(tree).items()}, **sizes, "weight": weight}
 
     def fn(bars: Any, **values: Any) -> Mapping[str, pd.DataFrame]:
         unknown = sorted(set(values) - set(defaults))
@@ -933,6 +1068,9 @@ def weighted_column(tree: Book, weight: float) -> Callable[..., Any]:
             raise TypeError(f"the book has no parameter {unknown[0]!r}")
         values = {**defaults, **values}
         check_weight(values["weight"])
+        for name in sizes:
+            if isinstance(values[name], bool) or not isinstance(values[name], Real) or not np.isfinite(values[name]):
+                raise ValueError(f"{name}, the weight of a part in the book, must be a number, not {values[name]!r}")
         return _fold(tree, bars, values)
 
     def warmup(**values: Any) -> dict[str, int]:

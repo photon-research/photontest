@@ -258,6 +258,29 @@ def test_alone_runs_takes_no_undocumented_path(server, root):
     assert not response['success'] and 'no argument file_bindings' in response['error']
 
 
+@pytest.mark.parametrize('name, args, told', [
+    ('run_rts_script', {'params': {'Fast': 12}, 'start_date': '2021-01-01'}, 'run_rts_script has no argument params, start_date'),
+    ('run_rts_script', {'engine_option': {'core': 'python'}}, 'no argument engine_option (did you mean engine_options?)'),
+    ('check_script', {'sorce_text': 'Strategy: x'}, 'no argument sorce_text (did you mean source_text?)'),
+    ('list_scripts', {'folder': 'x'}, 'It takes none'),
+])
+def test_an_argument_a_tool_does_not_know_is_named_and_nothing_runs(server, root, monkeypatch, name, args, told):
+    monkeypatch.setattr(server, '_dispatch', lambda *call: pytest.fail(f'it ran: {call}'))
+    given = {} if name == 'list_scripts' else {'path': str(root / 'trend.rts')}
+    response = server.handle_tool_call(name, {**given, **args})
+    assert not response['success'] and told in response['error'] and response['error_category'] == 'ValidationError'
+    assert response['diagnostic']['state_changed'] is False
+
+
+@pytest.mark.parametrize('name, args', [
+    ('validate_portfolio', {'portfolio_json': '{}'}), ('probe_signals', {'portfolio_json': '{}'}),
+    ('audit_realtest_script', {'path': 'trend.rts'}), ('list_datasets', {'limit': 2, 'offset': 4}), ('list_scripts', None),
+])
+def test_the_older_argument_names_still_work(server, monkeypatch, name, args):
+    monkeypatch.setattr(server, '_dispatch', lambda tool, given: {'given': given})
+    assert server.handle_tool_call(name, args)['result']['given'] == args
+
+
 def test_a_data_source_file_outside_the_roots_is_refused_and_providers_pass(server, tmp_path_factory, monkeypatch):
     outside = tmp_path_factory.mktemp('private') / 'bars.csv'
     outside.write_text('date,symbol,close\n')

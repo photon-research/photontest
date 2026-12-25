@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Any
 import pandas as pd
 import numpy as np
 import json
+import re
 import uuid
 
 from ...metrics.calculator import calendar_periods_per_year
@@ -33,6 +34,7 @@ class ImportedTradeList:
     trade_count: int
     date_range: tuple  # (start_date, end_date)
     import_date: str = field(default_factory=lambda: datetime.now().isoformat())
+    unread: Dict[str, int] = field(default_factory=dict)  # rows left out, by what could not be read
 
 
 # RealTest format columns
@@ -48,14 +50,29 @@ COLUMN_ALIASES = {
     "strategy": ["Strategy", "strategy", "StrategyName", "strategy_name"],
     "symbol": ["Symbol", "symbol", "Ticker", "ticker", "Asset"],
     "side": ["Side", "side", "Direction", "direction", "Type"],
-    "entry_date": ["DateIn", "EntryDate", "entry_date", "OpenDate", "open_date", "Entry"],
-    "exit_date": ["DateOut", "ExitDate", "exit_date", "CloseDate", "close_date", "Exit"],
+    "entry_date": ["DateIn", "EntryDate", "entry_date", "OpenDate", "open_date", "Entry", "entry_time"],
+    "exit_date": ["DateOut", "ExitDate", "exit_date", "CloseDate", "close_date", "Exit", "exit_time"],
     "pnl": ["Profit", "PnL", "pnl", "P&L", "NetProfit", "net_profit", "Gain"],
     "entry_price": ["EntryPrice", "PriceIn", "entry_price", "OpenPrice", "Entry Price"],
     "exit_price": ["ExitPrice", "PriceOut", "exit_price", "ClosePrice", "Exit Price"],
-    "shares": ["Shares", "QtyIn", "shares", "Qty", "qty", "Quantity"],
+    "shares": ["Shares", "QtyIn", "shares", "Qty", "qty", "Quantity", "quantity"],
     "bars_held": ["Bars", "BarsHeld", "bars_held", "Duration", "HoldingPeriod"],
 }
+
+# A list of orders or fills has one day and one price in each row
+ORDER_ALIASES = {
+    "day": ["transaction_time", "Date", "Day", "Time"],  # the first is Alpaca's
+    "symbol": COLUMN_ALIASES["symbol"],
+    "side": COLUMN_ALIASES["side"],
+    "shares": COLUMN_ALIASES["shares"],
+    "price": ["Price"],
+    "strategy": COLUMN_ALIASES["strategy"],
+}
+
+
+def read_csv(path, **options) -> pd.DataFrame:
+    """The cells as they are written: a symbol named NA or TRUE stays a symbol."""
+    return pd.read_csv(path, dtype=str, keep_default_na=False, **options)
 
 
 def detect_format(df: pd.DataFrame) -> str:
@@ -72,131 +89,102 @@ def detect_format(df: pd.DataFrame) -> str:
     if pt_match >= 5:
         return "photontest"
     
-    # Check for common aliases
-    found = {}
-    for target, aliases in COLUMN_ALIASES.items():
-        for alias in aliases:
-            if alias in cols:
-                found[target] = alias
-                break
-    
-    required = ["strategy", "symbol", "entry_date", "exit_date", "pnl"]
-    if all(r in found for r in required):
+    if all(find_column(df, target) for target in ("strategy", "symbol", "entry_date", "exit_date", "pnl")):
         return "custom"
     
     return "unknown"
 
 
-def find_column(df: pd.DataFrame, target: str) -> Optional[str]:
-    """Find a column matching the target field using aliases."""
-    for alias in COLUMN_ALIASES.get(target, []):
-        if alias in df.columns:
-            return alias
-    return None
+def find_column(df: pd.DataFrame, target: str, aliases: Dict[str, List[str]] = COLUMN_ALIASES) -> Optional[str]:
+    """The file's column for a field: the first of its names there is, else one that differs only in case, spaces or underscores."""
+    plain = {re.sub(r"[\s_]", "", str(column)).casefold(): column for column in reversed(df.columns)}
+    names = aliases.get(target, [])
+    return next((name for name in names if name in df.columns),
+                next((plain[key] for name in names if (key := re.sub(r"[\s_]", "", name).casefold()) in plain), None))
 
 
 def parse_profit(value: Any) -> float:
-    """Parse profit values that may include $ signs and parentheses."""
-    if pd.isna(value):
-        return 0.0
-    s = str(value).strip()
-    s = s.replace("$", "").replace(",", "")
-    # Handle parentheses for negative: ($123.45) -> -123.45
-    if s.startswith("(") and s.endswith(")"):
-        s = "-" + s[1:-1]
+    """A number that may be written with $, thousands commas and, below zero, in parentheses. NaN when it is none; 12,5 is none."""
+    text = re.sub(r",(?=\d{3}(?!\d))", "", re.sub(r"[$\s]", "", str(value)))
     try:
-        return float(s)
+        return -float(text[1:-1]) if text.startswith("(") and text.endswith(")") else float(text)
     except ValueError:
-        return 0.0
+        return float("nan")
 
-def _number(value: Any) -> float:
-    """A numeric cell, 0.0 when empty or not a number."""
-    number = pd.to_numeric(value, errors="coerce")
-    return 0.0 if pd.isna(number) else float(number)
+
+_SHORT_DAY = r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d)"
+
+
+def parse_days(values: pd.Series, *, day_first: bool = False, zone: Optional[str] = None) -> pd.Series:
+    """The days of a column, NaT where there is none. 5/1/24 is 1 May, or 5 January with ``day_first``. ``zone`` is where the day
+    of a time with a UTC offset is counted (UTC when not given)."""
+    text = values.astype(str).str.strip()
+    parts = text.str.extract(_SHORT_DAY).astype(float)
+    if parts.notna().any(axis=None):
+        first, second, year = parts[0], parts[1], parts[2]
+        return pd.to_datetime(pd.DataFrame({
+            "year": year.where(year >= 100, year + np.where(year < 69, 2000, 1900)),
+            "month": second if day_first else first, "day": first if day_first else second}), errors="coerce")
+    days = pd.to_datetime(text, errors="coerce", utc=True, format="ISO8601")
+    days = days.fillna(pd.to_datetime(text.where(days.isna(), None), errors="coerce", utc=True, format="mixed"))
+    if zone and text.str.contains(r"\d:\d\d.*(?:Z|[+-]\d\d:?\d\d)$").any():
+        days = days.dt.tz_convert(zone)
+    return days.dt.tz_localize(None).dt.normalize()
 
 
 def parse_date(value: Any) -> str:
-    """Parse date-like values into ISO YYYY-MM-DD, or '' if invalid."""
-    if value is None or pd.isna(value):
-        return ""
-    dt = pd.to_datetime(value, errors="coerce")
-    if pd.isna(dt):
-        return ""
-    return dt.strftime("%Y-%m-%d")
+    """One day as YYYY-MM-DD, or '' when it is none."""
+    day = parse_days(pd.Series([value]))[0]
+    return "" if pd.isna(day) else day.strftime("%Y-%m-%d")
+
 
 def parse_side(value: Any) -> str:
-    """Normalize side to 'long' or 'short'."""
-    if value is None or pd.isna(value):
+    """'long' or 'short', '' when the file does not say, else the word itself ('skip long' in a RealTest list)."""
+    text = str(value).lower().strip()
+    if text in ("long", "buy", "1", "+1"):
         return "long"
-    s = str(value).lower().strip()
-    if s in ("long", "buy", "1", "+1"):
-        return "long"
-    if s in ("short", "sell", "-1"):
+    if text in ("short", "sell", "-1"):
         return "short"
-    return s
+    return "" if text in ("", "nan", "none", "n/a") else text
+
+
+def read_columns(df: pd.DataFrame, aliases: Dict[str, List[str]] = COLUMN_ALIASES, *, day_first: Optional[bool] = None,
+                 zone: Optional[str] = None) -> pd.DataFrame:
+    """The columns of ``aliases`` that the file has, under our names: numbers, days, sides and words. What a cell does not
+    say stays empty (NaN, NaT, ''): no number becomes 0 and no side becomes long. All days of a file are written one way: month
+    first (5/1/24 is 1 May), unless ``day_first`` or a first number above 12 says otherwise. ``zone`` as in ``parse_days``."""
+    found = {target: df[column] for target in aliases if (column := find_column(df, target, aliases)) is not None}
+    days = [target for target in found if target == "day" or target.endswith("_date")]
+    if day_first is None:
+        day_first = any((found[target].astype(str).str.extract(_SHORT_DAY)[0].astype(float) > 12).any() for target in days)
+    return pd.DataFrame({
+        target: parse_days(values, day_first=day_first, zone=zone) if target in days else values.map(parse_side) if target == "side"
+        else values.fillna("").astype(str).str.strip() if target in ("strategy", "symbol") else values.map(parse_profit).astype(float)
+        for target, values in found.items()}, index=df.index)
+
+
+def read_trades(df: pd.DataFrame) -> tuple:
+    """The closed trades of a list, and how many rows it leaves out by what could not be read in them. RealTest's Skip rows are
+    no trades, so they are not counted."""
+    table = read_columns(df).reindex(columns=list(COLUMN_ALIASES))
+    table = table[~table["side"].fillna("").astype(str).str.startswith("skip")]
+    lacks = {"no symbol": table["symbol"].fillna("") == "", "no exit day": table["exit_date"].isna(), "no profit": table["pnl"].isna()}
+    unread, good = {}, pd.Series(True, index=table.index)
+    for reason, rows in lacks.items():
+        if (rows & good).any():
+            unread[reason] = int((rows & good).sum())
+        good &= ~rows
+    table = table[good]
+    table = table.assign(strategy=table["strategy"].fillna("").replace("", "Unknown"), side=table["side"].fillna(""), **{
+        name: table[name].dt.strftime("%Y-%m-%d").fillna("") if table[name].notna().any() else "" for name in ("entry_date", "exit_date")})
+    numbers = {"pnl": float, "entry_price": float, "exit_price": float, "shares": float, "bars_held": int}
+    return [{**row, **{name: None if pd.isna(row[name]) else kind(row[name]) for name, kind in numbers.items()}}
+            for row in table.to_dict("records")], unread
 
 
 def normalize_trades(df: pd.DataFrame, format_type: str) -> List[Dict[str, Any]]:
-    """Normalize trades from any supported format to common schema."""
-    trades = []
-    
-    if format_type == "realtest":
-        # Use column aliases for flexible column matching
-        shares_col = find_column(df, "shares") or "QtyIn"
-        bars_col = find_column(df, "bars_held") or "Bars"
-        entry_col = find_column(df, "entry_price") or "PriceIn"
-        exit_col = find_column(df, "exit_price") or "PriceOut"
-        for _, row in df.iterrows():
-            trades.append({
-                "strategy": str(row.get("Strategy", "Unknown")),
-                "symbol": str(row.get("Symbol", "")),
-                "side": parse_side(row.get("Side", "long")),
-                "entry_date": parse_date(row.get("DateIn", "")),
-                "exit_date": parse_date(row.get("DateOut", "")),
-                "pnl": parse_profit(row.get("Profit", 0)),
-                "entry_price": _number(row.get(entry_col)),
-                "exit_price": _number(row.get(exit_col)),
-                "shares": _number(row.get(shares_col)),
-                "bars_held": int(_number(row.get(bars_col))),
-            })
-    
-    elif format_type == "photontest":
-        # Use column aliases for flexible column matching
-        shares_col = find_column(df, "shares") or "Shares"
-        bars_col = find_column(df, "bars_held") or "BarsHeld"
-        for _, row in df.iterrows():
-            trades.append({
-                "strategy": str(row.get("Strategy", "Unknown")),
-                "symbol": str(row.get("Symbol", "")),
-                "side": parse_side(row.get("Side", "long")),
-                "entry_date": parse_date(row.get("EntryDate", "")),
-                "exit_date": parse_date(row.get("ExitDate", "")),
-                "pnl": _number(row.get("PnL")),
-                "entry_price": _number(row.get("EntryPrice")),
-                "exit_price": _number(row.get("ExitPrice")),
-                "shares": _number(row.get(shares_col)),
-                "bars_held": int(_number(row.get(bars_col))),
-            })
-    
-    else:  # custom - use column mapping
-        col_map = {target: find_column(df, target) for target in COLUMN_ALIASES}
-        for _, row in df.iterrows():
-            trades.append({
-                "strategy": str(row.get(col_map.get("strategy"), "Unknown") or "Unknown"),
-                "symbol": str(row.get(col_map.get("symbol"), "") or ""),
-                "side": parse_side(row.get(col_map.get("side"), "long")),
-                "entry_date": parse_date(row.get(col_map.get("entry_date"), "")),
-                "exit_date": parse_date(row.get(col_map.get("exit_date"), "")),
-                "pnl": parse_profit(row.get(col_map.get("pnl"), 0)),
-                "entry_price": _number(row.get(col_map.get("entry_price"))),
-                "exit_price": _number(row.get(col_map.get("exit_price"))),
-                "shares": _number(row.get(col_map.get("shares"))),
-                "bars_held": int(_number(row.get(col_map.get("bars_held")))),
-            })
-    
-    # Filter valid trades
-    trades = [t for t in trades if t["exit_date"] and t["symbol"]]
-    return trades
+    """The closed trades of a list in any supported format, in one shape."""
+    return read_trades(df)[0]
 
 
 def build_equity_curve(trades: List[Dict], initial_capital: float) -> tuple:
@@ -331,8 +319,7 @@ def load_trade_csv(
     if not path_obj.exists():
         raise FileNotFoundError(f"File not found: {path}")
     
-    # Read CSV
-    df = pd.read_csv(path)
+    df = read_csv(path)
     if df.empty:
         raise ValueError("CSV file is empty")
     
@@ -346,10 +333,9 @@ def load_trade_csv(
             f"Expected columns like: {RT_REQUIRED} (RealTest) or {PT_REQUIRED} (PhotonTest)"
         )
     
-    # Normalize trades
-    trades = normalize_trades(df, format_type)
+    trades, unread = read_trades(df)
     if not trades:
-        raise ValueError("No valid trades found in file")
+        raise ValueError("No trade could be read" + (f" ({', '.join(f'{reason}: {count}' for reason, count in unread.items())})" if unread else ""))
     
     # Build equity curve
     dates, equity, drawdowns = build_equity_curve(trades, initial_capital)
@@ -378,6 +364,7 @@ def load_trade_csv(
         symbols=symbols,
         trade_count=len(trades),
         date_range=date_range,
+        unread=unread,
     )
 
 
@@ -387,7 +374,7 @@ def preview_csv(path: str, rows: int = 5) -> tuple:
     Returns:
         (df_preview, format_detected, column_info)
     """
-    df = pd.read_csv(path, nrows=rows)
+    df = read_csv(path, nrows=rows)
     # Format detection only needs column names; avoid full file read
     format_type = detect_format(df)
     

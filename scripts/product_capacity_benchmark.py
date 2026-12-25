@@ -41,7 +41,6 @@ from photontest.app_services.adapters.photontest_adapter import (
 )
 from photontest.app_services.domain.models import RunSpec
 from photontest.app_services.services.result_store import ResultStore
-from photontest.engine import run as run_module
 from photontest.engine_advanced_fast import run_backtest_advanced_fast
 from photontest.engine.python_portfolio import run_backtest_protocol
 from photontest.python_strategy import PythonStrategy
@@ -340,58 +339,48 @@ def _directory_size(path: Path) -> int:
 
 def _run_once(
     profile: PreparedProfile,
-) -> tuple[float, int, str, dict[str, int], dict[str, int], int, bool, list[str | None]]:
-    execution_paths: list[str | None] = []
-    simulation = run_module.run_simulation
-
-    def observe_simulation(*args, **kwargs):
-        state = simulation(*args, **kwargs)
-        execution_paths.append(state.core_path)
-        return state
-
+) -> tuple[float, int, str, dict[str, int], dict[str, int], int, bool, list[str]]:
     sampler = ProcessTreeRssSampler()
     started = perf_counter()
-    run_module.run_simulation = observe_simulation
-    try:
-        with sampler:
-            result = run_backtest_advanced_fast(
-                profile.strategies,
-                profile.frame,
-                100_000.0,
-                dict(profile.options),
-            )
-            artifact_size = _result_artifact_size(result)
-            reopened_exactly = True
-            if profile.profile_id == "intraday_research":
-                with tempfile.TemporaryDirectory(prefix="photontest-capacity-persist-") as raw:
-                    store = ResultStore(data_dir=Path(raw))
-                    dates = profile.frame.index.get_level_values("date")
-                    spec = RunSpec(
-                        portfolio_name="capacity_intraday_dsl",
-                        data_source="fixture:tests/fixtures/data/etfs_5m.parquet",
-                        start_date=str(pd.Timestamp(dates.min()).date()),
-                        end_date=str(pd.Timestamp(dates.max()).date()),
-                        initial_capital=100_000.0,
-                        engine_options=dict(profile.options),
-                        notes="Versioned product capacity benchmark.",
-                    )
-                    record = store.create_run(spec)
-                    persisted_result = result[-1] if isinstance(result, list) else result
-                    model = convert_to_result_model(
-                        record.run_id,
-                        spec,
-                        persisted_result,
-                        calculate_metrics_safe(
-                            persisted_result, initial_capital=100_000.0
-                        ),
-                    )
-                    store.save_result(record.run_id, model)
-                    reopened = store.load_result(record.run_id)
-                    reopened_exactly = reopened is not None and reopened.to_dict() == model.to_dict()
-                    artifact_size = _directory_size(Path(record.artifact_path))
-    finally:
-        run_module.run_simulation = simulation
+    with sampler:
+        result = run_backtest_advanced_fast(
+            profile.strategies,
+            profile.frame,
+            100_000.0,
+            dict(profile.options),
+        )
+        artifact_size = _result_artifact_size(result)
+        reopened_exactly = True
+        if profile.profile_id == "intraday_research":
+            with tempfile.TemporaryDirectory(prefix="photontest-capacity-persist-") as raw:
+                store = ResultStore(data_dir=Path(raw))
+                dates = profile.frame.index.get_level_values("date")
+                spec = RunSpec(
+                    portfolio_name="capacity_intraday_dsl",
+                    data_source="fixture:tests/fixtures/data/etfs_5m.parquet",
+                    start_date=str(pd.Timestamp(dates.min()).date()),
+                    end_date=str(pd.Timestamp(dates.max()).date()),
+                    initial_capital=100_000.0,
+                    engine_options=dict(profile.options),
+                    notes="Versioned product capacity benchmark.",
+                )
+                record = store.create_run(spec)
+                persisted_result = result[-1] if isinstance(result, list) else result
+                model = convert_to_result_model(
+                    record.run_id,
+                    spec,
+                    persisted_result,
+                    calculate_metrics_safe(
+                        persisted_result, initial_capital=100_000.0
+                    ),
+                )
+                store.save_result(record.run_id, model)
+                reopened = store.load_result(record.run_id)
+                reopened_exactly = reopened is not None and reopened.to_dict() == model.to_dict()
+                artifact_size = _directory_size(Path(record.artifact_path))
     elapsed = perf_counter() - started
+    rows = result if isinstance(result, list) else [result]
+    execution_paths = sorted({row.get("core_path") or "python" for row in rows})
     return (
         elapsed,
         sampler.peak_bytes,
@@ -879,7 +868,7 @@ def _run_dsl_scenario(
         "zero_fallback_events": fallback_total == 0,
         "zero_allocator_fallbacks": allocator_fallback_total == 0,
         "zero_non_vectorized_paths": all(
-            paths and all(path == "core" for path in paths)
+            paths and all(path == "rust" for path in paths)
             for paths in execution_paths
         ),
         "memory_measurement_completed": memory_ok,

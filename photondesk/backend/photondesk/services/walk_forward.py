@@ -37,8 +37,8 @@ from photontest.app_services.services.engine_options_schema import DEFAULT_ENGIN
 from photondesk.services.research_core import import_research
 from photondesk.services.run_manager import _import_adapter
 
-# Match the canonical research WFO warmup default so the legacy fixed-parameter route does not
-# accidentally score cold indicator state. A caller may override this with portfolio warmup_bars.
+# Bars each window's run trades before the window, as in the research walk-forward; indicators read every
+# earlier bar. A caller may override this with portfolio warmup_bars.
 FIXED_PARAM_WFO_WARMUP_BARS = 60
 
 FIXED_PARAM_WFO_BANNER = (
@@ -256,33 +256,6 @@ def windows_from_spec(
     return [{"is_idx": is_idx, "oos_idx": oos_idx} for is_idx, oos_idx in bounds]
 
 
-def concatenate_oos_equity(
-    segments: list[tuple[list[str], list[float]]],
-    initial_capital: float,
-) -> tuple[list[str], list[float]]:
-    """Stitch OOS equity segments end-to-end with rescaling.
-
-    Each segment is rescaled so it starts where the previous one ended.
-    """
-    if not segments:
-        return [], []
-
-    combined_dates: list[str] = []
-    combined_values: list[float] = []
-    scale_factor = initial_capital
-
-    for seg_dates, seg_values in segments:
-        if not seg_values or seg_values[0] == 0:
-            continue
-        segment_scale = scale_factor / seg_values[0]
-        scaled = [v * segment_scale for v in seg_values]
-        combined_dates.extend(seg_dates)
-        combined_values.extend(scaled)
-        scale_factor = scaled[-1]
-
-    return combined_dates, combined_values
-
-
 def compute_efficiency_ratios(wf_metrics: dict, full_metrics: dict) -> dict:
     """Compute WF efficiency ratios (WF / full-sample).
 
@@ -317,9 +290,9 @@ def _bar_times(dates: list) -> list:
 
 
 def _compute_wf_metrics(
-    equity_values: list[float], n_bars: int, *, equity_series: dict | None = None, dates: list | None = None
+    equity_values: list[float], opening: float, *, equity_series: dict | None = None, dates: list | None = None
 ) -> dict:
-    """Compute basic metrics from a walk-forward equity curve.
+    """Compute basic metrics from a walk-forward equity curve and the money before its first bar.
 
     Sharpe and max drawdown come from ``photontest.metrics.curve_metrics`` so this
     surface cannot drift from the canonical definitions. The previous local
@@ -338,14 +311,13 @@ def _compute_wf_metrics(
         reporting = {**timing, "dates": dates}
         aggregated = aggregate_results_to_daily({
             "equity_curve": equity_values,
-            "initial_capital": equity_values[0],
+            "initial_capital": opening,
             "is_intraday": True,
             "bars_per_session": timing.get("bars_per_session"),
             **intraday_bar_fields(reporting),
         })
         equity_values = list(aggregated["equity_curve"])
-        n_bars = len(equity_values)
-    if len(equity_values) < 2:
+    if not equity_values:
         return {
             "sharpe": 0.0,
             "cagr": 0.0,
@@ -367,13 +339,13 @@ def _compute_wf_metrics(
     # The engine's calendar rule (Wave D2): 365 when the data trades on weekends, else trading_days_per_year.
     periods_per_year = calendar_periods_per_year(bars.get("bar_dates"), timing.get("trading_days_per_year"),
                                                  bars.get("session_labels"))
-    arr = np.array(equity_values, dtype=float)
+    arr = np.array([opening, *equity_values], dtype=float)
     canonical = curve_metrics(arr.tolist(), periods_per_year=periods_per_year)
 
     # CAGR stays local: it is a function of the window's bar count, not of the curve
     # alone, so it is not part of the canonical curve contract.
     total_return = arr[-1] / arr[0] - 1.0 if arr[0] > 0 else 0.0
-    years = n_bars / periods_per_year
+    years = len(equity_values) / periods_per_year
     if years > 0 and arr[0] > 0 and arr[-1] > 0:
         cagr = float((arr[-1] / arr[0]) ** (1.0 / years) - 1.0)
     else:
@@ -524,6 +496,7 @@ class WalkForwardService:
             adapter = _import_adapter()
 
             from photondesk.services.run_stats import _trade_exit_index
+            from photontest.research.result_slicing import join_windows, slice_economic_result
 
             oos_segments = []
             window_results = []
@@ -534,15 +507,13 @@ class WalkForwardService:
                     return None
                 self._update_progress(job_id, int((i / len(windows)) * 90))
 
-                # Load a warmup margin before OOS, then slice the returned curve back to the
-                # exact OOS date range. The old path loaded only OOS dates, creating cold-start
-                # indicator bias in every fixed-parameter window.
+                # Load what the run itself loaded, up to the window's end; trading starts a margin
+                # before the window, and the result is cut back to the exact OOS date range.
                 window_config = {**portfolio_config}
                 warmup_bars = max(
                     0, int(portfolio_config.get("warmup_bars", FIXED_PARAM_WFO_WARMUP_BARS))
                 )
-                load_start_idx = max(0, w["oos_start_idx"] - warmup_bars)
-                window_config["start_date"] = dates[load_start_idx]
+                trade_start_idx = max(0, w["oos_start_idx"] - warmup_bars)
                 window_config["end_date"] = w["oos_end"]
 
                 try:
@@ -554,6 +525,8 @@ class WalkForwardService:
                     engine_options["use_portfolio_config"] = True
                     engine_options["portfolio_config_json"] = pc.to_json()
                     engine_options.setdefault("engine", DEFAULT_ENGINE)
+                    if trade_start_idx:
+                        engine_options.update(analysis_start=dates[trade_start_idx], rt_execution_warmup=False)
 
                     spec = adapter.RunSpec(
                         portfolio_name=pc.name,
@@ -604,21 +577,26 @@ class WalkForwardService:
                         raise ValueError(
                             "fixed WFO result has no equity points in the requested OOS date range"
                         )
-                    oos_equity_dates = [result_dates[index] for index in kept]
-                    oos_values = [result_values[index] for index in kept]
-                    oos_segments.append((oos_equity_dates, oos_values))
+                    window = slice_economic_result({
+                        "equity_curve": result_values,
+                        "initial_capital": pc.initial_capital,
+                        "bar_dates": result_dates,
+                        "session_labels": getattr(result_model, "session_labels", None),
+                    }, start=kept[0], stop=kept[-1] + 1)
+                    oos_equity_dates, oos_values = window["bar_dates"], window["equity_curve"]
+                    opening = window["initial_capital"]
+                    oos_segments.append((oos_equity_dates, oos_values, opening))
 
-                    # Warmup exists only to initialize rolling indicators. Publish curve
+                    # Warmup exists only to open the window with its positions. Publish curve
                     # statistics from the exact OOS slice, never from the warmed run.
                     oos_timing = dict(equity_series)
-                    labels = getattr(result_model, "session_labels", None)
-                    if labels is not None:
-                        oos_timing["session_labels"] = [labels[index] for index in kept]
+                    if window["session_labels"] is not None:
+                        oos_timing["session_labels"] = window["session_labels"]
                     elif equity_series.get("session_labels") is not None:
                         source_labels = dict(zip(_bar_times(dates), equity_series["session_labels"]))
                         oos_timing["session_labels"] = [source_labels[value] for value in _bar_times(oos_equity_dates)]
                     oos_metrics = _compute_wf_metrics(
-                        oos_values, len(oos_values), equity_series=oos_timing, dates=oos_equity_dates
+                        oos_values, opening, equity_series=oos_timing, dates=oos_equity_dates
                     )
                     # A trade belongs to the window it exits in (the run_stats rule).
                     oos_trades = 0
@@ -629,9 +607,7 @@ class WalkForwardService:
                         if exit_index is not None and kept[0] <= exit_index <= kept[-1]:
                             oos_trades += 1
 
-                    oos_return = 0.0
-                    if oos_values and len(oos_values) >= 2 and oos_values[0] != 0:
-                        oos_return = (oos_values[-1] - oos_values[0]) / oos_values[0]
+                    oos_return = oos_values[-1] / opening - 1.0 if opening else 0.0
 
                     window_results.append({
                         "window_number": w["window_number"],
@@ -666,7 +642,7 @@ class WalkForwardService:
                     })
 
             # Concatenate OOS equity
-            oos_dates, oos_values = concatenate_oos_equity(oos_segments, initial_capital)
+            oos_dates, oos_values = join_windows(oos_segments, initial_capital)
 
             # Full sample equity
             curves = equity_series.get("curves", {})
@@ -679,7 +655,7 @@ class WalkForwardService:
                 source_labels = dict(zip(_bar_times(dates), equity_series["session_labels"]))
                 wf_timing["session_labels"] = [source_labels[value] for value in _bar_times(oos_dates)]
             wf_metrics = _compute_wf_metrics(
-                oos_values, len(oos_values), equity_series=wf_timing, dates=oos_dates
+                oos_values, initial_capital, equity_series=wf_timing, dates=oos_dates
             )
             wf_metrics["n_trades"] = sum(
                 (w.get("oos_trades") or 0) for w in window_results

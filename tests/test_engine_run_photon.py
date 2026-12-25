@@ -103,10 +103,6 @@ def test_run_backtest_phase_timing_path_writes_completion_payload(tmp_path):
     assert "compile_portfolio" in phases
     assert "run_simulation" in phases
     assert "run_simulation_initialized" in phases
-    # phase-level timing keeps the compiled core; per-bar checkpoints exist only on the loop
-    assert "run_simulation_core" in phases
-    path = [r for r in payload["records"] if r["phase"] == "simulation_path"][0]
-    assert path["metadata"]["core_path"] == "core"
     assert "build_results" in phases
     completed = [r for r in payload["records"] if r["phase"] == "run_simulation"][0]
     assert completed["peak_rss_mb"] > 0
@@ -116,7 +112,7 @@ def test_run_backtest_phase_timing_path_writes_completion_payload(tmp_path):
     assert plain["equity_curve"] == out["equity_curve"]
 
 
-def test_run_backtest_per_bar_subphase_timing_runs_the_loop(tmp_path):
+def test_run_backtest_per_bar_subphase_timing(tmp_path):
     timing_path = tmp_path / "phase_timing.json"
     df = make_ohlcv(n_bars=10, symbols=("AAA",), seed=20)
     strat = AdvancedStrategy(
@@ -129,8 +125,6 @@ def test_run_backtest_per_bar_subphase_timing_runs_the_loop(tmp_path):
     )
     payload = json.loads(timing_path.read_text(encoding="utf-8"))
     phases = [record["phase"] for record in payload["records"]]
-    path = [r for r in payload["records"] if r["phase"] == "simulation_path"][0]
-    assert path["metadata"]["core_path"].startswith("unsupported: diagnostic sinks")
     assert out["trades"] is not None
     assert "run_simulation_bar_done" in phases
     assert payload["aggregates"]["sim.bar_loop"]["count"] >= 1

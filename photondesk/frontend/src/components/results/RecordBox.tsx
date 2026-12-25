@@ -26,6 +26,8 @@ interface NextTest {
   set: (key: RecordKey, on: boolean) => void;
   /** Test the script on its days set aside, with the reason. */
   openDays?: (reason: string, again: boolean) => void;
+  /** Test a frozen script on today's prices. */
+  showFollow?: (name: string) => void;
   /** The runs changed on the server: read them again. */
   refresh?: () => void;
 }

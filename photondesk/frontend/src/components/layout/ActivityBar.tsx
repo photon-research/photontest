@@ -11,6 +11,8 @@ interface Props {
   workspaceNames: string[];
   onRenameWorkspace: (index: number, name: string) => void;
   onOpenLive?: () => void;
+  /** The Live page is in front: the menu marks it. */
+  liveOpen?: boolean;
   onOpenRecentRuns?: () => void;
 }
 
@@ -53,6 +55,7 @@ export default function ActivityBar({
   workspaceNames,
   onRenameWorkspace,
   onOpenLive,
+  liveOpen = false,
   onOpenRecentRuns,
 }: Props) {
   const [renamingIndex, setRenamingIndex] = useState<number | null>(null);
@@ -107,7 +110,7 @@ export default function ActivityBar({
           title={title}
           onClick={() => onModeChange(mode)}
           className={`w-12 rounded flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer transition-colors ${
-            activeMode === mode
+            activeMode === mode && !liveOpen
               ? "bg-indigo-500 text-white"
               : "text-slate-500 hover:text-slate-300 hover:bg-slate-800"
           }`}
@@ -131,7 +134,8 @@ export default function ActivityBar({
         <button
           title="Live Trading"
           onClick={onOpenLive}
-          className="w-12 rounded flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer text-slate-500 hover:text-slate-300 hover:bg-slate-800"
+          className={`w-12 rounded flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer ${
+            liveOpen ? "bg-indigo-500 text-white" : "text-slate-500 hover:text-slate-300 hover:bg-slate-800"}`}
         >
           <svg viewBox="0 0 16 16" fill="currentColor" className="w-4 h-4">
             <path d="M8.5 1L3 9h4.5v6L13 7H8.5V1z" />

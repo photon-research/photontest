@@ -70,8 +70,9 @@ def test_regime_analysis_reads_the_runs_benchmark_and_adds_up(server):
     rows = {row["regime"]: row for row in answer["performance_by_regime"]}
     assert rows["bull"]["pnl"] > 0 > rows["bear"]["pnl"]
     assert rows["bull"]["trades"] == rows["bear"]["trades"] == 1
-    # Every day from the first labelled one belongs to one regime, so the parts sum to the account's change.
-    assert sum(row["pnl"] for row in rows.values()) == pytest.approx(100_490.0 - 100_480.0)
+    # Every day from the first labelled one, the 51st, belongs to one regime, so the parts sum to the account's change.
+    assert sum(row["pnl"] for row in rows.values()) == pytest.approx(100_490.0 - 100_490.0, abs=1e-6)
+    assert "the day before" in answer["label_of_a_day"]
 
 
 def test_regime_analysis_takes_a_benchmark_or_says_how_to_give_one(server, monkeypatch):
