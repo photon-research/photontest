@@ -169,6 +169,8 @@ pub struct Outcome {
     /// E7: the target-mode records (only with a target strategy).
     pub target: Option<target::TargetRecords>,
     pub orders: Option<OrdersExport>,
+    /// `spec.item_row`: (formula, symbol) values, NaN without a node or the bar; else empty.
+    pub item_row: Vec<f64>,
     /// Event holdings (`spec.event_holdings`).
     pub event_holdings: Option<EventHoldings>,
 }
@@ -904,17 +906,26 @@ pub fn round_step(x: f64, step: f64) -> Result<f64, String> {
     if (1e-6..1e12).contains(&q.abs()) && (q.abs().fract() - 0.5).abs() > 1e-12 + 1e-14 * q.abs() {
         return Ok(q.round_ties_even() * step);
     }
+    if q.abs() < 0.25 { return Ok(q.round_ties_even() * step); }
     let (mut numerator, x_exponent) = decimal_parts(x)?;
     let (step_coefficient, step_exponent) = decimal_parts(step)?;
     let mut denominator = step_coefficient;
     let exponent = x_exponent - step_exponent;
-    let scale = 10u128.checked_pow(exponent.unsigned_abs()).ok_or("PriceRound decimal scale overflow")?;
-    if exponent >= 0 {
-        numerator = numerator.checked_mul(scale).ok_or("PriceRound decimal scale overflow")?;
+    let scaled = 10u128.checked_pow(exponent.unsigned_abs()).and_then(|scale| if exponent >= 0 {
+        numerator = numerator.checked_mul(scale)?;
+        numerator.checked_mul(2)
     } else {
-        denominator = denominator.checked_mul(scale).ok_or("PriceRound decimal scale overflow")?;
-    }
-    let twice = numerator.checked_mul(2).ok_or("PriceRound decimal ratio overflow")?;
+        denominator = denominator.checked_mul(scale)?;
+        numerator.checked_mul(2)
+    });
+    let Some(twice) = scaled else {
+        // x / step = c * 10^k / s with whole c and s, k > 0: 2c * 10^k / s is odd (a half interval) only if s holds the
+        // k + 1 twos of the numerator. Without them the answer is the binary formula; [PY] stops past 50 digits.
+        if exponent > 0 && step_coefficient.trailing_zeros() <= exponent as u32 && q.abs() < 1e49 {
+            return Ok(q.round_ties_even() * step);
+        }
+        return Err("PriceRound decimal scale overflow".into());
+    };
     if twice % denominator != 0 || (twice / denominator) % 2 == 0 {
         return Ok((x / step).round_ties_even() * step);
     }
@@ -1244,9 +1255,17 @@ fn quantize_quantity(value: f64, step: f64, mode: QuantityRound) -> Result<f64, 
     let (step_coefficient, step_exponent) = decimal_parts(step)?;
     let mut denominator = step_coefficient;
     let exponent = exponent - step_exponent;
-    let scale = 10u128.checked_pow(exponent.unsigned_abs()).ok_or("QtyRound decimal scale overflow")?;
-    if exponent >= 0 { numerator = numerator.checked_mul(scale).ok_or("QtyRound decimal scale overflow")?; }
-    else { denominator = denominator.checked_mul(scale).ok_or("QtyRound decimal scale overflow")?; }
+    let scaled = 10u128.checked_pow(exponent.unsigned_abs()).and_then(|scale| if exponent >= 0 {
+        numerator.checked_mul(scale).map(|up| numerator = up)
+    } else {
+        denominator.checked_mul(scale).map(|up| denominator = up)
+    });
+    if scaled.is_none() {
+        // Both coefficients have 17 digits at most, so the value and its step are 21 orders apart: it holds no whole
+        // step, or its nearest multiples are the value itself in binary64.
+        let far = if exponent > 0 { value.abs() } else if mode == QuantityRound::Ceil { step } else { 0.0 };
+        return Ok(far.copysign(value));
+    }
     let mut count = numerator / denominator;
     let remainder = numerator % denominator;
     if mode == QuantityRound::Round {
@@ -1962,6 +1981,17 @@ impl<'a> Ctx<'a> {
         let i = r.checked_sub(self.first_row[j]).filter(|&i| i < sym.base.len());
         if !st.daily { return st.weekly || !st.scheduled || i.is_some_and(|i| sym.base.c(i).is_finite()); }
         self.day_decision[r] && i.is_some_and(|i| sym.base_to_daily[i] >= 0 && sym.daily.c(sym.base_to_daily[i] as usize).is_finite())
+    }
+    /// The symbol's bar before local row `i`, for what is decided or paid with what was known then: its own last one on
+    /// the data's bars ([PY] _bar_before). A strategy on a slower clock reads the grid row, whose period map already
+    /// passes over rows without a bar.
+    #[inline]
+    fn bar_before(&self, si: usize, j: usize, i: usize) -> Option<usize> {
+        let st = &self.spec.strategies[si];
+        match &self.own_rows[j] {
+            Some(own) if !(st.coarse_clock || st.daily || st.weekly || st.clock_id.is_some()) => own.before(i),
+            _ => i.checked_sub(1),
+        }
     }
     /// Row `r` is a decision row of the strategy's own Daily or Weekly clock ([PY] CompiledStrategy.decision_mask, the
     /// rows its scheduled source rows publish); a strategy on the test clock decides on every row.
@@ -3030,6 +3060,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
     if let Some(id) = spec.universe_node { runtime_roots.push(id); }
     if let Some(id) = spec.roll_cost_node { runtime_roots.push(id); }
     if let Some(id) = spec.roll_event_node { runtime_roots.push(id); }
+    runtime_roots.extend(spec.item_row.iter().filter_map(|&(_, node)| node));
     for st in &spec.strategies {
         for (name, &id) in &st.fields {
             let entry_side = name == "entry_setup" || name == "setup_score" || name == "daily_setup"
@@ -4727,9 +4758,8 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
             // decision row whose next execution row is this one, next_open_source_rows), on no other row.
             let level_bar = if queued || !(st.exit_stop_at == 3 || st.exit_limit_at == 3) { None }
                 else if cx.session(si, j).is_some() { fbar }
-                else if t > 0 && local.at(j, t - 1) != usize::MAX && (!st.daily || owner_plan(st).is_decision[t - 1]) {
-                    Some(local.at(j, t - 1))
-                } else { None };
+                else if st.daily && !(t > 0 && owner_plan(st).is_decision[t - 1]) { None }
+                else { Some(local.at(j, t)).filter(|&i| i != usize::MAX).and_then(|i| cx.bar_before(si, j, i)) };
             if let Some(fb) = level_bar {
                 let i = local.at(j, t);
                 let open = if i != usize::MAX { symbols[j].execution().o(i) } else { f64::NAN };
@@ -4755,7 +4785,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                             // own route (StopSlip / LimitSlip), read on the fill bar (the prior bar after a NextClose
                             // entry); a native-compounded stop takes generic Slippage (-2)
                             let slot = if spec.rt_compounded_metadata && kind == "stop" { GENERIC_SLIP } else { cost };
-                            let cost_bar = if i > 0 { Some(i - 1) } else { None };
+                            let cost_bar = cx.bar_before(si, j, i);
                             let slip_bar = if st.entry_time == "next_close" { cost_bar } else { Some(i) };
                             let px = cx.exec_price_at(si, j, slip_bar, Some(i), open, open, true, cost, slot, &pos)?;
                             let bars = bars_asof(pos[k].as_ref().unwrap(), si, j, t);
@@ -4803,7 +4833,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 continue;
             }
             // open fills read their cost formulas on the previous bar ([PY] D:5918, D:9811)
-            let cost_bar = if i > 0 { Some(i - 1) } else { None };
+            let cost_bar = cx.bar_before(si, j, i);
             let px = cx.exec_price_at(si, j, cost_bar, Some(i), open, open, true, OPEN_COST, OPEN_COST, &pos)?;
             let bars = bars_asof(pos[k].as_ref().unwrap(), si, j, t);
             let filled = trades.len();
@@ -5390,7 +5420,9 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 if !has_bar && pos[o.strategy * n_sym + o.symbol].is_some() { continue; }
                 // [PY] the Orders bar reports the levels it checked: a working order's rounded again (resting_check)
                 let check = resting_check(&cx, o, t, local.at(o.symbol, t), &pos)?;
-                events.extend(orders_entry(&cx, check.as_ref().unwrap_or(o), shares, has_bar));
+                if let Some(event) = orders_entry(&cx, check.as_ref().unwrap_or(o), shares, has_bar) {
+                    push_entry(&cx, &mut events, event, t, &local, &mut pos)?;
+                }
             }
             Ok(events)
         }).transpose()?;
@@ -5537,7 +5569,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 let i = local.at(j, t);
                 let raw = if i == usize::MAX { f64::NAN } else { symbols[j].execution().c(i) };
                 if raw.is_finite() {
-                    let prev = (t > 0 && local.at(j, t - 1) != usize::MAX).then(|| local.at(j, t - 1));
+                    let prev = cx.bar_before(si, j, i);
                     let fbar = |mode: u8| if mode == 1 { Some(i) } else { prev };
                     let bars = bars_asof(p, si, j, t);
                     let mut ctx = PosCtx { bars_held: bars, fill_price: p.fill_price, shares: p.shares,
@@ -5626,7 +5658,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 (0..t).rev().find(|&r| p.decision[r])
             } else if st.daily {
                 (0..t).rev().find(|&r| plan.is_decision[r])
-            } else { t.checked_sub(1) };
+            } else { cx.bar_before(si, j, i).map(|b| cx.first_row[j] + b) };
             // [PY] a close-time rule is decided only where the symbol has a bar of the clock in the period its row
             // publishes (expression_preparation ANDs the clock's decision gate into the ExitRule); a queued exit stays
             if this_close_rule && !pending_session_close && !cx.decides(si, j, t) { continue; }
@@ -6172,7 +6204,7 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
                 if i == usize::MAX || !cx.volume_ok(si, j, i) {
                     return Err(format!("{} cannot be applied without an executable bar", description()));
                 }
-                let formula_bar = if spec.strategies[si].entry_time == "next_close" { i.checked_sub(1) } else { Some(i) };
+                let formula_bar = if spec.strategies[si].entry_time == "next_close" { cx.bar_before(si, j, i) } else { Some(i) };
                 let px = cx.exec_price_at(si, j, formula_bar, Some(i), raw, raw, true, route, slot, &pos)?;
                 let bars = bars_asof(held, si, j, t);
                 let fraction = (excess / held.shares).min(1.0);
@@ -6568,10 +6600,20 @@ pub fn run<'a>(program: &Program, spec: &PortfolioSpec, symbols: &'a [Symbol<'a>
     }
     if crate::prof::on() { crate::prof::add("stage: merge + portfolio pass (process cpu)", crate::prof::process_cpu() - process_started); }
     cx.compact_refused();
+    let mut item_row = Vec::new();
+    for &(si, node) in &spec.item_row {
+        for j in 0..n_sym {
+            let bar = local.at(j, n_rows - 1);
+            item_row.push(match node.filter(|_| bar != usize::MAX) {
+                Some(id) => cx.eval(si, j, id, Some(bar), &PosCtx::default(), &pos)?,
+                None => f64::NAN,
+            });
+        }
+    }
     let refused = cx.refused_kept.take();
     let pnl = cx.pnl.as_ref().map(|book| book.take());
     let target = target_book.as_ref().map(|book| book.records(&pos, spec));
-    Ok(Outcome { target, trades, equity, net, exposure, final_cash: cash, entry_signals, open_positions,
+    Ok(Outcome { target, item_row, trades, equity, net, exposure, final_cash: cash, entry_signals, open_positions,
         open_position_values, final_allocation, dividend_events,
         warnings: cx.warnings.into_inner(), round_missing, sub_tick, funding: funding_totals,
         account_events: cx.account_events.into_inner(), interest: cx.interest.into_inner(), account_interest_curve,
@@ -6818,6 +6860,8 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
         book.seed_slot(k, side, &target_lots.as_ref().unwrap().1);
     }
     let q = quantity.abs();
+    // the symbol's imported margin, which no fill moment changes (spec.py refuses an owner's FuturesMargin formula)
+    let unit = if cx.margin_on { spec.symbol_margin.get(j).copied().unwrap_or(0.0) } else { 0.0 };
     if let Some(p) = pos.get_mut(k) {
         // With named missed_open rows, an addition to a waiting NextOpen exit is refused: the live step reruns on
         // Python (owner ruling, Choice 1).
@@ -6826,8 +6870,14 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
             return refuse(&format!("missed_open_rows: addition to a waiting exit of {:?} on {:?} at row {t}",
                 st.name, cx.symbols[j].name));
         }
-        // An addition: the model open of a model-open fill averages in too (a deliberate difference, KNOWN_BUGS).
+        // An addition: the model open of a model-open fill averages in too (a deliberate difference, KNOWN_BUGS), and so
+        // does the symbol's margin when it has changed since the entry ([PY] books the whole position at today's).
         let total = p.shares + q;
+        if (p.margin_unit == 0.0) != (unit == 0.0) {
+            return refuse(&format!("addition of {:?} on {:?}: its symbol's margin began or ended after the entry",
+                st.name, cx.symbols[j].name));
+        }
+        if unit != p.margin_unit { p.margin_unit = (p.shares * p.margin_unit + q * unit) / total; }
         p.fill_price = (p.shares * p.fill_price + q * price) / total;
         p.raw_fill = (p.shares * p.raw_fill + q * price) / total;
         p.anchor = p.raw_fill;
@@ -6891,6 +6941,7 @@ fn adopt_deferred(cx: &Ctx, e: &crate::strat::DeferredEntry, t: usize, local: &L
         p.raw_fill = target::pysum(lots.iter().map(|l| l[0] * l[3])) / q;
         p.anchor = p.raw_fill;
     }
+    p.margin_unit = unit;
     p.excursions = [mae, mfe];
     p.excursions_prev = p.excursions;
     p.entry_kind = kind;
@@ -7154,7 +7205,7 @@ fn flatten_exits(cx: &Ctx, t: usize, local: &Local, bars_asof: &dyn Fn(&Pos, usi
         let i = local.at(j, t);
         let open = if i != usize::MAX { cx.symbols[j].execution().o(i) } else { f64::NAN };
         if !(open.is_finite() && open > 0.0) { continue; }
-        let cost_bar = if i > 0 { Some(i - 1) } else { None };
+        let cost_bar = cx.bar_before(si, j, i);
         let px = cx.exec_price_at(si, j, cost_bar, Some(i), open, open, true, OPEN_COST, OPEN_COST, pos)?;
         let bars = bars_asof(pos[k].as_ref().unwrap(), si, j, t);
         close(cx, pos, k, t, cost_bar, open, px, Quote(cost_bar, Some(i), OPEN_COST, OPEN_COST), "market", "open", bars, 1.0,
@@ -7271,7 +7322,7 @@ fn close(
     } else if matches!(kind, "stop" | "limit") && qty < 1.0 {
         // W2-0b R1: a part ExitStop / ExitLimit sells whole lots of the entry step, rounded down
         let resting = cx.resting_exit(k / cx.n_sym, kind);
-        let shares = part_leg_shares(cx, k, if resting { bar.and_then(|i| i.checked_sub(1)) } else { bar }, p.shares, qty, pos)?;
+        let shares = part_leg_shares(cx, k, if resting { bar.and_then(|i| cx.bar_before(k / cx.n_sym, k % cx.n_sym, i)) } else { bar }, p.shares, qty, pos)?;
         (shares, if p.shares > 0.0 { shares / p.shares } else { 0.0 })
     } else { (p.shares * qty, qty) };
     if shares <= 0.0 { return Ok(()); }
@@ -8970,8 +9021,8 @@ fn allocate_and_fill(
         // never in the re-entry pass (reentry_guard is None there only); the release pass returns before this loop.
         if *is_pending && guard.is_none() && spec.strategies[o.strategy].entry_skip_each_bar && t > 0
             && cx.symbols[o.symbol].execution().c(i).is_finite() {
-            let prev = local.at(o.symbol, t - 1);
-            if prev == usize::MAX || entry_skipped_at(cx, o, pos, prev)? { dropped[slot] = true; continue; }
+            let skipped = match cx.bar_before(o.strategy, o.symbol, i) { Some(prev) => entry_skipped_at(cx, o, pos, prev)?, None => true };
+            if skipped { dropped[slot] = true; continue; }
         }
         // Re-entry follows the intrabar exits that freed capacity. Earlier open/H/L
         // executions cannot use it; unresolved new price orders may still rest.
@@ -9015,7 +9066,7 @@ fn allocate_and_fill(
                 let mut reason = "unresolved_order_no_working_order";
                 if let Some(export) = orders {
                     if let Some(event) = orders_entry(cx, o, o.rest_shares, cx.orders_has_bar(local, t, j)) {
-                        export.borrow_mut().events.push(event);
+                        push_entry(cx, &mut export.borrow_mut().events, event, t, local, pos)?;
                     } else if o.rest_shares <= 0.0 {
                         reason = "qty_zero_after_sizing";
                     }
@@ -9026,7 +9077,7 @@ fn allocate_and_fill(
             else if o.kind != "market" && o.rest_shares <= 0.0 { cx.fill_refuse(t, si, j, "qty_zero_after_sizing"); }
             continue;
         }
-        let cost_bar = if class == 2 || spec.strategies[si].same_bar_open { Some(i) } else if i > 0 {Some(i-1)} else {None};
+        let cost_bar = if class == 2 || spec.strategies[si].same_bar_open { Some(i) } else { cx.bar_before(si, j, i) };
         let k = si * n_sym + j;
         let new_cell = pos[k].is_none();
         // 8b B: the totals before this fill, for an attached exit that reads the opening account with its own fill
@@ -9253,6 +9304,29 @@ fn orders_entry(cx: &Ctx, o: &Order, shares: f64, has_bar: bool) -> Option<Order
         lifetime: (!st.price_at_open).then(|| (o.created_row,
             (o.expiry_row != usize::MAX).then(|| o.expiry_row.saturating_sub(cx.row.get() + 1)))),
     })
+}
+
+/// Push an unfilled entry's event and, with `orders_entry_children`, the stop and target that go with it ([PY]
+/// driver.py _orders_bar_entry_children): each level as if the entry filled at its order price, read on the last
+/// completed bar, for the entry's whole quantity. spec.py refused levels that read other position values.
+fn push_entry(cx: &Ctx, events: &mut Vec<OrdersEvent>, entry: OrdersEvent, t: usize, local: &Local, pos: &mut Book)
+    -> Result<(), String> {
+    let (si, j, side, shares, synthetic) = (entry.owner, entry.symbol, entry.side, entry.shares, entry.synthetic);
+    let anchor = entry.limit.or(entry.stop);
+    let priced = cx.spec.orders_entry_children && entry.action == "entry";
+    events.push(entry);
+    let (true, Some(fill_price)) = (priced, anchor) else { return Ok(()) };
+    let i = local.at(j, t);
+    let prev = cx.bar_before(si, j, i);
+    let ctx = PosCtx { fill_price, is_exit: 1.0, side, ..PosCtx::default() };
+    for (family, id) in resting_exit_ids(&cx.spec.strategies[si]).into_iter().enumerate() {
+        let level = cx.resting_level(si * cx.n_sym + j, family, id, prev, i, t, &ctx, pos)?;
+        if level.is_none() { continue; }
+        let (stop, limit) = if family == 0 { (level, None) } else { (None, level) };
+        events.push(OrdersEvent { owner: si, symbol: j, action: "exit", side, shares, price: None,
+            boundary: "intraday", synthetic, stop, limit, attached: true, lifetime: None });
+    }
+    Ok(())
 }
 
 /// Row 7 ([PY] driver.py _group_entry_limit_reason, a book rule): a StatsGroup MaxEntries rule reading the book, on
@@ -9569,7 +9643,7 @@ fn commit_entry(cx:&Ctx,o:&Order,t:usize,i:usize,raw:f64,cost_bar:Option<usize>,
     let slip_anchor = if o.kind == "stop" { raw }
         else if o.remainder && o.kind == "market" {
             let b = cx.symbols[j].execution();
-            let close = if st.entry_time == "this_close" { b.c(i) } else if i > 0 { b.c(i - 1) } else { f64::NAN };
+            let close = if st.entry_time == "this_close" { b.c(i) } else { cx.bar_before(si, j, i).map_or(f64::NAN, |b_i| b.c(b_i)) };
             if close.is_finite() && close > 0.0 { close } else { raw }
         } else { o.anchor };
     // The fill price and the size. [PY] DRV1-00 (_fill_one_entry, _fill_pending_entry): with sqrt_impact the sized
@@ -9956,6 +10030,7 @@ fn commit_entry(cx:&Ctx,o:&Order,t:usize,i:usize,raw:f64,cost_bar:Option<usize>,
                 "shares" => q,
                 "percent" => (o.sizing_basis * q).max(0.0) / (o.anchor * pv),
                 "money" | "value" => q / (o.anchor * pv),
+                "fraction" => (cx.sizing_cash(si, *cash) * q).max(0.0) / (o.anchor * pv),
                 _ => f64::NAN,
             };
             if raw_size.is_finite() {
@@ -10161,7 +10236,7 @@ fn set_levels(cx: &Ctx, t: usize, local: &Local, pos: &mut Book, plan: &crate::c
             continue;
         }
         let entry_bar = p.entry_row == t;
-        let prev = if t > 0 && local.at(j, t - 1) != usize::MAX { Some(local.at(j, t - 1)) } else { None };
+        let prev = cx.bar_before(si, j, i);
         let side = st.side;
         let (stop, limit, stop_qty, limit_qty) = if st.daily || st.clock_id.is_some() {
             // levels frozen per day: re-evaluated when the day changes or for a new position ([PY] D:11595); row 23:
@@ -10254,7 +10329,7 @@ fn intrabar_exits(
                 export.events.push(OrdersEvent {
                     // the shares the leg sells (W2-0b M5: [PY] _part_leg_shares in the order rows)
                     owner: si, symbol: j, action: "exit", side: st.side,
-                    shares: part_leg_shares(cx, k, local.at(j, t).checked_sub(1), held.shares, qty, pos)?,
+                    shares: part_leg_shares(cx, k, cx.bar_before(si, j, local.at(j, t)), held.shares, qty, pos)?,
                     price: None, boundary: "intraday", synthetic: false, stop, limit, attached: p.entry_row == t,
                     lifetime: None,
                 });
@@ -10277,10 +10352,11 @@ fn intrabar_exits(
         // W2-0b R2: a leg sized to nothing (ExitQty 0, or a target whose ExitQty failed) does not rest, so it never
         // takes the bar from the other leg in the trigger arbitration below ([PY] _eval_intrabar_exits)
         let held_shares = pos[k].as_ref().map_or(0.0, |q| q.shares);
-        let mut stop_hit = part_leg_shares(cx, k, i.checked_sub(1), held_shares, stop_qty, pos)? > 0.0
+        let lot_bar = cx.bar_before(si, j, i);
+        let mut stop_hit = part_leg_shares(cx, k, lot_bar, held_shares, stop_qty, pos)? > 0.0
             && l.is_finite() && h.is_finite()
             && stop.is_some_and(|s| reaches("stop", -side, if side > 0.0 { l } else { h }, s));
-        let mut limit_hit = part_leg_shares(cx, k, i.checked_sub(1), held_shares, limit_qty, pos)? > 0.0
+        let mut limit_hit = part_leg_shares(cx, k, lot_bar, held_shares, limit_qty, pos)? > 0.0
             && l.is_finite() && h.is_finite()
             && limit.is_some_and(|x| reaches("limit", -side, if side > 0.0 { h } else { l }, x));
         let priced_entry = entry_bar && (p.entry_kind == "limit" || p.entry_kind == "stop");
@@ -10312,7 +10388,7 @@ fn intrabar_exits(
         // a gap fill at the open is an open-route fill: its cost formulas read the previous bar. After an entry inside the
         // bar the open is past: an exit at the same price is an intraday fill
         let at_open = !intrabar_entry && o.is_finite() && raw == o;
-        let cost_bar = if at_open && i > 0 { Some(i - 1) } else { Some(i) };
+        let cost_bar = if at_open { cx.bar_before(si, j, i).or(Some(i)) } else { Some(i) };
         let route = if kind == "stop" { STOP_COST } else { LIMIT_COST };
         // A held stop gapping through its level at the open uses the generic Slippage under imported Compounded
         // metadata ([PY] D:11893-11897); an entry-bar exit keeps its slot.
@@ -10401,9 +10477,21 @@ mod tests {
             }
         }
         assert!(checked > 1_000_000);
-        for (x, step) in [(1e30, 1e-30), (1.2345678901234567e-25, 1.2345678901234567), (1e15, 1e-3)] {
+        for (x, step) in [(1e30, 1e-30), (1e15, 1e-3)] {
             assert_eq!(round_step(x, step), round_step_reference(x, step));
         }
+    }
+
+    #[test]
+    fn price_round_far_from_its_step_needs_no_decimal_room() {
+        // values of [PY] round_price_nearest_step (Decimal, 50 digits)
+        for (x, step, expected) in [(1.2345678901234567e-25, 1.2345678901234567, 0.0), (5e-324, 0.01, 0.0),
+            (1.2345678901234567e-9, 1e10, 0.0), (4.9999999999999e-30, 1e-8, 0.0), (1e30, 1e-8, 1e30),
+            (3.3333333333333335e25, 1e-5, 3.3333333333333335e25), (1.2345678901234567e22, 1e-17, 1.2345678901234567e22)] {
+            assert_eq!(round_step(x, step).unwrap(), expected, "x={x:e} step={step:e}");
+            assert_eq!(round_step(-x, step).unwrap(), -expected);
+        }
+        assert!(round_step(1.7e308, 0.01).is_err());
     }
 
     #[test]
@@ -10420,6 +10508,19 @@ mod tests {
         assert!(round_step(f64::NAN, 0.1).unwrap().is_nan());
         assert_eq!(round_step(f64::INFINITY, 0.1).unwrap(), f64::INFINITY);
         assert!(round_step(1e30, 1e-30).unwrap_err().contains("scale overflow"));
+    }
+
+    #[test]
+    fn quantity_round_far_from_its_step_needs_no_decimal_room() {
+        // [zero, up, nearest] of [PY] step_rounding._round_exact (exact integers)
+        for (value, step, expected) in [(1.2345678901234567e-9, 1.2345678901234567e13, [0.0, 1.2345678901234567e13, 0.0]),
+            (5e-324, 0.01, [0.0, 0.01, 0.0]), (1.2345678901234567e25, 1.2345678901234567e-3, [1.2345678901234567e25; 3]),
+            (1e30, 1e-8, [1e30; 3]), (9.87e22, 0.1234000027179718, [9.87e22; 3])] {
+            for (mode, expected) in [QuantityRound::Floor, QuantityRound::Ceil, QuantityRound::Round].into_iter().zip(expected) {
+                assert_eq!(quantize_quantity(value, step, mode).unwrap(), expected, "{value:e} {step:e}");
+                assert_eq!(quantize_quantity(-value, step, mode).unwrap(), -expected);
+            }
+        }
     }
 
     #[test]

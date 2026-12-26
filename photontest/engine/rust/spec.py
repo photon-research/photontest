@@ -11,6 +11,7 @@ import os
 import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -2974,12 +2975,10 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         if pyramiding and "category" in table:
             raise RustUnsupported(f"{strategy.name}: pyramiding with category is not supported yet")
         if _qty_type(strategy) == "fraction" and not _is_target(strategy):
-            # [PY] sizes a pyramid add, a scheduled NextClose order (decision-row cash) and an Orders export's
-            # normal size from cash the core does not carry there (plan row 47)
+            # [PY] sizes a pyramid add and a scheduled NextClose order (decision-row cash) from cash the core does not
+            # carry there (plan row 47)
             if pyramiding:
                 raise RustUnsupported(f"{strategy.name}: QtyType fraction with pyramiding is not supported yet")
-            if orders_mode:
-                raise RustUnsupported(f"{strategy.name}: QtyType fraction in Orders mode is not supported yet")
         if (pyramiding and getattr(strategy, "qty_price", None) == "order_price"
                 and any(getattr(strategy, name, None) not in (None, "")
                         for name in ("open_slip", "close_slip", "limit_slip", "stop_slip"))
@@ -3752,7 +3751,7 @@ def columnar(frame: Any, input_fields: tuple[str, ...] = (), wide: tuple[str, ..
         # [PY] run.py's error (L2): the engine's bar counter would replace the column. The cache loads it always
         # (input_columns: the engine spells both names).
         raise ValueError(f"data column {reserved[0]!r} collides with the engine's bar counter; rename it")
-    if any(str(c).lower() == "is_in_universe" and not frame[c].fillna(False).astype(bool).all()
+    if any(str(c).lower() == "is_in_universe" and not (frame[c].astype("float64") > 0).all()
            for c in frame.columns) and "is_in_universe" not in input_fields:
         # [PY] gates entries, latency fills and spills on it (driver.py); the core's universe is a finite close, except
         # for target decisions, which read it as an input (in_universe and universe are plain data columns in [PY])
@@ -5489,10 +5488,94 @@ def _check_orders_strategies(strategies: Sequence[Any], options: Mapping[str, An
     for st in strategies:
         priced_entry = any(getattr(st, name, None) not in (None, "") for name in ("entry_stop", "entry_limit"))
         priced_exit = any(getattr(st, name, None) not in (None, "") for name in ("exit_stop", "exit_limit"))
-        if priced_entry and priced_exit and capture.price_entry_children:
-            raise RustUnsupported(f"{st.name}: Rust Orders mode does not preprice children of unfilled entry orders")
+        if (priced_entry and priced_exit and capture.price_entry_children
+                and not getattr(core, "supports_orders_entry_children", False)):
+            raise RustUnsupported(f"{st.name}: children of unfilled entry orders require a newer Rust core build")
         if not supports_prices and (priced_entry or priced_exit):
             raise RustUnsupported("Orders mode with resting prices requires a newer Rust core build")
+
+
+def _check_item_row(library: Mapping[str, Any], timeframe: str) -> None:
+    """An item with ``Extern(~T, ...)`` on the test's own bar size T: [PY] prepares it in float64, the core reads the
+    test bars' float32 indicator (equal to seven digits; a restart compares the frozen value exactly)."""
+    from photontest.engine.rust.lower import canonical_clock
+
+    for name, text in library.items():
+        for clock in re.findall(r"(?i)\bextern\s*\(\s*~\s*(\w+)", str(text)):
+            if canonical_clock(clock) == canonical_clock(timeframe):
+                raise RustUnsupported(f"Library item {name}: Extern(~{clock}, ...) on the test's own bars")
+
+
+def _item_row_nodes(program: Any, rows: Sequence[Mapping[str, Any]], count: int) -> list[tuple[int, int | None]]:
+    """(strategy, node) of the item each of the last ``count`` strategies names in ``IsNaN(item)``; no node for an item
+    that reads the position or the account ([PY] has no matrix of it: its value exists only at a fill)."""
+    out: list[tuple[int, int | None]] = []
+    for si in range(len(rows) - count, len(rows)):
+        node = program.nodes[rows[si]["fields"]["exit_rule"]]
+        if node.op != "fn:isnan":
+            raise RustUnsupported(f"{rows[si]['name']}: an item row without its item")
+        out.append((si, None if program.flags[node.args[0]] & {"position", "portfolio"} else node.args[0]))
+    return out
+
+
+def _check_entry_children(strategies: Sequence[Any], rows: Sequence[Mapping[str, Any]], program: Any,
+                          resolved: Mapping[str, Any]) -> None:
+    """[PY] orders_mode.entry_children_refusal on the lowered strategies: the same cases, each by the same name. A level
+    may read bar data and FillPrice, through plain arithmetic, only."""
+    def refusal(st: Any, row: Mapping[str, Any]) -> str | None:
+        fields = row["fields"]
+        families = [family for family in ("stop", "limit") if f"exit_{family}" in fields]
+        if row["tracker"] or not families or not {"entry_stop", "entry_limit"} & set(fields):
+            return None
+        if {"entry_stop", "entry_limit"} <= set(fields):
+            return "stop-limit entries (native child pricing is unknown)"
+        if getattr(st, "entry_time", None) not in (None, "intraday"):
+            return f"entry time {st.entry_time} (only intraday stop or limit entries)"
+        carries = getattr(st, "allow_missing_bar", None)  # [PY] a carried entry has source rows, as a clock's
+        if (row.get("scheduled") or row.get("daily") or row.get("weekly") or row.get("clock_id") is not None
+                or carries is True or carries is False and resolved.get("timeframe", "1d") != "1d"):
+            return "a strategy clock"
+        if resolved.get("exit_order_expr_timing", "prior_bar") != "prior_bar":
+            return "exit levels read the current bar (exit_order_expr_timing current_bar)"
+        if resolved.get("same_bar_entry_exit") is False:
+            return "same-bar exits are off"
+        for family in families:
+            label = f"Exit{family.title()}"
+            if row[f"exit_{family}_at"] or (family == "limit" and row["exit_limit_this_close"]):
+                return f"{label} time {getattr(st, f'exit_{family}_time', None)} (only intraday)"
+            reads = sorted(_position_reads(program, fields[f"exit_{family}"]))
+            if reads:
+                return f"{label} reads position state ({', '.join(reads)})"
+            quantity = fields.get(f"exit_{family}_qty", fields.get("exit_qty"))
+            if quantity is not None:
+                node = program.nodes[quantity]
+                if node.op != "const" or not float(node.attr) >= 1.0:
+                    return f"{label} closes a partial or formula quantity"
+        return None
+
+    for st, row in zip(strategies, rows):
+        reason = refusal(st, row)
+        if reason is not None:
+            raise RustUnsupported(f"{st.name}: children of unfilled entry orders: {reason}")
+
+
+def _position_reads(program: Any, root: int) -> set[str]:
+    """The position and portfolio reads under ``root`` other than this fill's price, and the calls that keep or
+    gather such values."""
+    runtime = {"position", "portfolio", "seq", "cross"}
+    seen, stack, out = set(), [root], set()
+    while stack:
+        ident = stack.pop()
+        if ident in seen or not program.flags[ident] & runtime:
+            continue
+        seen.add(ident)
+        node = program.nodes[ident]
+        source = not any(program.flags[arg] & runtime for arg in node.args)
+        if (source or node.op in {"offset", "fn:this", "fn:extern@"} or node.op.startswith("agg:")) and node.op not in {
+                "position:fill_price", "position:fillprice"}:
+            out.add(node.op.rpartition(":")[2])
+        stack.extend(node.args)
+    return out
 
 
 def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequence[Any],
@@ -5588,7 +5671,7 @@ def _orders_step_spec(inputs: dict, options: Mapping[str, Any], strategies: Sequ
                                         for si, j, side, kind, quantity, price, executed in items]
                                   for row, items in parsed.deferred_exits.items()}
     if parsed.deferred_entries:
-        step["deferred_entries"] = _orders_deferred_entries(parsed.deferred_entries, strategies, spec, data)
+        step["deferred_entries"] = _orders_deferred_entries(parsed.deferred_entries, strategies, spec, data, core)
     if parsed.seed_row is None:
         return step, None
     step["seed"] = _orders_seed_input(parsed, strategies, spec, data, core)
@@ -5642,7 +5725,7 @@ def _orders_close_inputs(parsed: Any, step: dict, options: Mapping[str, Any], st
 
 
 def _orders_deferred_entries(entries: Mapping[int, Sequence[tuple]], strategies: Sequence[Any],
-                             spec: Mapping[str, Any], data: Mapping[str, Any]) -> dict[int, list[dict[str, Any]]]:
+                             spec: Mapping[str, Any], data: Mapping[str, Any], core: Any) -> dict[int, list[dict[str, Any]]]:
     """[PY] step_inputs.py deferred_entries for the Rust bar loop, which adopts them as [PY] driver.py
     _apply_step_inputs does (a target owner's entry joins its slot's FIFO lots). The forms it does not rebuild refuse
     the run, each by name."""
@@ -5659,8 +5742,9 @@ def _orders_deferred_entries(entries: Mapping[int, Sequence[tuple]], strategies:
             where = f"of {strategies[si].name!r} on {data['symbols'][j]!r}"
             if "futures_margin" in owner["fields"]:
                 refuse(f"{where}: an owner with FuturesMargin")
-            if any(spec.get("symbol_margin") or ()) and spec["symbol_margin"][j] != 0.0:
-                refuse(f"{where}: a symbol with an imported futures margin")
+            if any(spec.get("symbol_margin") or ()) and spec["symbol_margin"][j] != 0.0 and not getattr(
+                    core, "supports_orders_deferred_margin", False):
+                refuse(f"{where}: a symbol with an imported futures margin requires a newer Rust core build")
             if in_gap:
                 refuse(f"{where} between stored bars (its close watermarks and bars held do not survive the seed "
                        "round trip)")
@@ -6087,6 +6171,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     # (rust_core engine::EventHoldings). The run returns early with that record, the account equity and its notes.
     event_holdings = bool(options.pop("_event_holdings", False))
     event_next = options.pop("_event_next_timestamp", None)
+    # Private (photontest_live.engine_cycle._rust_library_values): the last so many strategies have the ExitRule
+    # IsNaN(item); the run returns only those items' values on the last bar.
+    item_row = int(options.pop("_item_row", 0))
     if event_holdings and orders_capture is not None:
         raise RustUnsupported("event holdings in an Orders run")
     if event_next is not None and not (event_holdings and isinstance(df_or_cache, pd.DataFrame)):
@@ -6164,6 +6251,15 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             # [PY] driver.py takes SavePositionsAs before the final-row flatten; the core keeps only the end state
             raise RustUnsupported("SavePositionsAs with EndOfTestExits: True is not supported yet")
     norm = normalize(strategies, options, frame=df_or_cache)
+    members = ("is_in_universe" in getattr(df_or_cache, "columns", ())
+               and not (df_or_cache["is_in_universe"].astype("float64") > 0).all())
+    if members:
+        if any(str(name).lower() == "is_in_universe" for name in (*norm.library, *(norm.options.get("data_definitions") or {}))):
+            raise RustUnsupported("a Library or Data item named is_in_universe beside a data column of that name is not supported yet")
+        # A rule strategy enters only a symbol that is a member on its decision row, as a target opens one (target.rs
+        # eligibility). [PY] also lets in one that is a member on the fill row alone: a look ahead, not followed.
+        norm.strategies = [st if _is_target(st) or not str(st.entry_setup or "").strip() else
+                           replace(st, entry_setup=f"({st.entry_setup}) and (is_in_universe > 0)") for st in norm.strategies]
     _check_session_risk(norm.strategies, {**norm.options, **step_options})
     if orders_capture is not None:
         _check_close_input_selector(norm.strategies, norm.options, step_options)
@@ -6251,15 +6347,18 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     prepared_kinds.update(dict.fromkeys(learn_names, "f64"))  # the forecasts' values arrive at the input fill below
     if norm.options.get("use_library_data_block"):
         _check_library_block_aliases(norm.library, norm.strategies, norm.options.get("data_definitions"))
+    if item_row:
+        _check_item_row(norm.library, timeframe)
     program = lower(norm.strategies, norm.library, norm.options.get("data_definitions"),
                     norm.options.get("parameters"), timeframe, options=norm.options,
                     input_fields=tuple(str(c) for c in getattr(df_or_cache, "columns", ())) + tuple(prepared_kinds),
                     named_clocks=sessions.clock_ids,
                     scheduled=sessions.context is not None,
                     unscheduled=_unscheduled(norm, sessions, frame_before_sessions),
+                    producer_plan=not item_row,  # the Library's own matrices, not a strategy's reads of them
                     first_observed=sessions.context is not None and not sessions.context.metadata.calendar,
                     source_kinds={**source_kinds, **prepared_kinds}, selectors_bound=bool(selector_snapshots),
-                    event_columns=lambda: event_columns(source))
+                    event_columns=lambda: event_columns(source), members=members)
     if program.refusals:
         raise RustUnsupported(f"lowering: {dict(program.refusals)}")
     _refuse_unrooted_failing_requests(program, source_symbols)
@@ -6331,16 +6430,6 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         raise ValueError("accrue_funding=True requires a 'funding_rate' matrix for perpetual instruments")
     # the target decisions' membership node (universe_node above, the one input; _target_spec hands it to the policy)
     action_nodes = {"dividend_node": None, "split_node": None, "universe_node": universe_node}
-    if "is_in_universe" in getattr(df_or_cache, "columns", ()) \
-            and not df_or_cache["is_in_universe"].fillna(False).astype(bool).all():
-        if not all(_is_target(st) for st in norm.strategies):
-            # [PY] gates an ordinary strategy's entries, latency fills and spills on it; the core does not
-            raise RustUnsupported("a universe membership column (is_in_universe) beside an ordinary strategy is not "
-                                  "supported yet")
-        # a target decision reads the membership on its decision row (target.rs eligibility)
-        if action_nodes["universe_node"] is None:
-            from photontest.engine.rust.lower import Node
-            action_nodes["universe_node"] = program.add(Node("input", (), "is_in_universe"), set())
     policy = str(norm.options.get("corporate_action_policy") or norm.options.get("dividend_policy") or "none").strip().lower()
     if policy in {"separate_actions", "separate_cash_actions", "raw_with_separate_actions"}:
         from photontest.engine.rust.lower import Node
@@ -6722,6 +6811,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                      **_pnl_spec(norm.options, dates, timeframe, frame_before_sessions, start_row)})
     spec_obj["owner_flows"] = _owner_flows(norm.strategies, program, dates, start_row, orders_capture is not None)
     spec_obj["event_holdings"] = event_holdings
+    spec_obj["item_row"] = _item_row_nodes(program, spec_obj["strategies"], item_row)
     for row in spec_obj["strategies"] if event_holdings else ():
         # W6: an order whose decision or size reads the bar it fills on is decided after the next open's decision
         # time (Orders mode's determined=False): the next-open intent cannot hold it.
@@ -6739,6 +6829,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                 raise RustUnsupported(f"{label} in Orders mode (a restored position has no entry decision bar or "
                                       "fill memory)")
         spec_obj["orders_mode"] = True
+        if orders_capture.price_entry_children:
+            _check_entry_children(norm.strategies, spec_obj["strategies"], program, resolved)
+            spec_obj["orders_entry_children"] = True
         spec_obj["stale_closes"] = [item for item in spec_obj["stale_closes"] if item[0] < len(dates) - 1]
         spec_obj["delistings"] = [item for item in spec_obj["delistings"] if item[0] < len(dates) - 1]
         if step_options:
@@ -6938,6 +7031,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         if has_provider:
             warnings += _vol_target_notes(normalize_feature_provider_specs(options), data)
     is_multi = isinstance(strategies, (list, tuple)) and len(strategies) > 1
+    if item_row:
+        return {"item_row": {"symbols": [str(symbol) for symbol in data["symbols"]], "values": raw["item_row"]}}
     if event_holdings:
         # A model run (a script part): no trades, curves or statistics are built. Rows: the grid, without the
         # synthetic row when _event_next_timestamp added one (its dry-run open is the last real row's `open`).

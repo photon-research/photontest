@@ -331,13 +331,13 @@ def test_a_queued_close_exit_survives_a_partial_stop():
     assert a == {"stop": 4, "market": 4}
 
 
-def test_a_non_finite_close_rule_warns():
-    # the next_close rule read on A's missing row is NaN: [PY] warns it (exit_rule_eval) and exits a bar later
+def test_a_next_close_rule_after_a_missing_bar_reads_the_symbols_own_last_one():
+    # A has no bar on row 4: the rule for row 5's close is asked on row 3, as when A runs alone
     build = lambda: [_strategy(symbols=("A", "B"), setup="BarNum == 1", exit_rule="C > 0 and BarsHeld >= 3",
                                exit_time="next_close", exit_stop="FillPrice * 0.97", exit_stop_qty="0.5",
                                max_positions=2)]
     trades = _strict(build, _flat(4, 5))
-    assert {t["exit_kind"]: t["exit_date"] for t in trades if t["symbol"] == "A"} == {"stop": 5, "market": 6}
+    assert {t["exit_kind"]: t["exit_date"] for t in trades if t["symbol"] == "A"} == {"stop": 5, "market": 5}
 
 
 # 11. track_excursions: each open trade's MAE/MFE from the bar's range (signed fractions of the execution fill), once

@@ -375,14 +375,6 @@ def test_quantity_reading_account_equity_and_strategy_m2m_runs_in_orders_mode():
     _compare_export(_orders([strategy], frame, core="python"), _orders([strategy], frame, core="rust_only"))
 
 
-def test_prepricing_children_of_unfilled_entries_refuses():
-    frame, _ = _frame()
-    strategy = _strategy("parent", entry_time=None, entry_limit="C - 2", exit_limit="FillPrice + 5")
-    with pytest.raises(RustFallbackRefused, match="parent: .*children of unfilled entry"):
-        emit_next_bar_orders([strategy], frame, 100_000., _realtest_options(core="rust_only"),
-                             price_entry_children=True)
-
-
 def _fill(owner, symbol, timestamp, action, side, kind, shares, price=None, **extra):
     return {"order_key": order_key(owner, symbol, timestamp, action, side, kind),
             "filled_quantity": shares, "average_fill_price": price, **extra}

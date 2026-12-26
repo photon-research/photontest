@@ -1180,6 +1180,8 @@ class ClockRows:
     values: np.ndarray
     bar_to_row: np.ndarray
 
+    ndim = 2
+
     @property
     def shape(self) -> tuple[int, int]:
         return len(self.bar_to_row), self.values.shape[1]

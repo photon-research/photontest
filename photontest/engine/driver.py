@@ -665,6 +665,7 @@ def run_simulation(
     h = np.asarray(mats.get("H"))
     l = np.asarray(mats.get("L"))
     c = np.asarray(mats.get("C"))
+    own_rows_ = own_rows_of(mats.get("C"))
     ohlcv_source_id = f"ohlcv:{id(o)}:{id(h)}:{id(l)}:{id(c)}"
     ohlcv_source_dtype = (
         "float32" if all(arr.dtype == np.dtype("float32") for arr in (o, h, l, c)) else "mixed"
@@ -6098,13 +6099,27 @@ def run_simulation(
             return bool(values[row_, j_])
         raise RuntimeError("compiled decision map must be one- or two-dimensional")
 
-    def _next_open_exit_formula_bar(si_: int, j_: int) -> int | None:
+    def _bar_before(si_: int, j_: int, row_: int | None = None) -> int | None:
+        """The symbol's bar before ``row_`` (this bar), for what is decided or paid with what was known then: its own
+        last one on the data's bars (engine.rs bar_before). A slower clock reads the grid row, whose period map already
+        passes over rows without a bar."""
+        row_ = int(t) if row_ is None else int(row_)
+        before_ = row_ - 1 if own_rows_ is None or coarse_strategy_clock[si_] else own_rows_.before(j_, row_)
+        return before_ if before_ >= 0 else None
+
+    def _own_source_row(si_: int, j_: int, source_row_: int) -> int:
+        """A strategy on the data's bars beside one on a slower clock gets a source row too: the row above, so its own bar."""
+        own_ = _bar_before(si_, j_) if source_row_ == int(t) - 1 else source_row_
+        return -1 if own_ is None else own_
+
+    def _next_open_exit_formula_bar(si_: int, j_: int, level_: bool = False) -> int | None:
         source_rows = getattr(
             portfolio.strategies[si_], "next_open_source_rows", None
         )
         if source_rows is None:
-            return _formula_bar_for_mode("next_open")
+            return _bar_before(si_, j_) if level_ else _formula_bar_for_mode("next_open")
         source_row = _clock_map_value(source_rows, int(t), j_)
+        source_row = _own_source_row(si_, j_, source_row) if level_ else source_row
         return source_row if source_row >= 0 else None
 
     def _next_close_exit_formula_bar(si_: int, j_: int) -> int | None:
@@ -6112,8 +6127,8 @@ def run_simulation(
             portfolio.strategies[si_], "next_close_source_rows", None
         )
         if source_rows is None:
-            return _formula_bar_for_mode("next_close")
-        source_row = _clock_map_value(source_rows, int(t), j_)
+            return _bar_before(si_, j_)
+        source_row = _own_source_row(si_, j_, _clock_map_value(source_rows, int(t), j_))
         return source_row if source_row >= 0 else None
 
     def _intraday_exit_order_formula_bar(mode_: str | None) -> int | None:
@@ -6244,13 +6259,16 @@ def run_simulation(
         entry step (``_strategy_qty_round_step``), rounded down, as live rounds the target to the venue's lot. A
         whole leg is never rounded (both cores, kernel _part_leg_shares, engine.rs part_leg_shares). An order that
         rests inside the bar or goes out at its open reads the step on the bar before, as its level and its ExitQty; a
-        shifted row holds that bar."""
+        shifted row holds the row before it, a row gathered by its entry's source that source."""
         total_ = float(state.shares[si_, j_])
         pct_ = float(max(0.0, min(1.0, pct_)))
         if pct_ <= 0.0 or pct_ >= 1.0 or total_ <= 0.0:
             return float(total_ * pct_)
         before_ = (exit_stop_times if kind_ == "stop" else exit_limit_times)[si_] in {"intraday", "next_open"}
-        row_ = int(t) - 1 if before_ and not entry_context_shifted[si_] else int(t)
+        row_ = int(t)
+        if before_ and (_entry_source_rows(si_) is None or not entry_context_shifted[si_]):
+            bar_ = _bar_before(si_, j_)
+            row_ = 0 if bar_ is None else bar_ + int(entry_context_shifted[si_])  # never -1, the last row
         return float(part_lots(total_, pct_, _strategy_qty_round_step(si_, j_, row_=row_)))  # M5: one rule
 
     def _strategy_qty_round_mode(si_: int) -> str:
@@ -6864,7 +6882,7 @@ def run_simulation(
                 is_stop_limit_fill_=1.0 if fill_type_ in _STOP_LIMIT_FILL_KINDS else 0.0,
                 fill_shares_=abs(float(shares_context_)) if route_ast is not None else 0.0,
                 # a fill at the open or inside the bar knows the bar before; only a close fill (route 1) its own
-                evaluation_bar_=(max(0, int(t) - 1) if route_ast is not None and (
+                evaluation_bar_=((_bar_before(si_, j_) or 0) if route_ast is not None and (
                     is_entry_ and entry_times[si_] != "this_close" or not is_entry_ and (
                         fill_route_ != 1 or entry_times[si_] == "next_close")) else -1),
                 high_since_entry_=trailing_high_val,
@@ -8594,7 +8612,7 @@ def run_simulation(
         for kind_ in ("stop", "limit"):
             level_ = _calculate_exit_level(
                 portfolio.strategies[si_], kind_, si_=si_, j_=j_, side_=side_,
-                formula_bar_=int(t) - 1, ne_=0.0, le_=0.0, se_=0.0, ge_=0.0,
+                formula_bar_=_bar_before(si_, j_), ne_=0.0, le_=0.0, se_=0.0, ge_=0.0,
                 pos_cnt_si_=0, pend_cnt_si_=0, eq_ref_=0.0, cash_ref_=0.0,
                 t_profit_=0.0, t_bars_held_=0.0, bars_held_override_=0,
                 high_since_entry_override_=anchor_, low_since_entry_override_=anchor_,
@@ -10699,7 +10717,7 @@ def run_simulation(
                 t > 0
                 and reentry_guard is None
                 and getattr(portfolio.strategies[si_], "entry_skip_each_bar", False)
-                and _entry_skip_blocks(si_, j_, portfolio.strategies[si_], formula_bar_override_=int(t) - 1)
+                and _entry_skip_blocks(si_, j_, portfolio.strategies[si_], formula_bar_override_=_bar_before(si_, j_))
             ):
                 cancel_ = np.zeros_like(state.pend_entry)
                 cancel_[si_, j_] = True
@@ -10986,7 +11004,7 @@ def run_simulation(
         if ast_ is None:
             return 0.0
         if exiting_:
-            fb_ = max(0, int(t) - 1) if open_phase_ else int(t)
+            fb_ = (_bar_before(si_, j_) or 0) if open_phase_ else int(t)
             fp_ = raw_px_
             record_ = {}
         else:
@@ -11197,7 +11215,7 @@ def run_simulation(
             # Commission stays on raw shares*price (per-share fee, NOT per-contract notional) — see WS3.4.a note.
             exit_commission_quote_ = _commission_for(
                 sh_, exec_exit_px_, si_=si_, exiting_=True, j_=j_, bar_index_=int(t),
-                completed_formula_bar_=(int(t) - 1 if timestamp_phase_ == "open" else None),
+                completed_formula_bar_=((_bar_before(si_, j_) or 0) if timestamp_phase_ == "open" else None),
                 stop_limit_=exit_kind_ in _STOP_LIMIT_FILL_KINDS,
                 intrabar_exit_=timestamp_phase_ == "intraday",
             )
@@ -13316,15 +13334,19 @@ def run_simulation(
                 )
                 stop_formula_bar_j = stop_formula_bar
                 limit_formula_bar_j = limit_formula_bar
+                if exit_order_expr_timing == "prior_bar":
+                    before_ = _bar_before(si, j)
+                    stop_formula_bar_j = before_ if stop_mode == "intraday" else None
+                    limit_formula_bar_j = before_ if limit_mode == "intraday" else None
                 if getattr(strat, "execution_source_rows", None) is not None:
                     scheduled_source_row = -1
                     scheduled_next_open_rows = getattr(
                         strat, "next_open_source_rows", None
                     )
                     if scheduled_next_open_rows is not None:
-                        scheduled_source_row = _clock_map_value(
+                        scheduled_source_row = _own_source_row(si, j, _clock_map_value(
                             scheduled_next_open_rows, int(t), j
-                        )
+                        ))
                     if scheduled_source_row < 0 and is_attached_exit_same_bar:
                         scheduled_source_row = _clock_map_value(
                             strat.execution_source_rows, int(t), j
@@ -13690,12 +13712,12 @@ def run_simulation(
                 )
                 # levels read the strategy's clock map, as the rule does
                 limit_formula_bar = (
-                    _next_open_exit_formula_bar(si, j)
+                    _next_open_exit_formula_bar(si, j, level_=True)
                     if has_next_open_limit
                     else None
                 )
                 stop_formula_bar = (
-                    _next_open_exit_formula_bar(si, j)
+                    _next_open_exit_formula_bar(si, j, level_=True)
                     if has_next_open_stop
                     else None
                 )

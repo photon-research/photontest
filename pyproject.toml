@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photontest"
-version = "0.12.0"
+version = "0.12.2"
 description = "Open-source Python backtester with a Rust core: RealTest-style .rts scripts or Python, portfolios of strategies, order sheets and an MCP server for AI agents"
 keywords = ["backtesting", "backtester", "algorithmic-trading", "systematic-trading", "quant", "trading-strategies", "portfolio", "realtest", "rts", "rust", "mcp", "mcp-server", "ai-agents", "alpaca"]
 license = "MIT"
@@ -41,7 +41,7 @@ dependencies = [
     "pandas-ta-classic>=0.6.20,<0.7",
     "platformdirs>=3.0.0",
     # The fast engine, in the build this release was made with (photontest/doctor.py: CORE_VERSION and CORE_DIGEST).
-    "photon-rust-core==0.1.6",
+    "photon-rust-core==0.1.7",
 ]
 
 [project.urls]

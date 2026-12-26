@@ -842,7 +842,7 @@ def _eval_expr_over_all_bars(expr: Expr, ctx: "RowContext") -> np.ndarray:
     out = []
     for bar in range(int(length)):
         row_data = {
-            k: (v[bar] if (isinstance(v, np.ndarray) and v.ndim == 2) else v)
+            k: (v[bar] if getattr(v, "ndim", None) == 2 else v)  # an array or a compact clock column (ClockRows)
             for k, v in ctx.all_data.items()
         }
         bar_ctx = RowContext(

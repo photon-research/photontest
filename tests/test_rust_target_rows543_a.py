@@ -136,7 +136,7 @@ def test_universe_column_is_target_eligibility(timing):
 def test_universe_column_leaving_the_universe():
     # Membership transitions (False cells): the target universe gates are ported (weight-books stage 1b-B: outside
     # the universe a target reduces or closes but never opens or adds), so a target-only book runs on Rust as on
-    # Python; beside an ordinary strategy the column stays refused by name
+    # Python (beside a rule strategy: tests/test_rust_member_rules.py)
     frame = _panel()
     dates = frame.index.get_level_values("date").unique()
     frame["tq"] = 12.0
@@ -144,7 +144,6 @@ def test_universe_column_leaving_the_universe():
     frame["is_in_universe"] = True
     frame.loc[frame.index.get_level_values("date") >= dates[30], "is_in_universe"] = False
     _assert_strict([_target("t0", "tq")], frame, 100_000.0, BASE)
-    _assert_refused([_orders("o0"), _target("t0", "tq")], frame, 100_000.0, BASE, "universe membership column")
 
 
 # Shapes that stay refused by name (see the report): StrategyScore formulas (a target tracker runs since weight-books

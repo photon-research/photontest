@@ -534,7 +534,7 @@
   "code": "position_cleanup_halted",
   "level": "halt",
   "scope": "deployment",
-  "response": "an activation-seed or deploy residual close was still working after its window (or its cancel was not confirmed): the deployment is halted, no orders; it resumes by itself after two events in a row prove every attempted close terminal and its fill booked once (HALT-GATE)",
+  "response": "an activation-seed or deploy residual close was still working after its window (or its cancel was not confirmed): halted, no orders, until a person enables or flattens it",
   "clears": "operator",
   "clear_rule": "Operator only: review and fix the cause, then enable (or flatten) the deployment.",
   "runbook": "docs/live/PROBLEMS.md#fault-position-cleanup-halted"
@@ -921,7 +921,7 @@
   "code": "futures_contracts_conflict",
   "level": "critical",
   "scope": "symbol",
-  "response": "a futures root holds or works two or more dated contracts at once: nothing is renamed, sent, cancelled or closed on that root (its stops stay); the rest trades; resolve it by hand to one contract; clears when one remains",
+  "response": "a futures root holds or works two or more dated contracts at once, or after its switch day another count than the book's (detail: what is held and the orders that put it right): with two contracts nothing is renamed, sent, cancelled or closed on that root (its stops stay); the rest trades; resolve it by hand to one contract with the book's count; clears at the next event that sees it",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-futures-contracts-conflict"
@@ -930,7 +930,7 @@
   "code": "futures_roll_due",
   "level": "warning",
   "scope": "symbol",
-  "response": "the held dated contract is past its switch date: no increases on that symbol, its reductions go to the held contract; roll it by hand: open the same quantity in the current contract first, then close the held one (the root is held while both are; closed first, an event in between would buy it again), or disable the deployment for the roll, or go flat; the rest trades; clears when the held contract is the current one",
+  "response": "the held dated contract is past its switch date: no increases on that symbol, its reductions go to the held contract; roll it by hand with the two orders of the detail, in that order, after this event and before the next one, or go flat; the rest trades; told once per event day until the held contract is the current one",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-futures-roll-due"
@@ -939,7 +939,7 @@
   "code": "futures_roll_overdue",
   "level": "critical",
   "scope": "symbol",
-  "response": "the held dated contract is inside the broker's expiry block and still not rolled: as futures_roll_due, and roll it by hand now (the new contract first, then close the old one) or go flat (a settlement at expiry would reach PhotonTest as unexplained drift); clears when the held contract is the current one",
+  "response": "the broker's expiry block of the held dated contract begins with the next session, or has begun: as futures_roll_due, and roll it by hand today with the two orders of the detail, in that order, or go flat (a settlement at expiry would reach PhotonTest as unexplained drift); rings until an event sees the current contract held: with real money every few hours, on paper once per event day",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-futures-roll-overdue"

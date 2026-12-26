@@ -355,7 +355,6 @@
   "tests/test_tracker_isolation_r3_clock_path.py": 11,
   "tests/test_tracker_isolation_r5_coarse_eod.py": 6,
   "tests/test_tracker_isolation_r5_strict_warmup.py": 5,
-  "tests/test_trade_normalization_call_sites.py": 3,
   "tests/test_tt_rules_native.py": 7,
   "tests/test_wave_d_misc.py": 2,
   "tests/test_worker_host.py": 22

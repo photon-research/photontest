@@ -69,6 +69,8 @@ def _cache_to_multiindex_df(cache: Any, dates: Any, symbols: list[str]) -> pd.Da
     bound = [name for name in metadata.get("dataset_columns") or () if name in extras]
     for name in bound:
         frame[name] = np.asarray(extras[name], dtype=np.float64).ravel(order="C")
+    if "is_in_universe" in extras:  # a period's membership is its last real bar's
+        frame["is_in_universe"] = np.asarray(extras["is_in_universe"], dtype=np.float64).ravel(order="C")
     if bound:
         frame.attrs.update(dataset_columns=bound, datasets=metadata.get("datasets"))
     return frame

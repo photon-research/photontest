@@ -156,6 +156,10 @@ def slice_economic_result(
         orders.append(order)
     sliced["order_history"] = orders
 
+    if result.get("futures_rolls") and len(result.get("bar_dates") or ()) == n_bars:
+        first, last = (str(result["bar_dates"][bar])[:10] for bar in (lo, hi - 1))
+        sliced["futures_rolls"] = [roll for roll in result["futures_rolls"] if first <= roll["date"] <= last]
+
     sample_equity = list(sliced.get("equity_curve") or [])
     if lo > 0:
         opening_capital = equity[lo - 1]

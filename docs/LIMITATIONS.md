@@ -128,8 +128,24 @@ runs are protected. Operators can preview or perform conservative cleanup with
   A supplied roll-cost matrix charges target slots on every core; an authored `RollCost` on a target strategy runs on
   the Rust core only (the Python engine refuses it). Roll costs are not added to the target trade episodes
   (`docs/reference/TARGET_POSITION_MODE.md`, "Futures").
-- On the Rust core a target tracker's formula cannot read the book (its position, equity or the account); a universe
-  membership column (`is_in_universe`) gates target owners only, so it is refused beside an ordinary strategy.
+- On the Rust core a target tracker's formula cannot read the book (its position, equity or the account).
+- A universe membership column (`is_in_universe`): on the Rust core a symbol is entered only when it is a member on the decision row,
+  by a rule strategy as by a target, and `#Rank`, `#Avg` and the like count members only, unless they have a filter of their own. Two
+  differences to the Python engine, on purpose: it also enters a symbol that is a member on the fill row alone, which nobody
+  knows at the decision, and it gives a symbol outside no indicator, so an exit that reads one waits. An entry spread over several
+  bars (`volume_overflow: spill`) goes on after the symbol has left, on the Rust core; Python stops it.
+  - The column holds numbers or true/false: 0 is outside. A blank is outside on the Rust core and counts as a member on Python. Text
+    ("0", "1") makes every symbol a member, on both engines; a word stops a test on the Rust core. A symbol that has daily bars only (`tf_data`) counts as a member always,
+    also when its own file says 0.
+  - Do not give a Library or Data item the name `is_in_universe` beside such a column. The Rust core then refuses the test and it runs on
+    Python, where the item takes the place of the column; a live book on the Rust core decides nothing while a coin it holds is
+    off the exchange's list.
+  - On a slower clock a symbol is a member when it is one on the last bar of the period. So a daily strategy on hourly bars can still
+    buy a symbol that left during the day, until its next decision. In live trading the exchange's market list stops such an order.
+  - `#Avg`, `#Rank` and the like inside `Daily(...)` count every symbol in the file when the daily bars come from a file of your own (`tf_data`).
+  - Daily bars from such a file do not work beside a changing membership column when a strategy clock, a daily Data item or a `DailySetup`
+    with `#Rank` or the like reads them: the Rust core refuses the test, and a live book whose `DailySetup` does so decides
+    nothing while it holds a coin that has left the exchange's list.
 - `event_realism` runs on both cores for its fill blocks (halts, LULD pauses, no shares to borrow, SSR). The Rust
   core refuses its costs by name (`event_realism_participation_bps` above 0, which is the default, a nonzero
   `SpreadBps` with `event_realism_spread_slippage_factor` above 0, a nonzero `BorrowFee` on a short book) and

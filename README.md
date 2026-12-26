@@ -4,109 +4,148 @@
 
 <!-- mcp-name: io.github.photon-research/photontest -->
 
-**Test your whole portfolio. Then let the same engine trade it.**
+**Backtest all your trading strategies in one account. Then trade them on the
+same engine.**
 
-PhotonTest is a fast, free, open-source backtester for people who trade rules,
-not hunches. Run many strategies on many instruments in one account, on Linux,
-Windows or macOS. When you want the same engine to place the orders on a
-server, that is PhotonLive Pro, sold separately with a free 30-day trial.
+[![PyPI](https://img.shields.io/pypi/v/photontest?color=b5341f)](https://pypi.org/project/photontest/)
+[![Python](https://img.shields.io/pypi/pyversions/photontest?color=1b1b1b)](https://pypi.org/project/photontest/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-1b1b1b)](https://github.com/photon-research/photontest/blob/main/LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/photon-research/photontest/blob/main/examples/notebooks/photontest_quickstart.ipynb)
+
+PhotonTest is a fast, free, open-source backtester for whole portfolios of
+strategies, on Linux, Windows and macOS. It comes with robustness tests, data
+connectors and a desktop app. Live trading is PhotonLive Pro, sold separately
+with a free 30-day trial.
+
+[Website](https://photonresearch.dev/photontest) · [Docs](https://photonresearch.dev/photontest/docs) · [Guides](https://photonresearch.dev/photontest#guides) · [Four free portfolios](https://photonresearch.dev/photontest#subscribe) · [Discussions](https://github.com/photon-research/photontest/discussions)
+
+![PhotonDesk with the Classic ETF Portfolio: five strategies, the whole account in black and SPY dashed](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/photondesk_flagship_book.png)
+
+*Classic ETF Portfolio at Leverage 1.5, which borrows at times. Backtest,
+February 2007 to 24 December 2026, costs and interest included. Strategy lines
+are scaled to the same risk.*
 
 - **A whole portfolio, tested as one account.** Run dozens of strategies across
   hundreds of stocks, ETFs, futures or crypto pairs together, on daily or
-  intraday bars. They share cash, position limits, target weights and
-  rebalancing.
+  intraday bars. They share cash, position limits and rebalancing.
 - **Results you can trust.** Rules that directly ask for future prices are
   refused. Trading costs, borrowing and cash limits are part of the test. Stock
   tests can use the
   [index members of each date](https://photonresearch.dev/photontest/sp500-survivorship-bias).
-  The Robustness tab in PhotonDesk shows what happens to the result when you
-  change the numbers in your script.
-- **What you tested is what trades.** In PhotonLive Pro, live orders come from
-  the same strategy file and the same engine, on paper or real accounts. It
-  runs unattended, with restart recovery, alerts and a kill switch, on Alpaca,
+  Robustness tests show what happens when you change the numbers in a script.
+- **What you tested is what trades.** With PhotonLive Pro, orders come from the
+  same strategy file and the same engine, on paper or real accounts. It runs
+  unattended, with restart recovery, alerts and a kill switch, on Alpaca,
   Binance USD-M perpetuals and, through PhotonOMS, Interactive Brokers.
-- **First result in minutes.** One line installs it and `photontest quickstart`
-  runs a five-strategy portfolio on free prices. A 20-year daily backtest of
-  the S&P 500 (about 850 stocks and 10,000 trades) takes about 5 seconds on a
-  laptop.
+- **First result in minutes.** One line installs it, one command runs a real
+  five-strategy portfolio on free prices. A 20-year daily test of the S&P 500
+  (about 850 stocks and 10,000 trades) takes about 5 seconds on a laptop.
 
-![PhotonDesk running the Classic ETF Portfolio from photontest quickstart](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/photondesk_flagship_book.png)
+## Two strategies, one account
 
-**Free: four ETF portfolios, ready to run.** The full rules, the scripts and
-the results after costs, flat years included, sent to you by email:
-[get the four portfolios](https://photonresearch.dev/photontest#subscribe).
+This is a complete script. Two strategies share $100,000 and never borrow, so
+when both want the same cash, one of them waits.
+[Install PhotonTest](#quick-start), then save this as `two_rules.rts`:
 
-## Also included
+```text
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, TLT, GLD
+    StartDate: 2005-01-01
 
-- **Scripts or Python.** Run `.rts` scripts, many existing RealTest scripts
-  included, or use the Python API.
-- **Weights, too.** Already have a table of target weights? `pt.backtest_weights(weights, prices)` tests it.
-  [Weight books](https://github.com/photon-research/photontest/blob/main/docs/guides/WEIGHT_BOOKS.md) build the weights from small Python functions.
-- **PhotonDesk desktop app** (it runs locally and opens in your browser) for
-  editing, running, comparing and charting backtests.
-- **Built for AI agents.** An MCP server, command-line tools with JSON output
-  and docs for agents ([llms.txt](https://github.com/photon-research/photontest/blob/main/llms.txt) and the
-  [agent cookbook](https://github.com/photon-research/photontest/blob/main/docs/agent/COOKBOOK.md)). With PhotonLive Pro, the MCP tools
-  that change live trading stay off until you switch them on.
-- **Order sheets, free.** `photontest -orders` writes the orders a book wants
-  for the next session, for you to place by hand. `photontest evening` makes them each evening
-  [from what you really hold](https://github.com/photon-research/photontest/blob/main/docs/guides/EVENING_RUN.md).
-- **Yours to run and change.** It works on your own computer or a plain Linux
-  server, from the command line if you like. Write your own indicators in
-  Python or Rust, load bars from any source you can read into pandas, and code
-  your own entry and exit rules in Python.
+Settings:
+    BarSize: Daily
+    AccountSize: 100000
+    AccountType: Cash
+
+Data:
+    Line: MA(C, 200)
+
+Strategy: Dip        // stocks: two lower closes in an uptrend, out on a bounce
+    Side: Long
+    EntrySetup: (Symbol = $SPY or Symbol = $QQQ) and C > Line and C < C[1] and C[1] < C[2]
+    ExitRule: C > MA(C, 5) or BarsHeld >= 5
+    QtyType: Percent
+    Quantity: 50
+    MaxPositions: 2
+    Slippage: 0.0002 * FillPrice
+
+Strategy: Trend      // bonds and gold: hold while above the 200-day average
+    Side: Long
+    EntrySetup: (Symbol = $TLT or Symbol = $GLD) and C > Line
+    ExitRule: C < Line
+    QtyType: Percent
+    Quantity: 50
+    MaxPositions: 2
+    Slippage: 0.0002 * FillPrice
+
+Benchmark: SPY
+    Side: Long
+    EntrySetup: Symbol = $SPY
+    ExitRule: 0
+    QtyType: Percent
+    Quantity: 100
+```
+
+```bash
+photontest -test two_rules.rts --output two_rules_result
+```
+
+| October 2005 to 24 December 2026, strategies after costs | Annual return | Worst drop | Sharpe |
+|---|---:|---:|---:|
+| Both strategies in one account | 8.0% | 16% | 0.73 |
+| SPY, bought and held | 11.1% | 55% | 0.64 |
+
+The report shows the account, each strategy's result, and the best and worst
+trades. Every trade is in `trades.csv` beside it.
+[Scripts on one page](https://github.com/photon-research/photontest/blob/main/docs/guides/SCRIPTS_ON_ONE_PAGE.md)
+explains the words. Prefer Python? The [Python API](https://github.com/photon-research/photontest/blob/main/docs/guides/QUICK_START.md)
+runs on the same engine, and `pt.backtest_weights(weights, prices)` tests a
+table of target weights you already have.
 
 ## Quick start
-
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/photon-research/photontest/blob/main/examples/notebooks/photontest_quickstart.ipynb)
-Try it in your browser first: the Colab notebook installs PhotonTest, runs the quickstart book on free daily
-prices, and changes one rule to compare. Nothing to install on your computer.
-A second notebook is a lesson: [find the look-ahead](https://colab.research.google.com/github/photon-research/photontest/blob/main/examples/notebooks/look_ahead.ipynb)
-in a backtest that makes money on random prices.
 
 One line installs everything, without admin rights. Or ask your AI assistant
 to run it for you.
 
-**Windows 10 or 11.** Press the Windows key, type `PowerShell`, open it, paste
-this line and press Enter:
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"
-```
-
-**macOS** (Apple Silicon or Intel). Open Terminal (Applications, Utilities),
-paste this line and press Enter. **Linux** (x86-64): the same line.
+**macOS and Linux**, in a terminal:
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
 ```
 
-It gets [uv](https://docs.astral.sh/uv/) (a Python installer) if you do not have
-it, Python 3.12, PhotonTest with PhotonDesk and the MCP server, and the prebuilt
-Rust core, then checks the install. On Windows and macOS it runs the sample book
-on free daily ETF prices, adds a PhotonDesk icon (Start menu and Desktop on
-Windows, Applications on macOS) and opens PhotonDesk, which runs the sample
-book for you. PhotonDesk runs in a window of its own: close that window to stop
-it, and start it again from the icon. On Linux it runs the sample book once on
-made-up prices; start PhotonDesk with `photondesk`. It takes a few minutes.
+**Windows 10 or 11**, in PowerShell:
 
-`uv tool upgrade photontest` upgrades it. To remove it: `photontest shortcut
---remove` (Windows and macOS), then `uv tool uninstall photontest`. The scripts
-are [install.ps1](https://github.com/photon-research/photontest/blob/main/install.ps1)
-and [install.sh](https://github.com/photon-research/photontest/blob/main/install.sh)
-in this repository; read them first if you like. An agent running the installer
-without a screen sets `PHOTONTEST_NO_DESK=1` first. To give an AI agent the MCP
-server afterwards: `claude mcp add photontest -- photontest mcp --profile rts`
-(other MCP clients run the same `photontest mcp --profile rts` command).
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"
+```
 
-To use the Python API in your own project, install into a Python virtual
-environment (3.10 to 3.13) instead (no Python 3.12? `uv venv --seed --python 3.12`
-makes one):
+**In your own Python project** (3.10 or newer):
 
 ```bash
 python -m pip install "photontest[data]" photon-rust-core
 photontest doctor            # checks the install
 ```
+
+<details>
+<summary>What the installer does, upgrade, remove, AI agents</summary>
+
+It gets [uv](https://docs.astral.sh/uv/) (a Python installer) if you do not have
+it, Python 3.12, PhotonTest with PhotonDesk and the MCP server, and the prebuilt
+Rust core, then checks the install. It takes a few minutes. On Windows and macOS
+it runs the sample book on free prices, adds a PhotonDesk icon and opens
+PhotonDesk. On Linux it runs the sample book once on made-up prices; start
+PhotonDesk with `photondesk`.
+
+- Upgrade: `uv tool upgrade photontest`.
+- Remove: `photontest shortcut --remove` (Windows and macOS), then
+  `uv tool uninstall photontest`.
+- Read the scripts first if you like: [install.sh](https://github.com/photon-research/photontest/blob/main/install.sh),
+  [install.ps1](https://github.com/photon-research/photontest/blob/main/install.ps1).
+- An agent running the installer without a screen sets `PHOTONTEST_NO_DESK=1`.
+- No Python 3.12 for the `pip` way? `uv venv --seed --python 3.12` makes one.
+
+</details>
 
 ### Your first backtest: one command
 
@@ -115,11 +154,24 @@ photontest quickstart
 ```
 
 It downloads free daily prices for nine ETFs from Yahoo Finance (no account or
-key, about 10 seconds), runs the **Classic ETF Portfolio** on the Rust core and
-writes a report: `~/PhotonTest/reports/classic_etf_portfolio/report.html`. On a
-desktop it opens in your browser.
+key), runs the **Classic ETF Portfolio** and opens a report. Five textbook rules
+share one account: a monthly rotation across eight funds, a switch between
+stocks and bonds, a bond and gold trend, and two month-end bond trades.
 
-What the book does: five textbook rules share one account.
+A run on 25 December 2026 ($100,000 start, February 2007 to 24 December 2026,
+costs and interest included):
+
+| | Annual return | Worst drop | Sharpe |
+|---|---:|---:|---:|
+| Classic ETF Portfolio (Leverage 1.5, borrows at times) | 11.7% | 17.3% | 1.00 |
+| The same at two thirds of the size (`--leverage 1`) | 8.2% | 11.6% | 1.05 |
+| SPY, bought and held | 10.5% | 55.2% | 0.61 |
+| The rotation's eight funds in equal parts | 7.2% | 35.3% | 0.64 |
+
+![The quickstart report: Classic ETF Portfolio against SPY](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/quickstart_report.png)
+
+<details>
+<summary>The five rules, the borrowing and the costs</summary>
 
 | Part | Share | Rule |
 |---|---:|---|
@@ -138,97 +190,75 @@ at any close in this test). That needs a margin account. Every fill
 pays 1 basis point (0.01%) of slippage plus $0.0035 a share, as at a low-cost
 broker.
 
-Our run on 2026-12-18 (prices to 2026-12-17; test February 2007 to December
-2026, $100,000 start, costs and interest included):
-
-| | Annual return | Worst drop | Sharpe |
-|---|---:|---:|---:|
-| Classic ETF Portfolio | 11.7% | 17.3% | 1.01 |
-| SPY, bought and held | 10.4% | 55.2% | 0.60 |
-| The rotation's eight funds in equal parts | 7.2% | 35.3% | 0.64 |
-
-From 2018 the book made 11.7% a year (Sharpe 1.00) against SPY's 13.4%. It
+From 2018 the book made 11.6% a year (Sharpe 0.99) against SPY's 13.7%. It
 trailed SPY in 11 of 18 full years and held up better in 2008, 2018 and 2022,
-the years SPY fell. At 3 basis points plus $0.005 a share it made 10.9%; with
-every trade one session later, 11.1%. At Leverage 1 (every part two thirds as
-big) it made 8.2% with an 11.6% worst drop, and
-`photontest quickstart --leverage 1` writes that report. Your numbers will differ
-a little: Yahoo revises old prices and each month adds new ones.
-
-![The quickstart report: Classic ETF Portfolio against SPY](https://raw.githubusercontent.com/photon-research/photontest/main/docs/assets/quickstart_report.png)
+the years SPY fell. In a run a week earlier it made 10.9% at three times the
+slippage (0.03%) plus $0.005 a share, and 11.1% with every trade one session
+later. Your numbers will differ a little: Yahoo revises old prices and each
+month adds new ones.
 
 No internet? `photontest quickstart --offline` runs the same book on made-up
 prices, labeled as such in the terminal and the report.
 
-### See it in PhotonDesk
+</details>
 
-After `photontest quickstart`, PhotonDesk, the desktop app (it runs locally and
-opens in your browser), opens the same book on its first start and runs it.
-The one-line install includes it and adds its icon; after a `pip` install, add
-it with `python -m pip install "photontest[gui]"` (`photontest shortcut` adds
-the icon).
+### See it in PhotonDesk
 
 ```bash
 photondesk
 ```
 
-Change a rule and press Ctrl+Enter to run it again.
+The PhotonDesk desktop app runs on your computer and opens in your browser with
+the same book. Change a rule and press Ctrl+Enter to run it again, compare runs,
+look at every trade and test how much the result depends on one setting. After a
+`pip` install, add it with `python -m pip install "photontest[gui]"`.
 
-### Share a result by link
+## Guides with full tests
 
-```bash
-photontest share ~/PhotonTest/reports/classic_etf_portfolio   # or a -test --output folder, or a script.rts
-```
+Each answers one question with a script you can rerun:
 
-It prints what would go out (chart, key numbers, settings, a trade summary; never your data, trade list, account size
-or file paths). `--with-script` also sends the script as you wrote it, with its AccountSize, file names and comments. It saves the exact data as a file you can read, asks, and then
-gives you a link on photonresearch.dev with a "Made with PhotonTest" page. Names you never want published go one per
-line in `~/.config/photontest/share_blocklist.txt` on Linux (or the file `PHOTONTEST_SHARE_BLOCKLIST` names); a share
-that contains one is refused. With the `share` extra (`python -m pip install -e ".[share]"`, which adds Pillow) link
-previews in chat apps and X show that result's own chart. The command also prints a badge line for a README or a post.
-Anyone with the link can see it; search engines are asked to leave it out unless you add `--public`. Add
-`--with-script` so others can run it with `photontest share rerun ID`, or `--hide-symbols`. Pages use the
-photonresearch.dev paper look; `--theme dark` gives a dark page. `photontest share list`
-and `photontest share delete ID` manage your links. PhotonDesk has a Share button on every finished run, and agents
-can prepare a page with the MCP tool `share_preview`; they can publish it only when you started the server with
-`--enable-sharing`.
+- [Backtest many strategies in one account](https://photonresearch.dev/photontest/multi-strategy-backtest)
+- [Combine trading strategies into one portfolio](https://photonresearch.dev/photontest/combine-trading-strategies)
+- [Multi-asset backtesting in Python: stocks, futures, crypto](https://photonresearch.dev/photontest/multi-asset-backtesting-python)
+- [Portfolio backtesting in Python](https://photonresearch.dev/photontest/portfolio-backtesting-python)
+- [Backtest a rule on many stocks at once](https://photonresearch.dev/photontest/backtest-multiple-stocks)
+- [Backtest a strategy with Claude or ChatGPT](https://photonresearch.dev/photontest/backtest-with-claude)
+- [Find the look-ahead](https://colab.research.google.com/github/photon-research/photontest/blob/main/examples/notebooks/look_ahead.ipynb), a notebook lesson on random prices
 
-### Next steps
+## More that is free
 
-- Your own idea: [Scripts on one page](https://github.com/photon-research/photontest/blob/main/docs/guides/SCRIPTS_ON_ONE_PAGE.md)
-  has a complete short script on free prices, the twenty words used most, and when orders fill.
-- Script, Python, desktop app or AI agent? [Which way should I use?](https://github.com/photon-research/photontest/blob/main/docs/guides/WHICH_WAY.md)
-  says which to pick, and explains 20 words we use.
-- AI agents: `photontest quickstart --json`, or the MCP server's `run_quickstart`
-  tool (`photontest-mcp --profile rts --data-root DIR`; after a `pip` install,
-  add it with `python -m pip install "photontest[mcp]"`).
-  See the [agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md).
-- Claude Code plugin (the [backtesting skill](https://github.com/photon-research/photontest/blob/main/skills/photontest-backtest/SKILL.md)
-  and the MCP server together): `/plugin marketplace add photon-research/photontest`, then
-  `/plugin install photontest@photon-research`. Other agents: `npx skills add photon-research/photontest`.
-- More books and recipes: the [examples](https://github.com/photon-research/photontest/blob/main/examples/README.md). They run from a
-  clone of this repository (see the [setup guide](https://github.com/photon-research/photontest/blob/main/SETUP.md)), for example the
-  same book in Python: `python -m examples.quickstart.classic_etf_portfolio`.
-- Your own script on your own data (for a script without its own `DataFile`
-  line; `--bind SOURCE=LOCAL` maps one):
-
-```bash
-photontest -test strategy.rts --data ./daily_bars.parquet --output ./results
-```
-
-Installing from source (to change PhotonTest or build the Rust core yourself) is
-in the [setup guide](https://github.com/photon-research/photontest/blob/main/SETUP.md).
+- **AI agents.** An MCP server and command-line tools with JSON output. See below.
+- **RealTest-style scripts.** Many existing `.rts` scripts run as they are. See below.
+- **Order sheets.** `photontest -orders` writes the orders for the next session,
+  for you to place by hand. `photontest evening` makes them each evening
+  [from what you really hold](https://github.com/photon-research/photontest/blob/main/docs/guides/EVENING_RUN.md).
+- **Weight books.** [Build target weights](https://github.com/photon-research/photontest/blob/main/docs/guides/WEIGHT_BOOKS.md)
+  from small Python functions.
+- **Your own code and data.** Indicators in Python or Rust, bars from any source
+  you can read into pandas: `photontest -test strategy.rts --data ./daily_bars.parquet`.
+- **Share a result.** `photontest share` makes a [web page from a finished run](https://github.com/photon-research/photontest/blob/main/docs/guides/QUICK_START.md#share-a-result-by-link).
+  It shows you what would go out, and asks first.
 
 ## Use it from an AI agent (MCP)
 
 [![PhotonTest MCP server](https://glama.ai/mcp/servers/photon-research/photontest/badges/score.svg)](https://glama.ai/mcp/servers/photon-research/photontest)
 
-The MCP server starts with `photontest mcp --profile rts` (in Claude Code:
-`claude mcp add photontest -- photontest mcp --profile rts`). That profile has the script tools, which is what most
-agents need. Leave it out to get every tool.
-It is in the official MCP Registry as `io.github.photon-research/photontest` and on
-[Glama](https://glama.ai/mcp/servers/photon-research/photontest), where you can browse its tools and check its
-quality score before installing.
+```bash
+claude mcp add photontest -- photontest mcp --profile rts
+```
+
+Other MCP clients run the same `photontest mcp --profile rts` command. This
+profile has the script tools, which is what most agents need; leave it out for
+every tool. After a `pip` install, add the server with
+`python -m pip install "photontest[mcp]"`.
+
+- Claude Code plugin (the [backtesting skill](https://github.com/photon-research/photontest/blob/main/skills/photontest-backtest/SKILL.md)
+  and the MCP server together): `/plugin marketplace add photon-research/photontest`, then
+  `/plugin install photontest@photon-research`. Other agents: `npx skills add photon-research/photontest`.
+- Docs for agents: [llms.txt](https://github.com/photon-research/photontest/blob/main/llms.txt), the [agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md)
+  and the [cookbook](https://github.com/photon-research/photontest/blob/main/docs/agent/COOKBOOK.md).
+- With PhotonLive Pro, the tools that change live trading stay off until you
+  switch them on.
 
 ## Coming from RealTest
 
@@ -245,17 +275,33 @@ lists the rules PhotonTest applies and what it does not support.
 
 PhotonTest is not affiliated with RealTest or its maker.
 
+## How it compares
+
+No single backtester is best for everyone. All six can run several strategies in
+one account; they differ in focus. This is a short reading of each project's own
+docs, December 2026.
+
+| If you want | Look at |
+|---|---|
+| Several strategies in one account, with shared cash and costs, as `.rts` scripts or Python | **PhotonTest** |
+| Many settings of one rule tested fast, in NumPy style | vectorbt |
+| Event-driven trading on many venues, crypto and brokers | NautilusTrader |
+| A Python library with years of examples | backtrader |
+| A cloud platform with many brokers and options | QuantConnect LEAN |
+| Crypto first, with a self-hosted dashboard | Jesse |
+
+The [full comparison](https://photonresearch.dev/photontest/compare) covers
+licenses, live trading, markets and platforms, and links each tool's own docs.
+
 ## Free and paid
 
-- **Free (MIT license):** everything in this repository. Backtesting,
-  research, order sheets and commercial use of backtests are all free.
-- **PhotonLive Pro** (paid, with a free 30-day trial): paper and live trading
-  on your own server with Alpaca and Binance USD-M, and Interactive Brokers
-  through PhotonOMS; unattended runs; PhotonOMS for several books on one
-  account; and the live screens in PhotonDesk and live tools in the MCP server.
-  It is not part of the free package: buyers get a private repository with
-  PhotonTest and PhotonLive Pro together, under its own license. Write to
-  photonresearchhq@gmail.com for a trial.
+| | Free, MIT license | PhotonLive Pro, paid |
+|---|---|---|
+| What | everything in this repository | the live part, in a private repository for buyers |
+| Backtests, robustness tests, PhotonDesk, MCP server, order sheets | yes, for commercial use too | yes |
+| Paper and live trading on your own server | | Alpaca, Binance USD-M, and Interactive Brokers through PhotonOMS |
+| Several books on one account, live screens and live tools | | yes |
+| Trial | | free for 30 days, and paper trading stays free after it; real money needs a license: write to photonresearchhq@gmail.com |
 
 ## What it covers
 
@@ -272,17 +318,13 @@ PhotonTest is not affiliated with RealTest or its maker.
 
 ## Documentation
 
-- [Documentation index](https://github.com/photon-research/photontest/blob/main/docs/CURRENT_DOCUMENT_MAP.md)
+- [Which way should I use?](https://github.com/photon-research/photontest/blob/main/docs/guides/WHICH_WAY.md) Script, Python, desktop app or AI agent, and the words used here
 - [Quick start with Python](https://github.com/photon-research/photontest/blob/main/docs/guides/QUICK_START.md)
-- [Which way should I use?](https://github.com/photon-research/photontest/blob/main/docs/guides/WHICH_WAY.md), with a list of the words we use
-- [Examples index](https://github.com/photon-research/photontest/blob/main/examples/README.md)
-- [Can I trade my style with this?](https://github.com/photon-research/photontest/blob/main/docs/LIMITATIONS.md) What PhotonTest does well and what it cannot do
-- [Supported platforms](https://github.com/photon-research/photontest/blob/main/docs/SUPPORTED_PLATFORMS.md)
-- [Weight books](https://github.com/photon-research/photontest/blob/main/docs/guides/WEIGHT_BOOKS.md) for portfolios that say how much to hold
 - [Scripts on one page](https://github.com/photon-research/photontest/blob/main/docs/guides/SCRIPTS_ON_ONE_PAGE.md), then the full [RTS language guide](https://github.com/photon-research/photontest/blob/main/docs/RTS_LANGUAGE.md) and [expression reference](https://github.com/photon-research/photontest/blob/main/docs/reference/DSL_REFERENCE.md)
+- [Examples](https://github.com/photon-research/photontest/blob/main/examples/README.md), more books and recipes
+- [Can I trade my style with this?](https://github.com/photon-research/photontest/blob/main/docs/LIMITATIONS.md) What PhotonTest does well and what it cannot do
 - [Selector-first guide](https://github.com/photon-research/photontest/blob/main/docs/guides/SELECTOR_FIRST_GUIDE.md) for ranking a stock universe before testing entries
-- [PhotonDesk](https://github.com/photon-research/photontest/blob/main/photondesk/README.md) and the [AI agent guide](https://github.com/photon-research/photontest/blob/main/docs/agent/README.md)
-- [Contributing](https://github.com/photon-research/photontest/blob/main/CONTRIBUTING.md)
-- [Legal](https://photonresearch.dev/legal)
+- [PhotonDesk](https://github.com/photon-research/photontest/blob/main/photondesk/README.md), [supported platforms](https://github.com/photon-research/photontest/blob/main/docs/SUPPORTED_PLATFORMS.md), [setup from source](https://github.com/photon-research/photontest/blob/main/SETUP.md)
+- [All documents](https://github.com/photon-research/photontest/blob/main/docs/CURRENT_DOCUMENT_MAP.md), [contributing](https://github.com/photon-research/photontest/blob/main/CONTRIBUTING.md), [legal](https://photonresearch.dev/legal)
 
-Release news and the four free portfolios by email: [photonresearch.dev/photontest#subscribe](https://photonresearch.dev/photontest#subscribe)
+Release news and the four free portfolios by email: [photonresearch.dev/photontest](https://photonresearch.dev/photontest#subscribe)

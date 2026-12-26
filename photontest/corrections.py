@@ -145,7 +145,7 @@ CORRECTIONS = [
 #: In the list are look aheads, a wrong symbol, a limit or stop that was not kept, and what concerns somebody's scripts.
 #: Corrections without an entry, and why. "stops": today's check refuses such a script and names the line. "rare": none of 4,900 script
 #: files is concerned; every entry is code somebody must keep right. "tiny": 2 of 21,932 trades of one book and none of another, and a
-#: note on every script with a stop is read by nobody. "data": only the table of prices shows it (a column's type), never the script. "its code":
+#: note on every script with a stop is read by nobody. "data": only the table of prices shows it (a column's type, a day outside the members, a missing bar), never the script. "its code":
 #: only the block's own Python code shows whether it reads that. "no result":
 #: nothing was saved that could be wrong. "one entry": the entry of the line before it names this case too.
 LEFT_OUT = {
@@ -157,8 +157,12 @@ LEFT_OUT = {
     "PhotonDesk, Robustness, fixed walk-forward": "walk-forward", "Agents, `run_rolling_oos_test`": "walk-forward",
     "A training window counts its first day too": "walk-forward",
     "A stop or limit exactly at a bar's high or low": "tiny", "Numbers stay numbers.": "data",
+    "After a day without a bar an exit looked at the empty day.": "data",
+    "Two PhotonTest programs that started together on a new version": "rare",
     "A block of your own that reads `returns`": "its code",
     "The look-ahead check no longer raises a false alarm": "no result", "If such a book trades live or on paper": "no result",
+    "Rule strategies on data with changing members now run": "data", "`#Rank`, `#Avg` and the like count members only": "data",
+    "The same inside `Daily(...)`, `Weekly(...)`": "data", "A blank in the column counts as \"no member\"": "data",
     "A misspelled limit in `stats_groups`": "one entry", "Live with `core: python` is not cured yet:": "no result",
     "MAE and MFE in a rule work by themselves": "rare",
     "Formulas (behaviour change): `clamp(x, lo, hi)`": "rare", "RTS weights books (`DynamicSizing` with `TargetNextOpen`": "rare",

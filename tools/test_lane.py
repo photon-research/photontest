@@ -126,8 +126,11 @@ def main() -> int:
         by_shard = selection["pytest_by_shard"]
         pooled = sorted({path for shard, tests in by_shard.items() if shard not in SEPARATE_SHARDS for path in tests})
         print(f"{len(paths)} changed file(s), shards {', '.join(selection['shards']) or 'none'}", flush=True)
-        if pooled:
-            runs.append(("tests", [*pytest, *pooled], env))
+        desk = [path for path in pooled if path.startswith("photondesk/")]  # its conftest.py stops a call with tests/
+        if tests := [path for path in pooled if path not in desk]:
+            runs.append(("tests", [*pytest, *tests], env))
+        if desk and "photondesk-backend" not in by_shard:
+            runs.append(("photondesk-tests", [*pytest, *desk], backend))
         for shard in SEPARATE_SHARDS:
             if by_shard.get(shard):
                 runs.append((shard, [*pytest, *by_shard[shard]], backend))

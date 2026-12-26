@@ -12,10 +12,9 @@
 # Enable:  photontest-live enable <deployment_id> --yes
 # -----------------------------------------------------------------------
 # Why each setting: a futures book takes daily next_open target owners only, on the Rust core; each symbol names
-# its root and point value in instrument_metadata_by_symbol (the backtest reads the same block); FuturesMargin and
-# roll costs stay backtest-only (live cash is principal). PhotonTest sends no roll orders yet: once a held contract
-# is past its switch date (the futures_roll_due warning), roll it by hand, opening the current contract first and
-# then closing the old one (or disable the deployment for the roll), or go flat.
+# its root and point value in instrument_metadata_by_symbol (the backtest reads the same block and lists its rolls by
+# it); FuturesMargin stays backtest-only (live cash is principal). PhotonTest sends no roll orders yet: from
+# a contract's switch date each event names the two orders to send by hand (docs/live/REFERENCE.md, "Rolling by hand").
 
 daemon:
   host: "127.0.0.1"
@@ -48,6 +47,7 @@ deployments:
         market: futures
         timeframe: 1d
         options: {session: rth}
+        symbol_mapping: {MES.n.0: MES, MNQ.n.0: MNQ}   # PhotonData stores a continuous series under its root
     risk:
       symbols: [MES.n.0, MNQ.n.0]
     portfolio_options:

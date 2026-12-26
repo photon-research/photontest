@@ -8,8 +8,9 @@ Invariants / gotchas:
   ``drop_stale_engine_caches``: it deletes compiled Numba code whose sources changed.
 """
 
-from .numba_cache import drop_stale_engine_caches
+from .numba_cache import drop_stale_engine_caches, one_file_per_entry
 
+one_file_per_entry()
 drop_stale_engine_caches()
 
 from .options import validate_photon_options  # noqa: E402

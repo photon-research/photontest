@@ -1861,99 +1861,6 @@ def _stats_groups_from_imported_groups(imported_config: Mapping[str, Any]) -> di
     return stats_groups
 
 
-def _lookup_case_insensitive(mapping: Mapping[str, Any], key: str) -> Any:
-    for item_key, value in mapping.items():
-        if str(item_key).lower() == key.lower():
-            return value
-    return None
-
-
-def _split_top_level_args(value: str) -> list[str] | None:
-    args: list[str] = []
-    depth = 0
-    start = 0
-    for idx, char in enumerate(value):
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                return None
-        elif char == "," and depth == 0:
-            args.append(value[start:idx].strip())
-            start = idx + 1
-    if depth != 0:
-        return None
-    args.append(value[start:].strip())
-    return args
-
-
-def _static_truthy_expression(value: Any, context: Mapping[str, Any], stack: frozenset[str] = frozenset()) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return bool(value)
-    if value is None:
-        return None
-    expr = str(value).strip()
-    if not expr:
-        return None
-    lowered = expr.lower()
-    if lowered in {"true", "yes", "on"}:
-        return True
-    if lowered in {"false", "no", "off"}:
-        return False
-    try:
-        return bool(float(expr))
-    except ValueError:
-        pass
-
-    if lowered.startswith("if(") and expr.endswith(")"):
-        args = _split_top_level_args(expr[3:-1])
-        if args is None or len(args) != 3:
-            return None
-        condition = _static_truthy_expression(args[0], context, stack)
-        if condition is None:
-            return None
-        return _static_truthy_expression(args[1] if condition else args[2], context, stack)
-
-    for op in ("==", "!=", "="):
-        if op not in expr:
-            continue
-        left, right = (part.strip() for part in expr.split(op, 1))
-        left_value = _static_truthy_expression(left, context, stack)
-        right_value = _static_truthy_expression(right, context, stack)
-        if left_value is None or right_value is None:
-            return None
-        equal = left_value == right_value
-        return equal if op in {"==", "="} else not equal
-
-    context_value = _lookup_case_insensitive(context, expr)
-    if context_value is None:
-        return None
-    context_key = next((str(k).lower() for k in context.keys() if str(k).lower() == lowered), lowered)
-    if context_key in stack:
-        return None
-    return _static_truthy_expression(context_value, context, stack | {context_key})
-
-
-def _derived_allow_opposite_same_sym(imported_config: Mapping[str, Any]) -> bool | None:
-    library_raw = imported_config.get("library")
-    parameters_raw = imported_config.get("parameters")
-    library = library_raw if isinstance(library_raw, Mapping) else {}
-    parameters = parameters_raw if isinstance(parameters_raw, Mapping) else {}
-    raw_value = _lookup_case_insensitive(library, "allow_opposite_same_sym")
-    if raw_value is None:
-        raw_value = _lookup_case_insensitive(parameters, "allow_opposite_same_sym")
-    if raw_value is None:
-        return None
-
-    context: dict[str, Any] = {}
-    context.update({str(key): value for key, value in parameters.items()})
-    context.update({str(key): value for key, value in library.items()})
-    return _static_truthy_expression(raw_value, context)
-
-
 def _with_script_columns(script_options: Mapping[str, Any] | None, given: Mapping[str, Any] | None) -> dict[str, Any]:
     """``given`` engine options to lay over a script's; given ``feature_providers`` are added after the script's
     ``Column(...)`` items (``photontest.columns``) instead of replacing them. A given ``None`` or ``""`` adds none."""
@@ -2033,10 +1940,6 @@ def _engine_options(imported_config: Mapping[str, Any], manifest: Mapping[str, A
             opts.setdefault("rt_execution_warmup", False)
         if not settings_authored:
             opts.setdefault("rt_library_nan_if_condition", source_use_available_bars is None)
-    if "allow_opposite_same_sym" not in opts:
-        derived_allow_opposite = _derived_allow_opposite_same_sym(imported_config)
-        if derived_allow_opposite is not None:
-            opts["allow_opposite_same_sym"] = derived_allow_opposite
     imported_stats_groups = _stats_groups_from_imported_groups(imported_config)
     opts.setdefault("stats_groups", imported_stats_groups)
     if not opts["stats_groups"]:

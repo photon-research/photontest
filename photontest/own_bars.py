@@ -87,6 +87,16 @@ class OwnRows:
         """The rows of a gappy column's bars."""
         return self.rows[:int(self.counts[slot]), slot]
 
+    def before(self, j: int, row: int) -> int:
+        """The row of column ``j``'s last bar before ``row``, which need not be a bar itself (-1: none). A live feed
+        miss is one, with an unknown value."""
+        slot = int(self.slot[j])
+        if slot < 0:
+            return row - 1
+        rows = self.own(slot)
+        place = int(np.searchsorted(rows, row))
+        return int(rows[place - 1]) if place else -1
+
     def lag_rows(self, bar: int, count: int) -> np.ndarray:
         """Per gappy column, the row ``count`` own bars before ``bar`` (-1: none)."""
         place = self.pos[bar]

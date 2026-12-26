@@ -139,7 +139,7 @@ symbols"). That option works from Python (`pt.run_backtest`, `pt.run_rts`) and i
 in `engine_options` and there is no RTS syntax for it, so run such a book from Python. A late live value gives the
 recoverable reason `series_value_stale:<name>`.
 A live futures book (PhotonOMS on IBKR, daily `next_open` target owners) reports its futures faults by root or
-research symbol in the same reasons: `futures_roll_due:<symbol>` (warning) and `futures_roll_overdue:<symbol>`,
+research symbol in the same reasons: `futures_roll_due:<symbol>:<the two orders>` (warning) and `futures_roll_overdue:<symbol>:...`,
 `futures_contracts_conflict:<root>`, `futures_contract_mismatch:<symbol>` (critical; `docs/live/REFERENCE.md`,
 "Futures books").
 

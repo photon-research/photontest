@@ -12,14 +12,15 @@ import pandas as pd
 
 from photontest.metrics.trade_metrics import closed_by
 
-BOOK_COLOR = "#7aa2f7"
-SPY_COLOR = "#e0af68"
-EW_COLOR = "#8b949e"
+BOOK_COLOR = "var(--book)"
+SPY_COLOR = "var(--spy)"
+EW_COLOR = "var(--ew)"
 NAMES = {"book": "Book", "spy": "SPY", "equal_weight": "Equal weight"}
 
 _CSS = """
 :root { color-scheme: dark; --page: #0f1115; --card: #161a22; --line: #232a36; --code: #1c2230; --text: #e6e8eb;
-        --muted: #9aa3ad; --head: #c0caf5; --link: #7dcfff; --pos: #9ece6a; --neg: #f7768e; --faint: #7a828c; }
+        --muted: #9aa3ad; --head: #c0caf5; --link: #7dcfff; --pos: #9ece6a; --neg: #f7768e; --faint: #7a828c;
+        --book: #7aa2f7; --spy: #e0af68; --ew: #8b949e; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont,
        "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
@@ -54,13 +55,16 @@ svg text { fill: var(--muted); font-size: 12px; }
 .chart { overflow-x: auto; } .chart svg { min-width: 640px; display: block; }
 footer { margin-top: 40px; color: var(--faint); font-size: .85rem; border-top: 1px solid var(--line); padding-top: 14px; }
 """
-# The quickstart page is always dark; a test's report follows the reader's system.
-_LIGHT_CSS = """
-@media (prefers-color-scheme: light) {
-  :root { color-scheme: light; --page: #f6f7f9; --card: #ffffff; --line: #dfe3e8; --code: #eceff3; --text: #1b1f24;
-          --muted: #59636e; --head: #24346b; --link: #0b62a8; --pos: #2f7d1f; --neg: #c0263f; --faint: #6b7480; }
-}
+# The paper look of photonresearch.dev. The quickstart page always has it; a test's report has it when the reader's system is light.
+_PAPER_CSS = """
+:root { color-scheme: light; --page: #f6f2e9; --card: #fbf8f2; --line: #d6cdbb; --code: #ece5d6; --text: #1c1b19;
+        --muted: #5f5a50; --head: #1c1b19; --link: #9c2c19; --pos: #2f6b3a; --neg: #b3361f; --faint: #6f695d;
+        --book: #1c1b19; --spy: #b3361f; --ew: #928366; }
+h1, h2 { font-family: "Source Serif 4", Georgia, serif; font-weight: 600; }
+.tile, .card { border-radius: 2px; }
+.banner { background: #f2dcd5; border-color: #b3361f; color: #7d2415; }
 """
+_LIGHT_CSS = f"@media (prefers-color-scheme: light) {{{_PAPER_CSS}}}\n"
 
 
 def _pct(value: float | None, digits: int = 1, signed: bool = False) -> str:
@@ -151,7 +155,7 @@ def _line_chart(series: Sequence[tuple[str, pd.Series, str]], *, log: bool, heig
             parts.append(f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="1.8"/>')
     if watermark:
         parts.append(f'<text x="{left + plot_w / 2:.0f}" y="{top + plot_h / 2:.0f}" text-anchor="middle" '
-                     f'style="font-size:44px;font-weight:700;fill:#f7768e;opacity:.35">{html.escape(watermark)}</text>')
+                     f'style="font-size:44px;font-weight:700;fill:var(--neg);opacity:.35">{html.escape(watermark)}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -242,7 +246,7 @@ def write_report(path: str | Path, summary: Mapping[str, Any], series: Mapping[s
                 "month's last five sessions.")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)}: PhotonTest quickstart report</title><style>{_CSS}</style></head>
+<title>{html.escape(title)}: PhotonTest quickstart report</title><style>{_CSS}{_PAPER_CSS}</style></head>
 <body><main>
 <div class="muted small">PhotonTest quickstart report{' · MADE-UP PRICES, not market data' if made_up else ''}</div>
 <h1>{html.escape(title)}</h1>

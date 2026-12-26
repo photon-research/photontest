@@ -1,13 +1,14 @@
 # PhotonDesk
 
-A session-centric research GUI for [PhotonTest](../README.md) — strategy backtesting and analysis.
-
-**Status:** v0.1.0 (pre-release)
+The desktop app of [PhotonTest](../README.md): write a script, test it and read the result. It runs on your computer and
+opens in your browser. It ships with PhotonTest and has the same version number.
 
 ## Quick Start
 
-From a source checkout, follow the [source install](../README.md#quick-start).
-Use a fresh virtual environment if you previously installed a wheel.
+The one-line installer in the [README](../README.md#quick-start) brings PhotonDesk with it: run `photondesk`. With `pip`,
+add it with `python -m pip install "photontest[gui]"`.
+
+From a source checkout, follow the [source install](../SETUP.md). Use a fresh virtual environment if you previously installed a wheel.
 The built frontend ships with the source, so no Node.js is needed. From the repository root:
 
 ```bash
@@ -263,7 +264,7 @@ proxy:
 
 ```bash
 curl http://127.0.0.1:3201/api/health
-# {"status": "ok", "version": "0.1.0"}
+# {"status": "ok", "version": "0.12.2"}
 ```
 
 ### Environment Variables

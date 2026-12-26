@@ -2372,6 +2372,7 @@ def run_backtest(
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any] | list[dict[str, Any]]:
     from photontest.engine.rust import dispatch as rust_dispatch
+    from photontest.futures_contracts import add_rolls
     from photontest.tree._sleeve import sleeve_columns
     from photontest.user_frame import read_bar_size, read_frame, read_times_as_stamped
 
@@ -2418,12 +2419,14 @@ def run_backtest(
         options = {**(options or {}), "track_excursions": True}  # without it they read 0
     options = rust_dispatch.with_engine_default(options)
     if rust_dispatch.requested(options):
-        return _say_data_notices(rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _test_on_python), options)
+        results = rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _test_on_python)
+        return add_rolls(_say_data_notices(results, options), options)
     if (options or {}).get("_event_holdings"):
         raise ValueError("event holdings run on the Rust core only (core='rust' or 'rust_only')")
     if (options or {}).get("shrink_to_fit") is not None:
         raise ValueError("Settings ShrinkToFit runs on the Rust core only (core='rust')")
-    return _say_data_notices(_test_on_python(strategies, df_or_cache, initial_capital, options), options)
+    results = _test_on_python(strategies, df_or_cache, initial_capital, options)
+    return add_rolls(_say_data_notices(results, options), options)
 
 
 def _test_on_python(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapping[str, Any] | None) -> Any:

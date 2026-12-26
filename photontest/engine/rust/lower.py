@@ -353,6 +353,7 @@ class _Lowerer:
         self._stack: list[Any] = []
         self._self_refs: dict[Any, int] = {}
         self._lag = 0
+        self.members = False  # a cross-sectional function without a filter counts members only (lower())
         self._own_scope = False  # W18: lowering the sources written inside a script-memory call (own-bar lags)
 
     def text(self, text: Any) -> int:
@@ -667,6 +668,13 @@ class _Lowerer:
                     kinds = (self._width(fargs[0]), self._width(fargs[1]))
                     if "f64" not in kinds:
                         self._width_gap("fn:pow", node, kinds)  # NumPy's own float32 power is not correctly rounded
+                if lname == "round":
+                    # Round(x): np.round and Python's round agree, to the nearest whole number, ties to even. With
+                    # digits they do not (binary against decimal, and a float32 price rounds in float32).
+                    if len(fargs) > 1 and self.program.nodes[args[1]].op == "const" and self.program.nodes[args[1]].attr == 0:
+                        args = args[:1]
+                    if len(args) != 1:
+                        self.program.refusals["function:Round with digits"] += 1
                 if lname == "tanh":
                     # expr_eval's vector tanh is numpy's own routine (not the C library's): not reproduced.
                     self.program.refusals["function:tanh (numpy's own tanh)"] += 1
@@ -703,6 +711,8 @@ class _Lowerer:
                     args = self._post_process_source(args, fargs[0], kinds)
                     if kinds == ["f32"]:
                         name += "32"
+                if self.members and len(fargs) == 1:
+                    args = (*args, self.expr(A.Variable("is_in_universe")))  # [PY] library._default_filter
                 mode = self.rank_mode
                 if mode != self.raw_rank_mode:
                     # use_library_data_block: [PY] run.py ranks the Library (strategy cross-sectionals hoisted into
@@ -1428,12 +1438,17 @@ class _Lowerer:
         # availability) is indicators_v2._roll_std_2d over the symbol's own bars (apply_post_process, on_own_rows):
         # funcs.rs population_std, own.rs
         post_processed = not extern and (self.producer or (not self.clock and (self.in_library or self.in_data)))
+        if name == "stddev" and self.clock and not (extern or precomputed or self.producer
+                                                    or isinstance(period, AvailableBars)):
+            # a strategy's own clock: [PY]'s clock preparation post-processes it as a producer does (expr_eval.eval_row:
+            # float64, available bars, the clock's own bars), whatever UseAvailableBars says
+            post_processed, available, producer64 = True, True, True
         if name == "stddev" and not post_processed and (
                 not (precomputed or strict_library) or (self.clock and not precomputed)):
             # Ported: the prepared indicator (indicators_v2.stddev_2d: the float32 cache, or float64 in clock
             # preparation), a strict Library call on a price field (indicators_v2._roll_std_2d in float64), a
             # formula source in a strategy field (stddev_formula) and the post-processed forms above. A symbol
-            # Extern's formula and other clock forms are not ported.
+            # Extern's formula and a field's StdDev of an indicator or item on the test's own bars are not ported.
             self.program.refusals["series:StdDev outside a prepared base-clock indicator or a strategy field's "
                                   "price arithmetic"] += 1
         # Value-changing settings are hash-consed with the node. Tuple layout is
@@ -1632,7 +1647,7 @@ class _Lowerer:
                     out = (p.add(Node("round32", (new,), None, node.clock), set(flags)), "f32")
                 else:
                     out = (new, kind)
-            elif op in {"un-", "fn:abs", "fn:max", "fn:min", "fn:rt_max", "fn:rt_min", "fn:clamp", "fn:if", "fn:iif"}:
+            elif op in {"un-", "fn:abs", "fn:round", "fn:max", "fn:min", "fn:rt_max", "fn:rt_min", "fn:clamp", "fn:if", "fn:iif"}:
                 # selections: the value is one operand's, only the result type matters
                 visited = [visit(a) for a in node.args]
                 values = visited[1:] if op in {"fn:if", "fn:iif"} else visited
@@ -1907,7 +1922,7 @@ class _Lowerer:
                     return "f32"
                 if low in _SERIES_WINDOWS or low in _RT_WINDOWS or low in _RT_HELPERS:
                     return "f64"  # a post-processed window on a float64 copy
-                if low in ("abs", "min", "max", "rt_min", "rt_max", "clamp") and args:
+                if low in ("abs", "round", "min", "max", "rt_min", "rt_max", "clamp") and args:
                     return promote(*(self._width(arg) for arg in args))
                 if low in ("if", "iif") and len(args) == 3:
                     kinds = (self._width(args[1]), self._width(args[2]))
@@ -2391,7 +2406,7 @@ def reads_column_on_clock(program: Program, root: int) -> bool:
             continue
         seen.add(node_id)
         node = program.nodes[node_id]
-        if node.op == "clock_read" and node.attr == _COLUMN_READ:
+        if node.op == "clock_read" and node.attr == _COLUMN_READ and program.nodes[node.args[0]].attr != "is_in_universe":
             return True
         stack.extend(node.args)
     return False
@@ -2738,12 +2753,13 @@ def lower(strategies: list[Any], library: Mapping[str, Any],
           source_kinds: Mapping[str, str] | None = None, scheduled: bool | None = None,
           first_observed: bool | None = None, producer_plan: bool = True,
           unscheduled: tuple[bool, ...] | None = None, selectors_bound: bool = False,
-          event_columns: Callable[[], frozenset[str]] = frozenset) -> Program:
+          event_columns: Callable[[], frozenset[str]] = frozenset, members: bool = False) -> Program:
     """``scheduled``/``first_observed``: [PY] runs a clock context (without a declared calendar) for this run
     (spec.run passes the session context's; None derives it: an intraday test with expression clock bindings).
     ``producer_plan=False`` keeps every field on the base path (evalcheck's Library probes). ``event_columns``: gives the
     source's StoreValue event columns, lower-cased (``datasets.event_columns``), read only when a coarser clock reads
-    a StoreValue column; a coarser clock refuses them."""
+    a StoreValue column; a coarser clock refuses them. ``members``: the data has non-members (``is_in_universe``), so a
+    cross-sectional function without a filter of its own counts members only."""
     from photontest.engine.library import preprocess_library
     from photontest.engine.run import _inline_runtime_library_aliases_in_strategies, _runtime_library_keys
 
@@ -2757,6 +2773,7 @@ def lower(strategies: list[Any], library: Mapping[str, Any],
         strategies, {key: ast for key, ast in parsed.items() if key in runtime_keys},
     )
     lowerer = _Lowerer(library, data_definitions, parameters, base_timeframe, options, input_fields, named_clocks)
+    lowerer.members = members
     from photontest.engine.options import resolve_library_data_block
     if resolve_library_data_block(options):
         from photontest.engine.run import LIBRARY_DATA_ALIASES

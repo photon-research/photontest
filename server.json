@@ -7,20 +7,20 @@
     "url": "https://github.com/photon-research/photontest",
     "source": "github"
   },
-  "version": "0.12.0",
+  "version": "0.12.2",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "photontest",
-      "version": "0.12.0",
+      "version": "0.12.2",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
           "type": "named",
           "name": "--python",
           "value": "3.12",
-          "description": "The Rust core needs Python 3.12"
+          "description": "The Python version uvx runs PhotonTest with (3.10 or newer)"
         },
         {
           "type": "named",

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "photon-rust-core"
-version = "0.1.6"
+version = "0.1.7"
 description = "The fast Rust backtest core for PhotonTest"
 readme = "PYPI.md"  # not README.md: cargo would add it to the packaged Cargo.toml and so change the digest
 requires-python = ">=3.10"

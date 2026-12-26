@@ -281,15 +281,17 @@ def test_an_event_owner_reads_membership_on_each_events_decision_row():
     assert [(f[0], f[1], f[3]) for f in _external(_run([owner], frame))] == [(7, "next_open", 10.0)]
 
 
-def test_a_universe_column_beside_an_ordinary_strategy_is_refused_by_name():
-    from photontest.engine.rust.dispatch import RustFallbackRefused
-
+def test_a_universe_column_beside_an_ordinary_strategy_holds_for_both():
     frame = _frame(Q=[10] * 8)
     frame["is_in_universe"] = MEMBER
     ordinary = pt.AdvancedStrategy(name="ord", side="long", entry_setup="C > 0", exit_rule="BarsHeld >= 2",
                                    qty_type="shares", quantity=5, max_positions=1)
-    with pytest.raises(RustFallbackRefused, match=r"universe membership column \(is_in_universe\) beside an ordinary"):
-        _run([_owner("u", "Q"), ordinary], frame)
+    rows = _run([_owner("u", "Q"), ordinary], frame)
+    rules = next(row for row in rows if row.get("trades") and not row.get("target"))
+    decided = {row for row, member in enumerate(MEMBER) if member}
+    # the target trades at its decision row's close, the rule strategy at the next open
+    assert {fill[0] for fill in _external(rows) if fill[3] > 0} <= decided
+    assert {trade["entry_date"] - 1 for trade in rules["trades"]} <= decided
 
 
 # 4. The open decision never reads its execution bar (DESIGN 1b section 5, test c) -----------------------------------

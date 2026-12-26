@@ -70,6 +70,13 @@ impl OwnRows {
         self.rows.partition_point(|&r| (r as usize) <= to).saturating_sub(self.rows.partition_point(|&r| (r as usize) <= from))
     }
 
+    /// The symbol's last bar before `row`, which need not be a bar itself ([PY] OwnRows.before). A live feed miss is one.
+    #[inline]
+    pub fn before(&self, row: usize) -> Option<usize> {
+        let place = self.rows.partition_point(|&r| (r as usize) < row);
+        place.checked_sub(1).map(|k| self.rows[k] as usize)
+    }
+
     /// The row `count` own bars before `row`, or None.
     #[inline]
     pub fn lag(&self, row: usize, count: usize) -> Option<usize> {
@@ -238,6 +245,14 @@ mod tests {
         assert_eq!(own.offset_bar(Some(2), 0.).unwrap(), Some(2));
         assert_eq!(own.offset_bar(Some(4), 1.9).unwrap(), Some(3));
         assert_eq!(own.offset_bar(Some(4), N).unwrap(), None);
+    }
+
+    #[test]
+    fn the_bar_before_a_row_is_the_last_own_one() {
+        let own = OwnRows::of(&[N, 2., N, N, 5.]).map(|own| [0, 1, 2, 3, 4, 5].map(|row| own.before(row)));
+        assert_eq!(own.unwrap(), [None, None, Some(1), Some(1), Some(1), Some(4)]);
+        let stale = OwnRows::of(&[1., f64::from_bits(STALE_CLOSE_BITS), 3.]).unwrap();
+        assert_eq!(stale.before(2), Some(1), "a bar that was not delivered is a bar with an unknown value");
     }
 
     #[test]

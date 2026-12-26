@@ -568,6 +568,9 @@ fn run_backtest<'py>(
         d.set_item("event_open", PyArray1::from_vec(py, ev.open).reshape([n_rows, ev.n_sym])?)?;
         d.set_item("event_dry_rows", ev.dry_rows)?;
     }
+    if !spec.item_row.is_empty() {
+        d.set_item("item_row", PyArray1::from_vec(py, out.item_row).reshape([spec.item_row.len(), offsets.len() - 1])?)?;
+    }
     d.set_item("runtime_warnings", out.warnings)?;
     d.set_item("round_missing", out.round_missing)?;
     d.set_item("sub_tick", out.sub_tick)?;
@@ -705,6 +708,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_volume_shapes", true)?;
     m.add("supports_orders_export", true)?;
     m.add("supports_resting_orders_export", true)?;
+    // price_entry_children: the stop and target rows of unfilled entries; an older core ignores the flag.
+    m.add("supports_orders_entry_children", true)?;
     m.add("supports_orders_seed_export", true)?;
     m.add("supports_orders_step_inputs", true)?;
     m.add("supports_orders_seed_import", true)?;
@@ -713,6 +718,8 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("supports_orders_stale_symbols", true)?;
     // An older core ignores the deferred_entries field and would leave a broker entry unadopted.
     m.add("supports_orders_deferred_entries", true)?;
+    // An older core would hold a deferred futures entry without its symbol's margin.
+    m.add("supports_orders_deferred_margin", true)?;
     // An older core ignores the missed_open field and would fill exits whose orders were never sent.
     m.add("supports_orders_missed_open_rows", true)?;
     // W2-4: a live stop-limit entry's fill feedback (its physical fill on a bar that missed the trigger); an older

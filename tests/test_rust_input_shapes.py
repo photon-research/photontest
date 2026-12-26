@@ -139,7 +139,8 @@ def test_bar_counter_column_is_the_python_error_on_both_cores(column):
             run_backtest(_strategy("C > C[1]"), frame, 100_000., {"core": core})
 
 
-def test_partial_is_in_universe_mask_stays_refused():
+def test_partial_is_in_universe_mask_keeps_a_rule_strategy_to_the_members():
     frame = _plain_universe("is_in_universe")(_frame())
-    with pytest.raises(RustFallbackRefused, match="universe membership column"):
-        run_backtest(_strategy("C > C[1]"), frame, 100_000., {"core": "rust_only"})
+    rust = run_backtest(_strategy("C > C[1]"), frame, 100_000., {"core": "rust_only"})
+    script = run_backtest(_strategy("C > C[1] and is_in_universe > 0"), frame, 100_000., {"core": "rust_only"})
+    assert rust["trades"] and rust["trades"] == script["trades"]

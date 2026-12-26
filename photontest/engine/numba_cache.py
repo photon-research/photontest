@@ -58,3 +58,17 @@ def drop_stale_engine_caches() -> None:
     for module, sources in ENGINE_CACHES.items():
         stem = module[:-3]
         drop_stale_cache(__file__, sources, f"{stem}.*.nb[ic]", f"{stem}.sources.stamp")
+
+
+def one_file_per_entry() -> None:
+    """Numba numbers its data files by the list it has read. Two processes that compile at once can give one number to two
+    functions, and right after an upgrade a number can still hold older code: one then runs the other's code, and a comparison
+    answers wrongly without a word. Here a file is named after its entry and its source, so it only ever holds that code."""
+    from numba.core.caching import IndexDataCacheFile as Store
+
+    def save(self, key, data):
+        name = self._data_name(int(hashlib.sha256(self._dump((key, self._source_stamp))).hexdigest()[:15], 16))
+        self._save_data(name, data)
+        self._save_index({**self._load_index(), key: name})
+
+    Store.save = save

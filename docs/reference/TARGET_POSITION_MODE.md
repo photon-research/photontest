@@ -199,6 +199,11 @@ A target book on continuous futures symbols backtests on the Rust core with roll
   rules sleeve, and cash, equity and the ledger carry it. Neither form is added to the target's trade episodes
   (their P&L is the price P&L, commissions and dividends), as on the Python engine; for an authored `RollCost` this
   differs from a rules sleeve, whose trades include it.
+- **Which rolls the book has.** With a `root` per symbol in `instrument_metadata_by_symbol`
+  (`{root: MES, point_value: 5, roll_days_before_expiry: 7}`) the result lists them as `futures_rolls`: the day the
+  switch rule changes the contract, `from_contract`, `to_contract` and the net quantity of all target strategies after
+  that day's trades. Live uses the same rule. The list moves no money: costs are charged only as above, on the days
+  you supply.
 - **FuturesMargin.** Target fills keep principal accounting: the cash moves by the full notional of each fill, so
   equity, P&L and capital sizing are unchanged. Each opened lot keeps the FuturesMargin per contract evaluated at its
   decision row (frozen, like a rules entry's) and read with the side the lot opens; a working remainder carried to a

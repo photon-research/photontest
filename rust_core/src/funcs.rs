@@ -49,7 +49,7 @@ impl FunctionOptions {
 
 pub fn known(name: &str) -> bool {
     matches!(name, "sum" | "ma" | "ema" | "rt_sum" | "rt_ma" | "highest" | "lowest" | "roc"
-             | "atr" | "adx" | "cci" | "rsi" | "percentrank" | "rt_percentrank" | "rt_round"
+             | "atr" | "adx" | "cci" | "rsi" | "percentrank" | "rt_percentrank" | "rt_round" | "round"
              | "bbtop" | "bbbot" | "rt_percentrankn" | "stddev")
         || prepared_family(name)
         || crate::window::known(name)
@@ -1081,6 +1081,7 @@ pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
         }
         return Ok(out);
     }
+    if name == "round" { return Ok(cols[0].iter().map(|v| v.round_ties_even()).collect()); }
     if name == "rt_round" {
         if !(1..=3).contains(&cols.len()) { return Err("rt_round requires value[, step[, direction]]".into()); }
         return Ok((0..n).map(|i| {

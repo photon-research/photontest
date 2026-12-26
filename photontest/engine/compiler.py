@@ -3443,7 +3443,9 @@ def _compile_portfolio(
         )
         # An entry without a written time that is decided on the bar before fills on the next bar too.
         carry_missing = carry_missing and position_mode != "target" and (
-            entry_time in {"next_open", "intraday"} or entry_time is None and bool(use_prev))
+            entry_time in {"next_open", "intraday"} or entry_time is None and bool(use_prev)
+            # at the next close only on the test's bars: a coarser clock has its own route above
+            or entry_time == "next_close" and not scheduled_clock)
         if carry_missing and not live_decision_row:
             available = _entry_bar_availability()
             carry_from_malformed_setup = permissive_data and not scheduled_clock and symbol_clock_plans is None

@@ -157,10 +157,10 @@ def test_a_held_ending_warns_once_per_handler_not_on_every_later_row(lifecycle, 
 
 @pytest.mark.parametrize("core", ENGINES)
 def test_a_gap_that_resumes_keeps_its_per_row_warnings(core):
-    # G1 control: appended row 7 makes rows 4-6 a gap, not an ending, so its warnings stay per row.
+    # G1 control: appended row 7 makes rows 4-6 a gap, not an ending, so its warnings stay per row. Only the rule has
+    # them: stop and limit read END's own last bar (row 3) on rows 5-7, so they have a value (test_previous_own_bar).
     state, _ = _levels_run(core, True, append=True)
-    bars = _runtime_bars(state)
-    assert bars["exit_stop_level"] == bars["exit_limit_level"] == bars["exit_rule_eval"] == list(range(5, 8))
+    assert _runtime_bars(state) == {"exit_rule_eval": [5, 6, 7]}
     assert not any("later rows not reported" in w["message"] for w in state.runtime_warnings)
 
 

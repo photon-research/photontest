@@ -25,7 +25,7 @@ GB = 1024 ** 3
 WORKER_MEMORY = 4 * GB  # a floor per run; a big intraday panel takes far more (measure one run first)
 LOW_DISK = 5 * GB
 #: The Rust core this release was built with: its version and the digest of its sources (``rust_source_digest``).
-CORE_VERSION, CORE_DIGEST = "0.1.6", "7a7fd712c2dc4efb"
+CORE_VERSION, CORE_DIGEST = "0.1.7", "ec561e83b719eba2"
 REBUILD_FIX = ("reinstall the Rust core: pip install --force-reinstall photon-rust-core; "
                "from a source checkout, pip install ./rust_core (needs rustup). Python 3.10+")
 INSTALL_FIX = ("install the Rust core: pip install photon-rust-core; from a source "

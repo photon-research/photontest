@@ -290,6 +290,7 @@ def aggregate_to_timeframe(base_df: pd.DataFrame, target_tf_minutes: int,
     bars_per_period = target_tf_minutes // base_tf_minutes
     bound = [column for column in base_df.attrs.get("dataset_columns") or () if column in base_df.columns]
     events = event_columns(base_df) if bound else frozenset()
+    bound += [column for column in ("is_in_universe",) if column in base_df.columns]
     df = base_df[["O", "H", "L", "C", "V", *bound]].copy().reset_index()
     df.loc[df[["O", "H", "L", "C"]].isna().all(axis=1), "V"] = np.nan  # a padding row's volume is no bar's
     unique_dates = np.sort(df["date"].unique())

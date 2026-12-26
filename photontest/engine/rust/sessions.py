@@ -224,6 +224,9 @@ def prepare(frame, strategies, options):
             raise RustUnsupported("supplied timeframe sources currently require one Daily DataFrame")
         if primary.intersection(supplied["1d"].index.get_level_values("symbol")):
             raise RustUnsupported("supplied Daily values for primary-source symbols are not supported yet")
+        if "is_in_universe" in frame.columns and not (frame["is_in_universe"].astype("float64") > 0).all():
+            raise RustUnsupported("symbols that have daily bars only cannot be joined to data with a membership column (is_in_universe): "
+                                  "the daily bars do not say when such a symbol is a member")
         from photontest.engine.run import coerce_to_cache, _prepare_coarse_execution_bindings
         cache = coerce_to_cache(frame, options, strategies=strategies)
         cache, coarse, execution_mask, context = _prepare_coarse_execution_bindings(requested, cache, options, context)

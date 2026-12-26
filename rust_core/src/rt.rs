@@ -562,6 +562,7 @@ pub fn eval_with(
             let refs: Vec<&dyn Fn(usize) -> f64> = readers.iter().map(|b| b.as_ref()).collect();
             crate::window::at(name, &refs, &params, bar, first_row + bar, options.runtime_window, false)?
         }
+        Op::Func(name, _) if name == "round" => a(0)?.round_ties_even(),
         Op::Func(name, _) if name == "rt_round" && (1..=3).contains(&node.args.len()) => {
             // RealTest Round(value[, step[, direction]]) (realtest_math.round_to_step, funcs.rs rt_round)
             let v = a(0)?;

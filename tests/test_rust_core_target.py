@@ -505,7 +505,7 @@ REFUSED = {
     "stats_group_max_same_symbol": (
         [_target("t0")], {"stats_groups": [{"name": "g", "strategies": ["t0"], "max_same_symbol": 1}]},
         "MaxSameSymbol with a target member"),
-    "round_formula": ([_target("t0", "Round(C / C[3] * 10)")], {}, "Round is not in the fast engine yet"),
+    "round_formula": ([_target("t0", "Round(C / C[3] * 10, 2)")], {}, "Round with digits"),
 }
 
 

@@ -36,6 +36,7 @@ def test_readme_hero_image_shows_the_quickstart_book():
     hero = readme[:readme.index("## Quick start")]
     images = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", hero)
     raw = "https://raw.githubusercontent.com/photon-research/photontest/main/"  # absolute: the README is also the PyPI page
+    images = [image for image in images if image.startswith(raw)]  # the badges above it are not ours
     assert images and images[0] == raw + "docs/assets/photondesk_flagship_book.png"
     shown = re.findall(r"!\[[^\]]*\]\(" + re.escape(raw) + r"(docs/assets/[^)]+)\)", readme)
     assert len(shown) == 2 and all((ROOT / image).is_file() for image in shown)

@@ -1,0 +1,19 @@
+name: Something is wrong
+description: A wrong result, an error, or an install that does not work
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: The smallest script or code that shows it
+      description: Use free prices (DataSource Yahoo) or made-up ones, so others can run it. Please leave out keys and account numbers.
+      render: text
+  - type: input
+    attributes:
+      label: PhotonTest version and computer
+      description: The first lines of `photontest doctor`
+    validations:
+      required: true

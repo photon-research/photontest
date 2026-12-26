@@ -1,5 +1,132 @@
 # Changelog
 
+## 0.12.2
+
+Released 2026-12-26.
+
+### Check your old results: several programs at once right after an install or an upgrade
+
+- **Two PhotonTest programs that started together on a new version could mix up their compiled code.** The Python engine keeps compiled
+  functions on disk. Numba, which does that, could store one function under the name of another. A rule such as `C[1] == 9` was then
+  answered with another comparison in every later run, without a word. It needs a first use by several programs at once, for example a
+  sweep on the Python engine. Each function has a file of its own now, and code of an older version is never read for a new one.
+- If you ran sweeps on the Python engine right after an upgrade, run the best one again.
+
+### Check your old results: data in which a symbol misses bars
+
+- **After a day without a bar an exit looked at the empty day.** A stock with a halt or a hole, or a stock beside crypto, has no bar on some
+  rows. On its next bar these found nothing, and now read the stock's own last bar, on both engines:
+  - an `ExitStop` or `ExitLimit` that reads data (`C - 5`, `FillPrice - 2 * Atr`): the order did not rest on that day;
+  - an exit rule, stop or target at the next close: the exit was lost;
+  - `ExitStopQty` or `ExitLimitQty` that reads data, and the lot of a part when `QtyRound` is a formula;
+  - a commission or slip formula that reads data: it charged nothing;
+  - `ExitTradeValue` of an exit at the open: the saved value was empty.
+- Python strategies on the Python engine: an entry with `entry_time="next_close"` waits for the symbol's next bar with
+  `allow_missing_bar=True`, and on intraday bars with `allow_missing_bar=False` too, as one at the next open does.
+- **You are affected if** a symbol misses bars between its first and its last one, and a strategy has such an exit, cost, saved value or entry.
+  A fixed price or one from the fill alone (`FillPrice * 0.95`), `BarsHeld` and rules for the next open were right.
+- In live nothing changes: a bar that live did not get is no day without trading, and its value stays unknown.
+
+### More scripts on the fast engine
+
+- **These ran on the Python engine and run on the Rust core now**, with Python's results:
+  - `StdDev` of a formula, a Data item or a Library item on a strategy's own larger bars, for example
+    `StdDev(ROC(C, 1), 20)` of a Daily strategy on hourly bars.
+  - `QtyType: Fraction` in the next orders of a book, live or on paper.
+  - `photontest -orders` and `photontest evening` for a limit or stop entry with an `ExitStop` or `ExitLimit`: the core prices the stop
+    and the target that go with a buy that has not filled.
+  - A book, live or on paper, that learns late of an entry in a futures symbol with a margin from the symbol file.
+  - The Library values of a stop or target that is set when an entry fills. Such a book no longer starts the Python engine for them.
+  - `Round(x)` in a Python strategy: the nearest whole number, a half to the even one. `Round(x, digits)` stays on Python.
+  - `PriceRound` and `QtyRound` on a value very far from its step (over 20 digits). The run stopped with
+    "PriceRound decimal scale overflow".
+- **A window over a formula with the symbol's number runs on a strategy's own larger bars** on the Python engine. It stopped with
+  "'ClockRows' object has no attribute 'ndim'", for example a `StdDev` whose formula reads `Symbol`.
+- `photon-rust-core` 0.1.7.
+
+### The first report
+
+- The report of `photontest quickstart` has a new look. Its numbers and tables are the same.
+
+### Removed
+
+- The module `photontest.realtest_evaluation` is gone, with `normalize_realtest_trades` and its helpers for comparing trades and statistics, such
+  as `build_trade_match_table` and `compute_stats_from_trades`. Nothing in PhotonTest used them.
+
+## 0.12.1
+
+Not released by itself: it came out with 0.12.2.
+
+### Check your old results: tests with a membership column (`is_in_universe`)
+
+- **Rule strategies on data with changing members now run on the Rust core. Numbers move.** Until now such a test ran on the Python
+  engine, which also entered a symbol that became a member only on the day of the fill, which nobody knows at
+  the decision. Now a symbol is entered when it is a member on the decision row. An exit that reads an indicator also works for a
+  symbol that has left; Python gave it no value there, so the position waited.
+- **`#Rank`, `#Avg` and the like count members only, also for target strategies. Numbers move.** On the Rust core a target's rank counted
+  the symbols outside too. A filter you write yourself, `#Rank(C, V > 0)`, stays the whole filter, as on Python.
+- **The same inside `Daily(...)`, `Weekly(...)` and `TF(...)`, on both engines. Numbers move.** `Daily(#Avg(C))` counted every symbol, and
+  `Daily(#Avg(C, is_in_universe > 0))` stopped with an error. This hits only tests on bars shorter than the period, with such a function inside
+  the brackets. `Extern(~Daily, #Avg(C))` and a Data item with `BarSize: Daily` were right on Python.
+- **A blank in the column counts as "no member" on the Rust core**, whatever the type of the column.
+- **You are affected only if** your data has a column `is_in_universe` that is not 1 everywhere. Without it, or with members everywhere,
+  no number changes.
+
+### Live: a book on the exchange's own list goes on when a coin it holds leaves it
+
+- A rule book on the Rust core decided nothing any more, in any coin, for as long as it held one that had left the exchange's list, or
+  whose row there could not be read. Now the coin is not entered again, takes no position slot, and is sold by its rule. This holds for
+  hourly books with daily strategies, daily ranks or a `DailySetup` too, and for `Daily(...)` read from a daily file.
+
+### Live: a stop without a price keeps the shares and rings; it no longer sells
+
+- **What changes for you:** a strategy with `symbols` of its own, whose stop formula gave no value (its data was missing) or 0, had its whole
+  position sold at market at the next run. Now the shares are kept and `protection_uncovered` rings at the first run that finds it, on a
+  live book as critical every three hours, until the formula gives a price and the stop is back. You decide meanwhile. Planned exits
+  still go, a `disable` still sells such shares, and a stop with a price that the broker refuses still leads to the emergency sale.
+- **To be sold in that case, say so in the script:** `ExitRule: IsNaN(Width)` beside `ExitStop: FillPrice - Width` sells in tests and live.
+- For a strategy without `symbols` nothing changes: the shares are kept and nothing rings.
+- Four sales on days without any fault end with it, all beside a strategy with a stop and `symbols` of its own: of shares another strategy
+  had bought at the close, of what was just bought when `same_bar_entry_exit` is off, at the first run of a book started on shares it
+  already held, and of shares you bought by hand in such a stock (direct brokers). `validate` no longer warns of the first. Shares
+  bought by hand there ring `protection_uncovered` now, because no stop of the book covers them.
+
+### Live: a locked database costs one run, not two
+
+- When another program had locked a live book's database for more than 30 seconds, the run that was due failed, and the next one often failed
+  too, long after the lock was gone ("cannot start a transaction within a transaction"). Now the next run starts normally.
+
+### New
+
+- **Futures: a backtest lists its rolls.** With a `root` per symbol in `instrument_metadata_by_symbol`, a target book's result
+  has `futures_rolls`: the day, both contracts and the net quantity after that day's trades, by the rule live trades by. No
+  number of a result moves; roll costs are charged as before, only when you supply them.
+- **Live: a futures roll by hand, told step by step.** From the switch day each event names the two orders with their exact count
+  (`futures_roll_due`; it rings as `futures_roll_overdue` from the last session before the broker's expiry block). After a
+  half roll the next event says which orders are missing. `docs/live/REFERENCE.md`, "Rolling by hand", has each command. Do
+  not roll in TWS: the new contract would stay outside the book.
+
+### Fixes
+
+- **Live: a daily futures book on PhotonData follows its adjusted continuous series when that changes contracts.** The stored
+  bars and the model's entry prices move with it, as after a dividend. Before, the history kept a false jump of the price
+  gap between the two contracts (about 0.5 to 1% for index futures) until the next deploy, and a rule on an average could decide
+  otherwise than a backtest. Books already running follow after their next deploy.
+- **Live on Binance: a cancelled stop is no longer asked for again in every run.** For as long as its coin was held, each run asked the
+  exchange about each old stop, so runs grew longer every day. One that ended without a fill is let go after a day.
+- Live: a futures book that holds a later contract than its rule names (rolled early, then `roll_days_before_expiry` lowered)
+  keeps it. Before, it was told to roll back and its increases were refused.
+- Live: a futures book with `roll_cost_policy: apply` starts too: the broker's own fills carry the cost.
+- **Live: the flag `--drop-waiting-exits` is gone.** It was retired already and did nothing. A deploy or rollback request
+  that still sends `drop_waiting_exits`, or any other field the daemon does not know, is refused.
+- The example `futures_target_paper.yaml` names its series as PhotonData stores them; before, the book got no bars.
+- Helpers of the live package that nothing called are gone: `send_async`, `notify_alert` and `notify_kill_switch` of the notifiers, `get_last_price` of the data providers.
+
+### Live: the manual
+
+- The live manual says what a trade by hand does (it is never undone), names seven price settings and explains the rule labels in the code.
+- Eight old live pages, their two sample files and a check job without tests are gone.
+
 ## 0.12.0
 
 Released 2026-12-25.

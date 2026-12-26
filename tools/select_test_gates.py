@@ -55,6 +55,7 @@ PYTEST_BY_SHARD: dict[str, tuple[str, ...]] = {
     ),
     "futures": (
         "tests/test_futures_identity.py",
+        "tests/test_futures_rolls_by_rule.py",
         "tests/test_futures_roll_cost_preparation.py",
         "tests/test_engine_futures_roll.py",
         "tests/test_engine_futures_margin_photon.py",
@@ -584,7 +585,6 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_realtest_benchmark_cE.py",
             "tests/test_realtest_native_followups_cD.py",
             "tests/test_realtest_runtime_statistics_cD.py",
-            "tests/test_realtest_trade_normalization_details.py",
             "tests/test_rts_import.py",
             "tests/test_rts_import_reports_dropped_money_keys.py",
             "tests/test_scheduled_market_execution.py",
@@ -937,6 +937,7 @@ _RUST_CORE_REFERENCE_PATHS = (
     "photontest/order_timing.py",
     "photontest/account_models.py",
     "photontest/futures_identity.py",
+    "photontest/futures_contracts.py",
     "photontest/data.py",
     "photontest/timeframe",
     "photontest/shared_cache.py",
@@ -1116,6 +1117,7 @@ def _classify(path: str) -> set[str]:
         return {"packaging"}
     if normalized in {
         "photontest/account_models.py",
+        "photontest/futures_contracts.py",
         "photontest/futures_identity.py",
         "photontest/result_contract.py",
     } or normalized.startswith(
@@ -1128,6 +1130,8 @@ def _classify(path: str) -> set[str]:
         shards = {"financial"}
         if normalized == "photontest/account_models.py":
             shards.update(("dsl-compat", "live"))
+        if normalized == "photontest/futures_contracts.py":
+            shards.update(("futures", "live"))
         if normalized == "photontest/futures_identity.py":
             shards.update(("dsl-compat", "futures"))
         if normalized in _REALTEST_SHAPED_ENGINE_PATHS:

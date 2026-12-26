@@ -761,10 +761,17 @@ pub struct PortfolioSpec {
     /// The final row was appended by Orders mode to simulate next-bar market orders.
     #[serde(default)]
     pub orders_mode: bool,
+    /// [PY] OrdersCapture.price_entry_children: each unfilled stop or limit entry exports the stop and target that go
+    /// with it, priced as if it filled at its order price (spec.py _check_entry_children names what is refused).
+    #[serde(default)]
+    pub orders_entry_children: bool,
     /// Event holdings (private run option `_event_holdings`): record each row's holdings after its close and, after a dry-run
     /// open on a copy of the book priced at that row's close, after the next open (`engine::EventHoldings`).
     #[serde(default)]
     pub event_holdings: bool,
+    /// Private run option `_item_row`: return these formulas, (strategy, node), on every symbol's bar of the last row.
+    #[serde(default)]
+    pub item_row: Vec<(usize, Option<usize>)>,
     #[serde(default)]
     pub orders_step_inputs: Option<OrdersStepInputs>,
     /// A strategy may enter a symbol another strategy holds on the other side.
