@@ -148,7 +148,7 @@ export function ScriptResults({ run }: { run: RunResult }) {
 
 export function StatsHistory({ run }: { run: RunResult }) {
   const [open, setOpen] = useState(false);
-  const stats = run.rts?.tables.stats;
+  const stats = run.rts?.tables?.stats;
   const { table, error } = useStatsTable(run, open && !!stats);
   if (!stats) return null;
   return (

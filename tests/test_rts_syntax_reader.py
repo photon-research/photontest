@@ -200,11 +200,39 @@ def test_free_text_in_notes_and_comments_is_no_mistake(tmp_path):
     assert not _refusals(tmp_path, f"{_HEAD}Notes:\n    Side Short\n    N: 1\n    N: 2\nStrategy: A\n    // Side Short\n{_RULES}")
 
 
+@pytest.mark.parametrize("word", ["Notes", "TradeList", "Pyramiding"])
+def test_a_note_below_a_strategy_does_not_cut_it_off(tmp_path, word):
+    rules = "    EntrySetup: C > O\n"
+    rest = "    ExitRule: BarsHeld >= 1\n    Quantity: 10\n"
+    _, line, message = _refusals(tmp_path, f"{_HEAD}Strategy: A\n{rules}    {word}:\n        buys strength\n{rest}")[0]
+    assert line == 7 and f"starts a new section inside 'Strategy: A'" in message and "on one line, or after //" in message
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n{rules}{rest}Notes:\n    buys strength\n")  # a section of its own
+    assert not _refusals(tmp_path, f"Settings:\n    DataFile: bars.csv\n  Parameters:\n    N: 1\nStrategy: A\n{rules}{rest}")  # any indent
+
+
+@pytest.mark.parametrize("mark, close", [("{", "}"), ("/*", "*/")])
+def test_a_comment_that_is_never_closed_stops_at_its_line(tmp_path, mark, close):
+    rules = "    EntrySetup: C > O\n    {} leave after a day\n    ExitRule: BarsHeld >= 1\n"
+    ((_, _line, message),) = _refusals(tmp_path, f"{_HEAD}Strategy: A\n" + rules.replace("{}", mark))
+    assert "The comment that starts on line 7 of" in message and "is never closed" in message
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n" + rules.replace("{}", mark).replace("a day", f"a day {close}"))
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n{_RULES}Notes:\n    free text {mark} open\n")
+    assert not _refusals(tmp_path, f"{_HEAD}Strategy: A\n{_RULES}    // a line {mark} open\n")
+
+
+def test_a_group_with_a_limit_and_no_strategies_is_refused(tmp_path):
+    head = f"{_HEAD}Strategy: A\n{_RULES}Strategy: B\n{_RULES}"
+    ((_, _line, message),) = _refusals(tmp_path, head + "StatsGroup: G\n    MaxPositions: 1\n")
+    assert "StatsGroup 'G' has limits but no Using" in message and "write Combined:" in message
+    for group in ("StatsGroup: G\n    MaxPositions: 1\n    Using: A, B\n", "Combined:\n    MaxPositions: 1\n", "StatsGroup: G\n"):
+        assert not _refusals(tmp_path, head + group), group
+
+
 @pytest.mark.parametrize("group", ["StatsGroup: G", "Combined:"])
 def test_a_repeated_group_limit_stops_and_repeated_using_lines_join(tmp_path, group):
     head = f"{_HEAD}Strategy: A\n{_RULES}Strategy: B\n{_RULES}{group}\n"
     for first, second in (("MaxPositions", "maxpositions"), ("MaxExposure", "MaxGrossExp")):  # two names of one limit
-        ((_, line, message),) = _refusals(tmp_path, head + f"    {first}: 100\n    {second}: 200\n")
+        ((_, line, message),) = _refusals(tmp_path, head + f"    {first}: 100\n    {second}: 200\n    Using: A, B\n")
         assert line == 13 and f"'{second}' on line 13 repeats '{first}' on line 12 in the same {group.rstrip(':')}" in message
     joined = parse_rts_text(head + "    Using: A\n    MaxPositions: 1\n    using: B\n").stats_groups[0]
     assert joined.members == ["A", "B"] and joined.caps == {"max_positions": 1.0}

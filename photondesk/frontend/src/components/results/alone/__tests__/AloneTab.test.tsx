@@ -26,12 +26,13 @@ const trade = (strategy: string, symbol: string, entry: string, pnl: number) =>
 const RUN = { id: "r1", session_id: "s1", run_number: 3, status: "completed", kind: "rts_test", metrics: {},
   trades: [trade("Trend", "AAA", "2024-01-02", 100), trade("Dip", "BBB", "2024-01-03", -30)] } as unknown as RunResult;
 
+// As the server answers: units come without their trades, the book's own run included.
 const ANALYSIS: AloneAnalysis = {
   units: [
+    { variant_id: "portfolio", numbers: {}, status: "completed", unit: { kind: "portfolio", name: "Portfolio" }, metrics: { NetProfit: 70, Trades: 2 } },
     { variant_id: "1", numbers: {}, status: "completed", unit: { kind: "strategy", name: "Trend" },
-      metrics: { NetProfit: 250, CAGR: 0.05, MaxDD: 4, Sharpe: 0.9, Trades: 3 },
-      trades: [trade("Trend", "AAA", "2024-01-02", 100), trade("Trend", "CCC", "2024-01-05", 90), trade("Trend", "DDD", "2024-01-06", 60)] },
-    { variant_id: "2", numbers: {}, status: "completed", unit: { kind: "strategy", name: "Idle" }, metrics: { NetProfit: 0, Trades: 0 }, trades: [] },
+      metrics: { NetProfit: 250, CAGR: 0.05, MaxDD: 4, Sharpe: 0.9, Trades: 3 }, in_book: { trades: 1, net_profit: 100 } },
+    { variant_id: "2", numbers: {}, status: "completed", unit: { kind: "strategy", name: "Idle" }, metrics: { NetProfit: 0, Trades: 0 }, in_book: { trades: 0, net_profit: 0 } },
     { variant_id: "3", numbers: {}, status: "failed", unit: { kind: "statsgroup", name: "Broken" }, error: "Unknown strategy X" },
   ],
   missed_trades: [
@@ -74,6 +75,7 @@ describe("AloneTab", () => {
     expect(within(trend).getByText("250")).toBeTruthy();
     expect(within(trend).getByText("100")).toBeTruthy();
     expect(within(trend).getByText("2")).toBeTruthy();
+    expect(within(trend).queryByText("does nothing alone")).toBeNull();
     expect(within(parts).getByText("does nothing alone")).toBeTruthy();
     expect(within(parts).getByText("failed: Unknown strategy X")).toBeTruthy();
 

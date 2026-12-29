@@ -1,5 +1,119 @@
 # Changelog
 
+## 0.13.0
+
+Released 2026-12-29.
+
+### Check your old results: `UnrealizedPnL` in a rule of a futures strategy
+
+- **`UnrealizedPnL` in a rule left out the point value of the contract**, on both engines. With one contract of 50 dollars a point, 9 points up,
+  it read 9 and not 450, so `ExitRule: UnrealizedPnL > 100` never sold, without a word. It is the open profit in money now.
+- **You are affected if** a strategy names `UnrealizedPnL` (`unrealized_pnl` in Python) and holds futures or other symbols with a point value
+  other than 1. If you wrote the number in points to get around it, multiply it by the point value. `UnrealizedPct`, `S.M2M` and stocks were right.
+
+### Interest on idle cash
+
+- **`IdleCash: TBill` in Settings pays interest on the cash no position uses**, at the 13-week US Treasury bill rate of the day before (free
+  from Yahoo). `IdleCash: TBill - 0.5` pays half a percent a year less, and `IdleCash: 4` a fixed 4 percent. The interest is in the account's
+  curve and has its own line in the report, with the Sharpe of the returns above that rate.
+- No strategy needs `Compounded: True` for it, and one with `Compounded: False` buys the same sizes as without the word. It counts in tests
+  only: live, the broker pays its own interest.
+
+### Longer history for young funds
+
+- **`LongHistory: True` in an Import with `DataSource: Yahoo`** puts simulated daily bars before a fund's first real one, so a rule on TQQQ, UPRO
+  or TMF can be seen in the falls of 2000 and 2008. 2x, 3x and inverse funds come from the fund they multiply, with interest and fee; SPY,
+  QQQ, TLT, AGG, GLD, EFA, VNQ, IBIT and others from their index or an older mutual fund. Off unless written.
+- It is always marked: the run's notes name each fund, its source, its last simulated day and how far the same sum is from the real fund. The
+  report and PhotonDesk shade the simulated days, the key numbers stand beside those on real prices alone, and `trades.csv` says which
+  trades were entered on simulated bars.
+- Order sheets and live trading use real prices alone.
+
+### Results after tax
+
+- **`TaxRates: 37, 20` in Settings** (gains held up to one year, longer ones; or one number for all) adds
+  the annual return and the worst fall after tax, the tax paid, a line in the account chart and a table by year. A year's
+  net loss goes on into the next. Off unless you write it; no trade and no other number changes.
+
+### An account in your own currency
+
+- **`Currency: EUR` in Settings:** the account counts in euros, or any of about 30 currencies, and holds stocks quoted in others. Rules, stops and
+  limits read the stock's own prices; sizes, cash, costs and profit are converted at the daily rates of the European Central Bank, which
+  are free, or of a pair in the script's data. Each stock's currency comes from Yahoo or the `Currency` column of the symbol file, London's
+  pence included. The report says how much of the profit the exchange rates made, and shows SPY in the account's money.
+- `CommCurrency` works as in RealTest, `FxRatio` in formulas too, and `CurrencyCost: 3` charges 3 basis points for changing money.
+- A run on Yahoo prices in several currencies without `Currency` says that they are counted as one.
+- Needs the Rust core 0.1.8. Live and paper trading refuse the word: they count in the account's dollars.
+
+### Live futures books roll by themselves
+
+- **On its switch day a live futures book buys the new contract and then sells the old one**, after the day's own orders, from 09:35 New
+  York. On paper it is on. With real money it stays off until you set `execution: {futures_roll: auto}`; `by_hand` keeps the
+  message with the two orders. A crash or a restart between the orders goes on where it stopped; no order is sent twice.
+- For a moment the book holds both contracts. The first order keeps the limit of 3 x the account and needs margin for both; when it is
+  refused, the book keeps the old contract, says why and tries again at the next session. When the old contract is not sold after 2
+  minutes, `futures_roll_half` rings and the book goes on trying.
+- `photontest-live status` names a contract that is due to change, and the day's report the roll.
+- A first activation refuses futures roots other than ES, MES, NQ, MNQ, RTY, M2K, YM and MYM: the switch rule is wrong for them. It also
+  refuses a symbol named by a month, such as `MES.202706`: name it `MES.n.0`, live chooses the month; and a
+  `roll_days_before_expiry` below 1, with which it would never roll. A book that runs already goes on.
+- The message for a roll by hand also comes when the book has its own stop on the whole position. It was left out.
+
+### Agent server
+
+- Sweeps check engine options like the other tools do. A saved portfolio has a plain name, without `/` or `\`, and seed prices come from the
+  data folders.
+- **`run_parameter_sweep` charges a swept `commission_rate`** (basis points a side); it was left out before, so a cost sweep showed no change:
+  run yours again. A row that failed says why and shows no numbers.
+- **A portfolio runs on your own CSV or Parquet file and on Yahoo prices** without a list of facts for each stock, also in PhotonDesk. Futures,
+  coins and an account in another currency still need it, and the message says how to write it.
+
+### Data files
+
+- **Day-first dates in a DataValueFile** (13/02/2021, 13.02.2021) are read day first in the whole file; before, 02/12 became 12 February, so
+  values could come months early. A file that fits both ways is read month first as before, now with a warning.
+- **Prices with a decimal comma (98,54) are never read as 9854 again:** the file is refused with the two lines that read it right.
+
+### Scripts
+
+- **Three slips that dropped a script's rules or limits without a word now stop it at their line:** a `Notes:` or `TradeList:` block inside a
+  strategy, a comment that is never closed, and a StatsGroup with a limit and no `Using`.
+
+### Walk-forward
+
+- **The efficiency (test over training) is empty when the training lost**, 0 in PhotonDesk. A loss divided by a loss read as better than in training.
+
+## 0.12.3
+
+Not released on its own: 0.13.0 is the first release with these changes.
+
+### Data and notes of a run
+
+- **A CSV of prices saved from Yahoo loads:** a few adjusted bars have an open or close a hair outside high and low. They are widened with a
+  warning, as in a download. More than 1 % off is still refused.
+- A futures contract worth more than twice the account is said once in the run's notes, unless `MinFreeCash` makes the run check the margin.
+- A Python strategy on daily stocks beside a coin is told when an average such as `MA(C, 20)` counts the stock's weekends, and what to write
+  instead.
+- A symbol marked with another currency than the dollar is said: prices are taken as they are, without conversion.
+
+### PhotonDesk and agents
+
+- **PhotonDesk, Strategies, Alone: "Trades in book" and "Net in book" show the real numbers.** They were 0 on every row when the job ran
+  the full book itself, and the note "does nothing alone" stood at every part in every job. The other columns and the missed trades were right.
+  "Net in book" is after funding, as "Net alone" is. A StatsGroup without `Using` holds no strategy and is no part any more.
+  Run an old job again to fill the two columns.
+- **The agent plugin has its own manifests for Claude and Cursor**, a README and a license, in `skills/photontest-backtest/`. Its MCP server
+  now uses the folder it is started in as the data root (`--data-root .`), normally the open project. The skill installs with `pip`.
+
+### Live
+
+- **A cash script asks Alpaca at its first start whether the account may borrow** (Max Margin Multiplier) and says what to set. On paper it
+  starts all the same.
+- The warning about a missing daily bar says the way out.
+- A script that puts more than 95 % into stocks is told that the account can owe a little after a high open.
+- A run that could not be saved rings a live book. So does the record of a stop or of a planned order that could not be saved.
+- The alarms look up orders with an index: with a long history they use much less processor time.
+
 ## 0.12.2
 
 Released 2026-12-26.

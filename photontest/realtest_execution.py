@@ -773,6 +773,11 @@ def _read_csv_file(
             blank = _csv_blank(values)
             if not pd.api.types.is_numeric_dtype(values):
                 values = values.astype(str)
+                mark, right = (",", "Comma") if number_format == "point" else (".", "Point")
+                bad = values.str.contains(rf"^\s*0\{mark}|\{mark}(?:\d{{0,2}}|\d{{4,}})\s*$", regex=True) & ~blank
+                if bad.any():  # thousands stand in groups; only the last one shows a decimal mark
+                    raise ArtifactValidationError(f"{values[bad].iloc[0].strip()!r} uses {mark!r} as the decimal mark: write "
+                                                  f"CSVNumFmt: {right} and CSVDelim: {delimiter.title()} in the Import section")
                 if number_format == "point":
                     values = values.str.replace(",", "", regex=False)
                 else:
@@ -802,7 +807,8 @@ def _read_csv_inputs(path: Path, recipe: Mapping[str, Any] | None, *, projection
     if _is_yahoo(settings):
         from photontest.data import load_saved_yahoo, yahoo_symbols
 
-        return load_saved_yahoo(yahoo_symbols(path)).reset_index()[["date", "symbol", *([] if projection else "OHLCV")]]
+        bars = load_saved_yahoo(yahoo_symbols(path), long_history=_csv_literal_flag(settings, "longhistory"))
+        return bars.reset_index()[["date", "symbol", *([] if projection else "OHLCV")]]
     if not path.is_dir() and not settings.get("datapath"):
         return _read_csv_frame(path, recipe, projection=projection)
     if recipe is None:
@@ -947,7 +953,7 @@ def _undeclared_csv_day_first(dates: pd.Series, holdout_start: str | None = None
                                       "declare CSVDateFmt: MDY or DMY, or write YYYY-MM-DD")
     if not day_first and not month_first:
         warnings.warn("CSV dates fit both month-first and day-first; read as month-first (MDY). "
-                      "Declare CSVDateFmt: DMY if the file is day-first.", stacklevel=2)
+                      "Declare CSVDateFmt: DMY if the file is day-first, or write YYYY-MM-DD (a DataValueFile has no CSVDateFmt).", stacklevel=2)
     return day_first
 
 
@@ -1036,18 +1042,26 @@ def load_ohlcv_csv(
     if compact_window:
         return out
     if not projection and (settings.get("syminfofile") or settings.get("syminfo")):
-        from photontest.data_sources.symbol_info import read_sym_info_files, normalize_sym_info_economics
+        from photontest.data_sources.symbol_info import foreign_currency_line, read_sym_info_files, normalize_sym_info_economics
 
         paths = settings.get("syminfofile") or settings.get("syminfo")
         paths = paths if isinstance(paths, list) else [paths]
         paths = [_resolve_import_recipe_path(value, Path(settings.get("sourcepath") or path))
                  for value in paths]
         economics = normalize_sym_info_economics(read_sym_info_files(paths))
+        facts = {symbol: economics.get(normalize_csv_symbol(symbol)) or {} for symbol in out.index.levels[1]}
+        out.attrs["symbol_currency"] = {**out.attrs.get("symbol_currency", {}), **{symbol: fact["currency"] for symbol, fact in facts.items() if "currency" in fact}}
+        if line := foreign_currency_line(facts):
+            out.attrs["import_currencies"] = line
+            out.attrs["import_notes"] = [*out.attrs.get("import_notes", ()), line]
         factors = out.index.get_level_values("symbol").map(
             lambda symbol: economics.get(normalize_csv_symbol(symbol), {}).get("price_mult", 1.0))
         if np.any(np.asarray(factors) != 1):
             # Native CSV PriceMult divides OHLC only; generic Extra is not a price field.
             out[["O", "H", "L", "C"]] = out[["O", "H", "L", "C"]].div(np.asarray(factors), axis=0)
+    if not projection:
+        from photontest.data import widen_bar_ranges
+        out = widen_bar_ranges(out, Path(path).name)
     source_timeframe = _normalize_source_bar_size(source_bar_size or settings.get("barsize"))
     if source_timeframe is not None or has_time:
         if source_timeframe is not None:
@@ -1228,7 +1242,7 @@ def _build_ohlcv_frame(
             index = pd.MultiIndex(levels=[dates, symbols], codes=[date_codes[order], symbol_codes[order]],
                                   names=["date", "symbol"], verify_integrity=False)
             out = pd.DataFrame({col: frame[col].array.take(order) for col in ordered}, index=index, copy=False)
-    out.attrs.update({name: frame.attrs[name] for name in ("yahoo_stale", "yahoo_quoted", "yahoo_missing") if name in frame.attrs})
+    out.attrs.update({name: frame.attrs[name] for name in ("yahoo_stale", "yahoo_quoted", "yahoo_missing", "yahoo_simulated", "symbol_currency") if name in frame.attrs})
     if notes := [] if projection else _import_notes(rows, no_close, repeats, absent):
         out.attrs["import_notes"] = notes
     for col in out.columns:
@@ -1320,9 +1334,17 @@ def import_bar_size(source: Path, recipe: Mapping[str, Any], test_size: str | No
 
 
 def import_lines(notes: Iterable[Any], data: pd.DataFrame | None) -> list[str]:
-    """What a run and ``-check`` say about the file of an Import: the bar size read from its times, and the rows left out."""
-    return [*(note.message for note in notes if note.level == "info" and note.path == "_portfolio.import.BarSize"),
-            *(() if data is None else data.attrs.get("import_notes", ()))]
+    """What a run and ``-check`` say about the file of an Import: the bar size read from its times, the rows left out,
+    and that an order sheet leaves LongHistory out."""
+    return [*(note.message for note in notes if note.level == "info" and note.path in (
+                "_portfolio.import.BarSize", "_portfolio.import.LongHistory")),
+            *(line for line in (() if data is None else data.attrs.get("import_notes", ()))
+              if not _converts(notes) or line != data.attrs.get("import_currencies"))]
+
+
+def _converts(notes: Iterable[Any]) -> bool:
+    """The script has a Currency line."""
+    return any(note.path == "_portfolio.settings.Currency" for note in notes)
 
 
 def _may_hold_times(source: Path, recipe: Mapping[str, Any]) -> bool:
@@ -1884,7 +1906,7 @@ def _causal_check_off_lines(results: Sequence[Mapping[str, Any]], *, learn: bool
     return tuple(dict.fromkeys(str(detail.get('message', '')) for result in results
                                for detail in result.get('build_warning_details') or ()
                                if detail.get('handler') in ('causal_check_off', 'causal_check_passed')
-                               or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_', 'dropped_entries'))))
+                               or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_', 'dropped_entries', 'data_notice'))))
 
 
 def _learn_optimize_lines(config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -3308,13 +3330,15 @@ def _rts_funding_options(config: Mapping[str, Any], overrides: Mapping[str, Any]
 def _rts_warnings(notes: Sequence[Any], engine_options: Mapping[str, Any] | None,
                   data: pd.DataFrame) -> tuple[str, ...]:
     """The importer's warnings, for the run's notes; a ``calendar`` given to the run answers the period-end one.
-    Then the Yahoo symbols whose last close is missing."""
-    from photontest.data import stale_yahoo_note
+    Then the Yahoo symbols whose last close is missing, and what is simulated history."""
+    from photontest.data import mixed_currency_note, stale_yahoo_note
+    from photontest.long_history import simulated_history
 
-    stale = stale_yahoo_note(data)
+    said = filter(None, (stale_yahoo_note(data), (simulated_history(data) or {}).get('note'),
+                         None if _converts(notes) else mixed_currency_note(data)))
     return (*(note.message for note in notes if note.level == 'warning'
               and not ((engine_options or {}).get('calendar') and 'Calendar:' in note.message)),
-            *([stale] if stale else ()))
+            *said)
 
 
 def _rts_default_data_used(notes: Sequence[Any], default_data: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
@@ -3326,6 +3350,7 @@ def _rts_default_data_used(notes: Sequence[Any], default_data: Mapping[str, Any]
 def _rts_data_used(config: Mapping[str, Any], data: pd.DataFrame,
                    default_data: Mapping[str, Any] | None) -> dict[str, Any]:
     from photontest.data import yahoo_symbols
+    from photontest.long_history import simulated_history
 
     source = str(config.get('data_source'))
     origin = f"default ({default_data['origin']})" if default_data else 'script'
@@ -3345,6 +3370,8 @@ def _rts_data_used(config: Mapping[str, Any], data: pd.DataFrame,
             'symbols': int(symbol_count),
             'first_bar': str(dates.min()) if len(dates) else None,
             'last_bar': str(dates.max()) if len(dates) else None}
+    if simulated := simulated_history(data):
+        used['simulated'] = simulated
     if config.get('datasets'):
         used['datasets'] = dict(config['datasets'])
     if (config.get('datasets') or {}).get('prices'):
@@ -3554,6 +3581,14 @@ def _rts_trade_value(node, trade, dates):
     return left + right if node.op == '+' else left - right if node.op == '-' else left * right
 
 
+def _rts_money_in(trade, price, quantity):
+    """What ``quantity`` units cost at ``price`` at the entry, in the account's money: scaled from the core's own number
+    when it converted currencies."""
+    if 'entry_value' in trade:
+        return trade['entry_value'] * (price / float(trade['entry_price'])) * (quantity / abs(float(trade['shares'])))
+    return price * quantity * float(trade.get('point_value', 1))
+
+
 def _rts_tradestat_rows(calls, trades, dates):
     """Each call per report row: its trade value over the closed trades that exited on or
     before the row (the most recent ``n`` when a count is given; none gives 0)."""
@@ -3565,7 +3600,7 @@ def _rts_tradestat_rows(calls, trades, dates):
     exits = np.array([int(t['exit_date']) for t in closed], dtype=np.int64)
     # Native T.NetPct is the trade's PctGain (p1_17/met_04); results trades carry pnl, not net_pct.
     closed = [t if 'net_pct' in t else {**t, 'net_pct': float(t['pnl']) / (
-        float(t['entry_price']) * abs(float(t['shares'])) * float(t.get('point_value', 1)) or np.inf)}
+        _rts_money_in(t, float(t['entry_price']), abs(float(t['shares']))) or np.inf)}
         for t in closed]
     arrays = {}
     for index, (function, _, limit, value) in enumerate(calls):
@@ -3763,7 +3798,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
     for trade in trades:
         entry, exit = int(trade['entry_date']), int(trade['exit_date'])
         pnl = float(trade['pnl'])
-        size = abs(float(trade['entry_price']) * float(trade['shares']) * float(trade.get('point_value', 1)))
+        size = abs(_rts_money_in(trade, float(trade['entry_price']), abs(float(trade['shares']))))
         pct = pnl / size if size else 0
         bars = float(trade.get('bars_held', exit - entry))
         if 0 <= entry < count:
@@ -3790,7 +3825,7 @@ def _rts_stat_series(scope, dates: pd.DatetimeIndex, data: pd.DataFrame,
             # A partial exit's lots leave a position that the final record spans: count it once.
             arrays['positions'][lo:hi] += not trade.get('partial')
             if traded_investment:
-                arrays['invested'][lo:hi] += (close[str(trade['symbol'])].to_numpy()[lo:hi]
+                arrays['invested'][lo:hi] += trade['entry_value'] if 'entry_value' in trade else (close[str(trade['symbol'])].to_numpy()[lo:hi]
                     * abs(float(trade['shares'])) * float(trade.get('point_value', 1)))
     if capture and 'investment' in capture:
         indices = [capture['strategy_names'].index(member) for member in members]
@@ -3903,7 +3938,7 @@ def _rts_testlist_row(scope, stats, dates, config, custom, scoped_stats=None):
     net = float(np.sum(stats['stat_netdlr']))
     growth = float(stats['stat_tweq'][-1, 0] / stats['stat_tweq'][first, 0]) if first >= 0 and stats['stat_tweq'][first, 0] else 0.
     ror = (growth ** (1 / years) - 1 if compounded and growth > 0
-           else -1. if compounded else net / start / years) if years > 0 and start else (0. if years == 0 else np.nan)
+           else -1. if compounded else float(np.sum(stats['stat_netdlr'][first:])) / start / years) if years > 0 and start else (0. if years == 0 else np.nan)
     ror = round(ror, 6)
     def total(key):
         return float(stats['stat_' + key].sum())
@@ -4087,7 +4122,7 @@ def _rts_trade_table(results, config, data, dates):
                 rows.append((exit, 0 if kind != 'eod' else 1,
                              0 if kind == 'eod' and strategy.get('is_tracker') else 1, row))
                 continue
-            size = price * quantity * float(trade.get('point_value', 1))
+            size = _rts_money_in(trade, price, quantity)
             intraday_entry = resting_entry and time_in == 'intraday'
             first_range = entry + int(time_in in {'close', 'intraday'} if intraday_entry else time_in == 'close')
             last_range = exit + int(time_out == 'close' or open_position)
@@ -4133,7 +4168,7 @@ def _rts_trade_table(results, config, data, dates):
                     reference = bars.at('C', symbol, entry - 1)
                 if order_level is not None:
                     reference = order_level
-                fraction = quantity * reference * float(trade.get('point_value', 1)) / start
+                fraction = _rts_money_in(trade, reference, quantity) / start
             elif order_level is not None and name not in dynamic:
                 # The engine's ordered fraction: the order's size over the allocation captured when it was
                 # sized; an intraday Day order rests while the account moves, so the bar before the fill is
@@ -4152,13 +4187,13 @@ def _rts_trade_table(results, config, data, dates):
                     reference = bars.at('C', symbol, entry - 1)
                 if order_level is not None:
                     reference = order_level
-                fraction = quantity * reference * float(trade.get('point_value', 1)) / allocation if allocation else 0.
+                fraction = _rts_money_in(trade, reference, quantity) / allocation if allocation else 0.
             row = dict(Strategy=name, Symbol=symbol, Side=('Open ' if open_position else '') + ('Long' if side > 0 else 'Short'),
                 DateIn=date_in, TimeIn=clock_in, QtyIn=quantity,
                 PriceIn=price, DateOut='n/a' if open_position else date_out, TimeOut='n/a' if open_position else clock_out,
                 QtyOut='n/a' if open_position else float(trade.get('qty_out', trade['shares'])), PriceOut='n/a' if open_position else float(trade['exit_price']),
                 Reason='open position' if open_position else reason_names[kind], Bars=trade['bars_held'],
-                PctGain=float(trade['pnl']) / (price * abs(float(trade['shares'])) * float(trade.get('point_value', 1))),
+                PctGain=float(trade['pnl']) / _rts_money_in(trade, price, abs(float(trade['shares']))),
                 Profit=float(trade['pnl']), PctMFE=(high-price if side > 0 else price-low)/price,
                 PctMAE=(low-price if side > 0 else price-high)/price,
                 Fraction=fraction, Size=size, Dividends=float(trade.get('dividends', 0.)))
@@ -4343,7 +4378,8 @@ def _rts_check_closed_equity(config) -> None:
     options = config.get('engine_options', {})
     if str(options.get('timeframe', '1d')) not in {'1d', 'daily'}:
         raise ValueError('MarkToMarket: False reports on intraday bars are not settled')
-    if any(float(options.get(key, 0.0) or 0.0) for key in ('cash_interest_rate_annual', 'margin_interest_rate_annual')):
+    if options.get('idle_cash') is not None or any(
+            float(options.get(key, 0.0) or 0.0) for key in ('cash_interest_rate_annual', 'margin_interest_rate_annual')):
         raise ValueError('MarkToMarket: False with account interest is not settled')
     if _rts_native_futures_cash(config):
         raise ValueError('MarkToMarket: False with futures economics is not settled')
@@ -4387,11 +4423,15 @@ def _rts_closed_equity_reports(config, data, results, capture, dates):
             shares, price = abs(float(trade['shares'])), float(trade['entry_price'])
             value = float(trade.get('point_value', 1.0))
             bars = slice(max(entry, 0), min(exit, count))
-            held[bars] += side * shares * value * (close[trade['symbol']].to_numpy(dtype=float)[bars] - price)
-            cost[bars, 0 if side > 0 else 1] += shares * price * value
+            if 'open_books' not in capture:
+                held[bars] += side * shares * value * (close[trade['symbol']].to_numpy(dtype=float)[bars] - price)
+                cost[bars, 0 if side > 0 else 1] += shares * price * value
             if not trade.get('open') and 0 <= exit < count:
                 closed_dividends[exit:] += float(trade.get('dividends', 0.0))
         index = strategy_names.index(name)
+        if 'open_books' in capture:
+            books = np.asarray(capture['open_books'], dtype=float)[-count:, index]
+            held, cost = books[:, 0], books[:, 1:]
         received = np.cumsum(np.asarray(capture['dividends'], dtype=float)[-count:, index])
         contribution = held + received - closed_dividends
         total += contribution
@@ -4460,7 +4500,9 @@ def _rts_test_tables(config, data, results, capture, paths, formulas, capital):
             result['trades'].append(dict(entry_date=entry, exit_date=len(dates), symbol=position['Symbol'],
                 side='long' if position['Side'] > 0 else 'short', entry_price=price, exit_price=0,
                 shares=qty, qty_in=qty, pnl=0, bars_held=len(dates)-1-entry, open=True,
-                exit_kind='', fraction=position['_Fraction'], point_value=float(point_value)))
+                exit_kind='', fraction=position['_Fraction'], point_value=float(point_value),
+                **({'entry_value': qty * price * float(point_value) * position['_Rate'], 'exit_value': 0.0,
+                    'entry_rate': position['_Rate'], 'exit_rate': 1.0} if '_Rate' in position else {})))
     if 'SaveTradesAs' in paths:
         tables['trades'] = _rts_trade_table(report_results, config, window(), dates)
     if 'SavePositionsAs' in paths:
@@ -4518,6 +4560,31 @@ def _rts_test_tables(config, data, results, capture, paths, formulas, capital):
             table = pd.concat(stats_rows)  # sorted on real dates: the display year has two digits
             tables['stats'] = table.sort_values('_date', kind='stable').drop(columns='_date').reset_index(drop=True)
     return tables
+
+
+def _rts_after_tax(results, rates, config, positions):
+    """Settings TaxRates: the results after tax as ``after_tax`` on the account's row."""
+    from photontest.cli_results import _book_row
+    from photontest.engine.options import resolve_backtest_point_value
+    from photontest.metrics.after_tax import after_tax, tax_rates
+
+    trackers = {s['name'] for s in config['strategies'] if s.get('is_tracker')}
+    held = [p for p in positions if p['Strategy'] not in trackers]
+    options = config.get('engine_options') or {}
+    points = resolve_backtest_point_value(options, options.get('instrument_metadata_by_symbol'), [p['Symbol'] for p in held]) if held else 1.0
+    book = _book_row(results)
+    money = (book or {}).get('currency')
+
+    def gain(p, point):
+        now = 1.0 if money is None else money['rates'].get(money['symbols'][p['Symbol']], [1.0])[-1]
+        paid = now if money is None or p['Symbol'] in money['futures'] else p['_Rate']  # the account paid at the rate of the purchase
+        return (p['PriceNow'] * now - p['PriceIn'] * paid) * p['QtyIn'] * p['Side'] * float(point)
+
+    found = None if book is None else after_tax(book, tax_rates(rates), [
+        {'side': 'long' if p['Side'] > 0 else 'short', 'bought': p['DateIn'], 'gain': gain(p, point)}
+        for p, point in zip(held, np.broadcast_to(points, (len(held),)))])
+    if found:
+        book['after_tax'] = found
 
 
 def _rts_opt_integer(settings, name, default, *, positive=False):
@@ -5224,6 +5291,8 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     said = import_lines(notes, data)
     data, run_notes = _rts_bind_funding(config, data, used_default)
     run_notes = (*said, *run_notes)
+    if config['engine_options'].pop('idle_cash', None) is not None:
+        run_notes = (*run_notes, 'IdleCash counts in tests only: this sheet sizes without it, because the broker pays its own interest.')
     engine_options = _rts_funding_options(config, engine_options)
     last = pd.Timestamp(data.index.get_level_values(0).max())
     if last.weekday() >= 5:  # another market's bars: every stock would look as if it had no orders
@@ -5336,6 +5405,9 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     gone = basket.held_when_prices_ended(results, ended)
     if yahoo_symbols(spec.data_source) and (settles := close_settles(last.tz_localize(None).normalize())) and _utc_now() < settles:
         gone = [*gone, f"Yahoo's closes of {last:%m/%d/%y} may still move until {settles.to_pydatetime().astimezone():%H:%M} here, so make this sheet again then."]
+    if money := whole.get('currency'):  # the last row is the made-up bar: its rate is the last known one
+        gone = [*gone, f"The account counts in {money['account']}, the prices here are in each stock's own currency. Sizes use the rates of {last:%m/%d/%y}: "
+                       + ', '.join(f"1 {code} = {rates[-2]:.5g} {money['account']}" for code, rates in money['rates'].items())]
     run_notes = (*run_notes, *warned, *gone)
     text = basket.render_text(rows, order_date, strategy_order=names, account=bases, max_entries=max_entries,
                               notes=note, comment=comment, undecided=undecided, warnings=[*warned, *gone],
@@ -5398,6 +5470,12 @@ def prepare(source: Path, authored, index, *, mode: str = 'test', data: Mapping[
     from photontest.expr_parser import ExpressionSyntaxError
     from photontest.learn.spec import learn_aliases
     from photontest.rts_check import RtsRefusal, diagnostics_from_notes, refusal_from_exception, script_diagnostics
+    from photontest.rts_import import _source_note
+    sources = authored.source_model.import_sources
+    simulated = mode == 'orders' and any(str(_rts_value(source, 'LongHistory')).strip().casefold() == 'true' for source in sources)
+    if simulated:  # no order comes from a simulated price
+        authored = replace(authored, source_model=replace(authored.source_model, import_sources=[
+            {key: value for key, value in source.items() if key.casefold() != 'longhistory'} for source in sources]))
     try:
         config, notes = import_rts(
             source, _script=authored, mode='test' if mode == 'orders' else mode, default_data=data,
@@ -5410,6 +5488,9 @@ def prepare(source: Path, authored, index, *, mode: str = 'test', data: Mapping[
         # What the reader found is the cause to repair first: a Strategy without its colon, then "No Strategy blocks".
         found = diagnostics_from_notes(index, authored.source_notes, levels=("error",))
         raise (RtsRefusal(found) if found else refusal) from exc
+    if simulated:
+        notes.append(_source_note('info', '_portfolio.import.LongHistory',
+                                  'LongHistory counts in tests only: this order sheet uses real prices alone', 'True'))
     # The script is judged as it is written. What the caller lays over it later can only add names.
     own = config.get('engine_options') or {}
     given = _with_script_columns(own, engine_options)
@@ -5689,6 +5770,11 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             raise
         if not results:
             raise RuntimeError('Photon returned no RTS results')
+        from photontest.long_history import mark_simulated
+        mark_simulated(results, data)
+        if 'simulated' in data_used:
+            from photontest.cli_results import _book_row, simulated_days
+            data_used['simulated'] = {**data_used['simulated'], 'real': (simulated_days(_book_row(results)) or {}).get('real')}
         dates = pd.DatetimeIndex(pd.to_datetime(results[0]['bar_dates']))
         if dates.empty:
             raise refusal_at(index, '', no_data, 'data.no_bars')
@@ -5727,6 +5813,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         if opening:
             for file in ready.values():
                 file.unlink(missing_ok=True)
+    if mode == 'test' and (rates := _rts_value(settings, 'TaxRates')) is not None:
+        _rts_after_tax(results, rates, config, capture.get('positions') or ())
     from photontest.research.cost_ladder import script_has_costs
     result_authority = next(
         (result for result in results if result.get('strategy_name') == 'PORTFOLIO'),
@@ -5735,6 +5823,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     core_fallback = result_authority.get('core_fallback')
     if mode == 'scan' and rust_requested:
         core_fallback = {'requested': 'rust', 'reason': 'the fast engine runs no scans'}
+    from photontest.metrics.trade_metrics import in_account_money
     trial_info = None
     if log is not None or holdout is not None:
         from photontest.cli_results import book_line
@@ -5749,6 +5838,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         core_fallback=core_fallback,
         trial_log=trial_info,
         has_costs=script_has_costs(config, engine_options) if mode == 'test' else None,
-        spy=data['C'].xs('SPY', level='symbol').rename('SPY') if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
+        spy=in_account_money(data['C'].xs('SPY', level='symbol').rename('SPY'), results[0].get('currency') if results else None)
+            if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
         notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *_causal_check_off_lines(results)),
     )

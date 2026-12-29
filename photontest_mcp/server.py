@@ -29,6 +29,7 @@ from photontest_agent import AgentSession, AgentSessionConfig
 from photontest.app_services.domain.settings import normalize_metric_aliases, resolve_metric_key
 from photontest.app_services.domain.portfolio_config import PortfolioConfig
 from photontest.app_services.services.analytics import account_trades
+from photontest.cli_results import _book_row, after_tax_numbers, after_tax_result
 from photontest.diagnostics import build_diagnostic, redact_diagnostic_text
 from photontest.local_security import LocalCapabilityPolicy, resolve_within_roots
 from photontest.result_helpers import strategy_answer
@@ -786,7 +787,7 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
                 "end_date": {"type": "string"},
                 "param_ranges": {
                     "type": "object",
-                    "description": "Map of engine-option name -> list of values to test, e.g. {\"commission_rate\": [0.0, 0.001], \"slippage_bps\": [0.0, 5.0]}.",
+                    "description": "Map of engine-option name -> list of values to test, e.g. {\"slippage_bps\": [0.0, 5.0]} or {\"fee_model\": [\"commission\"], \"commission_rate\": [0.0, 5.0]}, both in basis points.",
                 },
                 "initial_capital": {"type": "number", "description": "Starting capital; omit to use the portfolio's own initial_capital"},
             },
@@ -1925,9 +1926,10 @@ class PhotonTestMCPServer:
                 min_coverage_pct=args.get("min_coverage_pct", 0.8),
             )
         elif tool_name == "bootstrap_binancevision_seed":
+            seed = args.get("seed_csv_path")
             return self.session.bootstrap_binancevision_seed(
                 market=str(args.get("market") or "um"),
-                seed_csv_path=args.get("seed_csv_path"),
+                seed_csv_path=str(resolve_within_roots(seed, self.session._data_catalog.list_directories())) if seed else None,
             )
         elif tool_name == "describe_binancevision_cache":
             return self.session.describe_binancevision_cache(market=str(args.get("market") or "um"))
@@ -2071,6 +2073,8 @@ class PhotonTestMCPServer:
                     }
                 payload = result.to_dict()
                 payload.pop("strategy_percent", None)  # stored series; the metrics and drawdowns already use them
+                if result.after_tax:
+                    payload["after_tax"] = after_tax_numbers(result.after_tax)
                 return payload
             return None
         elif tool_name == "get_run_result_summary":
@@ -2118,6 +2122,8 @@ class PhotonTestMCPServer:
                 "artifact": self.session.get_run_artifact_reference(result.run_id),
                 # Only for a run with Learn items, so other summaries keep their exact keys.
                 **({"learn": result.learn} if getattr(result, "learn", None) else {}),
+                **({"after_tax": after_tax_numbers(result.after_tax)} if getattr(result, "after_tax", None) else {}),
+                **({"currency": result.currency["account"]} if getattr(result, "currency", None) else {}),
             }
         elif tool_name == "get_run_trades":
             result = self.session.get_run_result(args["run_id"])
@@ -2540,6 +2546,7 @@ class PhotonTestMCPServer:
             if result is None:
                 raise ValueError(f"Run {run_id} has no stored result")
             answer["core_path"], answer["core_fallback"] = result.core_path, result.core_fallback
+            answer.update({"currency": result.currency["account"]} if getattr(result, "currency", None) else {})
             if part in {"metrics", "trades"}:
                 answer.update(target_counts(result))
             if part == "metrics":
@@ -2766,7 +2773,8 @@ class PhotonTestMCPServer:
                 "artifacts": {name: str(path) for name, path in result.artifact_paths.items()},
                 **run_facts({"core_path": result.core_path, "core_fallback": result.core_fallback,
                              "data_used": result.data_used, "notes": list(result.notes), "warnings": messages,
-                             "optimize": result.optimize, **search_facts(result.trial_log),
+                             "optimize": result.optimize, "after_tax": after_tax_result(result.results),
+                             "currency": ((_book_row(result.results) or {}).get("currency") or {}).get("account"), **search_facts(result.trial_log),
                              "tables": {name: _rts_table(table) for name, table in result.tables.items()}}),
             }
             if result.mode == "test":
@@ -2780,7 +2788,9 @@ class PhotonTestMCPServer:
                     summary["agent_modules"] = save_agent_copy(self.session, summary["run_id"], desk is not None)
                 from photontest_mcp.variant_tools import ROW_METRICS, TESTLIST_NOTE, metric_units
                 summary["metrics"] = {key: (model.portfolio_metrics or {}).get(key) for key in ROW_METRICS}
-                summary["metric_units"] = metric_units(ROW_METRICS)
+                summary["metrics"].update((key, value) for key, value in (model.portfolio_metrics or {}).items()
+                                          if key in ("Interest", "SharpeAboveInterest"))  # a script with IdleCash
+                summary["metric_units"] = metric_units(summary["metrics"])
                 testlist = result.tables.get("testlist")
                 if testlist is not None and len(testlist):
                     rows = json.loads(testlist.to_json(orient="records", date_format="iso"))

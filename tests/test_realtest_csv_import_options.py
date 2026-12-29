@@ -540,3 +540,21 @@ def test_shared_reads_parse_a_file_once_for_projection_and_load(tmp_path, monkey
     reads.clear()
     both()
     assert len(reads) == 2
+
+
+def test_a_decimal_comma_is_never_read_as_a_thousands_mark(tmp_path):
+    def open_of(token, delimiter="Semicolon", **recipe):
+        mark = {"Semicolon": ";", "Comma": ","}[delimiter]
+        path = write_csv(tmp_path, FIELDS.replace(",", mark) + "\n" + mark.join(["20250106", "AAA", f'"{token}"', *["9000000"] * 3, "100"]) + "\n")
+        return load_ohlcv_csv(path, recipe={"csvdelim": delimiter, **recipe}).iloc[0].O
+
+    for token, delimiter in (("98,54", "Semicolon"), ("98,54", "Comma"), ("1.234,50", "Semicolon"), ("0,125", "Semicolon")):
+        with pytest.raises(ArtifactValidationError, match=f"{token!r} uses ',' as the decimal mark: write CSVNumFmt: Comma and CSVDelim: {delimiter}"):
+            open_of(token, delimiter)
+        assert open_of(token, delimiter, csvnumfmt="Comma") == float(token.replace(".", "").replace(",", "."))
+    with pytest.raises(ArtifactValidationError, match="'98.54' uses '.' as the decimal mark: write CSVNumFmt: Point"):
+        open_of("98.54", csvnumfmt="Comma")
+    for token, value in (("1,234.50", 1234.5), ("10,000", 10000), ("1,23,45,678", 12345678), ("98.54", 98.54)):  # thousands, Indian ones too
+        assert open_of(token) == value
+    for token, value in (("1.234,50", 1234.5), ("1.000.000", 1000000), ("1234,5", 1234.5)):
+        assert open_of(token, csvnumfmt="Comma") == value

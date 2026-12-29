@@ -439,7 +439,7 @@ def _event(x, usable, outcomes, dates, C, ends, side, twice, wait, dated=None) -
 def _fill_costs(job, frame, config) -> tuple[float | None, float | None, str]:
     """(cost of one fill as a share of the money traded, the same with every cost doubled, words), from two Tests of the script.
     None for the second when one rate cannot stand for the script's costs: they differ too much from fill to fill."""
-    from photontest.metrics.trade_metrics import trade_facts
+    from photontest.metrics.trade_metrics import money_traded, trade_facts
     from photontest.research.cost_ladder import script_has_costs
     from photontest.rts_variants import run_variant
 
@@ -452,7 +452,7 @@ def _fill_costs(job, frame, config) -> tuple[float | None, float | None, str]:
             return None, None, "The script's Test does not run or trades nothing, so there is no line after costs."
         rates.append(run["facts"]["costs_paid"] / run["facts"]["traded"])
         if times == 1:
-            fills = [sum(trade_facts(t)[key] for key in ("commission", "slippage_cost")) / (abs(t["shares"]) * (t["entry_price"] + t["exit_price"])
+            fills = [sum(trade_facts(t)[key] for key in ("commission", "slippage_cost")) / money_traded(t, abs(t["shares"]) * (t["entry_price"] + t["exit_price"])
                      * t.get("point_value", 1.0)) for t in run["trades"] if t.get("shares")]
     low, high = np.percentile(fills, (10, 90)) if fills else (0.0, np.inf)
     if not 0 < high <= 4 * low or not rates[1] > 0:
@@ -470,6 +470,7 @@ def signal(script, item: str | None = None, bars: Sequence[int] = (1, 5, 20), *,
     ``pt.robust`` gives them). ``bars`` are the outcome lengths. Looks at a formula are not counted as tries."""
     from photontest.app_services.adapters.photontest_adapter import load_data
     from photontest.bar_context import build_period_selected_mask
+    from photontest.long_history import simulated_history
     from photontest.realtest_execution import _rts_data_spec, _rts_data_used, _rts_default_data_used, _rts_trial_start, prepare
     from photontest.research.holdout import project_holdout
     from photontest.rts_check import script_default_data
@@ -520,7 +521,7 @@ def signal(script, item: str | None = None, bars: Sequence[int] = (1, 5, 20), *,
         ("bars ahead", "with an outcome", "missing", "not over yet", "settled at a delisting"),
         [(str(h), *(f"{c[key]:,}" for key in ("labels", "missing", "pending", "settled"))) for h, c in counts.items()],
         [f"{long['unknown_ending']:,} of the missing ones: the symbol's data end without a delisting date." if long["unknown_ending"] else None,
-         "Groups use the members the data give for each day." if known else None, words]))
+         "Groups use the members the data give for each day." if known else None, (simulated_history(frame) or {}).get("note"), words]))
     sealed = f"The days from {aside['start']} on are set aside and left out." if aside["start"] else None
     return {"script": str(path), "data": str(config["data_source"]),
             "data_used": _rts_data_used(config, frame, _rts_default_data_used(notes, default)), "item": formula["name"], "formula": formula["text"],

@@ -12,9 +12,11 @@ from .target_execution import symbol_point_value, point_value_is_vector
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 import math
+import re
 from typing import Literal
 
 from numba import njit
@@ -670,6 +672,45 @@ def prior_close_balance_rates(bar_dates, account_rows, options, rows):
     if np.any(margin < 0.0):
         raise ValueError("risk_free_rate_series produces a negative effective margin rate; balances_v1 requires non-negative debits")
     return cash, margin
+
+
+def idle_cash_terms(value, currency: str | None = None) -> tuple[bool, float]:
+    """``IdleCash`` as (follows the Treasury bill, percent a year): ``TBill``, ``TBill - 0.5`` or a number such as ``4``.
+    ``currency``: the money the account counts in, when a script names it."""
+    found = re.fullmatch(r"\s*(?:(tbill)\s*(?:([+-])\s*(\d+\.?\d*|\.\d+))?|(\d+\.?\d*|\.\d+))\s*%?\s*", str(value), re.I)
+    if found is None:
+        raise ValueError(f"IdleCash takes TBill, TBill - 0.5 or a percent a year such as 4, not {value!r}")
+    bill, sign, spread, fixed = found.groups()
+    if bill and str(currency or "USD").strip().upper() != "USD":
+        raise ValueError(f"IdleCash: TBill is the rate of US dollars and the account counts in {str(currency).strip().upper()}: "
+                         "write a percent a year instead, such as IdleCash: 2")
+    return bool(bill), float(fixed or (sign or "") + (spread or "0"))
+
+
+@lru_cache(maxsize=1)
+def _treasury_bill_yield(_day: str):
+    """The 13-week US Treasury bill rate by date, percent a year, from Yahoo's saved prices; read once a day."""
+    from photontest.data import load_saved_yahoo
+
+    try:
+        quoted = load_saved_yahoo(["^IRX"])["C"].droplevel("symbol").dropna()
+    except (ValueError, ImportError, OSError) as exc:
+        raise ValueError("IdleCash: TBill needs the Treasury bill rate (^IRX) from Yahoo Finance, and it could not be loaded. "
+                         f"Try again later, or write a fixed percent such as IdleCash: 4. ({exc})") from exc
+    # Quoted as a discount on 91 days of a 360-day year: 5.00 is a yield of 5.13 a year.
+    return 365.0 * quoted / (360.0 - 0.91 * quoted)
+
+
+def idle_cash_rates(bar_dates, value, rows: int) -> np.ndarray:
+    """``IdleCash`` as the annual rate of each row: the bill's last close dated before the row's own date, never below 0."""
+    import pandas as pd
+
+    bill, percent = idle_cash_terms(value)
+    if not bill:
+        return np.full(rows, percent / 100.0)
+    rates = _treasury_bill_yield(datetime.now().date().isoformat())
+    known = rates.index.searchsorted(pd.DatetimeIndex(bar_dates).tz_localize(None).normalize(), side="left") - 1
+    return np.where(known >= 0, np.maximum(0.0, rates.to_numpy()[known] + percent), 0.0) / 100.0
 
 
 def balance_accrual_years(bar_dates, rows: int, account_rows=None) -> np.ndarray:

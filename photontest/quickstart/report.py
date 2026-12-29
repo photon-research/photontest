@@ -89,9 +89,10 @@ def _round_step(span: float) -> float:
 
 def _line_chart(series: Sequence[tuple[str, pd.Series, str]], *, log: bool, height: int, percent: bool = False,
                 area: str | None = None, watermark: str | None = None, multiple: bool = False,
-                amount: bool = False) -> str:
+                amount: bool = False, simulated: str | None = None, sign: str = "$") -> str:
     """An SVG line chart of aligned daily series. ``area`` names a series drawn as a filled area. ``amount``: a plain
-    linear scale in the account's money."""
+    linear scale in the account's money. ``simulated``: the last day of simulated history, shaded up to there. ``sign``: of the money on a log
+    scale."""
     width, left, right, top, bottom = 960, 64, 16, 12, 28
     index = series[0][1].index
     values = [s.to_numpy(dtype=float) for _, s, _ in series]
@@ -114,11 +115,15 @@ def _line_chart(series: Sequence[tuple[str, pd.Series, str]], *, log: bool, heig
         return top + plot_h * (1 - (transform(v) - lo) / (hi - lo))
 
     parts = [f'<svg viewBox="0 0 {width} {height}" width="100%" role="img">']
+    if simulated:
+        shaded = x(int((pd.DatetimeIndex(index) <= pd.Timestamp(simulated)).sum()) - 1) - left
+        parts.append(f'<rect x="{left}" y="{top}" width="{shaded:.1f}" height="{plot_h}" class="simulated" style="fill:var(--spy);opacity:.16"/>'
+                     f'<text x="{left + 6}" y="{top + 14}">simulated history through {simulated}</text>')
     # Horizontal grid and labels.
     if log:
         ticks = [10 ** k * m for k in range(int(math.floor(lo)), int(math.ceil(hi)) + 1) for m in (1, 2, 5)]
         ticks = [t for t in ticks if lo <= math.log10(t) <= hi]
-        label = (lambda t: f"${t / 1e6:g}M" if t >= 1e6 else f"${t / 1e3:g}k")
+        label = (lambda t: f"{sign}{t / 1e6:g}M" if t >= 1e6 else f"{sign}{t / 1e3:g}k")
     elif multiple:
         ticks = [k * 0.5 for k in range(0, int(hi / 0.5) + 1)]
         label = (lambda t: f"{t:.1f}x")
@@ -343,12 +348,28 @@ def _number(value: float | None, pattern: str, unit: str = "") -> str:
     return "n/a" if value is None else format(value, pattern) + unit
 
 
+def _after_tax(taxed: Mapping[str, Any], simulated: bool) -> str:
+    """The numbers after tax and the table of its years."""
+    short, long = taxed["rates"]
+    rates = f"{short:g}% on all gains" if short == long else (
+        f"{short:g}% on gains held up to one year and on short sales, {long:g}% on longer ones")
+    tiles = [("Annual return after tax", _number(taxed["annual_return_pct"], ".2f", "%")),
+             ("Worst drop after tax", _number(taxed["max_drawdown_pct"], ".2f", "%")),
+             ("Tax paid", f"{taxed['tax_paid']:,.0f}"), ("Tax still due if all were sold", f"{taxed['tax_if_sold']:,.0f}")]
+    rows = [[str(row["year"]), *((f"{row[key]:,.0f}", _cls(row[key])) for key in ("gain_short", "gain_long")),
+             f"{row['carried_loss']:,.0f}", f"{row['tax']:,.0f}"] for row in taxed["years"]]
+    return (f"""<div class="tiles">{''.join(f'<div class="tile"><div class="label">{name}</div><div class="value">{value}</div></div>' for name, value in tiles)}</div>
+<div class="card">{_table(["Year", "Gain up to 1 year", "Gain over 1 year", "Loss carried on", "Tax"], rows)}
+<p class="muted small">{rates}. The tax of a year is taken on its last trading day; the real payment is later. Interest counts
+as a gain up to 1 year. Dividends count as part of a trade's gain.{' These numbers are of the whole test, simulated days included.' if simulated else ''}</p></div>""")
+
+
 def _trade_rows(trades: pd.DataFrame) -> list[list[tuple[str, str] | str]]:
     def day(value: Any) -> str:
         stamp = pd.Timestamp(value)
         return "" if pd.isna(stamp) else stamp.strftime("%Y-%m-%d" if stamp == stamp.normalize() else "%Y-%m-%d %H:%M")
 
-    return [[str(t.strategy), str(t.symbol), str(t.side), day(t.entry_time), day(t.exit_time), f"{t.entry_price:,.6g}",
+    return [[str(t.strategy), f"{t.symbol} (simulated)" if getattr(t, "simulated", False) else str(t.symbol), str(t.side), day(t.entry_time), day(t.exit_time), f"{t.entry_price:,.6g}",
              f"{t.exit_price:,.6g}", f"{t.quantity:,.6g}", (f"{t.pnl:,.2f}", _cls(t.pnl)),
              f"{t.commission + t.slippage_cost:,.2f}", "" if pd.isna(t.exit_reason) else closed_by(t.exit_reason)]
             for t in trades.itertuples()]
@@ -370,7 +391,14 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
     from photontest.cli_results import shown_name
 
     book, period = report.get("book") or {}, report.get("period") or {}
-    of_book = book.get("percentages", "")
+    of_book, taxed = book.get("percentages", ""), report.get("after_tax")
+    simulated = report.get("simulated") or {}
+    until, real = simulated.get("until"), simulated.get("real") or {}
+
+    def since(name: str, pattern: str, unit: str = "") -> str:
+        """The same number on real prices alone, for the line under it."""
+        return f"<div class='vs'>{_number(real[name], pattern, unit)} on real prices, from {real['first_day']}</div>" if real else ""
+
     charts = "<div class='card muted'>This run has no account curve.</div>"
     if curve is not None:
         equity = curve["equity"]
@@ -378,12 +406,16 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
         closes = None if held is None else held.reindex(equity.index).ffill()
         if closes is not None and closes.iloc[:1].notna().all():  # bought with the account's money at its first close
             lines.append((f"{held.name}, bought and held", closes / closes.iloc[0] * equity.iloc[0], SPY_COLOR))
-        log = equity.min() > 0 and equity.max() / equity.min() > 5
-        charts = f"""<div class="card"><div class="chart">{_line_chart(lines, log=log, height=320, amount=not log)}</div>{
+        if taxed:
+            index = equity.index
+            values = pd.Series(taxed["equity"], index=pd.DatetimeIndex(taxed["dates"]))
+            lines.insert(0, ("After tax", values.reindex(index.tz_localize(None).normalize()).set_axis(index), EW_COLOR))
+        log = min([equity.min(), *(taxed["equity"] if taxed else [])]) > 0 and equity.max() / equity.min() > 5
+        charts = f"""<div class="card"><div class="chart">{_line_chart(lines, log=log, height=320, amount=not log, simulated=until, sign="" if report.get("currency") else "$")}</div>{
                  _legend([(name, color) for name, _, color in lines]) if len(lines) > 1 else ''}{'<p class="muted small">Log scale: equal steps are equal percentage changes.</p>' if log else ''}</div>
 <h2>Drops from the last high</h2>
 <div class="card"><div class="chart">{_line_chart([("Account", curve["drawdown_pct"] / 100, BOOK_COLOR)], log=False,
-                 height=190, percent=True, area="Account")}</div></div>"""
+                 height=190, percent=True, area="Account", simulated=until)}</div></div>"""
     signed = (lambda value: (_number(value, ".1f"), _cls(value)))
     months = {(row["year"], row["month"]): row["return_pct"] for row in report.get("months") or []}
     years = [[str(row["year"]), *(signed(months[row["year"], m]) if (row["year"], m) in months else "" for m in range(1, 13)),
@@ -404,6 +436,7 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
                 ("Year by year", f"<div class='card'>{_table(['Year', *month_names, 'Year', 'Worst drop'], years)}"
                  f"<p class='muted small'>Returns in percent{of_book and f' {of_book}'}. Worst drop: the deepest point of that "
                  "year below the highest value so far.</p></div>" if years else ""),
+                ("After tax", _after_tax(taxed, bool(simulated)) if taxed else ""),
                 ("Strategies", f"<div class='card'>{_table(['Strategy', 'Trades', 'Net profit', 'A year', 'Worst drop', 'Sharpe'], strategies)}</div>"
                  if strategies else ""),
                 ("10 best trades", f"<div class='card'>{_table(trade_heads, _trade_rows(best), 3)}</div>" if len(best) else ""),
@@ -412,13 +445,14 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
     if len(trades) or curve is None or curve["equity"].nunique() > 1:
         shown = f"""<div class="tiles">
   <div class="tile"><div class="label">Annual return</div><div class="value">{_number(book.get('annual_return_pct'), '.2f', '%')}</div>
-    <div class="vs">{of_book and f'{of_book}, '}{book.get('annual_counts', '')}</div></div>
+    <div class="vs">{of_book and f'{of_book}, '}{book.get('annual_counts', '')}</div>{since('annual_return_pct', '.2f', '%')}</div>
   <div class="tile"><div class="label">Worst drop</div><div class="value">{_number(book.get('max_drawdown_pct'), '.2f', '%')}</div>
-    <div class="vs">{of_book and f'{of_book}, '}from a previous high</div></div>
+    <div class="vs">{of_book and f'{of_book}, '}from a previous high</div>{since('max_drawdown_pct', '.2f', '%')}</div>
   <div class="tile"><div class="label">Sharpe ratio</div><div class="value">{_number(book.get('sharpe'), '.3f')}</div>
-    <div class="vs">no risk-free rate</div></div>
+    <div class="vs">{f"{_number(book['sharpe_above_interest'], '.3f')} above the interest rate" if "interest" in book else "no risk-free rate"}</div>{since('sharpe', '.3f')}</div>
   <div class="tile"><div class="label">Net profit</div><div class="value">{_number(book.get('net_profit'), ',.0f')}</div>
-    <div class="vs">{_number(book.get('trades'), ',')} trades</div></div>
+    <div class="vs">{_number(book.get('trades'), ',')} trades</div>{
+        f'<div class="vs">{book["interest"]:,.0f} of it is interest on cash</div>' if "interest" in book else ''}{since('net_profit', ',.0f')}</div>
 </div>
 {''.join(f'<h2>{name}</h2>{body}' for name, body in sections if body)}"""
     page = f"""<!DOCTYPE html>
@@ -428,7 +462,7 @@ def report_page(report: Mapping[str, Any], curve: pd.DataFrame | None, trades: p
 <div class="muted small">PhotonTest report</div>
 <h1>{html.escape(title)}</h1>
 <p class="muted small">Test {period.get('start') or 'n/a'} to {period.get('end') or 'n/a'}{first} · PhotonTest {__version__}{core and f', {html.escape(core)} core' or ''}</p>
-{''.join(f'<p class="small">{html.escape(note)}</p>' for note in report.get("notes") or [])}
+{''.join(f'<p class="small">{html.escape(note)}</p>' for note in [*filter(None, [report.get("currency")]), *(report.get("notes") or [])])}
 {shown}
 <footer>
 {f"<p>Script <code>{html.escape(script)}</code>{f' · data <code>{html.escape(data)}</code>' if data else ''}</p>" if script else ''}

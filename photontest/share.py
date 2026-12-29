@@ -36,7 +36,9 @@ LIMITS = {"body_bytes": 256_000, "card_bytes": 150_000, "script_bytes": 100_000,
           "strategies": 50, "settings": 30, "label": 40, "value": 120, "top": 10, "data_files": 20}
 HIDDEN = "•••"
 # With hidden symbols only these settings go out: free-text settings and parameters can name a symbol.
-_SAFE_WHEN_HIDDEN = {"barsize", "startdate", "enddate", "calendar", "accounttype"}
+_SAFE_WHEN_HIDDEN = {"barsize", "startdate", "enddate", "calendar", "accounttype", "idlecash", "interest"}
+# What a page says of a run with IdleCash that has no script to show it.
+_INTEREST = [("Interest", "on unused cash, part of the return")]
 # Backtest settings that name an amount of money: left out, as the chart shows growth of 100.
 _AMOUNT_KEYS = re.compile(r"^(account|starting|initial|start)?(size|capital|equity|cash|balance)$", re.IGNORECASE)
 # A setting whose value is a full path goes out as the file name only.
@@ -113,6 +115,13 @@ def _result_file(folder: Path, name: str) -> Path:
     return plain
 
 
+def _real_prices(trades: pd.DataFrame | None) -> None:
+    """Refuse trades on simulated history: the shared page has no place that would say so."""
+    if trades is not None and "simulated" in trades and trades["simulated"].eq(True).any():
+        raise ShareError("this result has trades on simulated history (LongHistory: True), which a shared page cannot mark. Take the line "
+                         "out, or start the test after the simulated days, and share that result.")
+
+
 def from_run(run: Mapping[str, Any], *, title: str, script_name: str | None = None) -> ShareSource:
     """A PhotonDesk run, or an MCP run in the same shape: ``metrics`` (CAGR a fraction, MaxDD a percent),
     ``equity_series`` ``{dates, curves}`` with the book as ``Combined``, ``trades`` (dates as bar numbers),
@@ -135,6 +144,7 @@ def from_run(run: Mapping[str, Any], *, title: str, script_name: str | None = No
                "sharpe": _number(m.get("Sharpe")), "sortino": _number(m.get("Sortino")), "trades": _count(m.get("Trades"))}
     trades = pd.DataFrame(dated_trades([trade for trade in run.get("trades") or []  # a tracker's are not the account's
                                         if not trade.get("is_tracker") and trade.get("account_participating") is not False], dates))
+    _real_prices(trades)
     rows = [row for row in run.get("strategy_metrics") or []
             if isinstance(row, Mapping) and result_row_kind(row) == "strategy"]
     strategies = [{"name": str(row.get("name", "")), "trades": _count(row.get("Trades")),
@@ -146,7 +156,7 @@ def from_run(run: Mapping[str, Any], *, title: str, script_name: str | None = No
                        added=book.get("realtest_compounded") is False, trades=_trade_table(trades), metrics=metrics,
                        percentages=words.removeprefix("percentages are ") if "allocation" in words else None,
                        strategies=strategies, benchmark=benchmark, script_text=text,
-                       script_name=script_name, settings=script_settings(text) if text else [])
+                       script_name=script_name, settings=script_settings(text) if text else _INTEREST * ("Interest" in m))
 
 
 def _results_folder(folder: Path) -> ShareSource:
@@ -169,10 +179,12 @@ def _results_folder(folder: Path) -> ShareSource:
                   if result_row_kind(str(row["result"])) == "strategy"]
     trades_file = _result_file(folder, "trades.csv")
     trades = pd.read_csv(trades_file) if trades_file.is_file() else None
+    _real_prices(trades)
     of = summary["percentages"].dropna().unique() if "percentages" in summary else ()
     return ShareSource(title=folder.name, equity=equity, start=100.0 if value == "growth" else None,
                        added="annual_counts" in summary and str(summary["annual_counts"].iloc[0]).startswith("added"),
-                       percentages=", or ".join(of) or None, trades=_trade_table(trades), metrics=metrics, strategies=strategies)
+                       percentages=", or ".join(of) or None, trades=_trade_table(trades), metrics=metrics, strategies=strategies,
+                       settings=_INTEREST * ("interest" in summary))
 
 
 def _quickstart_folder(folder: Path) -> ShareSource:
@@ -492,8 +504,9 @@ def _trade_summary(trades: pd.DataFrame | None, equity: pd.Series, hide_symbols:
         summary["avg_trade"] = _round(float(change.replace([np.inf, -np.inf], np.nan).mean()))
         quantity = next((name for name in ("shares", "quantity", "qty") if name in trades), None)
         if quantity and len(pnl.dropna()):  # pnl is after costs, so this is the average trade after costs
-            size = (entry * pd.to_numeric(trades[quantity], errors="coerce").abs()
-                    * (pd.to_numeric(trades["point_value"], errors="coerce") if "point_value" in trades else 1.0))
+            size = trades["entry_value"] if "entry_value" in trades else (entry * pd.to_numeric(trades[quantity], errors="coerce").abs()
+                    * (pd.to_numeric(trades["point_value"], errors="coerce") if "point_value" in trades else 1.0)
+                    * (pd.to_numeric(trades["entry_rate"], errors="coerce") if "entry_rate" in trades else 1.0))
             net = (pnl / size).replace([np.inf, -np.inf], np.nan).dropna()
             if len(net):
                 summary["avg_trade_net"] = _round(float(net.mean()))

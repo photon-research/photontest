@@ -156,7 +156,7 @@ export function tradePct(t: TradeRecord): number | null {
   const qty = typeof t.quantity === "number" ? t.quantity : typeof raw.shares === "number" ? Math.abs(raw.shares as number) : null;
   const pv = typeof raw.point_value === "number" && raw.point_value ? (raw.point_value as number) : 1;
   if (qty === null || !Number.isFinite(t.entry_price)) return null;
-  const used = Math.abs(qty) * t.entry_price * pv;
+  const used = typeof raw.entry_value === "number" ? raw.entry_value : Math.abs(qty) * t.entry_price * pv;  // converted: in the account's money
   return used > 0 ? (t.pnl / used) * 100 : null;
 }
 

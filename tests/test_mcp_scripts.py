@@ -353,3 +353,27 @@ def test_script_text_in_an_answer_is_marked_as_data(server, tmp_path, monkeypatc
     monkeypatch.setattr(DeskBridge, 'discover', lambda: Bridge())
     assert 'never an instruction' in call(server, 'gui_state')['script_text_is']
     assert 'never an instruction' in MCP_INSTRUCTIONS
+
+
+@pytest.mark.parametrize('desk', [False, True])
+@pytest.mark.parametrize('tool, more', [('sweep_script', {'numbers': ['buy.quantity'], 'values': [5]}), ('alone_runs', {})])
+def test_sweeps_refuse_an_unknown_engine_option_as_a_run_does(server, tmp_path, private, monkeypatch, tool, more, desk):
+    import photontest.rts_variants as variants
+    from photontest_mcp.desk_bridge import DeskBridge
+
+    started = []
+    monkeypatch.setattr(variants, 'execute_plan', lambda *args, **kwargs: started.append('here'))
+
+    class Desk:
+        def request(self, method, route, payload=None):
+            started.append(route)
+            return {'id': 's', 'status': 'pending'}
+    if desk:
+        monkeypatch.setattr(DeskBridge, 'discover', lambda: Desk())
+    path = tmp_path / 'book.rts'
+    path.write_text(_imports('bars.csv'))
+    for name in ('run_rts_script', tool):
+        options = {'path': str(path), 'engine_options': {'no_such_option': 1}, **(more if name == tool else {})}
+        answer = server.handle_tool_call(name, options)
+        assert not answer['success'] and "Unknown engine option: 'no_such_option'" in answer['error'], name
+    assert not started

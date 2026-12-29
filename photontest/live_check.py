@@ -11,9 +11,9 @@ import tempfile
 import time
 from typing import Any
 
-_IMPORT = frozenset("adjustment barsize datasource enddate excludelist includelist startdate".split())
+_IMPORT = frozenset("adjustment barsize datasource enddate excludelist includelist longhistory startdate".split())
 _SETTINGS = frozenset("""accountsize accounttype barsize calendar dateinput datafile daysperyear enddate endoftestexits
-    startdate useavailablebars""".split())
+    idlecash startdate taxrates useavailablebars""".split())
 _STRATEGY = frozenset("""allocation barsize commission compounded entrysetup entrytime entrytradevalue exitrule exittime
     exittradevalue filter hold maxperturn maxpositions priceround qtyfinal qtyround qtytype quantity setupscore side slippage
     strategyscore symbols using""".split())
@@ -28,7 +28,7 @@ _KNOWN = frozenset("""schema_version name description data_source engine_options
     fill_price_round_step liquidate_on_end qty_round_step realtest_cost_semantics rt_default_tick rt_execution_warmup
     rt_group_caps rt_library_nan_if_condition rt_library_use_available_bars rt_selection_mode rt_source_lifecycle
     selector_mode shared_cash stats_groups timeframe trading_days_per_year use_available_bars
-    use_combined_equity""".split())
+    use_combined_equity idle_cash""".split())
 
 _NOTES = ("entry_trade_value", "exit_trade_value")  # they change no order, and live leaves them out
 _CORRECT = "Correct the script. photontest -check names the same line."
@@ -67,8 +67,8 @@ class ScriptRefused(ValueError):
 class ScriptBook(list):
     """The script's strategies, with what their test ran on: ``options``, the composed ``text``, ``symbols``, the names each may
     buy (``trades``), ``account_size``, the first day of prices its test read (``history_start``), whether the test
-    ``closes_at_end``, and the lines of its settings (``places``). Without an AccountType the options say cash and ``unsaid``
-    is its refusal; ``rounded``: the strategies with QtyRound 0, now 1; ``noted``: those whose EntryTradeValue or
+    ``closes_at_end``, whether it has ``idle_cash``, and the lines of its settings (``places``). Without an AccountType the
+    options say cash and ``unsaid`` is its refusal; ``rounded``: the strategies with QtyRound 0, now 1; ``noted``: those whose EntryTradeValue or
     ExitTradeValue is left out (the core refuses a rule that reads one)."""
 
     def __init__(self, strategies: Any, **parts: Any) -> None:
@@ -98,12 +98,22 @@ class ScriptBook(list):
         on them, closed at the end. A script whose orders are others when it may borrow is refused."""
         notes = [f"{name}: QtyRound 0 lets a test buy parts of a share. Live buys whole shares, and so does its model."
                  for name in self.rounded]
+        if re.search(r"^\s*LongHistory\s*:\s*True\b", self.text, re.I | re.M):
+            notes.append("LongHistory counts in tests only: live decides on real prices alone.")
         if self.noted:
             notes.append(f"{', '.join(self.noted)}: EntryTradeValue and ExitTradeValue are notes in the test's trade list. They change "
                          "no order, and live leaves them out.")
+        if self.idle_cash:
+            notes.append("IdleCash counts in tests only: live, the broker pays its own interest, and nothing is added for it.")
+        if re.search(r"^\s*TaxRates\s*:", self.text, re.I | re.M):
+            notes.append("TaxRates counts in tests only: it changes no order.")
+        test = test or (self._test(frame, liquidate_on_end=True) if self.unsaid else None)
+        if test and max(test["long_exposure_frac"]) > 0.95:
+            notes.append("It puts more than 95 % into stocks. When a stock opens higher than it closed, the account can owe a little "
+                         "until the next sale (98 % in stocks and 5 % up: 2.9 %).")
         if not self.unsaid:
             return notes
-        live, began = self._orders(test or self._test(frame, liquidate_on_end=True)), time.perf_counter()
+        live, began = self._orders(test), time.perf_counter()
         written = self._orders(self._test(frame, liquidate_on_end=True, account_type="margin", allow_negative_free_cash=True))
         if other := sorted(key for key in {*live, *written} if live[key] != written[key]):
             (day, name, symbol, act), (where, _, fix) = other[0], self.unsaid
@@ -256,9 +266,10 @@ def read_script(path: Path) -> ScriptBook:
         options.pop(name, None)
     imports = config["realtest_source"]["import_settings"]  # without a StartDate a test reads everything there is
     history_start = _normalize_rts_date(imports["start_date"] or "", date_input=imports["date_input"] or "MDY") or "1900-01-01"
+    idle_cash = options.pop("idle_cash", None) is not None  # the broker pays its own interest
     closes_at_end = bool(options.pop("liquidate_on_end", False))  # EndOfTestExits closes a test, not an account
     return ScriptBook(built,
-                      options={**options, "liquidate_on_end": False}, closes_at_end=closes_at_end,
+                      options={**options, "liquidate_on_end": False}, closes_at_end=closes_at_end, idle_cash=idle_cash,
                       text=script.effective_source, symbols=symbols, trades=trades, places=places, history_start=history_start,
                       unsaid=(place(index._entry_for_path("_portfolio.settings.AccountType")), *_VALUES["account_type"][2:])
                       if unsaid else (), rounded=tuple(strategy["name"] for strategy in rounded), noted=tuple(noted),

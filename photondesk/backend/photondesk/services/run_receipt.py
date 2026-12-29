@@ -65,7 +65,7 @@ def _financial_model(options: dict[str, Any], config: dict[str, Any], spec: Any)
     carrying = {
         key: options[key]
         for key in (
-            "account_interest_model", "cash_interest_rate_annual",
+            "idle_cash", "account_interest_model", "cash_interest_rate_annual",
             "short_proceeds_interest_rate_annual", "margin_interest_rate_annual",
             "short_borrow_interest_rate_annual", "long_financing_rate_annual",
             "short_borrow_rate_annual", "financing_periods_per_year",

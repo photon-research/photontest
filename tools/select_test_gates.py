@@ -411,6 +411,13 @@ DEPENDENTS_BY_PATH: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_financial_realism_support_matrix.py",
         ),
     ),
+    "photontest/long_history.py": (
+        (),
+        (
+            "tests/test_four_words.py",
+            "tests/test_long_history.py",
+        ),
+    ),
     "photontest/memory_advice.py": (
         (),
         (
@@ -1077,8 +1084,8 @@ def _classify(path: str) -> set[str]:
         if not tests and not normalized.endswith(".py"):
             raise UnknownCriticalPathError(f"no test names this fixture: {normalized}")
         return ({"changed-tests"} if _is_test_file(normalized) else set()) | ({"dependents"} if tests else set())
-    # skills/ and .claude-plugin/: the agent skill and the Claude Code plugin marketplace that offers it
-    if normalized.startswith(("docs/", ".cursor/", ".claude/", "skills/", ".claude-plugin/")) or normalized in {
+    # skills/, .claude-plugin/ and .cursor-plugin/: the agent skill and the plugin marketplaces that offer it
+    if normalized.startswith(("docs/", ".cursor/", ".claude/", "skills/", ".claude-plugin/", ".cursor-plugin/")) or normalized in {
             "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "CONTRIBUTING.md", "KNOWN_BUGS.md", "memory.md",
             "photondesk/README.md", "SETUP.md",
             "llms.txt", "llms-full.txt"}:

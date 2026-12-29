@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { axisPosition, evenSteps, integerChoices, numberLabel, pctFromWritten, percentile, reasonCounts, sweepTiles, tradeStats, writtenVariant } from "../scriptSweepStats";
+import { axisPosition, evenSteps, integerChoices, numberLabel, pctFromWritten, percentile, reasonCounts, sweepTiles, writtenVariant } from "../scriptSweepStats";
 import type { ScriptJobRow } from "@/types/scriptSweep";
 
 const row = (id: string, numbers: Record<string, number>, metrics: ScriptJobRow["metrics"], status: ScriptJobRow["status"] = "completed"): ScriptJobRow =>
@@ -51,11 +51,10 @@ describe("scriptSweepStats", () => {
     expect(integerChoices(1.5, 10)).toBeNull();
   });
 
-  it("labels, percent changes, trade stats and reason counts", () => {
+  it("labels, percent changes and reason counts", () => {
     expect(numberLabel({ name: "trendlong.quantity@17:15", line: 17 })).toEqual({ label: "trendlong · quantity", where: "line 17" });
     expect(pctFromWritten(12, 10)).toBeCloseTo(20);
     expect(pctFromWritten(-12, -10)).toBeCloseTo(-20);
-    expect(tradeStats([{ pnl: 5 }, { pnl: -2 }])).toEqual({ trades: 2, netProfit: 3, winRate: 0.5 });
     expect(reasonCounts([{ reason: "b" }, { reason: "a" }, { reason: "b" }])).toEqual([{ reason: "b", count: 2 }, { reason: "a", count: 1 }]);
   });
 });

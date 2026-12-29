@@ -424,7 +424,8 @@ class MetricsCalculator:
         
         # Calculate trade percentage returns
         if 'pnl' in df.columns and 'entry_price' in df.columns and 'shares' in df.columns:
-            cap = (df['entry_price'].astype(float).abs() * df['shares'].astype(float).abs()).to_numpy()
+            cap = (df['entry_value'].astype(float) if 'entry_value' in df.columns
+                   else df['entry_price'].astype(float).abs() * df['shares'].astype(float).abs()).to_numpy()
             pnl = df['pnl'].astype(float).to_numpy()
             with np.errstate(divide="ignore", invalid="ignore"):
                 pct = pnl / cap * 100.0

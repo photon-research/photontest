@@ -6,6 +6,7 @@ import pandas as pd
 import numpy as np
 import tempfile
 import os
+import photontest as pt
 from photontest.data import load_csv, prepare_multiindex_data
 
 
@@ -111,3 +112,21 @@ def test_prepare_multiindex_data():
         assert combined.index.names == ['date', 'symbol']
         assert len(combined) == 150  # 50 days * 3 symbols
         assert set(combined.index.get_level_values('symbol')) == set(symbols)
+
+
+@pytest.mark.parametrize("columns", ["Date,Open,High,Low,Close,Volume", "date,symbol,open,high,low,close,volume", "Date,Symbol,Open,High,Low,Close,Volume"])
+def test_a_csv_saved_from_yahoo_loads_with_its_small_faults_repaired(tmp_path, columns):
+    """yfinance's adjusted prices hold a few closes a hair above the high. A bar that is far off is still refused."""
+    from photontest.app_services.adapters.photontest_adapter import load_data
+    from photontest.app_services.domain.models import RunSpec
+
+    path, name = tmp_path / "SPY.csv", "SPY," if "ymbol" in columns else ""
+    load = lambda: load_data(RunSpec("x", str(path), "1900-01-01", "2100-01-01", engine_options={}))
+    path.write_text(f"{columns}\n2024-01-02,{name}100,101,99,100,5\n2024-01-03,{name}100,101,99,101.5,5\n")
+    with pytest.warns(UserWarning, match=r"SPY.csv: 1 bar\(s\) had the open or close outside the high-low range \((SPY )?2024-01-03"):
+        frame = load()
+    assert frame["H"].tolist() == [101, 101.5] and frame["L"].tolist() == [99, 99] and frame["C"].tolist() == [100, 101.5]
+    path.write_text(f"{columns}\n2024-01-02,{name}100,101,99,100,5\n2024-01-03,{name}100,101,99,103,5\n")
+    rule = pt.AdvancedStrategy(name="S", side="long", entry_setup="C > 0", exit_rule="0", qty_type="shares", quantity=1)
+    with pytest.raises(ValueError, match="violates OHLC invariants"):
+        pt.run_backtest(rule, load(), 1000.0, options={"core": "rust_only"})

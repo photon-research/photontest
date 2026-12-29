@@ -902,3 +902,14 @@ def test_the_page_look_is_paper_unless_dark_is_asked(cli_results: Path) -> None:
     assert share.build_payload(source, theme="dark")["theme"] == "dark"
     with pytest.raises(share.ShareError, match="paper, dark"):
         share.build_payload(source, theme="neon")
+
+
+def test_a_page_says_that_interest_is_in_the_return(cli_results: Path) -> None:
+    said = ["Interest", "on unused cash, part of the return"]
+    settings = lambda source: share.build_payload(source, hide_symbols=True)["settings"]
+    run = {**_desk_run(), "source_text": None}
+    assert said not in settings(share.from_run(run, title="b")) and said not in settings(share.load(cli_results))
+    run["metrics"]["Interest"] = 1200.0
+    summary = pd.read_csv(cli_results / "summary.csv")
+    summary.assign(interest=[1200.0, None, None, None]).to_csv(cli_results / "summary.csv", index=False)
+    assert said in settings(share.from_run(run, title="b")) and said in settings(share.load(cli_results))

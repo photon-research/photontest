@@ -313,7 +313,7 @@ def test_compare_never_writes_a_bound_save_path_written_with_script_path(tmp_pat
 
 
 @pytest.mark.parametrize("group, capped", [
-    ("StatsGroup: WholeBook\n    MaxPositions: 1\n\n", False),   # a StatsGroup without Using takes no strategy
+    ("StatsGroup: WholeBook\n\n", False),                       # a StatsGroup without Using takes no strategy, and may have no limit
     ("Combined:\n    MaxPositions: 1\n\n", True),                # Combined without Using takes every strategy
 ])
 def test_a_template_baseline_gets_the_groups_a_hand_written_strategy_gets(tmp_path, capsys, group, capped):

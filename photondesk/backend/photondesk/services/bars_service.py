@@ -134,6 +134,8 @@ def load_run_bars(run, symbol: str, start: str | None = None, end: str | None = 
         note = "The price file changed after this run. The chart shows the file as it is now."
     elif run.kind == "rts_test" and used.get("size") is None:
         note = f"Read again from {used.get('source')}. Prices updated after this run may differ."
+    if simulated := ((used.get("simulated") or {}).get("symbols") or {}).get(symbol):
+        note = f"{symbol} is simulated history through {simulated['last']}. " + (note or "")
     panel = load_run_panel(run, start, end, source_text=source_text, origin_path=origin_path)
     bars = [] if panel is None or panel.empty else _candles(panel, symbol, start, end)
     if note is None:

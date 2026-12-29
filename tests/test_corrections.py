@@ -46,6 +46,7 @@ def test_an_entry_names_the_script_it_concerns_and_not_its_neighbour(ask, said, 
     ("After a purchase at the close", {"entry_time": "this_close", "exit_stop": "entry_price * 0.95"}, {"entry_time": "next_open", "exit_stop": "entry_price * 0.95"}, {}),
     ("After a purchase at the close", {"exit_rule": "C < high_since_entry * 0.9"}, {"exit_rule": "C < 5"}, {"price_on_market": "close"}),
     ("name beside Symbol", {"entry_setup": "Symbol == $SPY"}, {"entry_setup": "Symbol == SPY"}, {}),
+    ("UnrealizedPnL in a rule", {"exit_rule": "unrealized_pnl > 100"}, {"exit_rule": "unrealized_pct > 0.1"}, {"point_value": 50.0}),
     ("name beside Symbol", {"entry_setup": "InSet(Symbol, \"SPY\")"}, {"entry_setup": "Extern($SPY, C) > 5"}, {}),
 ])
 def test_an_entry_of_python_strategies(said, strategy, neighbour, options):

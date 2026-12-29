@@ -128,6 +128,7 @@ export function KeyStrip({ run, baseline, window: win, benchmarkMetrics }: {
   const base = useWindowMetrics(baseline?.run.id, request, baselineStored);
   return (
     <div className="@container flex-shrink-0 px-3 py-1.5">
+      {run.rts?.currency && <div className="pb-1 text-mini text-slate-300" data-testid="account-currency">The account counts in {run.rts.currency}.</div>}
       {period.error ? (
         <div className="text-tiny text-negative" role="alert">Could not compute the numbers of this period: {period.error}</div>
       ) : period.loading ? (

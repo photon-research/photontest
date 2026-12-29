@@ -7,6 +7,7 @@ needed by the photon pipeline and apply stable defaults.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -81,6 +82,9 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "rt_library_nan_if_condition",
     "rt_ema_precision_pct",
     "shrink_to_fit",
+    "currency",
+    "comm_currency",
+    "currency_cost_bps",
     "rt_execution_warmup",
     "selector_mode",
     "rt_rank_mode",
@@ -115,6 +119,7 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "account_interest_model",
     "risk_free_rate_series",
     "_risk_free_rate_symbol",  # imported RTS data binding; Python uses the dated series
+    "idle_cash",
     "account_ledger_audit",
     "cash_interest_rate_annual",
     "margin_interest_rate_annual",
@@ -603,6 +608,16 @@ def _resolve_rt_margin_aliases(opts: dict[str, Any]) -> None:
         opts["account_interest_model"] = "balances_v1"
         if float(opts.get("ShortPrcdsIntPct", 0.0) or 0.0) != 0.0 or float(opts.get("short_proceeds_interest_rate_annual", 0.0) or 0.0) != 0.0:
             raise ValueError("risk_free_rate_series with short-proceeds interest is not supported")
+    if opts.get("idle_cash") is not None:
+        # Settings IdleCash (PhotonTest extension, Rust core): the rate that cash no position uses earns
+        from photontest.engine.driver_accounting import idle_cash_terms
+        idle_cash_terms(opts["idle_cash"], opts.get("currency"))
+        if opts.get("risk_free_rate_series") is not None or opts.get("_risk_free_rate_symbol") or any(
+                float(opts.get(key) or 0.0) for key in ("CashIntPct", "cash_interest_rate_annual")):
+            raise ValueError("IdleCash and CashIntPct or RiskFreeRateSym both set the interest on cash; keep one of them")
+        if str(opts.get("account_interest_model") or "balances_v1").strip().lower() == "off":
+            raise ValueError("idle_cash conflicts with account_interest_model='off'")
+        opts["account_interest_model"] = "balances_v1"
     acct = str(opts.get("AccountType", opts.get("account_type", "cash")) or "cash").strip().lower()
     if acct not in {"cash", "margin"}:
         raise ValueError(f"AccountType must be 'cash' or 'margin', got {acct!r}")
@@ -1137,6 +1152,18 @@ def validate_photon_options(
         if not (np.isfinite(fraction) and 0.0 <= fraction <= 1.0):
             raise ValueError("options['shrink_to_fit'] must be a fraction from 0 to 1 (the smallest kept part)")
         out["shrink_to_fit"] = fraction
+    if out.get("currency") is not None:
+        out["currency"] = str(out["currency"]).strip().upper()
+        if not re.fullmatch("[A-Z]{3}", out["currency"]):
+            raise ValueError(f"options['currency'] must be a currency's three letters such as EUR, got {opts_in['currency']!r}")
+        out["comm_currency"] = str(out.get("comm_currency") or "instrument").strip().lower()
+        if out["comm_currency"] not in {"instrument", "account"}:
+            raise ValueError("options['comm_currency'] must be 'instrument' or 'account'")
+        out["currency_cost_bps"] = float(out.get("currency_cost_bps") or 0.0)
+        if not (np.isfinite(out["currency_cost_bps"]) and 0.0 <= out["currency_cost_bps"] < 10_000):
+            raise ValueError("options['currency_cost_bps'] must be a number of basis points from 0")
+    elif out.get("comm_currency") or out.get("currency_cost_bps"):
+        raise ValueError("options 'comm_currency' and 'currency_cost_bps' need options['currency']")
     out["use_prev_bar_for_entries"] = bool(out.get("use_prev_bar_for_entries", True))
     out["entry_quantity_expr_timing"] = entry_quantity_expr_timing
     out["selector_mode"] = selector_mode

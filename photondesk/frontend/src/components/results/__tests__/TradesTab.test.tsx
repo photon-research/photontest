@@ -122,6 +122,11 @@ describe("proportionalPadDays (X14)", () => {
 });
 
 describe("TradesTab", () => {
+  it("marks the trades that were entered on simulated history", () => {
+    render(<TradesTab trades={[{ ...TRADES[0], simulated: true }, TRADES[1]]} sessionId="s1" runId="r1" />);
+    expect(screen.getAllByTitle("Entered on a simulated price").map((mark) => mark.closest("td")!.textContent)).toEqual(["SPYsimulated"]);
+  });
+
   it("renders table with all trades", () => {
     render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" />);
     expect(screen.getByText("SPY")).toBeTruthy();
@@ -220,6 +225,12 @@ describe("TradesTab", () => {
     fireEvent.click(screen.getByText("Losers"));
     expect(screen.getByText("QQQ")).toBeTruthy();
     expect(screen.queryByText("SPY")).toBeNull();
+  });
+
+  it("names the account's currency in the heads, and no dollar", () => {
+    render(<TradesTab trades={TRADES} sessionId="s1" runId="r1" currency="EUR" />);
+    for (const head of ["Entry price", "Exit price", "P&L EUR"]) expect(screen.getByText(head)).toBeTruthy();
+    expect(screen.queryByText(/\$/)).toBeNull();
   });
 
   it("sorts by column on header click", () => {

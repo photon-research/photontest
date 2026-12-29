@@ -160,3 +160,21 @@ def test_mixed_target_results_value_ordinary_holdings_without_target_fills():
     combined = next(result for result in loop if result['strategy_name'] == 'PORTFOLIO')
     assert {fill['symbol'] for fill in combined['target']['fills']} == {'ES'}
     assert combined['target']['metrics']['external_gross_notional'] == 11000.
+
+
+@pytest.mark.parametrize('point_value, rule, sold_at', [(50.0, 'unrealized_pnl > 100', 104.0), (1.0, 'unrealized_pnl > 3.5', 105.0)])
+@pytest.mark.parametrize('core', [{'core': 'rust_only'}, {'core': 'python'}, {'core': 'python', 'bar_core': 'off'}], ids=['rust', 'python', 'loop'])
+def test_unrealized_profit_in_a_rule_counts_the_point_value(core, point_value, rule, sold_at):
+    """Bought at 100, a point up a day: a contract of 50 dollars a point is up 150 at 103, a share 4 at 104; both are sold at the next open."""
+    from photontest import run_backtest
+
+    if core['core'] == 'rust_only':
+        pytest.importorskip('photon_rust_core')
+    close = np.r_[100., 100., 100., np.arange(101., 110.)]
+    index = pd.MultiIndex.from_product([pd.bdate_range('2024-01-01', periods=12), ['ESX']], names=['date', 'symbol'])
+    frame = pd.DataFrame({'open': close, 'high': close + .1, 'low': close - .1, 'close': close, 'volume': 1e6}, index=index)
+    strategy = AdvancedStrategy(name='s', side='long', entry_setup='BarNum = 2', exit_rule=rule, entry_time='next_open', exit_time='next_open',
+                                quantity=1, qty_type='shares')
+    result = run_backtest([strategy], frame, initial_capital=1e6, options={'point_value': point_value, **core})
+    trades = (result[0] if isinstance(result, list) else result)['trades']
+    assert [trade['exit_price'] for trade in trades] == [sold_at]

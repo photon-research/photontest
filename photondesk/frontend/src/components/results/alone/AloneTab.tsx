@@ -8,8 +8,8 @@ import DataTable, { type DataColumn } from "@/components/common/DataTable";
 import { useScriptJobStore } from "@/stores/scriptJobStore";
 import { useScriptJob } from "@/hooks/useScriptJob";
 import { formatMetric, money } from "@/utils/metricFormat";
-import { reasonCounts, tradeStats, type UnitTradeStats } from "@/utils/scriptSweepStats";
-import type { RunResult, TradeRecord } from "@/types/run";
+import { reasonCounts } from "@/utils/scriptSweepStats";
+import type { RunResult } from "@/types/run";
 import type { AloneAnalysis, MissedTrade, ScriptJobRow } from "@/types/scriptSweep";
 import JobPicker from "../JobPicker";
 import JobProgressBar from "../JobProgressBar";
@@ -27,13 +27,10 @@ interface UnitRow {
   kind: string;
   name: string;
   row: ScriptJobRow;
-  inBook: UnitTradeStats | null;
   missed: number;
 }
 
 const KIND: Record<string, string> = { strategy: "Strategy", statsgroup: "StatsGroup", portfolio: "Full book" };
-
-const strategyOf = (t: { strategy?: string; strategy_name?: string }) => (t.strategy ?? t.strategy_name ?? "").toLowerCase();
 
 const dash = "—";
 const metricText = (row: ScriptJobRow, key: "NetProfit" | "CAGR" | "MaxDD" | "Sharpe" | "Trades") => {
@@ -80,28 +77,14 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
     }
   };
 
-  // The book's trades: the job's own full-book run, else the open run it was measured against.
-  const bookTrades = useMemo<(TradeRecord & { strategy?: string })[] | null>(() => {
-    if (!analysis) return null;
-    const own = analysis.units.find((u) => u.unit?.kind === "portfolio");
-    if (own) return own.status === "completed" ? own.trades ?? [] : null;
-    return measuredRun === run.id ? run.trades ?? [] : null;
-  }, [analysis, measuredRun, run]);
-
   const units = useMemo<UnitRow[]>(() => {
     if (!analysis) return [];
     return analysis.units.filter((u) => u.unit?.kind !== "portfolio").map((row) => {
       const unit = row.unit!;
-      const members = unit.kind === "strategy"
-        ? new Set([unit.name.toLowerCase()])
-        : new Set((row.trades ?? []).map(strategyOf));
-      const inBook = bookTrades && (unit.kind === "strategy" || members.size > 0)
-        ? tradeStats(bookTrades.filter((t) => members.has(strategyOf(t))))
-        : null;
       const missed = analysis.missed_trades.filter((m) => m.unit.kind === unit.kind && m.unit.name === unit.name).length;
-      return { key: `${unit.kind}:${unit.name}`, kind: unit.kind, name: unit.name, row, inBook, missed };
+      return { key: `${unit.kind}:${unit.name}`, kind: unit.kind, name: unit.name, row, missed };
     });
-  }, [analysis, bookTrades]);
+  }, [analysis]);
 
   const reasons = useMemo(() => reasonCounts(analysis?.missed_trades ?? []), [analysis]);
   const missedRows = useMemo(
@@ -117,8 +100,8 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
     { key: "aloneCagr", label: "Per year alone", value: (r) => shownMetric(r.row.metrics, "CAGR"), text: (r) => metricText(r.row, "CAGR"), polarity: "higher" },
     { key: "aloneDd", label: "Worst fall alone", value: (r) => shownMetric(r.row.metrics, "MaxDD"), text: (r) => metricText(r.row, "MaxDD"), polarity: "lower" },
     { key: "aloneSharpe", label: "Sharpe alone", value: (r) => shownMetric(r.row.metrics, "Sharpe"), text: (r) => metricText(r.row, "Sharpe"), polarity: "higher" },
-    { key: "bookTrades", label: "Trades in book", title: "Closed trades of this part inside the full book", value: (r) => r.inBook?.trades ?? null, text: (r) => (r.inBook ? r.inBook.trades.toLocaleString() : dash) },
-    { key: "bookNet", label: "Net in book", title: "Profit of this part's trades inside the full book", value: (r) => r.inBook?.netProfit ?? null, text: (r) => (r.inBook ? money(r.inBook.netProfit) : dash), polarity: "higher" },
+    { key: "bookTrades", label: "Trades in book", title: "Closed trades of this part inside the full book", value: (r) => r.row.in_book?.trades ?? null, text: (r) => r.row.in_book?.trades.toLocaleString() ?? dash },
+    { key: "bookNet", label: "Net in book", title: "Profit of this part's trades inside the full book", value: (r) => r.row.in_book?.net_profit ?? null, text: (r) => (r.row.in_book ? money(r.row.in_book.net_profit) : dash), polarity: "higher" },
     { key: "missed", label: "Missed", title: "Trades taken alone but not in the full book", value: (r) => r.missed, text: (r) => r.missed.toLocaleString() },
     { key: "note", label: "Note", align: "left", text: (r) => note(r.row),
       render: (r) => <span className={r.row.status === "failed" ? "text-negative" : "text-slate-500"} title={r.row.error}>{note(r.row)}</span> },
@@ -196,5 +179,5 @@ export default function AloneTab({ run, sessionId, engineOptions }: Props) {
 
 function note(row: ScriptJobRow): string {
   if (row.status === "failed") return `failed: ${row.error ?? "unknown error"}`;
-  return (row.trades?.length ?? 0) === 0 ? "does nothing alone" : "";
+  return shownMetric(row.metrics, "Trades") === 0 ? "does nothing alone" : "";
 }

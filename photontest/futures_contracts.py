@@ -22,6 +22,8 @@ from typing import Any
 
 QUARTERLY_MONTHS = (3, 6, 9, 12)
 DEFAULT_ROLL_DAYS = 7
+# Cash-settled US index futures: the rule below is right for these roots alone (others expire on another day or deliver).
+INDEX_ROOTS = ("ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM")
 _CONTRACT = re.compile(r"^([A-Z0-9]+)\.(\d{4})(\d{2})$")
 
 
@@ -59,7 +61,7 @@ def _nyse_sessions(year: int) -> frozenset[date]:
     return frozenset(day.date() for day in days)
 
 
-def _is_session(day: date) -> bool:
+def is_session(day: date) -> bool:
     return day in _nyse_sessions(day.year)
 
 
@@ -68,9 +70,7 @@ def quarterly_expiry(year: int, month: int) -> date:
     holiday (equity index futures' last trading day)."""
     first = date(year, month, 1)
     day = first + timedelta(days=(4 - first.weekday()) % 7 + 14)
-    while not _is_session(day):
-        day -= timedelta(days=1)
-    return day
+    return day if is_session(day) else session_before(day)
 
 
 def parse_contract(contract_id: str) -> tuple[str, int, int] | None:
@@ -79,6 +79,14 @@ def parse_contract(contract_id: str) -> tuple[str, int, int] | None:
     if match is None or not 1 <= int(match.group(3)) <= 12:
         return None
     return match.group(1), int(match.group(2)), int(match.group(3))
+
+
+def session_before(day: date) -> date:
+    """The last NYSE session before ``day``."""
+    day -= timedelta(days=1)
+    while not is_session(day):
+        day -= timedelta(days=1)
+    return day
 
 
 def contract_expiry(contract_id: str) -> date | None:
@@ -102,7 +110,7 @@ def sessions_to_expiry(contract_id: str, today: date) -> int | None:
         return None
     count, day = 0, today
     while day < expiry:
-        count += _is_session(day)
+        count += is_session(day)
         day += timedelta(days=1)
     return count
 

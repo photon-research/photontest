@@ -1,8 +1,8 @@
 ---
 name: photontest-backtest
-description: Backtest systematic trading strategies locally with PhotonTest, an open-source engine with a Rust core and an MCP server. Use when asked to write, check, run, compare or sweep a trading strategy backtest (RealTest-style .rts scripts), to import or check a RealTest script, or to check a backtest for look-ahead, missing costs or an overfit parameter choice.
+description: Backtest systematic trading strategies locally with PhotonTest, an open-source Python engine with a Rust core and an MCP server. Covers single strategies, multi-strategy books, multi-asset portfolios and backtests over many stocks in one account. Use when asked to write, check, run, compare or sweep a trading strategy or portfolio backtest in Python or in RealTest-style .rts scripts, to import or check a RealTest script, or to check a backtest for look-ahead, missing costs or an overfit parameter choice.
 license: MIT
-compatibility: Needs the photontest package (Python 3.12 or newer for the Rust core). Linux x86-64, macOS and Windows 10/11 x64. Local market data in CSV or Parquet; the quick start downloads free daily ETF prices.
+compatibility: Needs the photontest package and its Rust core photon-rust-core (Python 3.10 or newer). Linux x86-64, macOS and Windows 10/11 x64. Local market data in CSV or Parquet; the quick start downloads free daily ETF prices.
 ---
 
 # Backtesting with PhotonTest
@@ -13,20 +13,14 @@ and https://photonresearch.dev/photontest/mcp. Source: https://github.com/photon
 
 ## 1. Install and check
 
-One-line installers (no admin rights; they bring Python 3.12, PhotonTest with PhotonDesk and the MCP server, and the
-prebuilt Rust core). Set `PHOTONTEST_NO_DESK=1` first when there is no screen.
+In a Python 3.10 to 3.13 virtual environment, never the system Python:
 
 ```bash
-# macOS and Linux
-curl -LsSf https://raw.githubusercontent.com/photon-research/photontest/main/install.sh | sh
+python -m pip install "photontest[data,mcp]" photon-rust-core
 ```
 
-```powershell
-# Windows 10/11 (PowerShell)
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/photon-research/photontest/main/install.ps1 | iex"
-```
-
-Or, in a Python 3.10 to 3.13 virtual environment: `python -m pip install "photontest[data,mcp]" photon-rust-core`.
+A one-line installer that brings its own Python, and the desktop app, are described in the
+[README](https://github.com/photon-research/photontest#readme). Ask the user before you install anything.
 
 Before any research, and after every install or upgrade:
 
@@ -118,11 +112,11 @@ Say what was skipped when the user asks for a quick check.
 
 ## 7. Limits
 
-- Supported: Linux x86-64, macOS (Apple Silicon and Intel), Windows 10/11 x64. Live trading (PhotonLive Pro, paid,
-  not in this package) runs on a Linux server.
+- Supported: Linux x86-64, macOS (Apple Silicon and Intel), Windows 10/11 x64. Live trading is a separate paid product,
+  PhotonLive Pro.
 - PhotonTest and its Rust core need Python 3.10 or newer.
 - Daily US equities and ETFs are the best-covered case. Futures, crypto and intraday have narrower data and
-  execution coverage. Options, FX, bonds and multi-currency portfolios are unsupported or incomplete.
+  execution coverage. Options, bonds and trading currency pairs are unsupported or incomplete.
 - Data is local CSV or Parquet that the user brings (or the quick start download). Its adjustments, membership,
   sessions and currency are the user's responsibility. Bundled demo data is synthetic.
 - Not a drop-in RealTest replacement: it runs a documented subset, and a matching result does not prove parity with

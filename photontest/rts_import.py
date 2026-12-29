@@ -278,7 +278,7 @@ def _quoted_condition_truth(expression: str) -> str | None:
     return None
 
 
-def _strip_comments(text: str, *, notes_sections: bool = False) -> str:
+def _strip_comments(text: str, *, notes_sections: bool = False, open_at=None) -> str:
     """Blank native comments, retaining strings, attributes and line positions."""
     out: list[str] = []
     quote: str | None = None
@@ -339,6 +339,7 @@ def _strip_comments(text: str, *, notes_sections: bool = False) -> str:
             out.append(char)
         elif pair in {"/*", "//"}:
             comment = "block" if pair == "/*" else "line"
+            opened = i
             out.extend("  ")
             i += 2
             continue
@@ -351,11 +352,20 @@ def _strip_comments(text: str, *, notes_sections: bool = False) -> str:
                 i = end + 1
                 continue
             comment = "brace"
+            opened = i
             out.append(" ")
         else:
             out.append(char)
         i += 1
+    if open_at is not None:
+        open_at.extend([opened] if comment in {"block", "brace"} else [])
     return "".join(out)
+
+
+def _open_comment_line(text):
+    found: list[int] = []
+    _strip_comments(text, notes_sections=True, open_at=found)
+    return text.count("\n", 0, found[0]) + 1 if found else None
 
 
 def _norm_ws(s: str) -> str:
@@ -542,6 +552,10 @@ def _validate_csv_import_metadata(
         if value is not None and value.strip().casefold() not in allowed:
             notes.append(_source_note("error", f"_portfolio.import.{name}",
                 f"{name} must be one of " + ", ".join(sorted(allowed)), value))
+    long_history = _ci_get(import_block, "LongHistory")
+    if long_history is not None and (not yahoo or _parse_literal_bool_or_none(long_history) is None):
+        notes.append(_source_note("error", "_portfolio.import.LongHistory", "LongHistory must be True or False" if yahoo else
+                                  "LongHistory needs DataSource: Yahoo", long_history))
     for name in ("NoWeekends", "RemoveLatest"):
         value = _ci_get(import_block, name)
         if (value is not None and _parse_literal_bool_or_none(value) is None
@@ -751,6 +765,7 @@ _SUPPORTED_IMPORT_SETTINGS = {
     "noweekends",
     "removelatest",
     "importmode",
+    "longhistory",
 }
 
 _CSV_IMPORT_REQUIRED_FIELDS = {"date", "symbol", "close"}
@@ -1515,6 +1530,8 @@ def _compose_rts_source(text: str, *, source_path: Path | None, mode: str,
         section_started = root
         cleaned = _strip_comments(source, notes_sections=True)
         lines = cleaned.splitlines()
+        if (start := _open_comment_line(source)) is not None:
+            raise ValueError(f"The comment that starts on line {start} of {identity or 'the script'} is never closed, so nothing below it would count")
         first = next((line for line in lines if line.strip()), "")
         if not root and first and not (_is_section_header(first) or
                 re.match(r"^\s*(?:#|Namespace\s*:|Include\s*:)", first, re.I)):
@@ -1780,7 +1797,7 @@ def _uncounted_line_notes(lines: list[str], line_name: Callable[[int], str], *, 
             lost(index, name, f"repeats {first_name!r} on {line_name(first)} in the same {where}: only one can count. "
                  "Keep one of them")
 
-    section, header, items, last = None, "", {}, -1
+    section, header, items, last, depth = None, "", {}, -1, 0
     groups: dict[str, tuple[int, str]] = {}
     blank: dict[int, str] = {}
     for index, line in enumerate(lines):
@@ -1789,6 +1806,11 @@ def _uncounted_line_notes(lines: list[str], line_name: Callable[[int], str], *, 
             continue
         item = _RX_KEYVAL.match(line)
         if _is_section_header(line, section=section):
+            if (section is not None and _leading_whitespace_width(line) > depth
+                    and item.group(1).casefold() in {"notes", "tradelist", "eventlist", "eventlists", "orders", "pyramiding"}):
+                lost(index, text, f"starts a new section inside {header!r}, so the lines below it would not count. "
+                     "Write a note on one line, or after //")
+            depth = _leading_whitespace_width(line)
             section, value, header, items = item.group(1).casefold(), item.group(2), text.rstrip(":"), {}
             if section in {"statsgroup", "combined"}:
                 repeat(groups, value.casefold() or section, index, header, "script")
@@ -4630,7 +4652,7 @@ def _map_csv_parent_child_sources(source_model, rts_path, cfg, notes, *, read_ba
 # Direct-test policy: guide §17.17.2 plus the detail-page/authored names in
 # COMPAT_PLAN_DRAFT item 1. No prefix rules: an unknown Save* is still an error.
 # The existing mappings below validate values and report their own errors.
-_RTS_UNMAPPED_EXECUTION_SETTINGS = ("CommCurrency", "Currency", "StatsIncludeCash")
+_RTS_UNMAPPED_EXECUTION_SETTINGS = ("StatsIncludeCash",)
 
 RTS_SETTINGS_POLICY: dict[str, tuple[str, str]] = {
     **dict.fromkeys((
@@ -4677,7 +4699,11 @@ RTS_SETTINGS_POLICY: dict[str, tuple[str, str]] = {
     "EMAPrecision": ("applied", "PhotonTest extension, not RealTest: the EMA precision percent (RealTest's fixed 0.005) that sets the inline EMA/ATR/RSI/ADX window; 0 means full history"),
     "Calendar": ("applied", "PhotonTest extension, not RealTest: the exchange calendar (engine option calendar) for holidays, early closes and period ends"),
     "Dividends": ("applied", "PhotonTest extension, not RealTest: True pays the data's dividend column as cash on each ex-date (engine option corporate_action_policy)"),
+    "IdleCash": ("applied", "PhotonTest extension, not RealTest: the interest that cash no position uses earns in a test: TBill, TBill - 0.5 or a percent a year"),
+    **dict.fromkeys(("Currency", "CommCurrency"), ("applied", "the account's money, and the money a commission counts in")),
+    "CurrencyCost": ("applied", "PhotonTest extension, not RealTest: the cost of changing money, in basis points of each amount"),
     "ShrinkToFit": ("applied", "PhotonTest extension, not RealTest: cut an entry to the room left under the Combined exposure caps instead of refusing it; the value is the smallest kept percent"),
+    "TaxRates": ("applied", "PhotonTest extension, not RealTest: the report also shows the results after tax; no trade and no other number changes"),
 
 }
 
@@ -4771,6 +4797,28 @@ def rts_funding_problem(raw: str, definitions: Mapping[str, str] | None = None,
                 "at the bar's end is first read by the next bar), so Funding would charge it one bar late; call "
                 "StoreValue directly in the Funding formula, for example Funding: StoreValue(funding, rate_x_mark)")
     return None
+
+
+def _apply_currency(settings: Mapping[str, Any], cfg: dict[str, Any], notes: list[ConfigNote]) -> None:
+    """Settings Currency, CommCurrency and CurrencyCost: the account's money (Rust core only)."""
+    given = {name: str(raw).strip() for name in ("Currency", "CommCurrency", "CurrencyCost") if (raw := _ci_get(settings, name)) is not None}
+    rules = {"Currency": (r"[A-Za-z]{3}", "is a currency's three letters, such as EUR"),
+             "CommCurrency": (r"(?i:instrument|account)", "must be Instrument or Account"),
+             "CurrencyCost": (r"\d{1,3}(\.\d+)?|\.\d+", "is a number of basis points from 0, such as 3")}
+    for name, text in given.items():
+        if not re.fullmatch(rules[name][0], text) or "Currency" not in given:
+            message = "needs a Currency line" if "Currency" not in given else rules[name][1]
+            notes.append(_source_note("error", f"_portfolio.settings.{name}", f"Settings {name} {message}", text))
+            return
+    if given:
+        options = cfg.setdefault("engine_options", {})
+        options["currency"] = given["Currency"].upper()
+        options.update({key: value for key, value in (("comm_currency", given.get("CommCurrency", "").lower()),
+                                                      ("currency_cost_bps", float(given.get("CurrencyCost", 0)))) if value})
+        notes.append(_source_note(
+            "info", "_portfolio.settings.Currency",
+            f"The account counts in {options['currency']}: prices stay in each symbol's own currency, and sizes, cash, costs and "
+            "profit are converted at the daily rates of the European Central Bank, or of a pair in the script's data", given["Currency"]))
 
 
 def _map_rts_execution_settings(
@@ -4878,6 +4926,27 @@ def _map_rts_execution_settings(
                 str(raw),
             ))
 
+    raw = _ci_get(settings.raw_fields, "IdleCash")
+    if raw is not None:
+        from photontest.engine.driver_accounting import idle_cash_terms
+
+        others = [name for name in ("CashIntPct", "RiskFreeRateSym") if _ci_get(settings.raw_fields, name) is not None]
+        try:
+            idle_cash_terms(raw, _ci_get(settings.raw_fields, "Currency"))
+            if others:
+                raise ValueError(f"IdleCash and {others[0]} both set the interest on cash; keep one of them")
+        except ValueError as exc:
+            notes.append(_source_note("error", "_portfolio.settings.IdleCash", str(exc), str(raw)))
+        else:
+            cfg.setdefault("engine_options", {})["idle_cash"] = str(raw).strip()
+            notes.append(_source_note(
+                "info", "_portfolio.settings.IdleCash",
+                "Settings IdleCash is a PhotonTest extension, not RealTest (Rust core only): the account earns this rate on "
+                "cash no position uses. It counts in tests only; live, the broker pays its own interest",
+                str(raw),
+            ))
+
+    _apply_currency(settings.raw_fields, cfg, notes)
     raw = _ci_get(settings.raw_fields, "ShrinkToFit")
     if raw is not None:
         try:
@@ -4899,6 +4968,15 @@ def _map_rts_execution_settings(
                 "Settings ShrinkToFit must be a literal percent from 0 to 100 (the smallest kept part of the order)",
                 str(raw),
             ))
+
+    raw = _ci_get(settings.raw_fields, "TaxRates")
+    if raw is not None:
+        from photontest.metrics.after_tax import tax_rates
+
+        try:
+            tax_rates(raw)  # the report reads it (realtest_execution.run_rts); nothing in the test does
+        except ValueError as exc:
+            notes.append(_source_note("error", "_portfolio.settings.TaxRates", f"Settings {exc}", str(raw)))
 
     # Omitted UseAvailableBars means False (RealTest's default) for every window:
     # base strategy/stop/Data fields and Library items alike.
@@ -6411,6 +6489,11 @@ def _resolve_stats_group_members(
         if group.name.casefold() == "combined" and not group.members:
             resolved.append(replace(group, members=["ALL"]))
             continue
+        if not group.members and (group.caps or group.cap_expressions or group.unsupported or group.max_same_symbol is not None
+                                  or group.max_same_category is not None or group.max_same_symbol_raw or group.max_same_category_raw):
+            notes.append(_cn("error", "_portfolio", f"statsgroup.{group.name}.Using",
+                             f"StatsGroup {group.name!r} has limits but no Using, so they would count for no strategy. "
+                             "Name its strategies in Using, or write Combined: for the whole book", group.name))
         members: list[str] = []
         unknown: list[str] = []
         for member in group.members:
@@ -9000,12 +9083,12 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             {"shared_cash": True, "use_combined_equity": True}
         )
     interest_options = cfg.get("engine_options", {})
-    if interest_options.get("account_interest_model") == "balances_v1" and (interest_options.get("_risk_free_rate_symbol") or any(
-        interest_options.get(key, 0.0) > 0.0 for key in (
+    realtest_interest = interest_options.get("account_interest_model") == "balances_v1" and (
+        interest_options.get("_risk_free_rate_symbol") or any(interest_options.get(key, 0.0) > 0.0 for key in (
             "cash_interest_rate_annual", "margin_interest_rate_annual",
             "short_borrow_interest_rate_annual", "short_proceeds_interest_rate_annual",
-        )
-    )):
+        )))
+    if realtest_interest or interest_options.get("idle_cash") is not None:
         native_futures_cash = any(
             str(facts.get("type", "")).casefold().startswith("fut")
             for facts in interest_options.get("instrument_metadata_by_symbol", {}).values()
@@ -9016,10 +9099,13 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
         if (any(start_percent_authored) or not interest_options.get("shared_cash", True)) and not sole_futures_sleeve:
             notes.append(_source_note(
                 "error", "_portfolio.settings.interest",
-                "Nonzero RealTest interest requires shared cash without StartPercent; non-shared interest ownership is not settled",
+                "Nonzero RealTest interest requires shared cash without StartPercent; non-shared interest ownership is not settled"
+                if realtest_interest else "IdleCash does not go with StartPercent, which splits the account's cash between the strategies",
                 "",
             ))
-        if not native_futures_cash and any(
+        # The next two refusals are RealTest's rates only: what its noncompounded account or its average short price counts
+        # is not known. IdleCash is ours: it pays on the account's cash less the entry value of the shorts still open.
+        if realtest_interest and not native_futures_cash and any(
             _parse_bool_or_none(_ci_get(strategy.fields, "Compounded")) is not True
             for strategy in account_strategies
         ):
@@ -9045,7 +9131,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
                 and str(raw).strip().casefold() != "shares"
                 for key in ("ExitQty", "ExitLimitQty", "ExitStopQty")
             )
-            if signed_target or partial_short:
+            if realtest_interest and (signed_target or partial_short):
                 notes.append(_source_note(
                     "error", "_portfolio.settings.interest",
                     "Nonzero RealTest interest with partial or aggregate short positions has unproven average-entry-price semantics",

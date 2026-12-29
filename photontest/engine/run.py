@@ -2420,13 +2420,17 @@ def run_backtest(
     options = rust_dispatch.with_engine_default(options)
     if rust_dispatch.requested(options):
         results = rust_dispatch.run(strategies, df_or_cache, initial_capital, options, _test_on_python)
-        return add_rolls(_say_data_notices(results, options), options)
+        return add_rolls(_say_data_notices(results, options, strategies, df_or_cache), options)
     if (options or {}).get("_event_holdings"):
         raise ValueError("event holdings run on the Rust core only (core='rust' or 'rust_only')")
     if (options or {}).get("shrink_to_fit") is not None:
         raise ValueError("Settings ShrinkToFit runs on the Rust core only (core='rust')")
+    if (options or {}).get("idle_cash") is not None:
+        raise ValueError("Settings IdleCash runs on the Rust core only (core='rust')")
+    if (options or {}).get("currency"):
+        raise ValueError("Settings Currency runs on the Rust core only (core='rust')")
     results = _test_on_python(strategies, df_or_cache, initial_capital, options)
-    return add_rolls(_say_data_notices(results, options), options)
+    return add_rolls(_say_data_notices(results, options, strategies, df_or_cache), options)
 
 
 def _test_on_python(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapping[str, Any] | None) -> Any:
@@ -2491,13 +2495,25 @@ def _decides_on_other_bars(strategies: Sequence[Any], df_or_cache: Any, opts: Ma
         or has_expression_clock_bindings(strategies, opts))
 
 
-def _say_data_notices(results: Any, options: Mapping[str, Any] | None) -> Any:
+def _say_data_notices(results: Any, options: Mapping[str, Any] | None, strategies: Any, data: Any) -> Any:
     """What a run found in the data, the same on both engines: one warning for each of the first three symbols whose data ended
     before the test, and one for all entries lost because their symbol had no next bar."""
-    from photontest.engine.results import DataNotice, dropped_entries_lines
+    from photontest.data_sources.symbol_info import foreign_currency_line
+    from photontest.engine.results import DataNotice, big_contract_line, dropped_entries_lines, empty_days_line
 
     if (options or {}).get("_live_step"):
         return results
+    rows = [row for row in (results if isinstance(results, list) else [results]) if isinstance(row, dict)]
+    book = next((row for row in rows if row.get("strategy_name") == "PORTFOLIO"), rows[0] if rows else {})
+    sleeves = [] if (options or {}).get("rt_source_lifecycle") else strategies if isinstance(strategies, (list, tuple)) else [strategies]
+    # a script's Import says its own; with Settings Currency they are converted
+    marked = (options or {}).get("instrument_metadata_by_symbol") if sleeves and not (options or {}).get("currency") else None
+    present = getattr(getattr(data, "index", None), "levels", (None, marked))[1] if marked else ()
+    foreign = foreign_currency_line({symbol: marked[symbol] for symbol in present if symbol in marked})
+    for line in filter(None, [big_contract_line(book, options or {}), empty_days_line(sleeves, data), foreign]):
+        for row in rows:
+            row.update({key: [*(row.get(key) or ()), {"stage": "info", "handler": "data_notice", "exception_type": "Info", "message": line}]
+                        for key in ("warning_events", "build_warning_details")})
     row = results[0] if isinstance(results, list) and results else results
     events = row.get("warning_events") if isinstance(row, Mapping) else None
     endings = [event for event in events or () if event.get("handler") == "symbol_data_end"]

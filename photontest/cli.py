@@ -685,6 +685,10 @@ def _rts_workflow_main(mode: str, argv: Sequence[str]) -> int:
         }
         if report is not None:
             summary.update(report, result_files=result_files)
+            if "after_tax" in report:
+                from photontest.cli_results import after_tax_numbers
+
+                summary["after_tax"] = after_tax_numbers(report["after_tax"])
             offset_set = (result.results[0].get("offset_set") if result.results else None)
             if offset_set is not None:
                 summary["offset_set"] = _json_safe(offset_set)

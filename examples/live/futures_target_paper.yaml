@@ -13,8 +13,8 @@
 # -----------------------------------------------------------------------
 # Why each setting: a futures book takes daily next_open target owners only, on the Rust core; each symbol names
 # its root and point value in instrument_metadata_by_symbol (the backtest reads the same block and lists its rolls by
-# it); FuturesMargin stays backtest-only (live cash is principal). PhotonTest sends no roll orders yet: from
-# a contract's switch date each event names the two orders to send by hand (docs/live/REFERENCE.md, "Rolling by hand").
+# it); FuturesMargin stays backtest-only (live cash is principal). On its switch day the book moves to the next
+# contract by itself (futures_roll; docs/live/REFERENCE.md, "The book rolls by itself").
 
 daemon:
   host: "127.0.0.1"
@@ -42,6 +42,7 @@ deployments:
     schedule: {venue: NYSE, triggers: [pre_open]}
     execution:
       position_mode: one_way
+      futures_roll: auto   # the default on paper; by_hand: each event names the two orders for you
       marketdata:
         provider: flexdata
         market: futures

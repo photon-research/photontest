@@ -189,7 +189,8 @@ function Results({ sessionId, runId, onRun, period, onPeriod }: {
         <>
           {win && run.equity_series && (
             <div className="border-b border-slate-800 px-3 py-1">
-              <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen} onChange={onPeriod}>
+              <PeriodBar period={win.period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen}
+            simulatedUntil={run.rts?.data_used?.simulated?.until} onChange={onPeriod}>
                 {picker && <BenchmarkPicker {...picker} />}
               </PeriodBar>
             </div>

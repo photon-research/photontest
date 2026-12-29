@@ -133,6 +133,7 @@ vi.mock("../RunsCompareTab", () => ({
 }));
 
 import ResultsPanel from "../ResultsPanel";
+import { StatsHistory } from "../RtsTablesView";
 import { clearBenchmarks, useBenchmarkStore } from "@/stores/benchmarkStore";
 import { useResultsViewStore } from "@/stores/resultsViewStore";
 import { RESULTS_VIEW_EVENT } from "@/stores/agentFollowStore";
@@ -408,6 +409,14 @@ describe("ResultsPanel", () => {
     expect(screen.getByText(message)).toBeTruthy();
     expect(screen.getByText("run_id=r001")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /probe/i })).toBeNull();
+  });
+
+  it("opens a run of a sweep that was saved without warnings and tables", () => {
+    const run = { ...COMPLETED_RUN, kind: "rts_test", rts: { kind: "rts_test", files: [], data_used: { source: "bars.csv", origin: "script" } } } as unknown as RunResult;
+    render(<ResultsPanel run={run} />);
+    expect(screen.getByTestId("honesty-line")).toBeTruthy();
+    const { container } = render(<StatsHistory run={run} />);
+    expect(container.textContent).toBe("");
   });
 
   it("keeps the core and its fallback reason, and what the page adds, under Details", () => {

@@ -79,5 +79,7 @@ describe("rolling", () => {
     expect(r.winRate[0]).toBeCloseTo(200 / 3, 12);
     expect(rollingTradeStats([t(1), t(2)], ["a", "b"], 2).profitFactor).toEqual([Infinity]);
     expect(tradePct({ pnl: 5, entry_price: 50, shares: -2, point_value: 2 } as unknown as TradeRecord)).toBe(2.5);
+    // converted from another currency: against what it cost in the account's money
+    expect(tradePct({ pnl: 5, entry_price: 50, shares: -2, entry_value: 50 } as unknown as TradeRecord)).toBe(10);
   });
 });

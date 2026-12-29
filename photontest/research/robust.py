@@ -64,7 +64,7 @@ def run_facts(results: Sequence[Mapping[str, Any]], fills: bool = False) -> dict
     from photontest.cli_results import _ReportSessionCache, _book_row, _calculate, _line, _trades_table
     from photontest.metrics.basic_metrics import BasicMetrics
     from photontest.metrics.calculator import start_money
-    from photontest.metrics.trade_metrics import TradeMetrics, own_fills
+    from photontest.metrics.trade_metrics import TradeMetrics, money_traded, own_fills
     from photontest.research.capacity import order_fills
 
     book = _book_row(results)
@@ -83,7 +83,7 @@ def run_facts(results: Sequence[Mapping[str, Any]], fills: bool = False) -> dict
     compounded = calculated[0].compounded
     entered = curve["return"][curve.index >= day([first or curve.index[0]])[0]]
     days = entered.iloc[int(compounded and first is not None):]
-    traded = sum(abs(t["shares"] * t.get("point_value", 1.0)) * (abs(t["entry_price"]) + abs(t["exit_price"])) for t in
+    traded = sum(money_traded(t, abs(t["shares"] * t.get("point_value", 1.0)) * (abs(t["entry_price"]) + abs(t["exit_price"]))) for t in
                  book.get("trades") or []) + sum(abs(fill["signed_quantity"] * fill["execution_price"] * fill["point_value"])
                                                  for fill in (book.get("target") or {}).get("fills") or [])
     earlier = curve.index[curve.index < days.index[0]] if len(days) else curve.index
@@ -96,7 +96,7 @@ def run_facts(results: Sequence[Mapping[str, Any]], fills: bool = False) -> dict
         orders = order_fills(book.get("trades") or [], book["bar_dates"], own_fills(book), int(book.get("source_bar_offset") or 0))
         orders["strategy"] = orders["strategy"].fillna(book.get("strategy_name"))  # a run of one strategy does not name it
         orders["account"] = _entry_balance(curve["equity"], profit, pd.DatetimeIndex(orders["day"]), float(book["initial_capital"]))
-    return {"fills": orders, "held": _held(book, curve) if fills else None, "book": _line(book, "book", calculated),
+    return {"currency": book.get("currency"), "fills": orders, "held": _held(book, curve) if fills else None, "book": _line(book, "book", calculated),
             "costs_paid": float(activity["TotalCosts"]), "turnover": float(activity["Turnover"]), "traded": float(traded),
             "net_exposure": float(np.mean(exposure)) if len(exposure) and np.isfinite(exposure).all() else None, "days": days, "returns": curve["return"],
             "entered": entered, "total_return": float(curve["growth"].iloc[-1] - 1),
@@ -122,11 +122,11 @@ def _exposed(book) -> list[np.ndarray]:
 def _held(book, curve) -> dict[str, Any] | None:
     """What a run of daily bars held at each close, by day: ``units`` (shares, or contracts times their point value; short is negative)
     of each symbol, the money ``long`` and ``short`` as the engine counted it, and the ``money`` the next day's return is
-    measured on. None for hourly bars and longer ones."""
+    measured on. None for hourly bars and longer ones, and for an account that converts currencies."""
     from photontest.metrics.calculator import start_money
 
     days, size = curve.index, len(curve)
-    if book.get("is_intraday") or len(book.get("long_exposure_frac") or ()) != size or size < 2 or days.has_duplicates or (
+    if book.get("currency") or book.get("is_intraday") or len(book.get("long_exposure_frac") or ()) != size or size < 2 or days.has_duplicates or (
             days[-1] - days[0]).days > 2 * size:
         return None
     first, target = int(book.get("source_bar_offset") or 0), book.get("target") or {}
@@ -335,13 +335,15 @@ def _resamples(facts) -> dict[str, Any]:
 
 
 def _benchmark(name, blocks, facts, frame) -> tuple[str | None, pd.Series | None]:
-    """The benchmark's name and closes: the named one, else the script's own Benchmark, else SPY in the data."""
+    """The benchmark's name and closes, in the account's money: the named one, else the script's own Benchmark, else SPY in the data."""
+    from photontest.metrics.trade_metrics import in_account_money
+
     known = () if frame is None else frame.index.get_level_values("symbol").unique()
     symbols = {str(symbol).casefold(): symbol for symbol in known}
     blocks = {key.casefold(): key for key in facts["trackers"] if key.casefold() in blocks}
     wanted = (name or "SPY").casefold()
     if wanted in symbols and (name or not blocks):
-        close = frame["C"].xs(symbols[wanted], level="symbol").astype(float).dropna()
+        close = in_account_money(frame["C"].xs(symbols[wanted], level="symbol").rename(str(symbols[wanted])).astype(float).dropna(), facts.get("currency"))
         name = str(symbols[wanted])
     elif blocks and (name is None or wanted in blocks):
         name = blocks[wanted] if wanted in blocks else next(iter(blocks.values()))
@@ -432,7 +434,7 @@ def _timing(facts, frame) -> dict[str, Any]:
     refuse = lambda why: _answer("timing", title, how, None, notes=[why])
     held = facts.get("held")
     if held is None:
-        return refuse("Only for a script on daily bars.")
+        return refuse("Not for an account in another currency (Currency)." if facts.get("currency") else "Only for a script on daily bars.")
     if frame is None or not held["units"].to_numpy().any():
         return refuse("The holdings or the prices of this run are not known.")
     units, days = held["units"], held["units"].index
@@ -591,10 +593,10 @@ def _fixed_sizes(config) -> set[str]:
     return fixed
 
 
-def _dollars(value: float) -> str:
+def _account_size(value: float, sign: str) -> str:
     """An account size to two digits: $1.2 million."""
     value = float(f"{value:.2g}")
-    return f"${value / 1e9:g} billion" if value >= 1e9 else f"${value / 1e6:g} million" if value >= 1e6 else f"${value:,.0f}"
+    return f"{sign}{value / 1e9:g} billion" if value >= 1e9 else f"{sign}{value / 1e6:g} million" if value >= 1e6 else f"{sign}{value:,.0f}"
 
 
 def _money(facts, frame, config) -> dict[str, Any]:
@@ -603,6 +605,8 @@ def _money(facts, frame, config) -> dict[str, Any]:
     from photontest.research.capacity import of_usual_day
 
     title, fills = "How much money fits?", facts["fills"]
+    sign = f"{facts['currency']['account']} " if facts.get("currency") else "$"
+    _dollars = lambda value: _account_size(value, sign)
     weekend = np.zeros(0) if frame is None else frame.index.get_level_values("date").day_of_week >= 5
     if weekend.any() and yahoo_symbols(config.get("data_source")):  # Yahoo gives the volume of crypto in dollars, not in coins
         crypto = frame.index.get_level_values("symbol").isin(frame.index[weekend].get_level_values("symbol").unique())
@@ -660,7 +664,7 @@ def _money(facts, frame, config) -> dict[str, Any]:
                               "first": {str(symbol): finite(value) for symbol, value in first.items()}, "fixed": sorted(fixed),
                               "by_account": [dict(zip(("account", "above_1_pct", "above_5_pct", "one_in_twenty"), map(finite, row))) for row in rows]},
         ("account", f"orders above {_PART:.0%}", f"above {5 * _PART:.0%}", "one in twenty is above"),
-        [(f"${row[0]:,.0f}", *map(share, row[1:])) for row in rows],
+        [(f"{sign}{row[0]:,.0f}", *map(share, row[1:])) for row in rows],
         [answer, f"Next: {', '.join(others)}." if others else None,
          f"This covers its {count:,} orders since {since}." + (f" Over the whole run ({len(orders):,} orders) one in twenty is that large from {_dollars(whole)} on." if
                                                                len(orders) > count and 0 < whole < np.inf else ""),
@@ -916,7 +920,7 @@ def robust(script, *, data=None, file_bindings=None, engine_options=None, source
         ready(_settings(base, tried, moved, possible, more, whole, (name, close), parsed.effective_source))
     used, (tries, about) = base["data_used"], tries_words(counts, "tries of this script, with these questions")
     return {"script": str(path), "data": used["source"], "data_used": used, "holdout_note": base.get("holdout_note"), "core": base["core_path"],
-            "period": {"start": str(used["first_bar"])[:10], "end": str(used["last_bar"])[:10]}, "book": facts["book"],
+            "period": {key: str(facts["returns"].index[at])[:10] for key, at in (("start", 0), ("end", -1))}, "book": facts["book"],
             "tries": tries, "tries_note": about, "stopped": stopped, "conclusion": conclusion(answers.values()),
             "answers": [answers[key] for key in _ORDER if key in answers]}
 
@@ -941,7 +945,8 @@ def book_text(result: Mapping[str, Any]) -> str:
     book, period = result["book"], result["period"]
     return (f"{period['start']} .. {period['end']}: {_pct(book['annual_return_pct'])} a year, worst fall "
             f"{_pct(book['max_drawdown_pct'])}, {book['trades']:,} trades"
-            + (f" (percentages {book['percentages']})" if "percentages" in book else ""))
+            + (f" (percentages {book['percentages']})" if "percentages" in book else "")
+            + (f". The history through {simulated['until']} is simulated" if (simulated := result["data_used"].get("simulated")) else ""))
 
 
 def write_page(result: Mapping[str, Any], output: str | Path, name: str, heading: str, facts: Sequence[str | None]) -> Path:

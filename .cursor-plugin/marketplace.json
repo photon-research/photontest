@@ -1,0 +1,16 @@
+{
+  "name": "photon-research",
+  "owner": {
+    "name": "Photon Research",
+    "email": "photonresearchhq@gmail.com"
+  },
+  "metadata": {
+    "description": "PhotonTest: local backtesting for systematic traders, for AI agents."
+  },
+  "plugins": [
+    {
+      "name": "photontest",
+      "source": "skills/photontest-backtest"
+    }
+  ]
+}

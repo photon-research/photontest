@@ -22,6 +22,14 @@ def _default_data_dir() -> Path:
         )
     )
 
+
+def _file_name(name: str) -> str:
+    """The file of the portfolio ``name``, always in the store's own folder."""
+    if not name or name == ".." or "/" in name or "\\" in name:
+        raise ValueError(f"A portfolio name has no / or \\ and is not empty, got {name!r}")
+    return f"{name}.json"
+
+
 class PortfolioStore:
     """Manages portfolio configuration persistence."""
     
@@ -84,7 +92,7 @@ class PortfolioStore:
         """Load a saved portfolio config."""
         if name in self._cache:
             return self._cache[name]
-        candidates = [d / f"{name}.json" for d in self._read_dirs]
+        candidates = [d / _file_name(name) for d in self._read_dirs]
         for path in candidates:
             if not path.exists():
                 continue
@@ -102,14 +110,14 @@ class PortfolioStore:
         """Save a portfolio config."""
         if is_builtin_portfolio(config.name):
             raise ValueError(f"Portfolio name '{config.name}' is reserved (built-in)")
-        path = self.portfolios_dir / f"{config.name}.json"
+        path = self.portfolios_dir / _file_name(config.name)
         atomic_write_json(path, config.to_dict(), indent=2)
         self._cache[config.name] = config
         return path
     
     def delete(self, name: str) -> bool:
         """Delete a saved portfolio config."""
-        path = self.portfolios_dir / f"{name}.json"
+        path = self.portfolios_dir / _file_name(name)
         if path.exists():
             path.unlink()
             self._cache.pop(name, None)

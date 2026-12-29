@@ -183,6 +183,11 @@ ENGINE_OPTIONS_SCHEMA: dict[str, OptionSpec] = {
         key="account_interest_model", type=str, default=None, enum=("off", "balances_v1"),
         description="Interest on cash and borrowed balances; balances_v1 uses calendar days / 365.25",
     ),
+    "idle_cash": OptionSpec(
+        key="idle_cash", type=(str, int, float), default=None,
+        description="PhotonTest extension (Settings IdleCash, Rust core): what cash no position uses earns in a test: "
+                    "TBill (the 13-week US Treasury bill), TBill - 0.5 or a percent a year such as 4",
+    ),
     "risk_free_rate_series": OptionSpec(
         key="risk_free_rate_series", type=dict, default=None,
         description="Dated annual-percent reference rate {date: rate}; cash/margin rates become spreads over it (balances_v1)",
@@ -310,6 +315,15 @@ ENGINE_OPTIONS_SCHEMA: dict[str, OptionSpec] = {
                     "fraction of the intended size (None: refuse whole, as RealTest).",
         ui_field=None,
     ),
+    "currency": OptionSpec(
+        key="currency", type=(str, type(None)), default=None, ui_field="text",
+        description="Settings Currency (Rust core): the money the account counts in, such as EUR; None converts nothing"),
+    "comm_currency": OptionSpec(
+        key="comm_currency", type=(str, type(None)), default=None, enum=("instrument", "account"), ui_field=None,
+        description="With currency: the money a commission counts in, the symbol's (default) or the account's"),
+    "currency_cost_bps": OptionSpec(
+        key="currency_cost_bps", type=(int, float, type(None)), default=None, ui_field=None,
+        description="With currency: the cost of changing money, in basis points of each amount changed"),
     # Price timing
     "price_on_market": OptionSpec(
         key="price_on_market",

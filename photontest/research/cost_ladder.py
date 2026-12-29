@@ -35,6 +35,7 @@ COST_OPTION_KEYS = (
     "slippage_model_bps",
     "slippage_model_coef",
     "impact_model_coef",
+    "currency_cost_bps",
 )
 
 # Strategy fields that override the engine cost options (engine/compiler.py, engine/driver.py).

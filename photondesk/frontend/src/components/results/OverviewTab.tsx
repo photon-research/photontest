@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CandlestickChart, TrendingDown } from "lucide-react";
 import { ScriptResults, StatsHistory } from "./RtsTablesView";
+import AfterTax from "./AfterTax";
 import EquityCurve from "./EquityCurve";
 import { ExposureLine } from "./ExposureChart";
 import MonthlyHeatmap from "./MonthlyHeatmap";
@@ -122,6 +123,9 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
     };
   }, [baseline]);
 
+  const taxed = run.rts?.after_tax;
+  const afterTaxLine = useMemo(() => taxed && { name: "After tax", dates: taxed.dates, values: taxed.equity, earned: taxed }, [taxed]);
+
   return (
     <div className="h-full overflow-y-auto">
       <ScriptResults run={run} />
@@ -170,13 +174,16 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
           showTrades={showTrades}
           onSelectTrade={onOpenTrade}
           baseline={baselineCurve}
+          afterTax={afterTaxLine}
           window={win}
           onRangeChange={onRangeChange}
           falls={showFalls ? chartFalls : undefined}
           onPickFall={pickFall}
           unseenFrom={run.rts?.follow?.unseen}
+          simulatedUntil={run.rts?.data_used?.simulated?.until}
         />
       </div>
+      {taxed && !request && <AfterTax taxed={taxed} simulatedUntil={run.rts?.data_used?.simulated?.until} />}
       <ExposureLine run={run} window={win} onOpen={onOpenExposure} />
       {/* Two columns when a column fits the whole monthly table; the editor can sit beside them.
           Each column stacks on its own: many years of months leave no hole beside them. */}

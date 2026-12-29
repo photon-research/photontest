@@ -393,3 +393,21 @@ Scan:
     if mode == 'scan':
         assert desk['scan'] == here['scan'] and len(here['scan']['rows']) == 50 < here['scan']['total']
         assert set(here['scan']['rows'][0]) == {'Date', 'Symbol', 'Last', 'MonthEnd'} and 'SaveScanAs' in here['scan']['note']
+
+
+@pytest.mark.parametrize('symbol, currency', [('AAA', None), ('ES=F', None), ('AAA', 'EUR')])
+def test_a_portfolio_runs_on_the_users_own_stock_file(server, root, symbol, currency):
+    """Plain stocks need no facts written by hand; a future and an account in another currency still ask for them."""
+    from photontest.app_services.domain.portfolio_config import PortfolioConfig, StrategyConfig
+
+    path = root / 'own.csv'
+    path.write_text((root / 'bars.csv').read_text().replace('AAA', symbol))
+    book = PortfolioConfig(name='Own file', data_source=str(path), start_date='2020-01-01', end_date='2021-06-30',
+                           engine_options={'currency': currency} if currency else {},
+                           strategies=[StrategyConfig(name='S', entry_setup='C > ma_20', exit_rule='C < ma_20', quantity=.2)])
+    run = server.handle_tool_call('run_backtest', {'portfolio_name': 'Own file', 'portfolio_config_json': book.to_json(),
+                                                   'data_source': str(path), 'start_date': '2020-01-01', 'end_date': '2021-06-30'})['result']
+    if symbol == 'AAA' and not currency:
+        assert run['status'] == 'completed' and run['metrics']['Trades'] > 0
+    else:
+        assert run['status'] == 'failed' and 'instrument_metadata_by_symbol' in run['error'] and 'Only plain stocks run without' in run['error']

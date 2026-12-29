@@ -93,13 +93,14 @@ def test_policy_per_key_in_import_loader_and_audit(tmp_path, key, policy):
               'EndDate': '20201231', 'AllowSameName': 'True', 'DateSym': 'AAA', 'NumBars': '1',
               'DaysPerYear': '252', 'CashIntPct': '0', 'MarginIntPct': '0',
               'ShortLoanIntPct': '0', 'ShortPrcdsIntPct': '0', 'AccountType': 'Margin', 'DateInput': 'MDY',
-              'Calendar': 'NYSE'}
+              'Calendar': 'NYSE', 'Currency': 'EUR', 'CommCurrency': 'Account'}
     prices = tmp_path / 'prices.csv'
     prices.write_text('date,symbol,O,H,L,C,V\n2020-01-01,AAA,1,1,1,1,1\n')
     values['DataFile'] = str(prices)
     values['RiskFreeRateSym'] = 'AAA'
     context = (f'    DataFile: {prices}\n    StartDate: 20200101\n    EndDate: 20200101\n'
-               if key in {'DateSym', 'NumBars', 'DateInput', 'RiskFreeRateSym'} else '')
+               if key in {'DateSym', 'NumBars', 'DateInput', 'RiskFreeRateSym'} else
+               '    Currency: EUR\n' if key in {'CommCurrency', 'CurrencyCost'} else '')
     body = f'Settings:\n{context}    {key}: {values.get(key, "1")}\n'
     if key == 'RiskFreeRateSym':
         body += '\n' + STRATEGY + '    Compounded: True\n'

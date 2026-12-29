@@ -30,6 +30,8 @@ def test_rts_worker_forwards_optional_diagnostic_flags(tmp_path, monkeypatch, op
         return RTSRunResult(mode='test', results=[], tables={}, data_used={}, artifact_paths={})
 
     class ResultModel:
+        after_tax = currency = None
+
         def to_json(self):
             return "{}"
 

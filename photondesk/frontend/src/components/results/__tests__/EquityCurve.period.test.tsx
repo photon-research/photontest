@@ -121,6 +121,13 @@ describe("EquityCurve worst falls", () => {
     expect(shapes(0)).toBeUndefined();
   });
 
+  it("shades simulated history on both charts, in the days that are shown", () => {
+    const { rerender } = render(<EquityCurve script="s1" equitySeries={SERIES} simulatedUntil="2020-01-04" />);
+    for (const i of [0, 1]) expect(shapes(i)[0]).toMatchObject({ type: "rect", x0: SERIES.dates[0], x1: "2020-01-03", label: { text: "simulated history" } });
+    rerender(<EquityCurve script="s1" equitySeries={SERIES} simulatedUntil="2019-01-01" />);
+    expect(shapes(0)).toBeUndefined();
+  });
+
   it("shades the falls on both charts and keeps the cursor line next to them", () => {
     render(<EquityCurve script="s1" equitySeries={SERIES} falls={FALLS} />);
     for (const i of [0, 1]) {

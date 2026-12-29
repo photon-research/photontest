@@ -246,6 +246,12 @@ class ResultModel:
     # The result["learn"] block of a run with Learn items (photontest.learn.report): forecast skill and notes.
     # Left out of the payload when None, so a run without Learn keeps its exact keys.
     learn: Optional[dict[str, Any]] = None
+    # The results after tax of a run with Settings TaxRates (photontest.metrics.after_tax). Left out when None.
+    after_tax: Optional[dict[str, Any]] = None
+    # The money the account counts in and each symbol's currency, of a run with Settings Currency. Left out when None.
+    currency: Optional[dict[str, Any]] = None
+    # The simulated days of a run with Import LongHistory (photontest.long_history). Left out when None.
+    simulated_history: Optional[dict[str, Any]] = None
     # The account's money that no strategy owns, per bar. Left out of the payload when None.
     leftover_cash: Optional[list[float]] = None
     # Per strategy curve key what its percentages are measured on (metrics.calculator PERCENT_KEYS and a script
@@ -254,7 +260,7 @@ class ResultModel:
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
-        for key in ("learn", "leftover_cash", "strategy_percent"):
+        for key in ("learn", "after_tax", "currency", "simulated_history", "leftover_cash", "strategy_percent"):
             if payload[key] is None:
                 del payload[key]
         return payload

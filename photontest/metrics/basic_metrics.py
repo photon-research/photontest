@@ -74,12 +74,12 @@ class BasicMetrics:
             start = start_money(self.calc.results)
             if start <= 0:
                 return 0.0
-            if not self.calc.results["realtest_compounded"]:
-                return self._net_profit() / start / years
             import pandas as pd
             dates = pd.DatetimeIndex(self.calc.results.get("realtest_period_dates", self.calc.results["bar_dates"]))
             first_date = pd.Timestamp(self.calc.results["realtest_first_entry_date"])
             first = int(dates.searchsorted(first_date))
+            if not self.calc.results["realtest_compounded"]:  # from the first trade day on, as the years: interest may come before
+                return float(np.sum(self.calc.results["realtest_period_profit"][first:])) / start / years
             # Growth runs from the first entry bar's close; a window opening on a held position
             # (first entry before its bars) keeps its first bar's return.
             if len(dates) == 0 or first_date >= dates[0]:

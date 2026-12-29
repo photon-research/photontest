@@ -20,14 +20,17 @@ interface Props {
   dates: string[];
   /** The first day nobody had seen when the script was frozen. */
   unseenFrom?: string;
+  /** The last day on which a symbol of the run is simulated history. */
+  simulatedUntil?: string;
   onChange: (period: ResultPeriod) => void;
   /** More controls on the same row. */
   children?: ReactNode;
 }
 
-export default function PeriodBar({ period, window: win, dates, unseenFrom, onChange, children }: Props) {
+export default function PeriodBar({ period, window: win, dates, unseenFrom, simulatedUntil, onChange, children }: Props) {
   const custom = period.kind === "custom";
   const last = day(dates[dates.length - 1] ?? "");
+  const realFrom = simulatedUntil && day(dates[0] ?? "") <= simulatedUntil ? dates.map(day).find((d) => d > simulatedUntil) : undefined;
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="period-bar">
       <div role="radiogroup" aria-label="Results period" className="inline-flex rounded border border-slate-700 overflow-hidden">
@@ -61,6 +64,12 @@ export default function PeriodBar({ period, window: win, dates, unseenFrom, onCh
         <button type="button" onClick={() => onChange({ kind: "custom", start: unseenFrom, end: last })} title="Only the days nobody had seen when the script was frozen"
           className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-mini font-medium text-slate-400 hover:text-slate-200 cursor-pointer pointer-coarse:min-h-[40px]">
           Unseen
+        </button>
+      )}
+      {realFrom && (
+        <button type="button" onClick={() => onChange({ kind: "custom", start: realFrom, end: last })} title="Only the days on which every symbol has real prices"
+          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-mini font-medium text-slate-400 hover:text-slate-200 cursor-pointer pointer-coarse:min-h-[40px]">
+          Real prices
         </button>
       )}
       {custom && (

@@ -185,8 +185,12 @@ def _rts_result_model(run_id: str, origin_path: str, raw: list):
     results = normalize_engine_results(raw[0] if len(raw) == 1 else raw, spec, None, strategies, {})
     metrics = calculate_metrics_safe(results, initial_capital=capital)
     model = convert_to_result_model(run_id, spec, results, metrics)
-    from photontest.cli_results import learn_result
+    from photontest.cli_results import after_tax_result, learn_result
     model.learn = learn_result(raw)
+    model.after_tax = after_tax_result(raw)
+    model.simulated_history = authority.get("simulated_history")
+    if money := authority.get("currency"):
+        model.currency = {key: money[key] for key in ("account", "symbols", "sources")}
     return model
 
 
@@ -265,6 +269,10 @@ def run_rts_workload(spec_path: str, artifact_path: str):
         if learn := learn_result(result.results):
             from photontest.learn.report import learn_table
             envelope["tables"]["learn"] = _rts_table(learn_table(learn))
+        if model.after_tax:
+            envelope["after_tax"] = model.after_tax
+        if model.currency:
+            envelope["currency"] = model.currency["account"]
     if result.optimize:
         envelope["optimize"] = result.optimize  # the ranked tests, as the command line and the agent tools show them
     if request.get("follow"):

@@ -125,6 +125,8 @@ const PLOT_CONFIG = { responsive: true, displayModeBar: false, doubleClick: "res
 const money = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 0 });
 const signedPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 
+interface OtherLine { name: string; dates: string[]; values: number[]; earned: Earned }
+
 interface Props {
   /** The portfolio of the run, whose strategies keep their colours. */
   script: string;
@@ -138,8 +140,12 @@ interface Props {
   onSelectTrade?: (tradeIndex: number) => void;
   /** The first day nobody had seen when the script was frozen: a line stands there. */
   unseenFrom?: string;
+  /** The last day on which a symbol of the run is simulated history: both charts are shaded up to there. */
+  simulatedUntil?: string;
   /** G2: the pinned baseline run's account curve, drawn dashed behind this run. */
-  baseline?: { name: string; dates: string[]; values: number[]; earned: Earned } | null;
+  baseline?: OtherLine | null;
+  /** The account after tax, of a script with TaxRates. */
+  afterTax?: OtherLine | null;
   /** G3: the results period. Only its bars are drawn; a part of the run is
    *  rebased to 100 at its opening value. Defaults to the whole run. */
   window?: ResultWindow | null;
@@ -152,7 +158,7 @@ interface Props {
 }
 
 export default function EquityCurve({
-  script, equitySeries: series, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, window: windowProp, onRangeChange, falls, onPickFall, unseenFrom,
+  script, equitySeries: series, trades, showTrades, showDrawdown = true, onSelectTrade, baseline, afterTax, window: windowProp, onRangeChange, falls, onPickFall, unseenFrom, simulatedUntil,
 }: Props) {
   const equitySeries = useMemo(() => withoutIdle(series), [series]);
   const theme = useThemeStore((s) => s.theme);
@@ -254,24 +260,27 @@ export default function EquityCurve({
     [shown, winDates, tokens, curveColor, hidden, label, primaryKey, canScale],
   );
 
-  const baselineTraces = useMemo(() => {
-    if (!baseline || baseline.values.length === 0 || !win) return [];
-    // The baseline's own bars inside the window's dates, rebased like this run.
-    const keep = baseline.dates.map((d, i) => [d, i] as const).filter(([d]) => day(d) >= win.start && day(d) <= win.end);
-    if (keep.length === 0) return [];
-    const values = rebase ? growth(baseline.earned, keep[0][1], keep[keep.length - 1][1]) : keep.map(([, i]) => baseline.values[i]);
-    const { x, y } = downsampleXY(keep.map(([d]) => d), values);
-    return [{
-      x,
-      y,
-      type: "scatter" as const,
-      mode: "lines" as const,
-      name: baseline.name,
-      visible: !hidden.has(baseline.name),
-      // Amber like the Baseline badge, so it is not mistaken for the grey benchmark.
-      line: { width: 1.5, dash: "dash" as const, color: tokens.exit },
-    }];
-  }, [baseline, win, rebase, tokens, hidden]);
+  const otherTraces = useMemo(() => {
+    // Amber like the Baseline badge, so it is not mistaken for the grey benchmark.
+    const lines = [[baseline, tokens.exit, "dash"], [afterTax, tokens.text, "dot"]] as const;
+    return lines.flatMap(([other, color, dash]) => {
+      if (!other || !win) return [];
+      // The line's own bars inside the window's dates, rebased like this run.
+      const keep = other.dates.map((d, i) => [d, i] as const).filter(([d]) => day(d) >= win.start && day(d) <= win.end);
+      if (keep.length === 0) return [];
+      const values = rebase ? growth(other.earned, keep[0][1], keep[keep.length - 1][1]) : keep.map(([, i]) => other.values[i]);
+      const { x, y } = downsampleXY(keep.map(([d]) => d), values);
+      return [{
+        x,
+        y,
+        type: "scatter" as const,
+        mode: "lines" as const,
+        name: other.name,
+        visible: !hidden.has(other.name),
+        line: { width: 1.5, dash, color },
+      }];
+    });
+  }, [baseline, afterTax, win, rebase, tokens, hidden]);
 
   const drawdowns = useMemo(() => {
     if (!equitySeries || !win) return [] as { name: string; dd: (number | null)[] }[];
@@ -310,9 +319,9 @@ export default function EquityCurve({
       ...shown.map(({ name }) => ({
         name, label: label(name), dashed: isBenchmark(name), color: isBenchmark(name) ? tokens.benchmark : curveColor(name),
       })),
-      ...(baseline && baselineTraces.length ? [{ name: baseline.name, label: baseline.name, dashed: true, color: tokens.exit }] : []),
+      ...otherTraces.map(({ name, line }) => ({ name, label: name, dashed: true, color: line.color })),
     ],
-    [shown, baseline, baselineTraces, tokens, curveColor, label],
+    [shown, otherTraces, tokens, curveColor, label],
   );
   const toggleCurve = (name: string) =>
     setHidden((current) => {
@@ -462,14 +471,22 @@ export default function EquityCurve({
       label: { text: "unseen from here", textposition: "end" as const, textangle: 0, xanchor: "right" as const, font: { size: 11, color: tokens.exit } },
     }];
   }, [unseenFrom, winDates, tokens]);
+  const simulatedShape = useMemo(() => {
+    const last = simulatedUntil && winDates.filter((d) => day(d) <= simulatedUntil).at(-1);
+    return !last ? [] : [{
+      type: "rect" as const, xref: "x" as const, yref: "paper" as const, layer: "below" as const, x0: winDates[0], x1: last, y0: 0, y1: 1,
+      fillcolor: `${tokens.exit}1f`, line: { width: 0 },
+      label: { text: "simulated history", textposition: "bottom left" as const, font: { size: 11, color: tokens.exit } },
+    }];
+  }, [simulatedUntil, winDates, tokens]);
   const equityLayoutShown = useMemo(() => {
-    const shapes = [...fallShapes, ...unseenShape, ...cursorShape("equity")];
+    const shapes = [...simulatedShape, ...fallShapes, ...unseenShape, ...cursorShape("equity")];
     return shapes.length ? { ...equityLayout, shapes } : equityLayout;
-  }, [equityLayout, cursorShape, fallShapes, unseenShape]);
+  }, [equityLayout, cursorShape, fallShapes, unseenShape, simulatedShape]);
   const ddLayoutShown = useMemo(() => {
-    const shapes = [...fallShapes, ...cursorShape("dd")];
+    const shapes = [...simulatedShape, ...fallShapes, ...cursorShape("dd")];
     return shapes.length ? { ...ddLayout, shapes } : ddLayout;
-  }, [ddLayout, cursorShape, fallShapes]);
+  }, [ddLayout, cursorShape, fallShapes, simulatedShape]);
 
   const readout = useMemo(() => {
     if (!equitySeries || !win || primaryKey === null) return null;
@@ -487,8 +504,8 @@ export default function EquityCurve({
   }, [equitySeries, win, primaryKey, hoverIdx, winDates, drawdowns, own]);
 
   const equityData = useMemo(
-    () => [...baselineTraces, ...equityTraces, ...tradeTraces],
-    [baselineTraces, equityTraces, tradeTraces],
+    () => [...otherTraces, ...equityTraces, ...tradeTraces],
+    [otherTraces, equityTraces, tradeTraces],
   );
 
   // CSV export: the full-resolution curves as drawn, which the column says when a strategy's is not what it had.

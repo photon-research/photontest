@@ -418,6 +418,8 @@ def book_stream_tables(results: Sequence[Mapping[str, Any]], data: pd.DataFrame,
         capital = summary.get("initial_equity", row.get("initial_capital"))
     if capital is None:
         raise ValueError("the result states no initial equity; pass capital= for the book")
+    if row.get("currency"):
+        raise ValueError("a book stream is in dollars: leave out Settings Currency")
     capital_text = _num(capital)
     mark = summary.get("position_mark_value")
     manifest = {

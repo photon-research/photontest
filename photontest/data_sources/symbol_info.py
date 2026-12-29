@@ -170,14 +170,24 @@ def attach_sym_info_columns(
     return result
 
 
+def foreign_currency_line(marked: Mapping[str, Any]) -> str | None:
+    """The symbols of a run whose facts name another currency than the dollar (or a coin that stands for it)."""
+    named = {symbol: str(facts.get("price_currency") or facts.get("currency") or "USD").upper() for symbol, facts in marked.items() if isinstance(facts, Mapping)}
+    foreign = [f"{symbol} ({currency})" for symbol, currency in named.items() if currency not in ("USD", "USDT", "USDC")]
+    return (f"Prices are taken as they are, without conversion, and counted as dollars: {', '.join(foreign[:3])}"
+            + (f" and {len(foreign) - 3} more" if len(foreign) > 3 else "")) if foreign else None
+
+
 def normalize_sym_info_economics(metadata: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """Normalize supplied units; Margin remains descriptive dollars per contract."""
+    from photontest.data_sources.rates import currency_code
+
     result = {}
     for symbol, fields in metadata.items():
         kind = str(fields.get("Type") or "").strip()
         facts = {"type": kind}
         if not _blank(fields.get("Currency")):
-            facts["currency"] = str(fields["Currency"]).strip().upper()
+            facts["currency"] = currency_code(fields["Currency"])
         for authored, name, default in (("PointValue", "point_value", 1.0),
                                        ("TickSize", "tick_size", 0.0),
                                        ("PriceMult", "price_mult", 1.0),

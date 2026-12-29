@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from math import isfinite, nan
+import re
 from typing import Any, Callable
 
 import numpy as np
@@ -127,10 +128,40 @@ def _dropped_targets(rows: list[dict[str, Any]], symbols: Any, bars_of: Callable
     return dropped
 
 
+def big_contract_line(book: dict[str, Any], options: Any) -> str | None:
+    """A trade in a contract worth more than twice the account, unless a free-cash floor made the run check the margin."""
+    if options.get("min_free_cash") is not None or "min_free_cash" in str(options.get("stats_groups")):
+        return None
+    money = f"{options['currency']} " if options.get("currency") else "$"
+    for trade in book.get("trades") or ():
+        if (trade.get("point_value", 1) != 1 and trade["shares"] >= 1
+                and (worth := trade["entry_price"] * trade["point_value"] * trade.get("entry_rate", 1.0))
+                > 2 * (held := book["equity_curve"][max(trade["entry_date"] - 1, 0)])):
+            return (f"{trade['symbol']}: one contract, traded on {pd.Timestamp(book['bar_dates'][trade['entry_date']]):%Y-%m-%d}, is worth {money}{worth:,.0f}, "
+                    f"and the account held {money}{held:,.0f}. To let the run check the margin, write FuturesMargin and MinFreeCash: 0")
+
+
+def empty_days_line(strategies: Any, data: Any) -> str | None:
+    """Daily stocks beside a coin, in a formula whose average counts the weekends, as no script's does (Average-Counts-Empty-Days-1)."""
+    found = re.search(r"(?<!\w)(MA|Avg|SMA|Sum|ATR|ADX|PDI|MDI|CCI|BBTop|HVOL)(_?\d|\s*\()", str([getattr(s, "__dict__", s) for s in strategies]), re.I)
+    index = getattr(data, "index", None)
+    if (not found or not isinstance(index, pd.MultiIndex) or not isinstance(index.levels[0], pd.DatetimeIndex)
+            or (index.levels[0].day_of_week >= 5).mean() < 0.02 or index.levels[0].hour.any()):
+        return None
+    (days, names), count = index.codes, len(index.levels[1])  # the places in the sorted levels: quick, a sweep asks at every test
+    weekend = (index.levels[0].day_of_week >= 5)[days]
+    if not weekend.any():
+        return None
+    between = (days > days[weekend].min()) & (days < days[weekend].max())
+    stocks = index.levels[1][(np.bincount(names[between], minlength=count) > 0) & (np.bincount(names[weekend], minlength=count) == 0)]
+    return (f"{found[1]} counts weekends as days in this run, and {stocks[0]} has no bar on them: 20 days are about 14 bars. "
+            "Write rt_ma(C, 20) for MA(C, 20), or test stocks and coins in separate runs") if len(stocks) else None
+
+
 def dropped_entries_lines(rows: Any) -> list[str]:
-    """That notice as the rows of a result carry it, once."""
+    """That notice as the rows of a result carry it, once, and the other notices about the run's data."""
     return list(dict.fromkeys(str(event["message"]) for row in rows or () for event in
-                              row.get("warning_events") or row.get("engine_warning_details") or () if event.get("handler") == "dropped_entries"))
+                              row.get("warning_events") or row.get("engine_warning_details") or () if event.get("handler") in ("dropped_entries", "data_notice")))
 
 
 def python_dropped_entries_event(portfolio: Any, state: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -546,7 +577,10 @@ def _trade_to_v1(
     # => byte-identical; the engine carries point_value on the trade record so this recompute matches
     # the in-engine equity (otherwise backtest and recon disagree on futures).
     point_value = float(get("point_value", 1.0) or 1.0)
+    entry_rate, exit_rate = float(get("entry_rate", 1.0)), float(get("exit_rate", 1.0))
     gross_pnl = (exit_px - entry_px) * shares * side_i * point_value if entry_finite and exit_finite else 0.0
+    if "entry_value" in t:
+        gross_pnl = (float(t["exit_value"]) - float(t["entry_value"])) * side_i
     entry_commission = float(get("entry_commission", 0.0) or 0.0)
     exit_commission = float(get("exit_commission", get("commission", 0.0)) or 0.0)
     direct_costs = entry_commission + exit_commission
@@ -557,7 +591,7 @@ def _trade_to_v1(
     slippage = 0.0
     if raw_entry_px is not None and raw_exit_px is not None and entry_finite and exit_finite:
         # WS3.4.a: slippage is a per-contract dollar cost: scale by point_value like pnl.
-        slippage = ((exit_px - raw_exit_px) - (entry_px - raw_entry_px)) * shares * side_i * point_value
+        slippage = ((exit_px - raw_exit_px) * exit_rate - (entry_px - raw_entry_px) * entry_rate) * shares * side_i * point_value
     out = {
         "entry_date": entry_i,
         "exit_date": exit_i,
@@ -581,7 +615,7 @@ def _trade_to_v1(
         excursion = _finite_float(t[source]) if source in t else None
         if excursion is not None:
             if entry_px and isfinite(exit_px / entry_px):  # the exit is a point too
-                excursion = extreme(excursion, side_i * (exit_px / entry_px - 1.0))
+                excursion = extreme(excursion, side_i * ((t["exit_value"] / t["entry_value"] if t.get("entry_value") else exit_px / entry_px) - 1.0))
             out[name] = excursion
     for name in ("allocation_basis", "fraction", "raw_entry_price", "raw_exit_price", "roll_costs"):
         if name in t:
@@ -607,6 +641,8 @@ def _trade_to_v1(
     if "qty_in" in t:
         out["qty_in"] = float(t["qty_in"] or 0.0)
     out["point_value"] = point_value
+    if "entry_value" in t:
+        out.update({key: float(t[key]) for key in ("entry_value", "exit_value", "entry_rate", "exit_rate")})
     if "dividends" in t:
         out["dividends"] = float(t["dividends"])
     if "funding_accrual" in t:

@@ -1649,8 +1649,9 @@ def load_data(spec: RunSpec, emit_progress: Callable = _noop_emit, *,
         df = filtered
         emit_progress(LogEvent(message=f"Symbol filter applied: {len(_level_unique(df.index, 'symbol'))} symbols"))
     emit_progress(ProgressEvent(phase="load_data", percent=15, message=f"Loaded {len(df)} rows"))
-    if stale := stale_yahoo_note(df):
-        emit_progress(LogEvent(message=stale))
+    from photontest.long_history import simulated_history
+    for said in filter(None, (stale_yahoo_note(df), (simulated_history(df) or {}).get("note"))):
+        emit_progress(LogEvent(message=said))
     # P4 (Part B): opt-in PIT feature enrichment. Declared inputs are part of the
     # run identity, so resolution failures must abort rather than silently run a
     # different strategy input set.
@@ -1846,6 +1847,16 @@ def _effective_instrument_metadata(
     realized = attrs.get("instrument_metadata_by_symbol")
     if not isinstance(realized, Mapping) or not realized:
         realized = options.get("instrument_metadata_by_symbol")
+    if not realized:
+        # Nobody said otherwise: stocks, in the currency their loader names, else dollars. Never futures, coins or a Currency account.
+        symbols = [str(symbol) for symbol in _level_unique(data.index, "symbol")] if isinstance(data.index, pd.MultiIndex) else []
+        kinds = {str(options.get(key) or "equity").lower() for key in ("asset_class", "market", "flexdata_market")}
+        if (portfolio_config.account_model not in {"usd_cash_equities", "usd_margin_equities"} or options.get("currency")
+                or not kinds <= {"equity", "equities", "stocks"} or "binance" in str(attrs.get("data_provenance"))
+                or any(symbol.lower().endswith((".n.0", "=f")) for symbol in symbols)):
+            return None
+        quoted = attrs.get("symbol_currency") or {}
+        realized = {symbol: {"price_currency": quoted.get(symbol) or "USD"} for symbol in symbols}
     if not isinstance(realized, Mapping):
         return None
     configured = dict(getattr(portfolio_config, "engine_options", None) or {}).get(
@@ -1888,7 +1899,8 @@ def _validate_realized_account_contract(
     ).get("instrument_metadata_by_symbol")
     if not isinstance(raw_metadata, Mapping) or not raw_metadata:
         raise RunResolutionError(
-            "Run requires non-empty instrument_metadata_by_symbol"
+            'This run needs the facts of each symbol: engine_options {"instrument_metadata_by_symbol": {"ES.n.0": {"price_currency": "USD", '
+            '"point_value": 50}}}, and for futures or coins their account_model and asset_class. Only plain stocks run without'
         )
     if not isinstance(data.index, pd.MultiIndex) or "symbol" not in data.index.names:
         raise RunResolutionError("Run data must expose a realized symbol index")
@@ -2267,6 +2279,8 @@ def normalize_engine_results(
             "target": _target_record(result_authority),
             "pnl_attribution": result_authority.get("pnl_attribution"),
             "refused_entries": result_authority.get("refused_entries"),
+            "idle_cash_interest": result_authority.get("idle_cash_interest"),
+            "idle_cash_sharpe": result_authority.get("idle_cash_sharpe"),
             **{key: result_authority[key] for key in REALTEST_ACCOUNTING_KEYS if key in result_authority},
         }
     else:
@@ -2326,6 +2340,8 @@ def normalize_engine_results(
             "build_warning_details": raw_results.get("build_warning_details"),
             "pnl_attribution": raw_results.get("pnl_attribution"),
             "refused_entries": raw_results.get("refused_entries"),
+            "idle_cash_interest": raw_results.get("idle_cash_interest"),
+            "idle_cash_sharpe": raw_results.get("idle_cash_sharpe"),
             "target": _target_record(raw_results),
             **{key: raw_results[key] for key in (*REALTEST_ACCOUNTING_KEYS, *PERCENT_KEYS) if key in raw_results},
         }
@@ -2697,6 +2713,7 @@ def calculate_metrics_safe(results: dict, emit_progress: Callable = _noop_emit, 
             "PeriodsPerYear": all_metrics.get("PeriodsPerYear"),
             "Final Equity": results.get('final_equity', initial_capital),
             "Initial Capital": initial_capital,
+            **({"Interest": results["idle_cash_interest"], "SharpeAboveInterest": results["idle_cash_sharpe"]} if results.get("idle_cash_interest") is not None else {}),
         }
         return formatted
     except RunResolutionError:

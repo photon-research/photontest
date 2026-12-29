@@ -30,7 +30,7 @@ const ASSUMPTION_GROUPS: Array<{ label: string; keys: string[] }> = [
   {
     label: "Carrying and roll",
     keys: [
-      "account_interest_model", "cash_interest_rate_annual", "short_proceeds_interest_rate_annual",
+      "idle_cash", "account_interest_model", "cash_interest_rate_annual", "short_proceeds_interest_rate_annual",
       "margin_interest_rate_annual", "short_borrow_interest_rate_annual", "long_financing_rate_annual",
       "short_borrow_rate_annual", "financing_periods_per_year", "futures_roll_cost", "attribute_roll_per_trade",
     ],
@@ -107,7 +107,7 @@ function groupedFinancialModel(receipt: AnyRecord, group: "fees" | "carrying_and
   const keys = group === "fees"
     ? new Set(["fee_model", "slippage_bps", "fee_bps", "commission", "commission_rate", "entry_fee_rate", "exit_fee_rate", "commission_fixed"])
     : new Set([
-      "account_interest_model", "cash_interest_rate_annual", "short_proceeds_interest_rate_annual",
+      "idle_cash", "account_interest_model", "cash_interest_rate_annual", "short_proceeds_interest_rate_annual",
       "margin_interest_rate_annual", "short_borrow_interest_rate_annual", "long_financing_rate_annual",
       "short_borrow_rate_annual", "financing_periods_per_year", "futures_roll_cost", "attribute_roll_per_trade",
     ]);

@@ -172,6 +172,8 @@ def run_rts_offsets(source: Path, authored, index, *, mode: str, offset: str | i
         role = "compare" if entry is combined["compare"] else "offset"
         rows.append({**entry["result"], "strategy_name": name, "name": name, "report_role": role})
     notes_out = tuple(dict.fromkeys(note for run in runs for note in run.notes))
+    if _ci_get(authored.source_model.execution_settings.raw_fields, "TaxRates") is not None:
+        notes_out += ("TaxRates: the results after tax are in each offset's own files, not for the whole set",)
     return RTSRunResult(mode="test", results=rows, tables={}, artifact_paths={}, data_used=data_used,
                         core_path=combined["core_path"], core_fallback=combined["core_fallback"], notes=notes_out)
 

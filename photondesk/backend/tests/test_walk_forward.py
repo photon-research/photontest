@@ -129,6 +129,11 @@ def test_efficiency_ratios_degradation():
     assert ratios["max_dd"] < 1.0
 
 
+def test_efficiency_ratios_of_a_losing_full_sample_are_zero():
+    ratios = compute_efficiency_ratios({"sharpe": -1.42, "cagr": -0.2, "max_dd": -0.3}, {"sharpe": -0.14, "cagr": -0.02, "max_dd": -0.1})
+    assert ratios["sharpe"] == ratios["cagr"] == 0.0
+
+
 def test_efficiency_ratios_zero_denominator():
     """Zero in full sample metric produces 0 ratio instead of error."""
     wf = {"sharpe": 0.5, "cagr": 0.05, "max_dd": -0.05}

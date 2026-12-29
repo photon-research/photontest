@@ -7,9 +7,10 @@
 // labelled and formatted by the metric registry.
 
 import { getRunPeriods, postStats } from "@/api/compare";
+import { AFTER_TAX_AMOUNTS, afterTaxNote, afterTaxNumbers } from "@/utils/afterTax";
 import { downloadTextFile } from "@/utils/download";
 import { lttbIndices } from "@/utils/downsample";
-import { fixed, metricStatesFromReceipt, normalizeDisplayMetrics, pctRaw } from "@/utils/metricFormat";
+import { fixed, metricStatesFromReceipt, money, normalizeDisplayMetrics, pctRaw } from "@/utils/metricFormat";
 import {
   DEFAULT_STRATEGY_COLUMNS,
   loadMetricRegistry,
@@ -23,7 +24,7 @@ import { primaryCurveKey } from "@/utils/resultPeriod";
 import { earned, falls, growth } from "@/utils/returns";
 import { LEFTOVER_CASH_LABEL, percentBaseLabel, saysPercentBase } from "@/utils/strategyStats";
 import type { RunPeriods, StatsRow } from "@/types/compare";
-import type { RunResult } from "@/types/run";
+import type { AfterTax, RunResult } from "@/types/run";
 
 export interface ReportData {
   registry: ResolvedRegistry;
@@ -351,6 +352,15 @@ footer { margin-top: 36px; padding-top: 12px; border-top: 1px solid #1e293b; col
 }
 `;
 
+function renderAfterTax(taxed: AfterTax, simulatedUntil?: string): string {
+  const numbers = afterTaxNumbers(taxed).map(([label, value]) => `<tr><td class="lbl">${label}</td><td class="val">${value}</td></tr>`).join("");
+  const rows = taxed.years.map((year) => `<tr><td>${year.year}</td>${AFTER_TAX_AMOUNTS.map(([key]) => `<td class="num">${money(year[key])}</td>`).join("")}</tr>`).join("");
+  return `<h2>After tax</h2>
+<section class="card group"><table class="kv">${numbers}</table></section>
+<div class="scroll"><table class="grid-table"><thead><tr><th>Year</th>${AFTER_TAX_AMOUNTS.map(([, label]) => `<th class="num">${label}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+<p class="na">${afterTaxNote(taxed, simulatedUntil)}</p>`;
+}
+
 export function generateReport(run: RunResult, sessionName: string, data: ReportData): string {
   const states: States = {
     ...metricStatesFromReceipt(run.receipt),
@@ -360,6 +370,8 @@ export function generateReport(run: RunResult, sessionName: string, data: Report
   const range = dates.length ? `${dates[0].slice(0, 10)} → ${dates[dates.length - 1].slice(0, 10)}` : "—";
   const title = `${sessionName} · Run #${run.run_number}${run.label ? ` · ${run.label}` : ""}`;
   const strategies = renderStrategies(data.strategyRows, run, data.registry);
+  const made = run.rts?.data_used?.simulated;
+  const real = made?.real;
   const generated = localStamp(data.generatedAt ?? new Date());
 
   return `<!DOCTYPE html>
@@ -377,15 +389,15 @@ export function generateReport(run: RunResult, sessionName: string, data: Report
   <div class="meta">
     <span>Period <b>${escapeHtml(range)}</b></span>
     <span>Run date <b>${escapeHtml(stamp(run.finished_at ?? run.created_at))}</b></span>
-    <span>Duration <b>${escapeHtml(formatDuration(run.duration_ms))}</b></span>
+    ${run.rts?.currency ? `<span>The account counts in <b>${escapeHtml(run.rts.currency)}</b></span>\n    ` : ""}<span>Duration <b>${escapeHtml(formatDuration(run.duration_ms))}</b></span>
   </div>
-</header>
+</header>${made ? `\n<p class="na">${escapeHtml(made.note)}.${real ? ` On real prices alone, from ${real.first_day}: ${real.annual_return_pct?.toFixed(2) ?? "n/a"}% a year, max drawdown ${real.max_drawdown_pct?.toFixed(2) ?? "n/a"}%, Sharpe ${real.sharpe?.toFixed(2) ?? "n/a"}` : ""}</p>` : ""}
 
 <h2>Portfolio equity</h2>
 <div class="card chart-card">${renderEquityChart(run)}</div>
 
 <h2>Statistics</h2>
-${renderStatsGroups(run, data.registry, states)}
+${renderStatsGroups(run, data.registry, states)}${run.rts?.after_tax ? `\n\n${renderAfterTax(run.rts.after_tax, run.rts.data_used?.simulated?.until)}` : ""}
 
 <h2>Period returns</h2>
 ${renderPeriods(data.yearly, data.monthly)}

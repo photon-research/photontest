@@ -35,6 +35,13 @@ describe("HonestyLine", () => {
     expect(text()).toContain("costs paid: 21");
   });
 
+  it("says what is simulated history, and the numbers on real prices beside it", async () => {
+    const simulated = { until: "2010-02-10", note: "Simulated history, not real prices: TQQQ",
+      real: { first_day: "2010-02-11", annual_return_pct: 26.01, max_drawdown_pct: 59.74, sharpe: 0.725 } };
+    await show({ ...RUN, rts: { ...RUN.rts!, data_used: { ...RUN.rts!.data_used!, simulated } } });
+    expect(text()).toContain("simulated history through 2010-02-10; on real prices alone, from 2010-02-11: 26.01% a year, max drawdown 59.74%, Sharpe 0.72");
+  });
+
   it("asks once before it sets days aside, and shows a refusal", async () => {
     const refresh = vi.fn();
     await show(RUN, { refresh });

@@ -514,6 +514,10 @@ fn run_backtest<'py>(
         row.set_item("partial", tr.partial)?;
         if spec.dividend_node.is_some() { row.set_item("dividends", tr.dividends)?; }
         row.set_item("point_value", tr.point_value)?;
+        if !spec.rates.is_empty() {
+            for (key, value) in [("entry_value", tr.values[0]), ("exit_value", tr.values[1]), ("entry_rate", tr.rates[0]),
+                                 ("exit_rate", tr.rates[1])] { row.set_item(key, value)?; }
+        }
         if trade_values_on {
             row.set_item("value_in",tr.value_in)?;
             row.set_item("value_out",tr.value_out)?;
@@ -541,6 +545,10 @@ fn run_backtest<'py>(
     d.set_item("open_positions", out.open_positions)?;
     d.set_item("open_position_values", out.open_position_values)?;
     d.set_item("final_allocation", out.final_allocation)?;
+    if !spec.rates.is_empty() {
+        d.set_item("open_books", PyArray1::from_vec(py, out.open_books).reshape([n_rows, s_count, 3])?)?;
+        d.set_item("open_rates", out.open_rates)?;
+    }
     d.set_item("dividend_events", out.dividend_events)?;
     if let Some(orders) = out.orders {
         let export = PyDict::new(py);
@@ -596,6 +604,11 @@ fn run_backtest<'py>(
         target.set_item("prior", records.prior)?;
         target.set_item("open", records.open)?;
         target.set_item("marks", records.marks)?;
+        if !spec.rates.is_empty() {
+            for (key, rates) in ["ta_rate", "tf_rate", "te_rate"].into_iter().zip(records.rates) {
+                target.set_item(key, PyArray1::from_vec(py, rates))?;
+            }
+        }
         d.set_item("target_records", target)?;
     }
     if let Some(book) = out.pnl {
@@ -688,6 +701,7 @@ fn photon_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SOURCE_DIGEST", env!("PHOTON_RUST_SOURCE_DIGEST"))?;
     // T3: the glue sends rebalance_mode only to a core that runs it (an older build would ignore the spec).
     m.add("supports_rebalance", true)?;
+    m.add("supports_currency", true)?;
     // Row 48 (R4.1): the rebalance equity marks a target holding by its own side, so rebalance runs beside targets.
     m.add("supports_rebalance_targets", true)?;
     // Row 41: the sequential selector reports the cells its MaxPerTurn trim drops.

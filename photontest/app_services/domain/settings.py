@@ -77,6 +77,8 @@ ALL_METRICS = {
     "Periods": {"label": "Periods", "category": "Other", "format": "int", "description": "Number of bars used in the calculation"},
     "Initial Capital": {"label": "Initial Capital", "category": "Other", "format": "dollar", "description": "Starting capital"},
     "Final Equity": {"label": "Final Equity", "category": "Other", "format": "dollar", "description": "Ending equity"},
+    "Interest": {"label": "Interest", "category": "Other", "format": "dollar", "description": "Interest on idle cash, part of the net profit"},
+    "SharpeAboveInterest": {"label": "Sharpe above interest", "category": "Risk", "format": "ratio", "description": "Sharpe of the returns above the IdleCash rate"},
 }
 
 METRIC_ALIASES = {

@@ -266,7 +266,7 @@ def compute_efficiency_ratios(wf_metrics: dict, full_metrics: dict) -> dict:
     for metric in ["sharpe", "cagr"]:
         full_val = full_metrics.get(metric, 0.0)
         wf_val = wf_metrics.get(metric, 0.0)
-        if full_val != 0:
+        if full_val > 0:
             ratios[metric] = round(wf_val / full_val, 4)
         else:
             ratios[metric] = 0.0

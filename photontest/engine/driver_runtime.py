@@ -236,6 +236,7 @@ def stale_close_from_columnar(
     *,
     skip_symbols: set[int] | None = None,
     extra_observed: dict[int, set[int]] | None = None,
+    ended_after: int = DATA_ENDED_SESSIONS,
 ) -> list[tuple[int, int]]:
     """Sparse equivalent of ``stale_close_table`` over columnar slices without allocating a dense (D, N) matrix."""
     n_syms = len(offsets) - 1
@@ -268,21 +269,21 @@ def stale_close_from_columnar(
             obs_rows = observed_rows(j)
             if obs_rows.size == 0:
                 continue
-            # Internal gaps: gap >= DATA_ENDED_SESSIONS + 1 means obs_rows[i] + DATA_ENDED_SESSIONS is a hit
+            # Internal gaps: gap >= ended_after + 1 means obs_rows[i] + ended_after is a hit
             if obs_rows[-1] - obs_rows[0] >= obs_rows.size:  # a row is missing
                 gaps = np.diff(obs_rows)
-                gap_idx = np.flatnonzero(gaps > DATA_ENDED_SESSIONS)
+                gap_idx = np.flatnonzero(gaps > ended_after)
                 for idx in gap_idx:
-                    hits.append((int(obs_rows[idx]) + DATA_ENDED_SESSIONS, j))
+                    hits.append((int(obs_rows[idx]) + ended_after, j))
             # Tail after last observed bar
-            tail_hit = int(obs_rows[-1]) + DATA_ENDED_SESSIONS
+            tail_hit = int(obs_rows[-1]) + ended_after
             if tail_hit < n_rows:
                 hits.append((tail_hit, j))
     else:
         sid = np.asarray(sessions)
         starts = np.flatnonzero(np.r_[True, sid[1:] != sid[:-1]])
         n_sess = len(starts)
-        if n_sess <= DATA_ENDED_SESSIONS:
+        if n_sess <= ended_after:
             return []
         sess_of_row = np.searchsorted(starts, np.arange(n_rows, dtype=np.int64), side="right") - 1
         start_set_mask = np.zeros(n_rows, dtype=np.bool_)
@@ -294,11 +295,11 @@ def stale_close_from_columnar(
             if obs_rows.size == 0:
                 continue
             obs_sess = np.unique(sess_of_row[obs_rows])
-            # A hit at session s (s >= 1) occurs iff run[s-1] == DATA_ENDED_SESSIONS and not observed[starts[s]].
-            # That means s - 1 - prev_obs_sess == DATA_ENDED_SESSIONS => s == prev_obs_sess + DATA_ENDED_SESSIONS + 1,
+            # A hit at session s (s >= 1) occurs iff run[s-1] == ended_after and not observed[starts[s]].
+            # That means s - 1 - prev_obs_sess == ended_after => s == prev_obs_sess + ended_after + 1,
             # with no observed bar in sessions (prev_obs_sess, s - 1], and no bar on starts[s].
             # Note: if obs_sess has an element == s, we must still check whether starts[s] itself was observed!
-            step = DATA_ENDED_SESSIONS + 1
+            step = ended_after + 1
             if obs_sess.size > 1:
                 gaps = np.diff(obs_sess)
                 for idx in np.flatnonzero(gaps >= step):

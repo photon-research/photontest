@@ -624,7 +624,7 @@
   "code": "symbol_data_stale",
   "level": "warning",
   "scope": "symbol",
-  "response": "engine steps with that symbol's bar missing; model position held; broker stops kept",
+  "response": "the engine steps without that stock's bar and never adds it by itself; its shares and broker stops stay. A rule that looks back over that day may have no value, so a due sale can stay out. Once the bar is there and the next daily run has passed the missing day: photontest-live deploy ID --repin. Until then sell by hand what your rule sells; with PhotonOMS there, in this book, never at the broker",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-symbol-data-stale"
@@ -930,7 +930,7 @@
   "code": "futures_roll_due",
   "level": "warning",
   "scope": "symbol",
-  "response": "the held dated contract is past its switch date: no increases on that symbol, its reductions go to the held contract; roll it by hand with the two orders of the detail, in that order, after this event and before the next one, or go flat; the rest trades; told once per event day until the held contract is the current one",
+  "response": "the held dated contract is past its switch date: no increases on that symbol, its reductions go to the held contract; the detail says whether the book tries again by itself (and why it could not) or a person rolls it with the two orders named, in that order, after this event and before the next one, or goes flat; the rest trades; told once per event day until the held contract is the current one",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-futures-roll-due"
@@ -939,10 +939,28 @@
   "code": "futures_roll_overdue",
   "level": "critical",
   "scope": "symbol",
-  "response": "the broker's expiry block of the held dated contract begins with the next session, or has begun: as futures_roll_due, and roll it by hand today with the two orders of the detail, in that order, or go flat (a settlement at expiry would reach PhotonTest as unexplained drift); rings until an event sees the current contract held: with real money every few hours, on paper once per event day",
+  "response": "the broker's expiry block of the held dated contract begins with the next session, or has begun: as futures_roll_due, and see today that it is rolled, by the book or by hand as the detail says, or go flat (a settlement at expiry would reach PhotonTest as unexplained drift); rings until an event sees the current contract held: with real money every few hours, on paper once per event day",
   "clears": "auto",
   "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
   "runbook": "docs/live/PROBLEMS.md#fault-futures-roll-overdue"
+ },
+ {
+  "code": "futures_rolled",
+  "level": "info",
+  "scope": "symbol",
+  "response": "report; the book moved to the next contract by itself",
+  "clears": "n/a",
+  "clear_rule": "Nothing to clear: reported only, trading is normal.",
+  "runbook": "docs/live/PROBLEMS.md#fault-futures-rolled"
+ },
+ {
+  "code": "futures_roll_half",
+  "level": "critical",
+  "scope": "symbol",
+  "response": "the book's own roll holds both contracts for over 2 minutes: twice the position until the old one is closed; nothing else is sent on that root, the rest trades; the book tries again after 1, 2, 5, 15, then every 60 minutes, also at the next session; look why PhotonOMS or the broker refuses; ends with the roll",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "docs/live/PROBLEMS.md#fault-futures-roll-half"
  },
  {
   "code": "futures_contract_mismatch",

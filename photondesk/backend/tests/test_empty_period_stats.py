@@ -24,3 +24,12 @@ async def test_empty_period_trade_statistics_are_blank(client, stores, period_re
             assert metrics[key] is None, key
             assert row["metric_states"][key]["status"] == "unavailable"
         assert metrics["NetProfit"] is not None
+
+
+def test_a_period_shows_no_interest_number_of_the_whole_run(stores):
+    from photondesk.services.run_stats import compute_window_metrics
+
+    run, _, _ = _completed_run(*stores)
+    run.metrics.update(Interest=1234.0, SharpeAboveInterest=0.5)  # a run with IdleCash
+    metrics = compute_window_metrics(run, "2021-01-01", "2021-12-31")["metrics"]
+    assert metrics["Sharpe"] is not None and not {"Interest", "SharpeAboveInterest"} & set(metrics)

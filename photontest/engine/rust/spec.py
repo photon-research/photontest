@@ -223,7 +223,8 @@ _ALLOWED_OPTIONS: dict[str, Any] = {
     "min_net_exposure": None, "max_net_exposure": None, "max_invested": None, "max_long_invested": None,
     "max_short_invested": None, "max_new_entries": None,
     "enable_leverage": None, "max_leverage": None,
-    "shrink_to_fit": None,
+    "shrink_to_fit": None, "idle_cash": None,
+    "currency": None, "comm_currency": None, "currency_cost_bps": None,  # economics.currency_spec
     "data_definitions": None, "rt_fillprice_pre_fee": None, "market": None,
     # event_realism's fill blocks; its costs and target mode are refused by name (_event_realism_nodes)
     "event_realism": None, "event_realism_ambiguity_mode": None, "event_realism_spread_slippage_factor": None,
@@ -1229,6 +1230,8 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
         ta_si = ta_exec[:, L.TA_SI].astype(np.int64)
         ta_j = ta_exec[:, L.TA_J].astype(np.int64)
         ta_pv = pv_arr[ta_j] if pv_arr is not None else float(point_value)
+        if "ta_rate" in records:
+            ta_pv = ta_pv * records["ta_rate"][TA_arr[:, L.TA_EXEC] != 0]
         ta_ref = ta_exec[:, L.TA_REF]
         ta_req_vec = np.abs(ta_exec[:, L.TA_REQ]) * ta_ref * ta_pv
         eff_app_arr = np.where(
@@ -1263,7 +1266,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
     if len(TF_arr):
         tf_kind = TF_arr[:, L.TF_KIND]
         tf_j = TF_arr[:, L.TF_J].astype(np.int64)
-        tf_pv = pv_arr[tf_j] if pv_arr is not None else float(point_value)
+        tf_pv = (pv_arr[tf_j] if pv_arr is not None else float(point_value)) * records.get("tf_rate", 1.0)
         tf_notional = np.abs(TF_arr[:, L.TF_Q]) * TF_arr[:, L.TF_XPX] * tf_pv
         ext_mask = tf_kind == L.TFK_EXT
         ext_filled_notional = float(sum(tf_notional[ext_mask].tolist())) if np.any(ext_mask) else 0.0
@@ -1371,6 +1374,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
                     f'"strategy":{quoted_names[si_i]},"symbol":{quoted_symbols[j_i]},"target":{target!r}}}')
             ids.append(sha256(text.encode()).hexdigest()[:20])
 
+    ta_money = [point_values[int(j)] * rate for j, rate in zip(TA_arr[:, L.TA_J], records["ta_rate"])] if "ta_rate" in records else None
     r_names = L.R_NAMES
     xr_names = L.XR_NAMES
     r_no_short = L.R_NO_SHORT
@@ -1407,7 +1411,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
             "requested_delta": requested, "approved_delta": eff_approved,
             "close_quantity": eff_close, "open_quantity": eff_open, "reason": eff_reason,
             "decision_id": decision_ids[dec], "bar_index": bars[dec], "execution_boundary": boundaries[dec],
-            "reference_price": row[L.TA_REF], "execution_price": row[L.TA_RAWPX], "point_value": point_values[j],
+            "reference_price": row[L.TA_REF], "execution_price": row[L.TA_RAWPX], "point_value": ta_money[k] if ta_money else point_values[j],
             "target_unit": units[si], "raw_target": row[L.TA_RAWT], "normalized_target_quantity": target,
             "allocation_basis": row[L.TA_ALLOC] or capital, "account_equity": capital,
             "actual_quantity": row[L.TA_ACT], "owned_working_remainder": row[L.TA_WORK],
@@ -1490,8 +1494,9 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
     external_fills: list[dict[str, Any]] = []
     tfk_liq, tfk_ext = L.TFK_LIQ, L.TFK_EXT
     kind_names = L.KIND_NAMES
+    tf_money = [point_values[int(j)] * rate for j, rate in zip(TF_arr[:, L.TF_J], records["tf_rate"])] if "tf_rate" in records else None
     for start_i in range(0, len(TF_arr), 4096):
-        for row in TF_arr[start_i: start_i + 4096].tolist():
+        for n, row in enumerate(TF_arr[start_i: start_i + 4096].tolist(), start_i):
             kind = int(row[L.TF_KIND])
             bar = int(row[L.TF_BAR])
             j = int(row[L.TF_J])
@@ -1506,7 +1511,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
                     "execution_boundary": boundary, "signed_quantity": q,
                     "external_signed_quantity": q, "formula_price": row[L.TF_FPX],
                     "execution_price": row[L.TF_XPX], "commission": row[L.TF_COMM],
-                    "point_value": point_values[j], "record_type": "target_external_fill",
+                    "point_value": tf_money[n] if tf_money else point_values[j], "record_type": "target_external_fill",
                     "component_count": int(row[L.TF_NCOMP]),
                 })
                 continue
@@ -1518,7 +1523,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
                     "strategy_name": names[si], "symbol_index": j, "symbol": symbols[j], "bar_index": bar,
                     "execution_boundary": exit_kind, "signed_quantity": row[L.TF_Q],
                     "formula_price": row[L.TF_FPX], "execution_price": row[L.TF_XPX],
-                    "commission": row[L.TF_COMM], "point_value": point_values[j],
+                    "commission": row[L.TF_COMM], "point_value": tf_money[n] if tf_money else point_values[j],
                     "requested_quantity": row[L.TF_REQ], "remaining_quantity": 0.0,
                     "closed_quantity": row[L.TF_CLOSED], "opened_quantity": row[L.TF_OPENED],
                     "realized_pnl": row[L.TF_REAL],
@@ -1533,7 +1538,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
                 "decision_id": decision, "strategy_index": si, "strategy_name": names[si], "symbol_index": j,
                 "symbol": symbols[j], "bar_index": bar, "execution_boundary": boundary,
                 "signed_quantity": row[L.TF_Q], "formula_price": row[L.TF_FPX],
-                "execution_price": row[L.TF_XPX], "commission": row[L.TF_COMM], "point_value": point_values[j],
+                "execution_price": row[L.TF_XPX], "commission": row[L.TF_COMM], "point_value": tf_money[n] if tf_money else point_values[j],
                 "requested_quantity": row[L.TF_REQ], "remaining_quantity": row[L.TF_REM],
                 "closed_quantity": row[L.TF_CLOSED], "opened_quantity": row[L.TF_OPENED],
                 "realized_pnl": row[L.TF_REAL], "record_type": "target_attribution_fill",
@@ -1545,8 +1550,9 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
         records.pop("tf", None)
 
     trade_episodes: list[dict[str, Any]] = []
+    te_rate = records["te_rate"].reshape(-1, 2) if "te_rate" in records else None
     for start_i in range(0, len(TE_arr), 4096):
-        for row in TE_arr[start_i: start_i + 4096].tolist():
+        for n, row in enumerate(TE_arr[start_i: start_i + 4096].tolist(), start_i):
             si = int(row[L.EP_SI])
             j = int(row[L.EP_J])
             gross = row[L.EP_GROSS]
@@ -1563,6 +1569,11 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
                 "net_pnl": float(gross - ecomm - xcomm + div),
                 "record_role": "secondary_target_trade_episode",
             })
+            if te_rate is not None:
+                money = row[L.EP_Q] * point_values[j]
+                rates = te_rate[n].tolist()
+                trade_episodes[-1].update(point_value=point_values[j], entry_rate=rates[0], exit_rate=rates[1],
+                                          entry_value=money * row[L.EP_EPX] * rates[0], exit_value=money * row[L.EP_XPX] * rates[1])
 
     if consume and isinstance(records, dict):
         records.pop("te", None)
@@ -1582,7 +1593,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
         "quantities": quantities,
         "held_positions": quantities != 0,
         "prior_targets": prior_targets,
-        "point_value": point_value,
+        "point_value": raw.get("_money_now", point_value),
     }
 
 
@@ -1896,7 +1907,7 @@ def _check_account_model(strategies: list[Any], options: Mapping[str, Any], symb
 def _interest_spec(options: Mapping[str, Any], dates: pd.DatetimeIndex, start_row: int,
                    coarse: Any = None) -> dict[str, Any]:
     """Resolve static rate/calendar inputs; Rust owns the balance transitions."""
-    from photontest.engine.driver_accounting import balance_accrual_years, prior_close_balance_rates
+    from photontest.engine.driver_accounting import balance_accrual_years, idle_cash_rates, prior_close_balance_rates
     from photontest.timeframe import make_timeframe_config
 
     def rate(key: str) -> float:
@@ -1912,7 +1923,8 @@ def _interest_spec(options: Mapping[str, Any], dates: pd.DatetimeIndex, start_ro
         if options.get("risk_free_rate_series") is not None:
             cash, margin = prior_close_balance_rates(dates, account_rows, options, rows)
         else:
-            cash = np.full(rows, rate("cash_interest_rate_annual"))
+            cash = (np.full(rows, rate("cash_interest_rate_annual")) if options.get("idle_cash") is None
+                    else idle_cash_rates(dates, options["idle_cash"], rows))
             margin = np.full(rows, rate("margin_interest_rate_annual"))
         short_borrow = rate("short_borrow_interest_rate_annual")
         short_proceeds = rate("short_proceeds_interest_rate_annual")
@@ -3934,7 +3946,7 @@ def _symbol_endings(data: Mapping[str, Any], options: Mapping[str, Any]) -> tupl
             warnings.append({"stage": "data", "handler": "symbol_data_end", "symbol": symbol, "bar": row,
                 "exception_type": "DataCoverageWarning", "fallback_action": "hold_at_last_close",
                 "message": (f"{symbol}: data ended early, not a known delisting (last date: {dates[row]}); "
-                            "open positions stay valued at that close (closed there after 5 sessions without a bar: "
+                            f"open positions stay valued at that close (closed there after {10 if options.get('currency') else 5} sessions without a bar: "
                             "data_ended), and no "
                             "exit or stop can fill after it")})
     return endings, warnings
@@ -4155,6 +4167,8 @@ def _stale_closes(data: Mapping[str, Any], options: Mapping[str, Any], frame: An
     return stale_close_from_columnar(
         d, data["offsets"], data["rows"], data["O"], data["H"], data["L"], data["C"],
         sessions, skip_symbols=skip, extra_observed=data.get("stale") or None,
+        # markets of several countries on one table: a week of holidays in one of them ends nothing
+        **({"ended_after": 10} if options.get("currency") else {}),
     )
 
 
@@ -4488,6 +4502,8 @@ def assemble(raw: Mapping[str, Any], strategies: list[Any], data: Mapping[str, A
         for si, result in enumerate(results):
             result["interest_cash_flow"] = (float(interest[si]) if si < s else total
                 if result.get("strategy_name") == "PORTFOLIO" else account_interest)
+            if options.get("idle_cash") is not None:
+                result["idle_cash_interest"] = total
             if raw["account_interest_curve"]:
                 result["account_interest_curve"] = list(raw["account_interest_curve"])
     if options.get("accrue_funding"):
@@ -6091,6 +6107,8 @@ def _rts_capture_outputs(capture: dict, raw: Mapping[str, Any], strategies: Sequ
     names = [str(st.name) for st in strategies]
     capture["strategy_names"] = names
     rows = np.asarray(raw["exposure_notional"]).shape[0]  # the core's rows: [PY] driver.py d
+    if "open_books" in raw:  # with currencies: the open profit and cost in the account's money
+        capture["open_books"] = raw["open_books"]
     if capture.get("dividends_requested"):
         dividends = np.zeros((rows, len(names)))
         for row, si, amount in raw["dividend_events"]:
@@ -6113,6 +6131,8 @@ def _rts_capture_outputs(capture: dict, raw: Mapping[str, Any], strategies: Sequ
                 "AllocNow": float(raw["final_allocation"][si]) if compounded else float(start),
                 "_Fraction": float(fraction) if np.isfinite(fraction) else None,
             })
+        for position, rate in zip(positions, raw.get("open_rates") or ()):
+            position["_Rate"] = float(rate)
         capture["positions"] = positions
 
 
@@ -6250,6 +6270,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         if capture.get("positions_requested") and bool(options.get("liquidate_on_end", False)):
             # [PY] driver.py takes SavePositionsAs before the final-row flatten; the core keeps only the end state
             raise RustUnsupported("SavePositionsAs with EndOfTestExits: True is not supported yet")
+    if "fxratio" in str([getattr(st, "__dict__", st) for st in (strategies if isinstance(strategies, (list, tuple)) else [strategies])]
+                        + [options.get("data_definitions"), options.get("library")]).lower() and isinstance(df_or_cache, pd.DataFrame):
+        df_or_cache = df_or_cache.assign(fxratio=1.0)  # filled below once the currencies are known; 1 without them
     norm = normalize(strategies, options, frame=df_or_cache)
     members = ("is_in_universe" in getattr(df_or_cache, "columns", ())
                and not (df_or_cache["is_in_universe"].astype("float64") > 0).all())
@@ -6654,6 +6677,18 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     spec_obj.update(roll_spec)
     spec_obj.update(roll_nodes)
     spec_obj.update(economics.instrument_spec(norm.options, data["symbols"]))
+    currency, currency_notes, currency_block = economics.currency_spec(norm.options, data["symbols"], data, timeframe in INTRADAY,
+                                                       getattr(frame_before_sessions, "attrs", {}).get("symbol_currency"))
+    if currency and not getattr(photon_rust_core, "supports_currency", False):
+        raise RustUnsupported("Settings Currency needs a newer Rust core build (rebuild the Rust core)")
+    spec_obj.update(currency)
+    if currency:
+        if any(currency["foreign_futures"]) and any(_is_target(st) for st in norm.strategies):
+            raise ValueError("Futures in another currency than the account's are not supported in a strategy of target weights yet")
+        currency_notes += economics.several_markets_notes(norm.strategies, norm.options, currency_block["symbols"])
+    if "fxratio" in data and currency:  # what a rule may see: the rate of the row before
+        rates, owner = np.asarray(currency["rates"]), np.repeat(currency["rate_of"], np.diff(data["offsets"]))
+        data["fxratio"] = rates[owner, np.asarray(data["rows"])]
     spec_obj["native_futures_cash"] |= any("futures_margin" in row["fields"] for row in spec_obj["strategies"])
     if (spec_obj["native_futures_cash"] and not spec_obj["shared_cash"]
             and any(group.get("min_free_cash") is not None for group in spec_obj["stats_groups"])):
@@ -6839,6 +6874,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                                                              data, photon_rust_core)
             if step_spec is not None:
                 close_report = step_spec.pop("_close_report", {})
+                if currency:
+                    raise ValueError("Settings Currency cannot start from restored holdings: their exchange rates are not known")
                 spec_obj["orders_step_inputs"] = step_spec
     _target_spec(norm.strategies, program, norm.options, resolved, spec_obj, data, frame_before_sessions, photon_rust_core)
     if orders_capture is not None:
@@ -6982,6 +7019,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         if provider:
             orders_mode.record_feature_values(provider["dates"], provider["symbols"], provider["outputs"])
     raw.update(roll_results)
+    if currency:  # the account's money for one point of each symbol at the end
+        raw["_money_now"] = np.asarray([point * currency["rates"][k][-1] for point, k in zip(spec_obj["point_values"], currency["rate_of"])])
     if seed_continuation is not None:
         raw["_seed_continuation"] = seed_continuation
     # [PY] runs a runtime exit stop, limit or rule that FlatExpr cannot hold with eval_scalar, which skips a
@@ -7028,6 +7067,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             warnings += _asked_weights_notes(norm.strategies, raw, data, resolved,
                                              normalize_feature_provider_specs(options) if has_provider else ())
         warnings += _dollar_cap_notes(norm.strategies, initial_capital, resolved)
+        warnings += [{"stage": "info", "handler": "data_notice", "exception_type": "Info", "fallback_action": "none",
+                      "message": note} for note in currency_notes]
         if has_provider:
             warnings += _vol_target_notes(normalize_feature_provider_specs(options), data)
     is_multi = isinstance(strategies, (list, tuple)) and len(strategies) > 1
@@ -7121,8 +7162,16 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             result["learn"] = learned_report  # one block on every row, as run.py attaches it
         if realtest_bundle:
             result["realtest_bundle"] = dict(realtest_bundle)
+        if currency:
+            result["currency"] = currency_block
     if start_row and norm.options.get("analysis_start"):
         for result in results:
             if "account_interest_curve" in result:
                 result["account_interest_curve"] = result["account_interest_curve"][start_row:]
+    if norm.options.get("idle_cash") is not None:
+        from photontest.metrics.risk_metrics import sharpe_above_rate
+        whole = is_multi or norm.options.get("return_portfolio")  # else the one strategy's row stands for the account
+        book = next((row for row in results if whole and row.get("strategy_name") == "PORTFOLIO"), results[0])
+        paid = np.multiply(spec_obj["balance_interest"]["cash_rates"], spec_obj["balance_interest"]["years"])
+        book["idle_cash_sharpe"] = sharpe_above_rate(book, paid[-len(book["equity_curve"]):])
     return results if is_multi or norm.options.get("return_portfolio") else results[0]

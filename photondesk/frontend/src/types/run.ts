@@ -113,6 +113,8 @@ export interface EquitySeries {
 }
 
 export interface TradeRecord {
+  /** Entered on a bar of simulated history (LongHistory). */
+  simulated?: boolean;
   symbol: string;
   strategy_name?: string;
   /** Diagnostic tracker trade; excluded from account-level statistics. */
@@ -350,10 +352,29 @@ export interface RtsRunData {
   bindings?: Record<string, string> | null;
   /** Test: total Settings Funding cash flow (negative = paid); null when funding is off. */
   funding?: number | null;
+  /** Test: the results after tax of a script with TaxRates in Settings. */
+  after_tax?: AfterTax | null;
+  /** Test: the money the account counts in (EUR), of a script with Currency in Settings. */
+  currency?: string | null;
   /** Test: the engine's exceptional metric states (an RTS run has no receipt). */
   metric_states?: MetricStates;
   core_path?: string | null;
   core_fallback?: { requested?: string; reason?: string } | null;
+}
+
+/** What photontest.metrics.after_tax found: gains, losses and taxes in money, `rates` in percent (up to one year, longer). */
+export interface AfterTax {
+  rates: [number, number];
+  annual_return_pct: number | null;
+  max_drawdown_pct: number | null;
+  tax_paid: number;
+  tax_if_sold: number;
+  years: { year: number; gain_short: number; gain_long: number; carried_loss: number; tax: number }[];
+  /** The account after tax by day, its returns, and whether those add up. */
+  dates: string[];
+  equity: number[];
+  returns: (number | null)[];
+  added: boolean;
 }
 
 export interface RtsDataUsed {
@@ -365,6 +386,12 @@ export interface RtsDataUsed {
   last_bar: string | null;
   size?: number;
   mtime?: string;
+  /** LongHistory: the last simulated day of any symbol, the note in words, and a Test's numbers on the days after. */
+  simulated?: {
+    until: string;
+    note: string;
+    real?: { first_day: string; annual_return_pct: number | null; max_drawdown_pct: number | null; sharpe: number | null } | null;
+  };
 }
 
 /** Statistics a benchmark curve can have, in the units of `run.metrics`. */

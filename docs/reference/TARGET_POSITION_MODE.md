@@ -311,7 +311,8 @@ backtest and live alike.
 A book of daily `next_open` target owners can trade futures live through PhotonOMS on IBKR
 (`docs/live/REFERENCE.md`, "Futures books"): the owners size continuous research symbols (`MES.n.0`) in whole
 contracts of price x the point value declared in `instrument_metadata_by_symbol` (the same block in backtest and
-live), and live trades the broker's dated contract behind each symbol. Rolls are by hand until roll orders exist.
+live), and live trades the broker's dated contract behind each symbol. On paper a book rolls by
+itself, with real money when `futures_roll: auto` is set (`docs/live/REFERENCE.md`, "The book rolls by itself").
 Close-timed owners, weights sleeves and rules sleeves on futures are refused at activation by name.
 
 ### Target owners at the close

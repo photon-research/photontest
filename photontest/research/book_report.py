@@ -150,6 +150,8 @@ def netting_view(trades: Sequence[Mapping[str, Any]], data: pd.DataFrame, bar_da
     its entry bar through the bar before its exit bar. ``data`` is the (date, symbol) panel with ``C`` (and
     ``O`` for telling open from close fills). ``equity`` per bar adds the exposure as a share of equity.
     """
+    if any("entry_value" in trade for trade in trades):
+        raise ValueError("This view does not convert currencies yet: leave out Currency")
     dates = pd.DatetimeIndex(pd.to_datetime(list(bar_dates)))
     fills = _fills(trades, data, dates)
     days = dates.normalize()

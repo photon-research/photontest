@@ -1886,7 +1886,7 @@ def run_simulation(
         formula_bar_: int,
     ) -> tuple[float, float]:
         r_ = 1.0 if split_cum is None else _split_factor(formula_bar_, j_)  # 8b C: the formula bar's units
-        return compute_runtime_unrealized_from_matrix(
+        pnl_, pct_ = compute_runtime_unrealized_from_matrix(
             close_matrix=mark_close,
             symbol_index=int(j_),
             current_bar=int(t),
@@ -1895,6 +1895,7 @@ def run_simulation(
             fill_price=float(fill_price_) * r_,
             side=_effective_side(si_, j_),
         )
+        return pnl_ * _symbol_point_value(j_), pct_
 
     # L1: per-(strategy, formula_bar) memo for _strategy_runtime_snapshot. The snapshot is a
     # strategy-level aggregate independent of the symbol j_, but is called per active position

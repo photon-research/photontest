@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable
 
 from photontest.rts_check import _SETTINGS_SECTIONS, RtsDiagnostic, SourceIndex, SourceLocation
 
-KINDS = ("setting", "strategy_field", "statsgroup_field", "top_section", "function", "syntax", "behaviour", "tool")
+KINDS = ("setting", "import_field", "strategy_field", "statsgroup_field", "top_section", "function", "syntax", "behaviour", "tool")
 LOWERINGS = ("shorthand", "engine", "tool")
 
 
@@ -176,6 +176,13 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "`PHOTONTEST_DEFAULT_DATA` environment variable, else the `default_data` setting.",
         "RTS_LANGUAGE.md#4-where-the-bars-come-from", _default_data),
     RtsAddition(
+        "LongHistory", "import_field", "engine",
+        "`LongHistory: True` in an Import with `DataSource: Yahoo` puts simulated daily bars before the first real one of the funds that "
+        "PhotonTest has a source for: 2x, 3x and inverse funds from the fund they multiply, others from their index or an older mutual fund. "
+        "The report shades the simulated days and shows the results on real prices beside the full ones. Counts in tests only: order sheets "
+        "and live trading use real prices alone.",
+        "RTS_LANGUAGE.md#simulated-history-photontest", _key(("import",), "longhistory", lambda text: text.strip().casefold() == "true")),
+    RtsAddition(
         "Funding", "setting", "engine",
         "Perpetual-futures funding. `Funding: FundingFee` charges the funding rate column of the data on the "
         "value of each open position at each funding time. `Funding: <formula>` sets the amount per share, "
@@ -211,6 +218,18 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("Dividends")),
     RtsAddition(
+        "IdleCash", "setting", "engine",
+        "`IdleCash: TBill` pays interest on the cash no position uses, at the yield of the 13-week US Treasury bill "
+        "(free from Yahoo, `^IRX`) of the day before. `TBill - 0.5` pays half a percent a year less, and `4` pays a fixed 4 "
+        "percent a year. The interest is in the account's curve and has its own line in the report. Strategies need no "
+        "`Compounded: True`. Tests only: live, the broker pays its own interest. Rust core only.",
+        "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("IdleCash")),
+    RtsAddition(
+        "CurrencyCost", "setting", "engine",
+        "`CurrencyCost: 3` beside `Currency`: each purchase and sale in another currency than the account's costs 3 basis points "
+        "of its amount, added to the commission. Without the line changing money is free. Rust core only.",
+        "RTS_LANGUAGE.md#an-account-in-another-currency", _setting("CurrencyCost")),
+    RtsAddition(
         "ShrinkToFit", "setting", "engine",
         "`ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, "
         "`MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the "
@@ -219,6 +238,11 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "is dropped whole. "
         "Rust core only.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("ShrinkToFit")),
+    RtsAddition(
+        "TaxRates", "setting", "engine",
+        "`TaxRates: 37, 20` also shows the results after tax: 37 percent on gains held up to one year, 20 percent on "
+        "longer ones. `TaxRates: 25` is one rate for all. No trade and no other number changes.",
+        "RTS_LANGUAGE.md#after-tax-photontest", _setting("TaxRates")),
     RtsAddition(
         "Budget", "statsgroup_field", "shorthand",
         "`Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes "

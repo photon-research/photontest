@@ -97,6 +97,12 @@ def _one_a_day(strategy, run) -> bool:
     return "dynamicsizing" in written and written.get("maxperturn", "1").strip() != "0" and len(strategy.get("symbols") or range(run.symbols or 2)) > 1
 
 
+def _has_point_value(options) -> bool:
+    """Whether a symbol of the run, as far as its settings say, is worth another sum than one dollar a point."""
+    values = [options.get("point_value"), *(facts.get("point_value") for facts in (options.get("instrument_metadata_by_symbol") or {}).values())]
+    return any(value not in (None, 1) for value in values)
+
+
 def _group_limit_lost(strategy, run) -> bool:
     """A Python strategy in a group with a limit its selector did not read, or with a limit whose name does not exist."""
     from photontest.engine.group_limits import unkept_group_limits
@@ -141,6 +147,8 @@ CORRECTIONS = [
                lambda s, run: "day" in run.nodes("slot") and run.nodes() & {*_BY_ITS_RETURN, "inversevol"}),
     Correction("0.11.2", "A gain or a loss over a missing bar now counts", "A block that sizes the book by its own return missed a gain or loss over a day without a bar.",
                lambda s, run: run.nodes() & {*_BY_ITS_RETURN, "drawdownladder"}),
+    Correction("0.13.0", "`UnrealizedPnL` in a rule left out the point value", "UnrealizedPnL in a rule left out a future's point value, so it was too small.",
+               lambda s, run: run.has({"unrealized_pnl", "unrealizedpnl"}, s) and _has_point_value(run.options)),
 ]
 #: In the list are look aheads, a wrong symbol, a limit or stop that was not kept, and what concerns somebody's scripts.
 #: Corrections without an entry, and why. "stops": today's check refuses such a script and names the line. "rare": none of 4,900 script

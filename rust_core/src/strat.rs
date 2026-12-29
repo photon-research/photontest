@@ -686,6 +686,24 @@ pub struct PortfolioSpec {
     pub test_period_charge_mask: Vec<bool>,
     #[serde(default)]
     pub point_values: Vec<f64>,
+    /// Currency: account money for one unit of each currency; the first is the account's own. Entry 0 is the rate before the
+    /// first row, entry t + 1 that of row t's close: before its close, row t uses entry t.
+    /// Empty: no conversion.
+    #[serde(default)]
+    pub rates: Vec<Vec<f64>>,
+    /// Each symbol's currency in `rates`.
+    #[serde(default)]
+    pub rate_of: Vec<usize>,
+    /// Futures in another currency: only their gain changes into the account's money, at the rate of the day.
+    #[serde(default)]
+    pub foreign_futures: Vec<bool>,
+    #[serde(default)]
+    pub commission_in_account: bool,
+    /// The symbols whose purchases and sales change money: not pence in pounds, not a future.
+    #[serde(default)]
+    pub money_changed: Vec<bool>,
+    #[serde(default)]
+    pub currency_cost_bps: f64,
     #[serde(default)]
     pub symbol_margin: Vec<f64>,
     #[serde(default)]
@@ -909,6 +927,14 @@ fn yes() -> bool { true }
 fn entry_order_days_default() -> usize { 1 }
 
 impl PortfolioSpec {
+    pub fn point(&self, j: usize) -> f64 { self.point_values.get(j).copied().unwrap_or(1.0) }
+    pub fn rate(&self, j: usize, row: usize) -> f64 {
+        if self.rates.is_empty() { 1.0 } else { self.rates[self.rate_of[j]][row] }
+    }
+    pub fn has_fees(&self) -> bool { self.commission_fees || self.currency_cost_bps > 0.0 }
+    /// The account money of one point of a share or contract at `row`'s rate.
+    pub fn money(&self, j: usize, row: usize) -> f64 { self.point(j) * self.rate(j, row) }
+
     /// [PY] size_priced_entries: a cost that depends on the fill size (sqrt_impact, impact_model) prices a sized fill
     /// again with its quantity.
     pub fn size_priced(&self) -> bool { self.sqrt_impact_coef > 0.0 || self.impact_model != 0 }

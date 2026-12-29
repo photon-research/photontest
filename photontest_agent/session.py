@@ -1302,7 +1302,7 @@ class AgentSession:
         
         Args:
             param_ranges: Dict mapping parameter name to list of values to test
-                         (engine options only), e.g. {"commission_rate": [0.0, 0.001], "slippage_bps": [0.0, 5.0]}
+                         (engine options only), e.g. {"fee_model": ["commission"], "commission_rate": [0.0, 5.0]}, in basis points
         Returns:
             {results: [{params: {...}, run_id, status, metrics}, ...], best: {...}}
         """
@@ -1352,7 +1352,10 @@ class AgentSession:
                 run_id = record.run_id
                 # Wait for completion
                 status = self.wait_for_run(run_id)
-                metrics = self.get_run_metrics(run_id) if status["status"] == "completed" else {}
+                if status["status"] != "completed":
+                    results.append({"params": params, "run_id": run_id, "status": status["status"], "error": status.get("error")})
+                    continue
+                metrics = self.get_run_metrics(run_id)
                 results.append({
                     "params": params,
                     "run_id": run_id,

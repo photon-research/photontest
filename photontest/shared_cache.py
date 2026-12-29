@@ -432,6 +432,8 @@ class SharedDataCache:
         if "adjusted" in df.attrs:
             # the price basis of a load_flexdata equity load: a flexdata tf_data load reads the same (run.py)
             build_metadata["adjusted"] = bool(df.attrs["adjusted"])
+        if df.attrs.get("symbol_currency"):
+            build_metadata["symbol_currency"] = dict(df.attrs["symbol_currency"])
         if df.attrs.get("dataset_columns"):
             # The bound StoreValue columns stay known only at the close when the run gets the cache.
             build_metadata["dataset_columns"] = list(df.attrs["dataset_columns"])

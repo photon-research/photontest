@@ -286,7 +286,8 @@ def _derive_pnl_pct(t: dict) -> float:
 
     if pnl is not None and entry and shares:
         point_value = _coerce_float(t.get("point_value")) or 1.0
-        basis = abs(shares) * entry * point_value
+        # a trade converted from another currency carries what it cost in the account's money
+        basis = _coerce_float(t.get("entry_value")) or abs(shares) * entry * point_value
         if basis:
             pct = pnl / basis
             return pct if math.isfinite(pct) else 0.0

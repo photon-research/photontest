@@ -101,6 +101,75 @@ def instrument_spec(options: Mapping[str, Any], symbols: list[str]) -> dict[str,
                 str(fact.get("asset_class", fact.get("type", ""))).lower().startswith("fut") for fact in facts)}
 
 
+def currency_spec(options: Mapping[str, Any], symbols: list[str], data: Mapping[str, Any], intraday: bool,
+                  quoted: Mapping[str, str | None] | None = None) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+    """Settings Currency: each symbol's currency and the rates into the account's, one per grid row (the row's close; on
+    intraday bars the day before's), what is to say about them, and the results' ``currency`` block. Empty without the option. ``quoted``: the currencies
+    the data's loader found; None where it has to ask."""
+    from photontest.data import yahoo_currency
+    from photontest.data_sources.rates import PARTS, account_rates, currency_code
+    from photontest.realtest_execution import normalize_csv_symbol
+
+    account = options.get("currency")
+    if not account:
+        return {}, [], {}
+    metadata = options.get("instrument_metadata_by_symbol") or {}
+    facts = [metadata.get(symbol) or metadata.get(normalize_csv_symbol(symbol)) or {} for symbol in symbols]
+    quoted = {str(symbol): code if code is not None else yahoo_currency(str(symbol)) for symbol, code in (quoted or {}).items() if symbol in symbols}
+    codes = [currency_code(fact.get("price_currency") or fact.get("currency") or quoted.get(str(symbol)))
+             for symbol, fact in zip(symbols, facts)]
+    days = pd.DatetimeIndex(data.get("dates", pd.DatetimeIndex(data["grid"]))).tz_localize(None).normalize()
+    known = {PARTS.get(code, (code,))[0] for code in codes} | {account, "USD"}
+    pairs = {}
+    for j, symbol in enumerate(symbols):  # AUDUSD, and Yahoo's AUDUSD=X and JPY=X (yen for one dollar)
+        name, quoted = str(symbol).upper().removesuffix("=X"), str(symbol).upper().endswith("=X")
+        name = f"USD{name}" if quoted and len(name) == 3 else name
+        if len(name) == 6 and {name[:3], name[3:]} <= known:
+            codes[j] = codes[j] or name[3:]
+            a, b = int(data["offsets"][j]), int(data["offsets"][j + 1])
+            closes = pd.Series(np.asarray(data["C"][a:b], dtype=float), index=days[np.asarray(data["rows"][a:b])]).dropna()
+            pairs[name] = closes.groupby(level=0).last()
+    if unknown := [str(symbol) for symbol, code in zip(symbols, codes) if not code]:
+        raise ValueError(f"Currency: {account} needs the currency of each symbol, and {', '.join(unknown[:5])}"
+                         f"{f' and {len(unknown) - 5} more' if len(unknown) > 5 else ''} have none. Yahoo prices say it; for other "
+                         "data write a Currency column in the symbol info file, or price_currency in Python.")
+    foreign = sorted(set(codes) - {account})
+    futures = [code != account and (str(fact.get("asset_class", fact.get("type", ""))).lower().startswith("fut")
+                                    or float(fact.get("point_value") or 1) != 1) for code, fact in zip(codes, facts)]
+    rows, notes, sources = account_rates(account, foreign, days[:1].append(days) - pd.to_timedelta([1] + [0] * len(days), unit="D"), pairs, before=intraday)
+    return {"rates": [np.ones(len(days) + 1).tolist(), *(row.tolist() for row in rows)],
+            "rate_of": [0 if code == account else 1 + foreign.index(code) for code in codes],
+            "foreign_futures": futures, "commission_in_account": options.get("comm_currency") == "account",
+            "money_changed": [PARTS.get(code, (code,))[0] != account and not future for code, future in zip(codes, futures)],
+            "currency_cost_bps": float(options.get("currency_cost_bps") or 0.0)}, notes, {
+        "account": account, "symbols": dict(zip(map(str, symbols), codes)), "sources": sources, "dates": list(days),
+        "futures": [str(symbol) for symbol, future in zip(symbols, futures) if future],  # only their gain is converted
+        "rates": {code: row[1:].tolist() for code, row in zip(foreign, rows)}}
+
+
+#: Where a market closes hours before Europe's, and where hours after it, by the currency of its stocks.
+_EARLY = {"JPY", "AUD", "NZD", "HKD", "CNY", "KRW", "TWD", "SGD", "INR", "THB", "IDR", "MYR", "PHP"}
+_LATE = {"USD", "CAD", "MXN", "BRL"}
+
+
+def several_markets_notes(strategies: list[Any], options: Mapping[str, Any], currencies: Mapping[str, str]) -> list[str]:
+    """What to know when one account holds stocks of markets that close at different times."""
+    first: dict[int, str] = {}
+    for symbol, code in currencies.items():
+        first.setdefault(-1 if code in _EARLY else 1 if code in _LATE else 0, symbol)
+    if len(first) < 2:
+        return []
+    early, late = first[min(first)], first[max(first)]
+    notes = []
+    if names := [str(st.name) for st in strategies if "this_close" in (getattr(st, "entry_time", ""), getattr(st, "exit_time", ""))]:
+        notes.append(f"{names[0]} trades at the close of the day it decides on, and {early} closes hours before {late}: a rule for {early} that "
+                     f"reads {late}'s close of the same day looks ahead. Use NextOpen, or only the symbol's own prices.")
+    if options.get("calendar"):
+        notes.append(f"Calendar: {options['calendar']} leaves out the days that exchange is shut, also for the symbols of other "
+                     "markets. Without the line each symbol keeps its own days.")
+    return notes
+
+
 def maintenance_spec(options: Mapping[str, Any]) -> dict[str, Any]:
     margin = float(options.get("futures_margin", options.get("FuturesMargin", 0)) or 0)
     margin = margin if np.isfinite(margin) and margin >= 0 else 0.

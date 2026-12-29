@@ -65,6 +65,7 @@ class ScriptSweepService:
                         rts={'kind': 'rts_test', 'files': [], 'data_used': row['data_used'],
                              'resolved_source_sha256': row['resolved_source_sha256'],
                              'engine_options': job.get('engine_options') or {},
+                             **({'currency': model.currency['account']} if model.currency else {}),
                              **{key: row[key] for key in ('core_path', 'core_fallback') if key in row}})
                 except RunLimitError as exc:
                     row.update(status='failed', error=str(exc))

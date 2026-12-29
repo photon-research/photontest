@@ -135,6 +135,28 @@ describe("OverviewTab", () => {
     expect(screen.getByTestId("equity-curve")).toBeTruthy();
   });
 
+  it("shows the results after tax of a script with TaxRates, and nothing without", () => {
+    const { rerender } = render(<OverviewTab run={RUN} />);
+    expect(screen.queryByTestId("after-tax")).toBeNull();
+    const after_tax = {
+      rates: [37, 20] as [number, number], annual_return_pct: 5.95, max_drawdown_pct: 19.92, tax_paid: 2220, tax_if_sold: 100,
+      years: [{ year: 2020, gain_short: 6000, gain_long: 0, carried_loss: 0, tax: 2220 }],
+      dates: ["2020-01-02"], equity: [97780], returns: [-0.0222], added: false,
+    };
+    rerender(<OverviewTab run={{ ...RUN, rts: { kind: "rts_test", tables: {}, files: [], warnings: [], after_tax } }} />);
+    const shown = screen.getByTestId("after-tax").textContent;
+    for (const text of ["5.95%", "19.92%", "2020", "Gain up to 1 year", "37% on gains held up to one year"]) expect(shown).toContain(text);
+    expect(shown).not.toContain("simulated");
+    const data_used = { source: "yfinance:TQQQ", simulated: { until: "2020-01-02", note: "" } } as NonNullable<RunResult["rts"]>["data_used"];
+    rerender(<OverviewTab run={{ ...RUN, rts: { kind: "rts_test", tables: {}, files: [], warnings: [], after_tax, data_used } }} />);
+    expect(screen.getByTestId("after-tax").textContent).toContain("whole test, simulated days included");
+    // They are of the whole run, so a part of it does not show them.
+    const part = resolveWindow({ kind: "custom", start: "2020-01-02", end: "2020-01-02" }, RUN.equity_series);
+    postStats.mockResolvedValue({ rows: [] });
+    rerender(<OverviewTab run={{ ...RUN, rts: { kind: "rts_test", tables: {}, files: [], warnings: [], after_tax } }} window={part} />);
+    expect(screen.queryByTestId("after-tax")).toBeNull();
+  });
+
   it("renders the full per-run stats table", () => {
     render(<OverviewTab run={RUN} />);
     expect(screen.getByTestId("full-stats-table")).toBeTruthy();

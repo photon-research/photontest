@@ -1,7 +1,6 @@
 // Pure helpers for the Robustness and Alone views of RTS script jobs.
 
 import type { ScriptJobRow, ScriptMetric, ScriptNumber } from "@/types/scriptSweep";
-import type { TradeRecord } from "@/types/run";
 
 /** Linear-interpolated percentile (q in 0..100) of finite values; null when empty. */
 export function percentile(values: number[], q: number): number | null {
@@ -93,21 +92,6 @@ export function numberLabel(n: Pick<ScriptNumber, "name" | "line">): { label: st
 export function pctFromWritten(value: number, written: number): number {
   if (written === 0) return value === 0 ? 0 : value > 0 ? 100 : -100;
   return ((value - written) / Math.abs(written)) * 100;
-}
-
-export interface UnitTradeStats {
-  trades: number;
-  netProfit: number;
-  winRate: number | null;
-}
-
-export function tradeStats(trades: Pick<TradeRecord, "pnl">[]): UnitTradeStats {
-  const wins = trades.filter((t) => t.pnl > 0).length;
-  return {
-    trades: trades.length,
-    netProfit: trades.reduce((s, t) => s + (Number.isFinite(t.pnl) ? t.pnl : 0), 0),
-    winRate: trades.length ? wins / trades.length : null,
-  };
 }
 
 /** Reasons with their counts, most common first. */

@@ -342,8 +342,8 @@ def _lowered(path: str, files: Mapping[str, str], lists: Mapping[str, Any], para
         raise ScriptPartError(f"{Path(path).name}: " + "; ".join(errors))
     capital = float(config.get("initial_capital") or 100_000.0)
     options = _photon_options(config, {"initial_capital": capital}, None)
-    for name in ("analysis_start", "analysis_end", "end_date", "start_date"):
-        options.pop(name, None)
+    for name in ("analysis_start", "analysis_end", "end_date", "start_date", "idle_cash"):
+        options.pop(name, None)  # the book holds the cash of its parts, and has its own idle_cash
     options["liquidate_on_end"] = False  # a model in the middle of its history
     # The book's look-ahead check reruns the whole part: the script's own column checks would only multiply it.
     options["feature_providers"] = [

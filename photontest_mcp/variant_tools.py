@@ -100,7 +100,7 @@ TESTLIST_NOTE = ('testlist is the RealTest results row: ROR, MaxDD, PctWins, Exp
 def metric_units(keys):
     """The unit of each named metric (fraction, percent, ratio, count, currency) for the metrics it knows."""
     from photontest.app_services.services.metric_definitions import METRIC_DEFINITIONS
-    known = {'NetProfit': 'currency', 'MAR': 'ratio'}
+    known = {'NetProfit': 'currency', 'MAR': 'ratio', 'Interest': 'currency', 'SharpeAboveInterest': 'ratio'}
     units = {key: getattr(METRIC_DEFINITIONS.get(key), 'unit', None) or known.get(key) for key in keys}
     return {key: unit for key, unit in units.items() if unit}
 
@@ -299,6 +299,11 @@ def variant_tool(name, args, roots, session=None, agent_script=None):
     documented = next(tool for tool in DEFINITIONS if tool['name'] == name)['parameters']['properties']
     if unknown := sorted(set(options) - set(documented)):
         raise ValueError(f'{name} has no argument {", ".join(unknown)}')
+    if options.get('engine_options') is not None:
+        from photontest.app_services.services.engine_options_schema import sanitize_engine_options
+        options['engine_options'], _, errors = sanitize_engine_options(options['engine_options'], fill_defaults=False)
+        if errors:
+            raise ValueError(f'Invalid engine_options: {errors}')
     if bridge:
         if not session_id:
             from photontest.rts_variants import _read

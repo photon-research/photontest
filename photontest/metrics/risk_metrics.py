@@ -45,6 +45,21 @@ def realtest_sharpe(returns, periods_per_year: float) -> float:
     return float(np.sqrt(periods_per_year) * np.mean(returns) / deviation) if deviation else 0.0
 
 
+def sharpe_above_rate(row, rates) -> float:
+    """The row's Sharpe after each bar's profit pays ``rates`` (that bar's interest, a fraction) on the account's value before
+    it: the same days, base and annualisation, and 0 for an account that only sat in cash."""
+    from .calculator import MetricsCalculator, bar_returns
+
+    equity = np.asarray(row["equity_curve"], dtype=float)
+    before = np.r_[float(row["initial_capital"]), equity[:-1]]
+    if row.get("realtest_compounded") is not None:
+        row = {**row, "realtest_period_profit": np.asarray(row["realtest_period_profit"], dtype=float) - rates * before}
+    else:
+        above = np.round(bar_returns(equity - before, before) - rates, 12)  # idle cash alone leaves an exact 0
+        row = {**row, "equity_curve": before[0] * np.cumprod(1.0 + above), "equity_curve_percent": None}
+    return float(RiskMetrics(MetricsCalculator(row))._sharpe_ratio())
+
+
 class RiskMetrics:
     """Risk and volatility metrics calculation"""
     

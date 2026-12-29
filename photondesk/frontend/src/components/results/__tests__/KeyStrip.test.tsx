@@ -32,6 +32,16 @@ describe("KeyStrip", () => {
     expect(postStats).not.toHaveBeenCalled();
   });
 
+  it("names the money of a script with Currency once above the numbers, also for a part of the run", () => {
+    const { rerender } = render(<KeyStrip run={RUN} window={resolveWindow({ kind: "all" }, RUN.equity_series)} />);
+    expect(screen.queryByTestId("account-currency")).toBeNull();
+    const euros: RunResult = { ...RUN, rts: { kind: "rts_test", tables: {}, files: [], warnings: [], currency: "EUR" } };
+    for (const window of [resolveWindow({ kind: "all" }, RUN.equity_series), PART]) {
+      rerender(<KeyStrip run={euros} window={window} />);
+      expect(screen.getByTestId("account-currency").textContent).toBe("The account counts in EUR.");
+    }
+  });
+
   it("follows the period for the run and its baseline, without the whole run's benchmark", async () => {
     render(<KeyStrip run={RUN} baseline={{ run: BASE, pinned: true }} window={PART} />);
     expect(screen.getByTestId("period-stats-loading")).toBeTruthy();

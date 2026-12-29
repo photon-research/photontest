@@ -64,6 +64,15 @@ describe("EquityCurve", () => {
     expect(traces[0].y).toEqual([100000, 100500, 101000]);
   });
 
+  it("draws the account after tax as one more line, named above the chart", () => {
+    const afterTax = { name: "After tax", dates: EQUITY_SERIES.dates, values: [100000, 100500, 99000], earned: { returns: [0, 0.005, -0.0149], added: false } };
+    render(<EquityCurve script="s1" equitySeries={EQUITY_SERIES} afterTax={afterTax} />);
+    const traces = JSON.parse(screen.getAllByTestId("plotly-chart")[0].getAttribute("data-traces") || "[]");
+    expect(traces.map((t: { name: string }) => t.name)).toEqual(["After tax", "Account"]);
+    expect(traces[0].y).toEqual([100000, 100500, 99000]);
+    expect(screen.getByRole("button", { name: "After tax" })).toBeTruthy();
+  });
+
   it("renders the internal drawdown panel by default (two charts)", () => {
     render(<EquityCurve script="s1" equitySeries={EQUITY_SERIES} />);
     expect(screen.getAllByTestId("plotly-chart")).toHaveLength(2);

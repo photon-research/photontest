@@ -16,7 +16,7 @@ from photontest.engine.results import dropped_entries_lines
 from photontest.metrics.basic_metrics import BasicMetrics
 from photontest.metrics.calculator import MetricsCalculator, bar_table, total_return
 from photontest.metrics.risk_metrics import RiskMetrics
-from photontest.metrics.trade_metrics import closed_trades
+from photontest.metrics.trade_metrics import closed_trades, currency_profit, in_account_money
 from photontest.metrics.intraday_aggregation import _ReportSessionCache
 from photontest.result_helpers import fill_count, result_row_kind, trades_frame
 from photontest.user_frame import read_frame
@@ -131,9 +131,36 @@ def learn_result(results: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     return next((row["learn"] for row in results or () if row.get("learn")), None)
 
 
+def after_tax_result(results: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The ``after_tax`` block of a run with Settings TaxRates (``metrics.after_tax``), or None."""
+    return (_book_row(results or ()) or {}).get("after_tax")
+
+
+def after_tax_numbers(block: Mapping[str, Any]) -> dict[str, Any]:
+    """The block without its daily line."""
+    return {key: value for key, value in block.items() if key not in ("dates", "equity", "returns", "added")}
+
+
+def simulated_days(book: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """For a book tested on simulated history: the last day of it, and the book's numbers on the days after (``real``; None without
+    such days). None when the tested days are all real."""
+    made = (book or {}).get("simulated_history")
+    if not made or _day(book["bar_dates"][0]) > made["until"]:
+        return None
+    from photontest.research.result_slicing import slice_economic_result
+
+    days = [_day(value) for value in book["bar_dates"]]
+    first = sum(day <= made["until"] for day in days)
+    real = None
+    if first < len(days) - 1:
+        cut = slice_economic_result(dict(book), start=first, stop=len(days))
+        real = {**_line(cut, "book", _calculate(cut, _ReportSessionCache())), "first_day": days[first]}
+    return {"until": made["until"], "real": real}
+
+
 def build_report(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The period, whole-book metrics, per-strategy metrics, years and months of a Test run, plus ``learn`` for a run
-    with Learn. A year's drawdown is its deepest point below the highest value so far."""
+    with Learn and ``after_tax`` for one with TaxRates. A year's drawdown is its deepest point below the highest value so far."""
     results = list(results or [])
     book = _book_row(results)
     sessions = _ReportSessionCache()
@@ -147,10 +174,21 @@ def build_report(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     calculated = (None, {}) if book is None else _calculate(book, sessions)
     report = {"period": period, "book": None if book is None else _line(book, "book", calculated),
               "strategies": strategies, **_calendar(calculated[0])}
+    if book is not None and book.get("idle_cash_interest") is not None:  # only a run with IdleCash has it
+        report["book"].update(interest=float(book["idle_cash_interest"]), sharpe_above_interest=_finite(book.get("idle_cash_sharpe")))
+    if book is not None and book.get("currency"):
+        money, made = book["currency"], currency_profit(closed_trades(book))
+        report["currency"] = (f"The account counts in {money['account']}. Exchange rates made {made:,.2f} of the closed trades' profit."
+                              + (f" Rates: {', '.join(money['sources'])}." if money["sources"] else ""))
     learn = learn_result(results)
     if learn:  # only then, so a run without Learn keeps its exact report
         report["learn"] = learn
-    if notes := dropped_entries_lines(results):
+    if taxed := after_tax_result(results):
+        report["after_tax"] = taxed
+    if simulated := simulated_days(book):
+        report["simulated"] = simulated
+    notes = [*dropped_entries_lines(results), *([book["simulated_history"]["note"]] if simulated else [])]
+    if notes:
         report["notes"] = notes
     return report
 
@@ -182,10 +220,26 @@ def report_lines(report: Mapping[str, Any], spy: pd.Series | None = None) -> lis
         lines.append(f"period: {period['start']} .. {period['end']}{first}")
     if book:
         lines += [f"trades: {book['trades']:,}", f"net profit: {_number(book['net_profit'], ',.2f')}",
+                  *([f"interest on cash: {book['interest']:,.2f} (part of the net profit)"] if "interest" in book else []),
                   f"annual return: {_number(book['annual_return_pct'], '.2f')}%{of_book}"
                   + (f" ({book['annual_counts']})" if "annual_counts" in book else ""),
                   f"max drawdown: {_number(book['max_drawdown_pct'], '.2f')}%{of_book}",
-                  f"sharpe: {_number(book['sharpe'], '.3f')}", *filter(None, [held_line(report, spy)])]
+                  f"sharpe: {_number(book['sharpe'], '.3f')}",
+                  *([f"sharpe above the interest rate: {_number(book['sharpe_above_interest'], '.3f')}"] if "interest" in book else []),
+                  *filter(None, [report.get("currency"), held_line(report, spy)])]
+        if real := (report.get("simulated") or {}).get("real"):
+            lines.append(f"on real prices alone, from {real['first_day']}: annual return {_number(real['annual_return_pct'], '.2f')}%, "
+                         f"max drawdown {_number(real['max_drawdown_pct'], '.2f')}%, sharpe {_number(real['sharpe'], '.3f')}, "
+                         f"{real['trades']:,} trades")
+        elif report.get("simulated"):
+            lines.append("all tested days are simulated history")
+    taxed = report.get("after_tax")
+    if taxed:
+        lines += [f"after tax ({' and '.join(f'{rate:g}%' for rate in dict.fromkeys(taxed['rates']))}"
+                  f"{', simulated days included' if report.get('simulated') else ''}): "
+                  f"annual return {_number(taxed['annual_return_pct'], '.2f')}%, max drawdown "
+                  f"{_number(taxed['max_drawdown_pct'], '.2f')}%, tax paid {taxed['tax_paid']:,.2f}, "
+                  f"still due if all were sold {taxed['tax_if_sold']:,.2f}"]
     strategies = report.get("strategies") or []
     if strategies:
         names = [shown_name(row) for row in strategies]
@@ -201,6 +255,10 @@ def report_lines(report: Mapping[str, Any], spy: pd.Series | None = None) -> lis
         lines += ["", f"{'year':<6} {'return %':>9} {'max dd %':>9}{of_book and f' {of_book}'}"]
         lines += [f"{row['year']:<6} {_number(row['return_pct'], '.2f'):>9} "
                   f"{_number(row['max_drawdown_pct'], '.2f'):>9}" for row in report["years"]]
+    if taxed:
+        lines += ["", "after tax", f"{'year':<6} {'gain to 1y':>14} {'gain over 1y':>14} {'loss carried':>14} {'tax':>14}"]
+        lines += [f"{row['year']:<6} {row['gain_short']:>14,.2f} {row['gain_long']:>14,.2f} {row['carried_loss']:>14,.2f} "
+                  f"{row['tax']:>14,.2f}" for row in taxed["years"]]
     if report.get("learn"):
         from photontest.learn.report import learn_lines
 
@@ -320,12 +378,17 @@ def _trades_table(results: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
             "funding": _column(frame, "funding_accrual"), "exit_reason": reason,
             **{name: _column(frame, name) for name in _TRADE_COLUMNS[-3:]},
             **({"offset": frame["offset"]} if "offset" in frame else {}),
+            **({"simulated": _column(frame, "simulated").eq(True).fillna(False)} if row.get("simulated_history") else {}),
         }))
+        if "entry_value" in frame:
+            tables[-1] = tables[-1].assign(
+                currency=frame["symbol"].map(row["currency"]["symbols"]), entry_rate=frame["entry_rate"], exit_rate=frame["exit_rate"],
+                fx_pnl=[currency_profit([trade]) for trade in frame.to_dict("records")])
     offset_book = bool(portfolio) and "offset_set" in portfolio[0]
     if not tables:
         return pd.DataFrame(columns=_TRADE_COLUMNS + (["offset"] if offset_book else []))
     table = pd.concat(tables, ignore_index=True)
-    columns = _TRADE_COLUMNS + (["offset"] if "offset" in table else [])
+    columns = _TRADE_COLUMNS + [name for name in ("offset", "simulated", "currency", "entry_rate", "exit_rate", "fx_pnl") if name in table]
     return table.sort_values(["entry_time", "strategy", "symbol"], kind="stable")[columns]
 
 
@@ -394,13 +457,17 @@ def write_trials(trials: pd.DataFrame, output: str | Path, taken: Iterable[str |
 def write_result_files(report: Mapping[str, Any], results: Sequence[Mapping[str, Any]], output: str | Path,
                        taken: Iterable[str | Path] = (), page: Mapping[str, str] | None = None) -> dict[str, str]:
     """Write summary.csv, trades.csv and equity.csv, strategy_equity.csv (each strategy's own curve) for a run of two
-    or more strategies, learn.csv for a run with Learn items, and with ``page`` (its title and details) report.html.
+    or more strategies, learn.csv for a run with Learn items, after_tax.csv (its years) for one with TaxRates, and with ``page`` (its title and details) report.html.
     A file in ``taken`` (what the run read, and what the script itself asked for) is never overwritten."""
     results = list(results or [])
     lines = ([report["book"]] if report.get("book") else []) + list(report.get("strategies") or [])
     summary = pd.DataFrame(lines)
     tables = {"summary.csv": summary, "trades.csv": _trades_table(results),
               "equity.csv": _equity_table(_book_row(results))}
+    if taxed := report.get("after_tax"):
+        for name in ("annual_return_pct", "max_drawdown_pct", "tax_paid", "tax_if_sold"):
+            summary[name if name.startswith("tax") else f"after_tax_{name}"] = [taxed[name], *[None] * (len(summary) - 1)]
+        tables["after_tax.csv"] = pd.DataFrame(taxed["years"])
     strategy_equity = _strategy_equity_table(results)
     if strategy_equity is not None:
         tables["strategy_equity.csv"] = strategy_equity
@@ -421,7 +488,7 @@ def write_result_files(report: Mapping[str, Any], results: Sequence[Mapping[str,
 
 #: What the first lines of each file written here hold, so that somebody's own file of that name is known.
 _OURS = {"summary.csv": "result,role,", "trades.csv": "strategy,symbol,side,", "equity.csv": "time,equity,drawdown_pct",
-         "strategy_equity.csv": "time,", "report.html": ": PhotonTest report</title>"}
+         "strategy_equity.csv": "time,", "after_tax.csv": "year,gain_short,", "report.html": ": PhotonTest report</title>"}
 
 
 class ReportFiles(dict):
@@ -456,7 +523,7 @@ def write_report(result: Any, output: str | Path, *, title: str | None = None, d
         from photontest.shared_cache import single_symbol_panel
         data = single_symbol_panel(data)  # one symbol by date only, as load_yfinance("SPY") gives it
     if data is not None and symbol in data.index.unique("symbol"):
-        held = data["C"].xs(symbol, level="symbol").rename(symbol)
+        held = in_account_money(data["C"].xs(symbol, level="symbol").rename(symbol), book.get("currency"))
     elif benchmark:
         raise ValueError(f"benchmark={benchmark!r} needs " + (
             "the prices of the run: data=" if data is None else "prices that hold it; these do not"))

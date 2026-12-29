@@ -1,4 +1,4 @@
-// Four facts under a script run's key numbers: how much was tried, which days are set aside, how much hangs on five
+// Facts under a script run's key numbers: what is simulated history, how much was tried, which days are set aside, how much hangs on five
 // trades, and what trading cost. The sentence about the tries is the backend's own.
 
 import { useContext, useEffect, useState } from "react";
@@ -42,10 +42,16 @@ export default function HonestyLine({ run }: { run: RunResult }) {
   const viewed = !!start && (run.shows_days_set_aside || String(last).slice(0, 10) >= start);
   const first = last ? yearBefore(String(last)) : "";
   const opened = days?.opened ?? [];
+  const simulated = run.rts?.data_used?.simulated;
+  const real = simulated?.real;
   const close = () => { setAsking(null); setError(null); };
 
   return (
     <div className="flex flex-shrink-0 flex-wrap gap-x-4 px-3 pb-1 text-mini text-slate-400" data-testid="honesty-line">
+      {simulated && <span data-honest="simulated" className="text-warning" title={simulated.note}>
+        simulated history through {simulated.until}
+        {real && `; on real prices alone, from ${real.first_day}: ${real.annual_return_pct?.toFixed(2) ?? "n/a"}% a year, max drawdown ${real.max_drawdown_pct?.toFixed(2) ?? "n/a"}%, Sharpe ${real.sharpe?.toFixed(2) ?? "n/a"}`}
+      </span>}
       <span data-honest="tries" title={run.rts?.tries?.about ?? undefined}>{run.rts?.tries?.text ?? "tries of this script: not counted in this run"}</span>
       {days && <span data-honest="days">
         days set aside: <span className="text-slate-200">{start ? `from ${start}` : "none"}</span>

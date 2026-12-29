@@ -84,7 +84,7 @@ def _product_version() -> str:
     try:
         return version("photontest")
     except PackageNotFoundError:
-        return "0.12.2"
+        return "0.13.0"
 
 
 PRODUCT_VERSION = _product_version()

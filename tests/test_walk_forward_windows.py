@@ -68,6 +68,14 @@ def test_every_number_of_a_window_is_from_its_own_days(script):
     assert result.oos_equity[-1] == pytest.approx(100 * 1.21 * 0.891)
 
 
+def test_a_training_that_lost_has_no_efficiency():
+    """A loss over a loss would read as better than in training."""
+    falling = [100.0, 100.0, 100.0, 90.0, 90.0, 81.0, 72.9, 80.19, 72.171]
+    result = walk_forward_optimize(_build("C > 0"), _bars(falling), {"x": [1]}, objective="sharpe", n_windows=2, anchored=False, warmup_bars=3)
+    lost = [window for window in result.windows if window.is_objective is not None and window.is_objective < 0]
+    assert lost and all(window.oos_metrics["Sharpe"] is not None and window.wfe is None for window in lost)
+
+
 @pytest.mark.parametrize("options", [{}, {"rt_use_available_bars": False}], ids=["part averages", "full averages"])
 def test_a_200_day_average_reads_200_days_in_every_window(options):
     build, bars = _build("C > MA(C, 200)", options), _bars(FALLEN)

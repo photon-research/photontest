@@ -179,7 +179,8 @@ def slice_economic_result(
     sliced["source_bar_offset"] = int(result.get("source_bar_offset") or 0) + lo
     sliced["sample_bar_range"] = [lo, hi]
     sliced["sample_trade_attribution"] = "exit_in_window"
-    sliced.pop("account_summary", None)
+    for key in ("account_summary", "idle_cash_interest", "idle_cash_sharpe", "after_tax"):
+        sliced.pop(key, None)  # numbers of the whole run
     temporal = sliced.get("temporal_contract")
     if isinstance(temporal, dict):
         temporal = dict(temporal)

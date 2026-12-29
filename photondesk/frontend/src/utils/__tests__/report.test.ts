@@ -245,6 +245,15 @@ describe("report loading", () => {
     open.mockRestore();
   });
 
+  it("says under the header that a part of the history is simulated", async () => {
+    const data = await loadReportData(RUN);
+    const simulated = { until: "2006-06-20", note: "Simulated history, not real prices: SSO & more",
+      real: { first_day: "2006-06-21", annual_return_pct: 9.5, max_drawdown_pct: 40.25, sharpe: 0.6 } };
+    const top = generateReport({ ...RUN, rts: { data_used: { simulated } } } as unknown as typeof RUN, NAME, data).split("<h2>")[0];
+    expect(top).toContain("Simulated history, not real prices: SSO &amp; more. On real prices alone, from 2006-06-21: 9.50% a year, max drawdown 40.25%, Sharpe 0.60");
+    expect(generateReport(RUN, NAME, data)).not.toContain("imulated");
+  });
+
   it("builds a safe file name", () => {
     expect(reportFileName(RUN, "My Book / v2")).toBe("My_Book_v2_run7.html");
   });

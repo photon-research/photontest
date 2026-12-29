@@ -264,7 +264,7 @@ proxy:
 
 ```bash
 curl http://127.0.0.1:3201/api/health
-# {"status": "ok", "version": "0.12.2"}
+# {"status": "ok", "version": "0.13.0"}
 ```
 
 ### Environment Variables

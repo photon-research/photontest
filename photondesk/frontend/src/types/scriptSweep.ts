@@ -46,7 +46,8 @@ export interface ScriptJobRow {
   status: "completed" | "failed";
   metrics?: ScriptMetrics;
   equity?: { dates: string[]; values: number[] };
-  trades?: (TradeRecord & { strategy?: string })[];
+  /** Alone units: this part's closed trades inside the full book. */
+  in_book?: { trades: number; net_profit: number };
   error?: string;
   run_id?: string;
   duration_ms?: number;

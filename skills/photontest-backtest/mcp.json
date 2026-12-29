@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "photontest": {
+      "command": "photontest",
+      "args": [
+        "mcp",
+        "--profile",
+        "rts",
+        "--data-root",
+        "."
+      ]
+    }
+  }
+}

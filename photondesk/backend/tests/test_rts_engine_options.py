@@ -58,7 +58,8 @@ def test_worker_rts_request_forwards_engine_options(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(execution, "run_rts", lambda *a, **kw: (seen.update(kw) or
         execution.RTSRunResult(mode='test', results=[], tables={}, data_used={}, artifact_paths={})))
-    monkeypatch.setattr(worker, "_rts_result_model", lambda *args: SimpleNamespace(to_json=lambda: "{}"))
+    monkeypatch.setattr(worker, "_rts_result_model", lambda *args: SimpleNamespace(
+        after_tax=None, currency=None, to_json=lambda: "{}"))
     monkeypatch.setattr(worker, "emit", lambda *_: None)
     worker.run_rts_workload(str(spec), str(artifact))
     assert seen["engine_options"] == {"core": "rust"}
@@ -191,7 +192,7 @@ async def test_script_sweep_persists_actual_core_metadata(monkeypatch):
         def _check_result_budget(self, _result): pass
     class ResultModel:
         @staticmethod
-        def from_dict(_raw): return SimpleNamespace(run_id=None)
+        def from_dict(_raw): return SimpleNamespace(run_id=None, currency={"account": "EUR", "symbols": {}, "sources": []})
 
     def execute_plan(plan, *, on_result, cancelled):
         job = plan["jobs"][0]
@@ -210,4 +211,5 @@ async def test_script_sweep_persists_actual_core_metadata(monkeypatch):
     assert persisted["engine_options"] == {"core": "rust"}
     assert persisted["core_path"] == "rust"
     assert persisted["core_fallback"] is None
+    assert persisted["currency"] == "EUR"  # as a Test has it: the benchmark beside the run counts in it
 

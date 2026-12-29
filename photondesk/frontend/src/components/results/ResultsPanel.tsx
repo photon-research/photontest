@@ -444,7 +444,8 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         actions={actions}
       >
         {run.equity_series && (
-          <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen} onChange={setPeriod}>
+          <PeriodBar period={win?.period ?? period} window={win} dates={run.equity_series.dates} unseenFrom={run.rts?.follow?.unseen}
+            simulatedUntil={run.rts?.data_used?.simulated?.until} onChange={setPeriod}>
             {picker && <BenchmarkPicker {...picker} />}
           </PeriodBar>
         )}
@@ -452,7 +453,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
       <KeyStrip run={run} baseline={baseline} window={win} benchmarkMetrics={benchmarkMetrics} />
       {run.kind === "rts_test" && <HonestyLine run={run} />}
       {run.equity_series?.note && <div className="flex-shrink-0 px-3 py-1 text-mini text-slate-400" role="note">{run.equity_series.note}</div>}
-      {isRts && run.rts?.warnings.map((warning) => (
+      {isRts && run.rts?.warnings?.map((warning) => (
         <div key={warning} className="flex-shrink-0 px-3 py-1 text-mini text-warning">{warning}</div>
       ))}
       <TabBar tabs={RESULT_TABS} value={tab} onChange={openTabOf} ariaLabel="Run results" idPrefix={`results-${run.id}`} className="flex-shrink-0 border-b border-slate-800" />
@@ -523,6 +524,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
         {view === "trades" && (
           <TradesTab
             trades={run.trades}
+            currency={run.rts?.currency}
             sessionId={run.session_id}
             runId={run.id}
             equityDates={run.equity_series?.dates}

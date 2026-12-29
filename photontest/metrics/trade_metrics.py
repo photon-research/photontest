@@ -37,13 +37,18 @@ def _above_price(paid: float, price: float) -> float:
     return paid - price
 
 
+#: What a trade carries when its run converted currencies: what it cost and brought in the account's money, by the core,
+#: and the rates of its two fills.
+CURRENCY_FACTS = ("entry_value", "exit_value", "entry_rate", "exit_rate")
+
+
 def trade_facts(trade: Mapping[str, Any]) -> dict[str, Any]:
     """What every screen says about a trade, in money: ``commission`` and ``slippage_cost`` paid, the ``worst_point`` and
     ``best_point`` of its profit from the entry to the exit (only when the run recorded them), and ``closed_by``."""
     engine = "direct_costs" in trade  # its slippage is an effect on the profit, so a cost is negative
     slipped = float(trade.get("slippage") or 0.0) * (-1.0 if engine else 1.0)
     if slipped and trade.get("raw_entry_price") and trade.get("raw_exit_price"):
-        lost = [_above_price(trade[leg], trade[f"raw_{leg}"]) for leg in ("entry_price", "exit_price")]
+        lost = [_above_price(trade[f"{leg}_price"], trade[f"raw_{leg}_price"]) * trade.get(f"{leg}_rate", 1.0) for leg in ("entry", "exit")]
         slipped = (lost[0] - lost[1]) * trade["shares"] * (-1 if trade.get("side") == "short" else 1) * float(trade.get("point_value") or 1.0)
     paid = ["direct_costs"] if engine else ["commission"] if "commission" in trade else ["entry_commission", "exit_commission"]
     facts = {"commission": sum(float(trade.get(key) or 0.0) for key in paid),
@@ -51,8 +56,8 @@ def trade_facts(trade: Mapping[str, Any]) -> dict[str, Any]:
     for name, key in (("worst_point", "mae_pnl"), ("best_point", "mfe_pnl")):
         value = trade.get(name)
         if value is None and trade.get(key) is not None:  # the engine's are signed fractions of the entry value
-            value = float(trade[key]) * abs(float(trade.get("shares") or "nan")) * float(
-                trade.get("entry_price") or "nan") * float(trade.get("point_value") or 1.0)
+            value = float(trade[key]) * trade["entry_value"] if "entry_value" in trade else float(trade[key]) * abs(float(
+                trade.get("shares") or "nan")) * float(trade.get("entry_price") or "nan") * float(trade.get("point_value") or 1.0)
         if value is not None and np.isfinite(value):
             facts[name] = float(value)
     kind = trade.get("exit_kind")
@@ -104,7 +109,49 @@ def closed_trades(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         "direct_costs": item["entry_commission"] + item["exit_commission"],
         "slippage": slippage(item),
         "point_value": points.get(item["symbol"]) or 1.0, "exit_kind": "target",
+        **{key: item[key] for key in ("point_value", "simulated", *CURRENCY_FACTS) if key in item},
     } for item in target.get("trade_episodes") or [] if int(item["closed_bar"]) in bars]
+
+
+def closed_by_test_end(row: Mapping[str, Any]) -> list[bool]:
+    """For each of ``closed_trades``, whether only the end of the test closed it. A target strategy's fill records say why it
+    closed: what is left at the end is closed last, so a slot's last closed quantities are that fill's."""
+    trades, target = closed_trades(row), row.get("target") or {}
+    start, left = _bars(row).start, defaultdict(float)
+    for fill in target.get("fills") or ():
+        if fill["execution_boundary"] == "eod":
+            left[fill["strategy_name"], fill["symbol"], int(fill["bar_index"]) - start] += fill["closed_quantity"]
+    ended = [trade.get("exit_kind") == "eod" for trade in trades]
+    for at in reversed(range(len(trades))):
+        trade = trades[at]
+        key = trade.get("strategy"), trade.get("symbol"), trade.get("exit_date")
+        if trade.get("exit_kind") == "target" and left.get(key, 0.0) > 1e-9:
+            ended[at], left[key] = True, left[key] - trade["shares"]
+    return ended
+
+
+def money_traded(trade: Mapping[str, Any], local: float) -> float:
+    """What a trade bought and sold, in the account's money: the core's numbers when it converted currencies, else ``local``."""
+    return trade["entry_value"] + trade["exit_value"] if "entry_value" in trade else local
+
+
+def currency_profit(trades: Iterable[Mapping[str, Any]]) -> float:
+    """The part of closed trades' profit that the exchange rates made, as RealTest's NetFx: the money put in, at the rate of the
+    exit instead of the entry's."""
+    return sum(trade["entry_value"] * (trade["exit_rate"] / trade["entry_rate"] - 1.0) * (-1 if trade.get("side") == "short" else 1)
+               for trade in trades if "entry_value" in trade)
+
+
+def in_account_money(closes: Any, currency: Mapping[str, Any] | None) -> Any:
+    """A symbol's closes in the account's money, by the ``currency`` block of a result that converted currencies."""
+    import pandas as pd
+
+    row = None if closes is None or not currency else currency["rates"].get(currency["symbols"].get(closes.name))
+    if row is None:
+        return closes
+    days = pd.DatetimeIndex(closes.index)
+    rate = pd.Series(row, pd.DatetimeIndex(currency["dates"])).groupby(level=0).last()
+    return closes * rate.reindex((days.tz_localize(None) if days.tz is not None else days).normalize()).to_numpy()
 
 
 def best_share(profits: Iterable[float], count: int = 5) -> float | None:
@@ -125,7 +172,7 @@ def traded_and_paid(trades: Iterable[Mapping[str, Any]], fills: Sequence[Mapping
         if fills and trade.get('exit_kind') == 'target':
             continue
         prices = abs(float(trade.get('entry_price') or 0.0)) + abs(float(trade.get('exit_price') or 0.0))
-        notional += abs(float(trade.get('shares') or 0.0)) * prices * float(trade.get('point_value', 1.0) or 1.0)
+        notional += money_traded(trade, abs(float(trade.get('shares') or 0.0)) * prices * float(trade.get('point_value', 1.0) or 1.0))
         facts = trade_facts(trade)
         costs += facts['commission'] + facts['slippage_cost']
     return notional, costs
@@ -251,7 +298,7 @@ class TradeMetrics:
             shares = trade.get('shares')
             if pnl is None or entry_price is None or shares is None:
                 continue
-            capital_used = abs(shares) * entry_price * float(trade.get('point_value', 1.0) or 1.0)
+            capital_used = trade.get('entry_value', abs(shares) * entry_price * float(trade.get('point_value', 1.0) or 1.0))
             if capital_used > 0:
                 values.append(pnl / capital_used * 100.0)
         return values

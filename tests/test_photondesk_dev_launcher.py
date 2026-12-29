@@ -167,7 +167,7 @@ def test_docs_advertise_installed_primary_and_separate_dev_launcher():
     assert "/photondesk/README.md)" in root_readme
     assert 'pip install -e ".[gui]"' in desk_readme
     assert "\nphotondesk\n" in desk_readme
-    assert 'pip install "photontest[gui]"' not in desk_readme
+    assert 'pip install "photontest[gui]"' in desk_readme
     assert "python -m scripts.photondesk_dev" in desk_readme
     assert "http://127.0.0.1:3201" in desk_readme
 

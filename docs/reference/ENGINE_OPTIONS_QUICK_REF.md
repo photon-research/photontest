@@ -568,6 +568,9 @@ Its `financing_periods_per_year` divisor defaults to the test timeframe's bars p
   there is no first-test-date accrual. Existing shared-cash, no-StartPercent and
   stock `Compounded: True` constraints remain; no-reference literal results are
   unchanged.
+- **`idle_cash`**: `"TBill"`, `"TBill - 0.5"` or a percent a year such as `4` (Settings `IdleCash`). Free cash earns the yield of the
+  13-week US Treasury bill (Yahoo `^IRX`, read by itself; the last rate dated before the account's date), or the fixed rate, through
+  `balances_v1`, which it selects. Refused beside another cash rate. Rust core only.
 - **`account_interest_model`**: absent/`"off"` (default, normalized identically) or
   `"balances_v1"`. Nonzero RealTest named balance rates select `balances_v1` automatically;
   zero aliases leave the model unchanged. Nonzero aliases with explicit `"off"` raise a clear

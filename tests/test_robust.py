@@ -319,6 +319,16 @@ def test_without_a_benchmark_one_line_says_how_to_name_one(case, tmp_path):
     assert answers(ask(script, alone))["market"]["numbers"]["benchmark"] == "Hold"
 
 
+def test_the_closing_line_names_the_days_of_the_test_not_of_the_prices(case):
+    from photontest.research.robust import book_text
+
+    script, data = case
+    script.write_text(script.read_text().replace("StartDate: Earliest", "StartDate: 2020-09-01"))
+    result = ask(script, data, copies=6)
+    assert result["data_used"]["first_bar"] < "2020-09" and result["period"]["start"] == "2020-09-01"
+    assert book_text(result).startswith("2020-09-01 .. ")
+
+
 def test_days_set_aside_are_left_out_and_neighbours_count_as_tries(case):
     script, data = case
     run_rts(script, data=data, engine_options=RUST, holdout_start="2021-06-01")

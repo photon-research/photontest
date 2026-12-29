@@ -733,6 +733,12 @@ def test_normalize_trades_handles_empty_and_none():
 # `quantity`.
 
 
+def test_normalize_trades_measures_a_converted_trade_by_its_cost_in_account_money():
+    trade = {"symbol": "L", "side": "long", "entry_price": 200.0, "exit_price": 210.0, "shares": 1000.0, "pnl": 125.0}
+    plain, converted = _normalize_trades([dict(trade), {**trade, "entry_value": 2500.0}])
+    assert plain["pnl_pct"] == 125.0 / 200_000.0 and converted["pnl_pct"] == pytest.approx(0.05)
+
+
 def test_normalize_trades_derives_pnl_pct_from_shares_when_absent():
     """pnl / (abs(shares) * entry_price), as a decimal fraction."""
     out = _normalize_trades([

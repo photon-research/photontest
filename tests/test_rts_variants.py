@@ -113,6 +113,9 @@ def test_alone_three_strategy_shared_cap_and_reason(case):
     result = alone(path, data=data)
     assert all(r['status'] == 'completed' for r in result['units']), result
     assert {r['unit']['name'] for r in result['units']} == {'Portfolio', 'Hold', 'Second', 'Third', 'Combined', 'Pair'}
+    # The units leave without their trades, so each one carries its part of the book, whose caps left Hold alone in it.
+    book = {r['unit']['name']: (r['in_book']['trades'], r['in_book']['net_profit'] != 0) for r in result['units'] if 'in_book' in r}
+    assert book == {'Hold': (1, True), 'Second': (0, False), 'Third': (0, False), 'Pair': (0, False), 'Combined': (1, True)}
     missed = result['missed_trades']
     assert missed and {t['strategy'] for t in missed} >= {'Second', 'Third'}
     # The job's own portfolio run records refusals, so the shared caps name themselves.
@@ -206,6 +209,41 @@ def test_alone_replaces_complete_multiline_using_item(case):
             parsed = parse_rts_text(job['execution_text'], source_path=path)
             assert parsed.stats_groups[0].members == [job['unit']['name']]
             assert '\n        Second' not in job['execution_text']
+
+
+def test_alone_counts_the_books_profit_after_funding(case):
+    from photontest.rts_variants import prepare_alone, summarize_alone
+    path, data = case
+    plan = prepare_alone(path, data=data)
+    trade = dict(entry_date='2025-01-06', symbol='AAA', strategy='Hold', pnl=100)
+    for more, net in (({}, 100), ({'pnl_incl_funding': None}, 100), ({'pnl_incl_funding': -20}, -20)):
+        rows = [dict(status='completed', variant_id='portfolio', unit={'kind': 'portfolio', 'name': 'Portfolio'}, trades=[trade | more])]
+        rows += [dict(status='completed', variant_id=job['variant_id'], unit=job['unit'], trades=[]) for job in plan['jobs'][1:]]
+        assert summarize_alone(plan, rows)['units'][1]['in_book'] == {'trades': 1, 'net_profit': net}
+
+
+def test_alone_leaves_out_a_group_without_using_that_is_not_combined(case):
+    from photontest.rts_variants import prepare_alone
+    path, data = case
+    path.write_text(path.read_text() + '\nCombined:\n    MaxPositions: 9\n')
+    names = lambda: [job['unit']['name'] for job in prepare_alone(path, data=data)['jobs']]
+    before = names()
+    assert 'Combined' in before  # it takes every strategy
+    path.write_text(path.read_text() + '\nStatsGroup: Empty\n    MaxPositions: 9\n')
+    assert names() == before
+
+
+def test_alone_counts_the_copies_of_an_ensemble_in_the_book(case):
+    from photontest.rts_variants import prepare_alone, summarize_alone
+    path, data = case
+    path.write_text(path.read_text().replace('BarNum = 1', 'BarNum = Ensemble(1, 2)'))
+    plan = prepare_alone(path, data=data)
+    (unit,) = [job for job in plan['jobs'] if job['unit'] == {'kind': 'strategy', 'name': 'Hold'}]
+    assert len(unit['strategies']) == 2 and 'Hold' not in unit['strategies']
+    trades = [dict(entry_date='2025-01-06', symbol='AAA', strategy=name, pnl=5) for name in unit['strategies']]
+    rows = [dict(status='completed', variant_id='portfolio', unit={'kind': 'portfolio', 'name': 'Portfolio'}, trades=trades),
+            dict(status='completed', variant_id=unit['variant_id'], unit=unit['unit'], trades=trades)]
+    assert summarize_alone(plan, rows)['units'][1]['in_book'] == {'trades': 2, 'net_profit': 10}
 
 
 def test_alone_matches_entry_episodes_and_keeps_reentries():

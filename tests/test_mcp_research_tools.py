@@ -198,3 +198,43 @@ def test_calibrate_slippage_tool():
     assert resp["success"] is True
     assert resp["result"]["status"] == "ok"
     assert abs(resp["result"]["proposed_slippage_bps"] - 8.0) < 0.5
+
+
+def _sweep(session, monkeypatch, param_ranges, **options):
+    """The options each run of a parameter sweep is started with, and the tool's answer."""
+    from types import SimpleNamespace
+
+    from photontest.app_services.domain.portfolio_config import PortfolioConfig, StrategyConfig
+
+    book = PortfolioConfig(name="Costs", data_source="demo_etf", start_date="2024-01-01", end_date="2024-02-01", engine_options=options,
+                           strategies=[StrategyConfig(name="S", entry_setup="C > O", exit_rule="C < O")])
+    started = []
+    monkeypatch.setattr(session._portfolio_store, "get", lambda name: book)
+    monkeypatch.setattr(session._run_manager, "start_run",
+                        lambda spec, **_: started.append(spec.engine_options) or SimpleNamespace(run_id=str(len(started))))
+    return started, session.run_parameter_sweep("Costs", "demo_etf", "2024-01-01", "2024-02-01", param_ranges)
+
+
+def test_a_swept_commission_is_charged(monkeypatch):
+    from photontest.engine.options import validate_photon_options
+
+    session = PhotonTestMCPServer().session
+    monkeypatch.setattr(session, "wait_for_run", lambda run_id: {"status": "completed", "error": None})
+    monkeypatch.setattr(session, "get_run_metrics", lambda run_id: {"Sharpe": 1.0})
+    charged = lambda options: [validate_photon_options({name: value for name, value in options.items() if "fee" in name or "commission" in name})[key] for key in ("entry_fee_rate", "exit_fee_rate")]
+    runs, _ = _sweep(session, monkeypatch, {"commission_rate": [0.0, 10.0]}, fee_model="commission")
+    assert [charged(options) for options in runs] == [[0.0, 0.0], [10.0, 10.0]]
+    runs, _ = _sweep(session, monkeypatch, {"commission_rate": [10.0]}, fee_model="commission", exit_fee_rate=2.0)  # its own stays
+    assert charged(runs[0]) == [10.0, 2.0]
+    runs, _ = _sweep(session, monkeypatch, {"commission_rate": [10.0], "entry_fee_rate": [3.0]}, fee_model="commission")
+    assert charged(runs[0]) == [3.0, 10.0]
+    text = next(tool for tool in TOOL_DEFINITIONS if tool["name"] == "run_parameter_sweep")["parameters"]["properties"]["param_ranges"]["description"]
+    assert "basis points" in text and "0.001" not in text
+
+
+def test_a_failed_sweep_row_says_why_and_has_no_numbers(monkeypatch):
+    session = PhotonTestMCPServer().session
+    monkeypatch.setattr(session, "wait_for_run", lambda run_id: {"status": "failed", "error": "no prices for S"})
+    _, answer = _sweep(session, monkeypatch, {"slippage_bps": [5.0]})
+    assert answer["results"] == [{"params": {"slippage_bps": 5.0}, "run_id": "1", "status": "failed", "error": "no prices for S"}]
+    assert answer["best"] is None

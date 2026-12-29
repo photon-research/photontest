@@ -7,7 +7,7 @@
 | Style | Today | What to know |
 |---|---|---|
 | Stocks, held for days or weeks | **Good** | Free Yahoo prices leave out companies that disappeared, so old results look too good. Bring data that includes them |
-| ETF rotation and allocation | **Good** | Ready weighting by equal risk. No other portfolio optimiser and no after-tax results |
+| ETF rotation and allocation | **Good** | Ready weighting by equal risk, results after tax with `TaxRates`. No other portfolio optimiser |
 | Crypto, spot and perpetuals | **Good** | Ready data is from Binance. No coin-margined contracts and no cross margin |
 | Machine learning | **Good** | Models train walk-forward inside a script. No view of which inputs matter |
 | Futures trend | **Good** | Uses continuous contracts and can charge a cost at each roll. It does not simulate the two trades of a roll |
@@ -17,15 +17,15 @@
 | Pairs | Usable | You write each pair by hand. Nothing links the two orders, so one side can fill alone |
 | Quick tests without code | Usable | You write a short script. There is no point-and-click rule builder |
 | Futures carry and spreads | Weak | Prices below zero are refused, and there is no ready next-contract data |
-| Non-US stocks and currencies | Weak | One currency per account. No currency conversion |
+| Non-US stocks and currencies | Usable in tests | `Currency: EUR` converts at daily rates. Order sheets and live trading are for US stocks in dollars |
 | Bonds | No | Bond ETFs work like any ETF |
 | Options | No | No option chains, expiry or assignment |
 | Ticks and order books | No | The shortest bar is 1 minute |
 
 **Live and paper trading** needs PhotonLive Pro, a separate paid product. It trades US stocks and ETFs on Alpaca,
 Binance USD-M perpetuals and, through PhotonOMS, Interactive Brokers. It does not trade crypto spot. Futures go through
-Interactive Brokers, for strategies that hold target positions and trade at the next open, and you roll the contracts
-yourself. All live limits are in the documentation that comes with PhotonLive Pro.
+Interactive Brokers, for strategies that hold target positions in US index futures and trade at the next open. On paper a book rolls its contracts
+itself, with real money when you set `futures_roll: auto`. All live limits are in the documentation that comes with PhotonLive Pro.
 
 **A backtest is only as good as its data and costs.** Your data must be right about splits, dividends, index membership
 and trading hours. PhotonTest is not a drop-in RealTest replacement: it runs a [documented part](PHOTONTEST_AND_REALTEST.md) of that script language by its own rules.
@@ -69,6 +69,12 @@ runs are protected. Operators can preview or perform conservative cleanup with
 - An ExitRule reading portfolio state across a symbol gap uses the symbol's last close.
 - An `ExitRule` that sells at the next open and reads the account (`S.Equity`, `OwnEquity`, an exposure, a drawdown) sees the account
   at that open, after the sales before it, not at the close when the rule decided.
+- An `ExitRule` with `ExitTime: NextClose` that reads the position (`HighSinceEntry`, `ExitNum`, shares, cash) counts the day of the sale up to its
+  close. Use `ExitTime: NextOpen` or `ThisClose` for such a rule.
+- `StdDev`, Bollinger bands and `Variance` of prices are wrong in the newest years of funds that fell by 200,000 times or more: UVXY, SOXS, TECS,
+  FAZ, JDST, TOPS, SHIP, LUNC-USD, slightly SQQQ, BOIL and TZA. Start their file in 2020 or later; that does not help LUNC.
+- On the day of the buy, `FillPrice` in a stop or target of a market entry is the last close, not the price paid (daily bars). Live puts the stop at
+  the price paid, and can still sell at that day's close.
 - A stop or limit exit inside a bar does not free its slot for a `ThisClose` entry on the same bar. When `MaxPositions` of the strategy
   or its StatsGroup is reached, that entry is skipped; RealTest takes it. This happens in every script and in Python runs with
   `selector_mode` or `allocator_mode: "realtest"`, on both engines. To see it, run with `include_refused_entries: true`: the skipped entry

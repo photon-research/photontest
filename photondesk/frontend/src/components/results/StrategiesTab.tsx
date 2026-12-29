@@ -160,6 +160,7 @@ function StrategyDetail({
         <div className="h-[420px]" data-testid="strategy-detail-trades">
           <TradesTab
             trades={run.trades}
+            currency={run.rts?.currency}
             sessionId={run.session_id}
             runId={run.id}
             equityDates={run.equity_series?.dates}

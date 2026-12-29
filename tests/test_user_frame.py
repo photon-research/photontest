@@ -590,3 +590,72 @@ def test_bars_of_a_size_without_a_name_here_run(core, said, rule):
             result = pt.run_backtest(strategy, data, 1e5, {"core": core, **(facts if said == "options" else {})})
         trades.append([(int(trade["entry_date"]), trade["pnl"]) for trade in result["trades"]])
     assert trades[0] and trades[0] == trades[1] == trades[2]
+
+
+# --- the other notices about the data ----------------------------------------------------------------------------------
+
+FUTURE = """Import:
+    CSVFile: {folder}/fut.csv
+    SymInfoFile: {folder}/contracts.csv
+
+Settings:
+    BarSize: Daily
+    AccountSize: 15000
+
+Strategy: S
+    Side: Long
+    EntrySetup: C = 5012
+    ExitRule: C = 5011
+    QtyType: Shares
+    Quantity: 1
+    FuturesMargin: 2000
+"""
+CONTRACT = ("FUT: one contract, traded on 2024-01-04, is worth $250,600, and the account held $15,000. To let the run check the margin, "
+            "write FuturesMargin and MinFreeCash: 0")
+
+
+def future_notes(tmp_path, engine, more="", currency=""):
+    prices(DAYS, (5010, 5012, 5013, 5011, 5014), "FUT").reset_index(drop=True).rename(columns={"date": "Date", "symbol": "Symbol", **LONG}).to_csv(
+        tmp_path / "fut.csv", index=False)
+    (tmp_path / "contracts.csv").write_text(f"Symbol,Type,PointValue,Currency\nFUT,Fut,50,{currency}\n")
+    (tmp_path / "s.rts").write_text(FUTURE.format(folder=tmp_path) + more)
+    result = pt.run_rts(str(tmp_path / "s.rts"), mode="test", engine_options=engine)
+    assert len(result.results[0]["trades"]) == 1
+    return result.notes
+
+
+@ENGINES
+def test_a_contract_worth_far_more_than_the_account_is_said(tmp_path, engine):
+    assert future_notes(tmp_path, engine).count(CONTRACT) == 1
+    floor = "\nCombined:\n    MinFreeCash: 0\n"
+    assert not [note for note in future_notes(tmp_path, engine, floor) if "one contract" in note]
+
+
+@ENGINES
+def test_an_average_that_counts_a_stocks_weekends_is_said(engine):
+    stock, coin = prices(pd.bdate_range("2024-01-02", periods=28), range(10, 38)), prices(pd.date_range("2024-01-02", periods=40), range(50, 90), "BTC")
+    line = ("MA counts weekends as days in this run, and AAA has no bar on them: 20 days are about 14 bars. "
+            "Write rt_ma(C, 20) for MA(C, 20), or test stocks and coins in separate runs")
+    notes = lambda frame, rule: [word for word in said(trades, frame, engine, entry_setup=rule, allow_missing_bar=True) if "weekends" in word]
+    assert notes(indexed(stock, coin), "C > MA(C, 5)") == [line]
+    assert notes(indexed(stock, coin), "C > rt_ma(C, 5) and C > EMA(C, 5)") == []
+    assert notes(indexed(stock), "C > MA(C, 5)") == notes(indexed(coin), "C > MA(C, 5)") == []
+
+
+@ENGINES
+def test_dates_kept_as_text_run_without_the_line(engine):
+    frame = indexed(prices(pd.bdate_range("2024-01-02", periods=28), range(10, 38)))
+    frame.index = frame.index.set_levels(frame.index.levels[0].strftime("%Y-%m-%d"), level=0)
+    assert trades(frame, engine, entry_setup="C > MA(C, 5)", exit_rule="BarsHeld >= 2", allow_missing_bar=True)
+
+
+FOREIGN = "Prices are taken as they are, without conversion, and counted as dollars: FUT (EUR)"
+
+
+@ENGINES
+def test_a_symbol_marked_with_another_currency_is_said(tmp_path, engine):
+    assert future_notes(tmp_path, engine, currency="EUR").count(FOREIGN) == 1
+    assert FOREIGN not in future_notes(tmp_path, engine, currency="USD")
+    marked = lambda **currencies: {"instrument_metadata_by_symbol": {symbol: {"price_currency": name} for symbol, name in currencies.items()}}
+    assert said(trades, indexed(prices(symbol="FUT")), engine, marked(FUT="EUR", GONE="GBP")) == [FOREIGN]
+    assert said(trades, indexed(prices(symbol="FUT")), engine, marked(FUT="USDT", GONE="GBP")) == []

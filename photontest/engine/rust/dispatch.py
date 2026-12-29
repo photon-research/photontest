@@ -225,6 +225,10 @@ def run(
             reason, known = _in_words(str(exc), strategies, options)
     if options.get("shrink_to_fit") is not None:
         raise ValueError(f"Settings ShrinkToFit runs on the Rust core only, which refused this run: {reason}")
+    if options.get("idle_cash") is not None and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason
+        raise ValueError(f"Settings IdleCash runs on the Rust core only, which refused this run: {reason}")
+    if options.get("currency") and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason
+        raise ValueError(f"Settings Currency runs on the Rust core only, which refused this run: {reason}")
     if options.get("_event_holdings"):  # never a Python fallback: Python has no event holdings record
         raise RustFallbackRefused(f"event holdings run on the Rust core only, which refused this run: {reason}")
     if fill_cap_groups(options) and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason

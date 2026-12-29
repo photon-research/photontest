@@ -38,7 +38,11 @@ def _stored_results(result: ResultModel) -> list[dict]:
     if not {"Combined", "Portfolio"} & set(result.equity_curves):
         return []
     rows = [{**stored_row(series, start=first), "strategy_name": "PORTFOLIO",
-             "trades": account_trades(result.trades)}]
+             "trades": account_trades(result.trades), "after_tax": result.after_tax, "currency": result.currency,
+             "simulated_history": result.simulated_history}]
+    if "Interest" in result.portfolio_metrics:  # a run with IdleCash
+        rows[0].update(idle_cash_interest=result.portfolio_metrics["Interest"],
+                       idle_cash_sharpe=result.portfolio_metrics.get("SharpeAboveInterest"))
     for row in result.strategy_metrics:
         name, key = row.get("name"), f"Strategy: {row.get('name')} [alloc]"
         if key in result.equity_curves:

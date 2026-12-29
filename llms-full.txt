@@ -3363,6 +3363,52 @@ Import:
   refused.
 - An unfinished bar is never used, so `RemoveLatest: Partial` needs nothing. Import `StartDate`, `EndDate`,
   `ExcludeList` and `NoWeekends` work as for a CSV.
+- `LongHistory: True` adds simulated history before a fund's first real price; see below.
+
+#### Simulated history (PhotonTest)
+
+Many funds are younger than the crash you want to see. TQQQ began in 2010. With one more line a test sees what it would have done before:
+
+```text
+Import:
+    DataSource: Yahoo
+    IncludeList: TQQQ, QQQ
+    LongHistory: True
+```
+
+Each fund below then gets simulated daily bars before its first real one. Off unless written. The bars come from Yahoo too:
+
+| Funds | From | Back to |
+|---|---|---|
+| SPY, IVV, VOO; VTI | the first S&P 500 and total market index funds (VFINX, VTSMX) | 1987; 1992 |
+| QQQ, QQQM | the Nasdaq-100 index (^NDX), without its dividends | 1985 |
+| IWM; IJR; IJH | the Russell 2000 with dividends (^RUTTR); a small company index fund (NAESX); MDY | 1995; 1991; 1995 |
+| VTV, IWD, VUG, IWF | value and growth index funds (VIVAX, VIGRX) | 1992 |
+| EFA, VEA, VXUS; VGK; EEM, VWO | foreign index funds (VGTSX, VEURX, VEIEX) | 1996; 1990; 1994 |
+| VNQ, IYR | a real estate index fund (VGSIX) | 1996 |
+| TLT, VGLT; IEF, IEI, VGIT; SHY, VGSH | Treasury funds, long, middle and short (VUSTX, VFITX, VFISX) | 1986; 1994; 1994 |
+| AGG, BND | the first total bond market fund (VBMFX) | 1986 |
+| BIL, SHV, SGOV | the 13-week Treasury bill rate (^IRX) | 1960 |
+| GLD, IAU; SLV | gold and silver futures (GC=F, SI=F) | 2000 |
+| IBIT, FBTC; ETHA | BTC-USD; ETH-USD | 2014; 2017 |
+| 2x, 3x and inverse funds: TQQQ, QLD, PSQ, QID, SQQQ; UPRO, SPXL, SSO, SH, SDS, SPXU, SPXS; TNA, URTY, UWM, RWM, TWM, TZA; UDOW, DDM, DOG, DXD, SDOW; MVV, SAA, EFO, EET; TMF, UBT, TBF, TBT, TMV, TYD, UST; SOXL, SOXS, TECS, CURE, LABU, DRN, URE; UGL, GLL | the plain fund they multiply, and before that one began, its source above | as the plain fund |
+
+- **How a 3x day is made:** three times the plain fund's day, less the interest on what the fund borrows (the 13-week Treasury bill rate of the day
+  before plus 0.5 % a year) and its yearly fee. An inverse fund earns the bill rate on its cash.
+- **How close it is:** every fund in the list was compared with the real one over all the years that both exist. A year differs by about a point
+  or less on average for each time the fund multiplies. The run's notes give the average and the worst year of each fund you use. IEF is the loosest: its
+  simulated moves are 0.7 times as large as the real ones.
+- **What you see:** the notes name each fund, its source and its last simulated day. The report and PhotonDesk shade the time in which any fund is simulated.
+  The key numbers stand beside the same numbers on real prices alone. `trades.csv` has a column `simulated`.
+- **Open, high and low:** where the source has only closes (mutual funds), all four prices are that close. Old indexes have no opens; the
+  close stands in. An order for the open then fills at the close of that day, one session after the signal, and rules on highs and lows see little.
+  The notes say it. From 1999 on, the 2x and 3x stock funds have real opens, highs and lows behind them.
+- **Volume is 0** on simulated bars, so a rule that asks for volume does not trade there.
+- **Prices far back can be tiny or huge** (SQQQ in millions), as Yahoo's adjusted prices of these funds are anyway. When an order of whole shares
+  buys nothing, write `QtyRound: 0` to allow parts of a share.
+- **Never an order:** order sheets and live trading use real prices alone. The line may stay in the script.
+- **No good free source**, so these start with their first real price: DIA, MDY, sector funds such as XLK, SMH and GDX, LQD, HYG, JNK, MUB, TIP, EMB, DBC,
+  USO, GBTC, BITO, BITX, FAS, TECL, ROM, USD, ERX, EDC, AGQ, UCO, and every single stock.
 
 **`Settings: DataFile` naming a local `.csv` or `.parquet` file.**
 
@@ -3398,11 +3444,12 @@ Every Settings item is applied, ignored with a note, or refused. An unknown name
 | Applied | `AccountSize`, `BarSize`, `StartDate`, `EndDate`, `DataFile`, `AllowSameName`, `EndOfTestExits`, `UseAvailableBars`, `DateInput` | `BarSize` is the test clock: `Daily` or an intraday size such as `Hourly`. A strategy without its own `BarSize` decides on these bars, also when the Import has smaller ones; orders fill on the Import's bars. `UseAvailableBars: True` lets an indicator start before it has its full window; omitted means False. |
 | Applied with limits | `DateSym`, `NumBars` | Need a single Daily source of the script's own (a file or Yahoo). |
 | Applied with limits | `AccountType`, `DaysPerYear`, `CashIntPct`, `MarginIntPct`, `ShortLoanIntPct`, `ShortPrcdsIntPct`, `RiskFreeRateSym` | Account type and interest, within the limits in [PHOTONTEST_AND_REALTEST.md](docs/PHOTONTEST_AND_REALTEST.md). |
-| Applied | `Funding`, `EMAPrecision`, `Calendar`, `Dividends` (PhotonTest) | PhotonTest extensions. See [11](docs/RTS_LANGUAGE.md#11-what-photontest-adds). |
+| Applied | `Funding`, `EMAPrecision`, `Calendar`, `Dividends`, `IdleCash`, `TaxRates` (PhotonTest) | PhotonTest extensions. See [11](docs/RTS_LANGUAGE.md#11-what-photontest-adds). |
+| Applied | `Currency`, `CommCurrency`, `CurrencyCost` (PhotonTest) | The money the account counts in. See [below](docs/RTS_LANGUAGE.md#an-account-in-another-currency). |
 | Ignored | Workflow items: `TestName`, `KeepTrades`, `DateDisplay`, `AlwaysImport`, `ReportsFolder`, `ReportContent`, the `Orders...` items, `OrderClerkFolder`, `ExchangeMap`, `HolidayList`, `SkipTestIf`, `SymChangeList`, the `ScanNo...` items | PhotonTest runs no RealTest refresh or follow-up action. |
 | Output files | `SaveTradesAs`, `SaveStatsAs`, `SavePositionsAs`, `SaveTestListAs`, `SaveScanAs`, `TestOutput`, `ResultsFile`, `SaveChartsTo` | Loading or auditing a script ignores them. `-test` writes the first four (Daily data only) and `-scan` writes `SaveScanAs`; a value that is not available reads `n/a`. `TestOutput` may be `None`, `Trades` or `Stats`. `ResultsFile` and `SaveChartsTo` stop a run. |
 | Used only by `-optimize` | `OptimizeMode`, `OptIterations`, `OptWalkForward` and the other `Opt...` items | Ignored by `-test`. |
-| Refused | `Currency`, `CommCurrency`, `RandomSeed`, `RiskFreeRate`, `StatsIncludeCash` | They change results and have no settled mapping yet. For a rate series use `RiskFreeRateSym`. |
+| Refused | `RandomSeed`, `RiskFreeRate`, `StatsIncludeCash` | They change results and have no settled mapping yet. For a rate series use `RiskFreeRateSym`. |
 | Refused | `Ambiguity`, `QtyRound`, `Compounded`, `PriceRound` | These are strategy items, not Settings. Put them in a Strategy or Template. |
 | Refused | `StatsRollover`, `LogDetail`, `LogFile`, `SaveHistoryAs`, `SaveStatsInclude`, `ResultsByYear`, `OptNoStats` | Their meaning is not settled. |
 
@@ -3420,6 +3467,121 @@ Strategy: AnyBar
     EntrySetup: C > O
     ExitRule: BarsHeld >= 3
 ```
+
+**Interest on idle cash (PhotonTest).** `IdleCash` pays interest on the account's cash that no position uses:
+
+```rts
+Settings:
+    IdleCash: TBill          // the yield of the 13-week US Treasury bill
+    // IdleCash: TBill - 0.5    what a broker may pay: half a percent a year less, never below 0
+    // IdleCash: 4              a fixed 4 percent a year
+
+Strategy: AnyBar
+    Side: Long
+    EntrySetup: C > O
+    ExitRule: BarsHeld >= 3
+```
+
+The bill's rate comes free from Yahoo (`^IRX`) and is saved like prices, also when the script reads its prices from a
+file. Interest is added before the first trade of each day, for the calendar days since the last one, at the last rate
+dated before that day; the first test day earns nothing. It is part of the account's curve and has its own line in the
+report, beside the Sharpe of the returns above that rate. A strategy with `Compounded: False` or a fixed size buys the
+same as without the word, unless `AccountType: Cash` cuts a buy to the cash there is; one that sizes from the account
+sizes from the account with its interest. The money from short sales and the margin of futures earn nothing. Futures
+without `Compounded: True` earn on the starting capital less that margin. It does not go with `StartPercent`,
+`CashIntPct` or `RiskFreeRateSym`. It counts in tests only: live and on order sheets nothing is added, because the
+broker pays its own interest. Rust core only.
+
+### After tax (PhotonTest)
+
+`TaxRates` shows the results after tax beside the normal ones. It is off unless you write it, and it changes no trade, no
+size and no other number.
+
+```rts
+Settings:
+    TaxRates: 37, 20             // percent: gains held up to one year, longer ones. One number: 25 for all gains
+
+Strategy: AnyBar
+    Side: Long
+    EntrySetup: C > O
+    ExitRule: BarsHeld >= 3
+```
+
+`-test`, the report page and PhotonDesk then add the annual return and the worst fall after tax, the tax paid, an "After
+tax" line in the account chart, and a table by year. `--output` also writes `after_tax.csv`.
+
+- **Gains.** A trade, or the closed part of one, counts in the year it is sold, after its costs. Gains and losses up to
+  one year are added up, then the longer ones, then one is set against the other. A short sale always counts as up to one
+  year. A year's net loss goes on into the next years.
+- **When.** The tax of a year leaves the account on its last trading day in the test. The real payment is later.
+- **What it does to the account.** In a script that compounds, later trades would be smaller, so everything after a tax is
+  scaled down in proportion. In one whose yearly return is "added up, not compounded" the trades keep their size, and only
+  the tax is taken off.
+- **Still held at the end.** The tax on those gains is not taken. "Still due if all were sold" names it; it is 0 when
+  selling would add no tax. Trades that only the end of the test closed count here too.
+- **Interest and dividends.** Interest counts as a gain up to one year. Dividends are part of a trade's gain: adjusted
+  prices hold them, and `Dividends: True` adds them to the trade.
+- **Left out.** The 60/40 rule for futures, wash sales, state tax, and limits on setting losses against other income.
+  A script with `Offsets:` shows it per offset, not for the whole set.
+  With `EndOfTestExits: False`, "still due" counts the price of the open positions alone, without their dividends and
+  commission. In a script that compounds, money paid in after a tax is scaled down like the rest, so the balance after tax
+  of a savings plan is too low.
+
+`robust`, `-optimize` and walk-forward go on ranking by the normal results. Live trading ignores the line.
+
+### An account in another currency
+
+`Currency: EUR` makes the account count in euros. Stocks quoted in euros, dollars, pounds or yen can then stand in one account.
+Without the line nothing is converted. It runs on the Rust core only; live and paper trading refuse it.
+
+```rts
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, SAP.DE, VOD.L
+    StartDate: 2015-01-01
+    EndDate: Latest
+
+Settings:
+    AccountSize: 100000          // euros
+    Currency: EUR
+    CommCurrency: Instrument     // the default: a commission counts in the stock's money
+    CurrencyCost: 3              // changing money costs 3 basis points
+    StartDate: 2015-01-01
+    EndDate: Latest
+    BarSize: Daily
+
+Strategy: Dips
+    Side: Long
+    EntrySetup: C > MA(C, 200) and RSI(C, 2) < 10
+    ExitRule: C > MA(C, 5)
+    AllowMissingBar: True        // wait when the stock's market is shut the next day
+    Quantity: 20
+    QtyType: Percent
+    MaxPositions: 5
+```
+
+- **Prices stay local.** Rules, stops, limits, `FillPrice` and `QtyType: Shares` use the stock's own money. `Percent` and `Value` sizes,
+  `AccountSize`, cash, exposure limits, dividends, costs, `S.Equity`, `UnrealizedPnL`, `UnrealizedPct` and the profit are the account's.
+- **`FxRatio`** is the account's money for one unit of the stock's, 1 without `Currency`. Use it where a formula mixes both:
+  `Quantity: 0.01 * S.Equity / (ATR(14) * FxRatio)` with `QtyType: Shares`. It is the rate of the bar before, so no rule reads one
+  that was not out yet. `S.Equity`, `Cash` and `UnrealizedPnL` in a rule count with that rate too, also at the close.
+- **Limits** (`MaxExposure`, `MaxInvested`, `MaxSymExp` and the like, buying power) also count everything at the rate of the bar before, so a
+  limit at the close can miss one day's move of the exchange rate, normally under 1 percent.
+- **Rates:** the daily reference rates of the European Central Bank, from 1999, about 30 currencies, saved on your computer. A pair in the
+  script's own data, such as `AUDUSD` or Yahoo's `AUDUSD=X`, is used first; `OptBySymbol` and PhotonDesk's benchmark always use the Bank's.
+  On a holiday the last rate counts; before a currency's first rate, the first one, and the run says so. A currency without a rate is
+  refused by name.
+- **Which day:** fills at the close and the value at the end of a day use the rate of that day. Everything before the close uses the bar
+  before: the Bank's rate is out only in the afternoon. The closes of Tokyo, Hong Kong and Sydney come before it, so there the amount of an
+  order at the close uses a rate that is out some hours later. RealTest uses the day's rate for a fill at the open too.
+- **Each stock's currency** comes from Yahoo, or from the `Currency` column of a `SymInfoFile`. `GBp`, `ILA` and `ZAc` are hundredths
+  of pounds, shekels and rand.
+- **Money is changed at the trade:** a purchase is paid in the account's money and a sale brings it back, short sales too.
+  `CurrencyCost` is for that change: pence in a pound account pay nothing, nor does a future, of which only the gain is changed.
+- **Several markets:** decide at the close and trade at the next open, which is right for every pair of markets. `ThisClose` in Frankfurt can
+  read New York's close of the same day, hours later; the run warns. Leave out `Calendar:`, it drops the days one exchange is shut for all.
+  A position ends as `data_ended` after 10 sessions without a bar (5 without `Currency`), so a week of holidays ends nothing.
+- `trades.csv` gets `currency`, `entry_rate`, `exit_rate` and `fx_pnl`, the part of the profit that the exchange rate made.
 
 ## 6. Parameters, Data, Library and Template
 
@@ -4013,6 +4175,7 @@ True is 1 and false is 0.
 | `BarNum` | The bar's number for this symbol, from 1. |
 | `BarDate`, `BarTime` | The date (`YYYYMMDD`) and time (`HHMM`; 9:00 is `900`) at which the bar ends, also with `BarTimes: Start`: the hourly bar 23:00-24:00 of January 1, 2024 is `20240102` and `0`. On daily bars `BarDate` is the day. |
 | `BarDateTime` | The time the bar ends as `YYYYMMDDHHMM`: the hourly bar 23:00-24:00 of January 1, 2024 is `202401020000`. On daily bars it is the day at `0000`. `Extern(~Daily, BarDateTime)` is the end of the last finished day (the next midnight on a 24-hour session). A plain `Data:` item (no Data block with a `BarSize` in the script) cannot read it yet: the run stops with "Unknown variable". Avoid a data column named `BarDateTime`: the Python engine computes its own value over it on hourly bars, and the Rust core hands such a run to Python. |
+| `FxRatio` | The account's money for one unit of the symbol's, at the bar before. 1 without `Currency`. See [here](docs/RTS_LANGUAGE.md#an-account-in-another-currency). |
 | `DayOfWeek`, `Month`, `Year` | Calendar parts of `BarDate`. Monday is 1. |
 | `EndOfWeek`, `EndOfMonth` | True on the last bar of the week or month. Add `Calendar: NYSE` to Settings, or a period that ends on a market holiday is missed (`-check` warns). |
 | `TradingDayOfMonth`, `TradingDaysLeftInMonth` | PhotonTest only: the session's trading day number in the month (from 1), and the scheduled trading days left after it (0 on the month's last session). On daily data `C / C[TradingDayOfMonth] - 1` is the month-to-date return. |
@@ -4373,6 +4536,8 @@ Strategy: Sized
   is the default for price entries). If the price is not reached, the order is dropped.
 - `ExitLimitTime` and `ExitStopTime` set when a target or stop is checked: `Intraday` (the
   default), `ThisClose`, `NextOpen` or `NextClose`.
+- On the day of the buy, `FillPrice` in `ExitStop` and `ExitLimit` is the last close for a market entry on daily bars; from the next day on it is the
+  price paid.
 - A price that is `NaN` (not available) places no order. It is not a market order.
 - A price of exactly 0 is no price.
 - `{TIF: Day}` after a price keeps the order working for the rest of the session. The default is
@@ -4440,12 +4605,16 @@ table is generated from the registry `photontest/rts_additions.py`.
 | Addition | Kind | RealTest form | What it does |
 |---|---|---|---|
 | Default data | behaviour | None: needs the PhotonTest engine | A script with no `Import` and no `DataFile` runs on your default data: `--data`, else the `PHOTONTEST_DEFAULT_DATA` environment variable, else the `default_data` setting. See [more](docs/RTS_LANGUAGE.md#4-where-the-bars-come-from). |
+| LongHistory | import field | None: needs the PhotonTest engine | `LongHistory: True` in an Import with `DataSource: Yahoo` puts simulated daily bars before the first real one of the funds that PhotonTest has a source for: 2x, 3x and inverse funds from the fund they multiply, others from their index or an older mutual fund. The report shades the simulated days and shows the results on real prices beside the full ones. Counts in tests only: order sheets and live trading use real prices alone. See [more](docs/RTS_LANGUAGE.md#simulated-history-photontest). |
 | Funding | setting | None: needs the PhotonTest engine | Perpetual-futures funding. `Funding: FundingFee` charges the funding rate column of the data on the value of each open position at each funding time. `Funding: <formula>` sets the amount per share, for example `FundingFee * 2` to test higher funding. `Funding: StoreValue(funding, rate_x_mark)` charges a catalog event dataset (rate times settlement mark) on the bar each settlement ends in, and stops when a settlement is unknown. Available rates are charged by default unless a Commission formula already uses a funding item. `Funding: 0` turns automatic funding off. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | EMAPrecision | setting | None: needs the PhotonTest engine | The EMA precision, in percent, that sets how many bars an inline `EMA`, `ATR`, `RSI` or `ADX` reads: w = round(ln(p/100 × L/2) / ln(1 − 2/(L+1))), with L = n for EMA, 2n for ATR and RSI, 3n for ADX. The default p is 0.005. `EMAPrecision: 0` reads the whole history. Engine option `rt_ema_precision_pct`. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Calendar | setting | None: needs the PhotonTest engine | The exchange calendar, for example `Calendar: NYSE`. Period ends such as `EndOfWeek` then see holidays: with Good Friday off, Thursday ends the week. Engine option `calendar`; giving the option a different value is an error. Without the line, period ends follow Monday to Friday. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | AccountType: Cash | behaviour | None: needs the PhotonTest engine | `AccountType: Cash`: the account never borrows to buy. A buy that costs more than the account's cash, its commission included, is cut to the shares the cash pays for at the fill price (rounded down by `QtyRound`, also with `Reduce: False`), and dropped when that is nothing. A sale's proceeds pay for buys from the same open on. It does not limit short sales. Without the line, or with `AccountType: Margin`, buys may borrow without limit. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | Dividends | setting | None: needs the PhotonTest engine | `Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| IdleCash | setting | None: needs the PhotonTest engine | `IdleCash: TBill` pays interest on the cash no position uses, at the yield of the 13-week US Treasury bill (free from Yahoo, `^IRX`) of the day before. `TBill - 0.5` pays half a percent a year less, and `4` pays a fixed 4 percent a year. The interest is in the account's curve and has its own line in the report. Strategies need no `Compounded: True`. Tests only: live, the broker pays its own interest. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| CurrencyCost | setting | None: needs the PhotonTest engine | `CurrencyCost: 3` beside `Currency`: each purchase and sale in another currency than the account's costs 3 basis points of its amount, added to the commission. Without the line changing money is free. Rust core only. See [more](docs/RTS_LANGUAGE.md#an-account-in-another-currency). |
 | ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| TaxRates | setting | None: needs the PhotonTest engine | `TaxRates: 37, 20` also shows the results after tax: 37 percent on gains held up to one year, 20 percent on longer ones. `TaxRates: 25` is one rate for all. No trade and no other number changes. See [more](docs/RTS_LANGUAGE.md#after-tax-photontest). |
 | Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import, and so do the targets of a weights strategy. It reserves no capital; caps and statistics stay book-relative. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. Rust core only; live and paper trading refuse it. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | FillShrink | statsgroup field | None: needs the PhotonTest engine | `FillShrink: 50` beside `MaxFillExp`: a fill that does not fit is cut to the room left instead of refused, never above its order, and still refused when less than 50 percent of it fits. Rust core only. See [more](docs/PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
@@ -4722,9 +4891,10 @@ symbols"). That option works from Python (`pt.run_backtest`, `pt.run_rts`) and i
 in `engine_options` and there is no RTS syntax for it, so run such a book from Python. A late live value gives the
 recoverable reason `series_value_stale:<name>`.
 A live futures book (PhotonOMS on IBKR, daily `next_open` target owners) reports its futures faults by root or
-research symbol in the same reasons: `futures_roll_due:<symbol>:<the two orders>` (warning) and `futures_roll_overdue:<symbol>:...`,
+research symbol in the same reasons: `futures_roll_due:<symbol>:<why, and the two orders>` (warning) and `futures_roll_overdue:<symbol>:...`,
 `futures_contracts_conflict:<root>`, `futures_contract_mismatch:<symbol>` (critical; `docs/live/REFERENCE.md`,
-"Futures books").
+"Futures books"). On paper it moves to the next contract by itself (`execution.futures_roll`: `auto` or `by_hand`; with real money
+`auto` must be set by the owner). Never send roll orders for a book that rolls by itself.
 
 ### Python columns written by the agent (`--python-dir`, off by default)
 

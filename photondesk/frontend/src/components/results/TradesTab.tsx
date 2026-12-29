@@ -205,6 +205,8 @@ function TradeTimeCell({ date, dateIndex, timestamp, equityDates, timingBasis, s
 
 interface Props {
   trades: TradeRecord[] | null;
+  /** The account's currency, of a run with `Currency` in its Settings. */
+  currency?: string | null;
   sessionId: string;
   runId: string;
   /** The run's ordered bar/date axis (equity_series.dates), used to resolve
@@ -252,7 +254,7 @@ function shiftDate(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export default function TradesTab({ trades, sessionId, runId, equityDates, sessionLabels, strategyFilter: strategyFilterProp, symbolFilter: symbolFilterProp, openTradeIndex, window: win }: Props) {
+export default function TradesTab({ trades, sessionId, runId, equityDates, sessionLabels, strategyFilter: strategyFilterProp, symbolFilter: symbolFilterProp, openTradeIndex, window: win, currency }: Props) {
   const [symbolFilter, setSymbolFilter] = useState(symbolFilterProp ?? "");
   const sessionDateOf = useMemo(
     () => sessionDateLookup({ dates: equityDates, session_labels: sessionLabels }),
@@ -330,8 +332,10 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
   // Columns some runs do not record: shown only when a trade has a value, and a cost only when one was paid.
   const columns = useMemo(() => {
     const empty = OPTIONAL_COLUMNS.filter((key) => !(trades ?? []).some((t) => Number.isFinite(sortValue(t, key)) && (sortValue(t, key) !== 0 || !COSTS.has(key))));
-    return COLUMNS.filter((c) => !empty.includes(c.key));
-  }, [trades]);
+    // Prices stay in the symbol's money, the profit is in the account's.
+    const label = (text: string) => (currency ? text.replace(/^(Entry|Exit) \$$/, "$1 price").replace("$", currency) : text);
+    return COLUMNS.filter((c) => !empty.includes(c.key)).map((c) => ({ ...c, label: label(c.label) }));
+  }, [trades, currency]);
   const has = (key: SortKey) => columns.some((c) => c.key === key);
 
   const filtered = useMemo(() => {
@@ -716,7 +720,7 @@ export default function TradesTab({ trades, sessionId, runId, equityDates, sessi
                     <LineChart size={12} aria-hidden />
                   </button>
                 </td>
-                <td className="px-2 py-1 text-slate-300 font-mono">{trade.symbol}</td>
+                <td className="px-2 py-1 text-slate-300 font-mono">{trade.symbol}{trade.simulated && <span className="ml-1 text-warning" title="Entered on a simulated price">simulated</span>}</td>
                 <td className="px-2 py-1 text-slate-400">{trade.strategy_name || "Portfolio"}</td>
                 <td className="px-2 py-1 text-slate-400">{trade.side}</td>
                 <td className="px-2 py-1 text-slate-400 font-mono">

@@ -499,9 +499,9 @@ fn sort_before(cands: &[Candidate], rows: &[PlanRow], a: usize, b: usize) -> Opt
 }
 
 /// `plan`: `target_planning.plan_targets` for the batch's strategies, in request order. `account` holds the
-/// account book on entry.
+/// account book on entry. `pay` sizes a target, `pv` and `capital` value it for the limits.
 #[allow(clippy::too_many_arguments)]
-fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f64, policy: &TargetPortfolio, caps: &[f64; 6],
+fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pay: &dyn Fn(usize) -> f64, pv: &dyn Fn(usize) -> f64, policy: &TargetPortfolio, caps: &[f64; 6],
         mut account: Map) -> Result<Planned, String> {
     let n_sym = prices.len();
     let lot = policy.lot;
@@ -522,10 +522,10 @@ fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f6
             if !(px.is_finite() && px > 0.0) { held[j] = true; continue; }
             let target = match row.unit {
                 0 => rv,
-                1 => rv / (px * pv(j)),
+                1 => rv / (px * pay(j)),
                 _ => {
                     if !row.alloc.is_finite() || row.alloc <= 0.0 { return Ok(fail(TGE_ALLOC, s as i64, j as i64)); }
-                    (rv * row.alloc) / (px * pv(j))
+                    (rv * row.alloc) / (px * pay(j))
                 }
             };
             let mut projected = row.pos[j] + if row.won[j] { row.work[j] } else { 0.0 };
@@ -715,7 +715,7 @@ fn plan(rows: &[PlanRow], prices: &[f64], capital: f64, pv: &dyn Fn(usize) -> f6
 
 /// `mu`: the lot's FuturesMargin per share, frozen when it opened (0 without collateral).
 #[derive(Clone, Copy)]
-struct Lot { side: f64, q: f64, fpx: f64, xpx: f64, bar: usize, comm: f64, div: f64, mu: f64 }
+struct Lot { side: f64, q: f64, fpx: f64, xpx: f64, bar: usize, comm: f64, div: f64, mu: f64, rate: f64 }
 
 /// Target-mode state and records carried across bars.
 pub struct TargetBook {
@@ -756,6 +756,10 @@ pub struct TargetBook {
     ta: Vec<[f64; NTA]>,
     tf: Vec<[f64; NTF]>,
     te: Vec<[f64; NEP]>,
+    /// With currencies: each TA row's planning rate, each TF row's fill rate, each TE row's entry and exit rate.
+    ta_rate: Vec<f64>,
+    tf_rate: Vec<f64>,
+    te_rate: Vec<[f64; 2]>,
     /// (node, symbol) -> the formula on the whole grid, for a decision row outside the symbol's data range: [PY]
     /// evaluates targets on the dense matrix, where such a row is NaN input, not a missing value.
     outside: HashMap<(usize, usize), crate::rt::Kept<'static>>,
@@ -787,6 +791,8 @@ pub struct TargetRecords {
     pub ta: Vec<f64>,
     pub tf: Vec<f64>,
     pub te: Vec<f64>,
+    /// The rates of the TA, TF and TE rows (`TargetBook`).
+    pub rates: [Vec<f64>; 3],
     /// (strategy, symbol, insertion rank, value) of the prior targets; (strategy, symbol, side, shares) of open slots.
     pub prior: Vec<(usize, usize, i64, f64)>,
     pub open: Vec<(usize, usize, f64, f64)>,
@@ -818,7 +824,7 @@ impl TargetBook {
             work_seq: vec![-1; cells], work: vec![0.0; cells], work_mu: vec![f64::NAN; cells], vopen: vec![f64::NAN; n_sym], vclose: vec![f64::NAN; n_sym],
             pvc: vec![f64::NAN; n_sym], mk: vec![f64::NAN; n_sym], carried: vec![false; n_sym], tvol: vec![0.0; n_sym], snap_cash: f64::NAN, snap_free: f64::NAN, snap_cash_strat: Vec::new(), snap: Vec::new(),
             snap_equity: vec![0.0; spec.strategies.len()], reads_positions, snap_positions: Vec::new(),
-            td: Vec::new(), ts: Vec::new(), ta: Vec::new(), tf: Vec::new(), te: Vec::new(), outside: HashMap::new(),
+            td: Vec::new(), ts: Vec::new(), ta: Vec::new(), tf: Vec::new(), te: Vec::new(), ta_rate: Vec::new(), tf_rate: Vec::new(), te_rate: Vec::new(), outside: HashMap::new(),
             outside_rt: HashMap::new(), gcaps: vec![[None; 4]; spec.stats_groups.len()], settle_report: Vec::new() }
     }
 
@@ -1029,7 +1035,7 @@ impl TargetBook {
         // Every field named: a new one fails to compile until it is kept or listed as constant here.
         let TargetBook { n_sym: _, is_target: _, reads_positions: _, outside: _, outside_rt: _, seq, lots, prior_seq,
             prior, work_seq, work, work_mu, vopen, vclose, pvc, mk, carried, tvol, snap_cash, snap_free, snap_cash_strat,
-            snap_equity, snap, snap_positions, td, ts, ta, tf, te, gcaps, settle_report } = self;
+            snap_equity, snap, snap_positions, td, ts, ta, tf, te, gcaps, settle_report, ta_rate: _, tf_rate: _, te_rate: _ } = self;
         TargetKeep {
             seq: *seq, lots: lots.iter().enumerate().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k, l.clone())).collect(),
             prior_seq: prior_seq.clone(), prior: prior.clone(), work_seq: work_seq.clone(), work: work.clone(),
@@ -1057,6 +1063,9 @@ impl TargetBook {
         self.ta.truncate(ta);
         self.tf.truncate(tf);
         self.te.truncate(te);
+        self.ta_rate.truncate(ta);
+        self.tf_rate.truncate(tf);
+        self.te_rate.truncate(te);
     }
 
     /// A split at bar start: the valuation mark and previous valuation close are prices, divided as the engine's own
@@ -1144,9 +1153,10 @@ impl TargetBook {
                 let entry_fee = if full_close { lot.comm } else { (lot.comm * taken) / lot.q };
                 let exit_fee = (close_fee * taken) / close_q;
                 let dividend = if full_close { lot.div } else { (lot.div * taken) / lot.q };
-                let gross = ((lot.side * taken) * (xpx - lot.xpx)) * cx.pv(j);
+                let gross = ((lot.side * taken) * (xpx - cx.paid_at(j, lot.xpx, lot.rate))) * cx.pv(j);
                 self.te.push([si as f64, j as f64, lot.side, taken, lot.xpx, xpx, lot.bar as f64, t as f64, gross, entry_fee,
                               exit_fee, dividend]);
+                self.te_rate.push([lot.rate, cx.rate(j)]);
                 realized += gross;
                 remaining -= taken;
                 if full_close || taken >= lot.q - 1e-12 {
@@ -1164,7 +1174,7 @@ impl TargetBook {
             if !mu.is_finite() {
                 return Err(format!("{}: FuturesMargin must evaluate to a finite dollar amount", cx.spec.strategies[si].name));
             }
-            self.lots[k].push_back(Lot { side: fs, q: open_q, fpx, xpx, bar: t, comm: open_fee, div: 0.0, mu });
+            self.lots[k].push_back(Lot { side: fs, q: open_q, fpx, xpx, bar: t, comm: open_fee, div: 0.0, mu, rate: cx.rate(j) });
         }
         let new_q = remaining_old + open_q;
         if new_q <= 1e-12 {
@@ -1182,6 +1192,7 @@ impl TargetBook {
             p.raw_fill = s1 / s0;
             p.anchor = s1 / s0;
             p.fill_price = s2 / s0;
+            if !cx.spec.rates.is_empty() { p.rate = pysum(self.lots[k].iter().map(|l| l.q * l.xpx * l.rate)) / s2; }
             p.tside = new_side;
             if cx.margin_on {
                 // E2: the slot's collateral is its lots' frozen units, FIFO; a slot mixing principal lots with
@@ -1202,6 +1213,7 @@ impl TargetBook {
             cx.cash_delta(si, principal, *money.cash);
             *money.cash += fee;
             cx.cash_delta(si, fee, *money.cash);
+            cx.paid_now(si, j, principal + fee);
         }
         Ok(FillResult { closed: close_q, opened: open_q, realized, principal, fee, legs: [(cs, close_q), (fs, open_q)],
                         episodes: te_from..self.te.len() })
@@ -1253,7 +1265,7 @@ impl TargetBook {
     /// _seed_position builds from the position's own quantity, price and entry row).
     pub(super) fn seed_slot(&mut self, k: usize, side: f64, lots: &[[f64; 6]]) {
         self.lots[k] = lots.iter().map(|w| Lot { side, q: w[0], bar: w[1] as usize, xpx: w[2], fpx: w[3], comm: w[4],
-            div: w[5], mu: 0.0 }).collect();
+            div: w[5], mu: 0.0, rate: 1.0 }).collect();
     }
 
     /// [PY] driver.py seed: a seeded planner map replaces the real owners' entries unless they already equal it in
@@ -1315,10 +1327,11 @@ impl TargetBook {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn fill_row(&mut self, kind: f64, dec: f64, adj: f64, si: f64, j: usize, t: usize, q: f64, fpx: f64, xpx: f64, comm: f64,
+    fn fill_row(&mut self, cx: &Ctx, kind: f64, dec: f64, adj: f64, si: f64, j: usize, t: usize, q: f64, fpx: f64, xpx: f64, comm: f64,
                 req: f64, rem: f64, result: Option<&FillResult>, ncomp: f64, xkind: f64) {
         let (closed, opened, real) = result.map_or((0.0, 0.0, 0.0), |r| (r.closed, r.opened, r.realized));
         self.tf.push([kind, dec, adj, si, j as f64, t as f64, q, fpx, xpx, comm, req, rem, closed, opened, real, ncomp, xkind]);
+        self.tf_rate.push(cx.rate(j));
     }
 
     /// `_tgt_liquidate`: sell the whole slot at `raw` (an exit's price and commission). `settle`: a delisting's cash
@@ -1378,7 +1391,7 @@ impl TargetBook {
         let fpx = if policy.fill_pre_fee { raw } else { ex };
         let result = self.fill(cx, pos, money, t, si, j, signed, fpx, ex, comm, settle, 0.0)?;
         Self::orders_legs(cx, t, si, j, side, side, &result, raw, "open", false);
-        self.fill_row(TFK_LIQ, -1.0, -1.0, si as f64, j, t, signed, fpx, ex, comm, signed, 0.0, Some(&result), 0.0, kind);
+        self.fill_row(cx, TFK_LIQ, -1.0, -1.0, si as f64, j, t, signed, fpx, ex, comm, signed, 0.0, Some(&result), 0.0, kind);
         account_fill(cx, money, si, j, &result, &self.te);
         if !money.exited[k] && !cx.spec.strategies[si].tracker { money.exited[k] = true; money.exited_list.push(k); }
         Ok(())
@@ -1555,7 +1568,7 @@ impl TargetBook {
                     let comm = if basis > 0.0 && q * net > 0.0 { ecomm * (q.abs() / basis) } else { 0.0 };
                     let fpx = if policy.fill_pre_fee { rp } else { price };
                     let result = self.fill(cx, pos, money, t, si, j, q, fpx, price, comm, false, 0.0)?;
-                    self.fill_row(TFK_ATTR, d as f64, -1.0, si as f64, j, t, q, fpx, price, comm, q, 0.0, Some(&result), 0.0,
+                    self.fill_row(cx, TFK_ATTR, d as f64, -1.0, si as f64, j, t, q, fpx, price, comm, q, 0.0, Some(&result), 0.0,
                                   0.0);
                     account_fill(cx, money, si, j, &result, &self.te);
                     if result.opened > 0.0 && (result.closed > 0.0 || cq == 0.0) {
@@ -1573,7 +1586,7 @@ impl TargetBook {
                     }
                 }
                 if external.abs() > 1e-12 {
-                    self.fill_row(TFK_EXT, d as f64, -1.0, -1.0, j, t, external, rp, price, ecomm, 0.0, 0.0, None,
+                    self.fill_row(cx, TFK_EXT, d as f64, -1.0, -1.0, j, t, external, rp, price, ecomm, 0.0, 0.0, None,
                                   cells.len() as f64, 0.0);
                 }
             }
@@ -1656,8 +1669,10 @@ impl TargetBook {
         let n = self.n_sym;
         let spec = cx.spec;
         let policy = spec.target.as_ref().unwrap();
-        let pv = |j: usize| cx.pv(j);
+        let (pay, pv) = (|j: usize| cx.pv(j), |j: usize| cx.pv_seen(j));
         let bnd = boundary as f64;
+        // decided on this close: this row's rates; decided before: the row before's, its fills at the close this row's
+        let _rates = cx.rates_of(if boundary == THIS_CLOSE { t + 1 } else { t });
         // ThisClose decides on this bar's live book; NextOpen and NextClose on the previous close's (`snap`). NextOpen
         // fills at this bar's open, the others at its close.
         let this_close = boundary == THIS_CLOSE;
@@ -1728,6 +1743,12 @@ impl TargetBook {
                 }
             }
         }
+        // rules and limits see the rates before this row, also at its close; the size keeps this close's capital
+        let shift = *cx.close_shift.borrow().last().unwrap();
+        let limit = if this_close && !tracker && !spec.rates.is_empty() {
+            let _rates = cx.rates_seen();
+            self.account_equity(cx, pos, *money.cash - shift, &reference)
+        } else { capital };
         // C14 runtime targets: a formula reading the position or the account reads the decision's own book (the
         // previous close's for NextOpen and NextClose, the live close for ThisClose) at the reference prices, before
         // capital sizing; [PY] reads the account after the open's trading (KNOWN_BUGS Target-Prior-Close-1)
@@ -1738,6 +1759,7 @@ impl TargetBook {
             pos.active.iter().map(|&k| position_item(cx, k, pos[k].as_ref().unwrap())).collect()
         } else { Vec::new() };
         let book = reads_book.then(|| {
+            let _rates = cx.rates_seen();
             let mut signed_cells = vec![0.0; spec.strategies.len() * n];
             if this_close {
                 for &k in &pos.active {
@@ -1763,18 +1785,19 @@ impl TargetBook {
             // E2: a formula's Cash is the account's free cash, with futures collateral its native view
             let cash = if spec.shared_cash {
                 vec![if !this_close { self.snap_free } else if cx.margin_on { cx.collateral_free_cash(pos, *money.cash, None) }
-                     else { *money.cash };
+                     else { *money.cash - shift };
                      spec.strategies.len()]
-            } else if this_close { cx.strategy_cash.borrow().clone() } else if self.snap_cash_strat.is_empty() {
+            } else if this_close { (0..spec.strategies.len()).map(|si| cx.cash_value(si)).collect() } else if self.snap_cash_strat.is_empty() {
                 vec![f64::NAN; spec.strategies.len()]
             } else { self.snap_cash_strat.clone() };
             let positions = if this_close { &live_positions } else { &self.snap_positions };
-            DecisionBook { equity: capital, cash, long, short, count, signed: signed_cells, positions }
+            DecisionBook { equity: limit, cash, long, short, count, signed: signed_cells, positions }
         });
         if cx.cap_on {
             // a tracker's share of the sizing capital ([PY] _eff_cap_strat)
             capital = if tracker { effective_capital_strategies(spec, equities)[due[0]] } else { effective_capital(spec, capital) };
         }
+        let limit = if tracker { capital } else if cx.cap_on { effective_capital(spec, limit) } else { limit };
         // snapshots: the account's net per symbol and the planner's book, in first-appearance order
         let mut real = vec![0.0; n];
         let mut account = Map::new(n);
@@ -1871,7 +1894,7 @@ impl TargetBook {
         let mut caps = [f64::NAN; 6];
         for k in 0..6 {
             let v = if tracker { f64::NAN } else { policy.caps[k].unwrap_or(f64::NAN) };
-            caps[k] = if k > 0 && !policy.weight_mode && !v.is_nan() { v / capital } else { v };
+            caps[k] = if k > 0 && !policy.weight_mode && !v.is_nan() { v / limit } else { v };
         }
         // A live step plans each failed owner apart: an owner whose own plan row fails (a non-finite target, a bad
         // allocation) gets its own error decision, warning and dropped working orders, and the others plan without
@@ -1880,7 +1903,7 @@ impl TargetBook {
         let mut kept_due = due.to_vec();
         let planned = loop {
             let book = if per_owner { account.clone() } else { std::mem::replace(&mut account, Map::new(0)) };
-            let planned = plan(&rows, &reference, capital, &pv, policy, &caps, book)?;
+            let planned = plan(&rows, &reference, limit, &pay, &pv, policy, &caps, book)?;
             match planned.error {
                 Some((err, es, ej)) if per_owner && es >= 0 && (err == TGE_TARGET || err == TGE_ALLOC) => {
                     let si = kept_due.remove(es as usize);
@@ -1927,6 +1950,7 @@ impl TargetBook {
             if c.fapp != 0.0 { nord += 1.0; }
             if c.reason != R_PLANNED { nsup += 1.0; }
             self.ta.push(row);
+            self.ta_rate.push(cx.rate(c.j));
         }
         self.td[d][TD_NADJ] = planned.cands.len() as f64;
         self.td[d][TD_NORD] = nord;
@@ -2107,6 +2131,7 @@ impl TargetBook {
             members[j].push(e);
             enet[j] += req;
         }
+        if at_close { cx.rate_row.set(t + 1); }
         let eon: Vec<bool> = members.iter().map(|m| !m.is_empty()).collect();
         // the projected book: the account's sum over its strategies, in strategy order
         let mut pq = vec![0.0; n];
@@ -2198,7 +2223,7 @@ impl TargetBook {
                     for &e in &members[j] { net += ef[e][2]; }
                     let req_net = net;
                     let renetted = req_net * initial_net[j] < 0.0 || req_net.abs() > initial_net[j].abs() + 1e-12;
-                    let reason = if renetted { cap_reason(cx, policy, j, pq[j], req_net, &val, capital, &pq) } else { 0 };
+                    let reason = if renetted { cap_reason(cx, policy, j, pq[j], req_net, &val, limit, &pq) } else { 0 };
                     ereason[j] = if reason > 0 { reason } else { initial_reasons[j] };
                     if reason > 0 { net = if pq[j] * (pq[j] + req_net) < 0.0 { -pq[j] } else { 0.0 }; }
                     if let Some(budget) = volume_budget(j) {
@@ -2299,7 +2324,7 @@ impl TargetBook {
             Self::orders_legs(cx, t, si, j, old_side, new_side, &result, rp,
                               if boundary == NEXT_OPEN { "open" } else { "close" }, this_close);
             let adj_row = adj.map_or(-1.0, |r| r as f64);
-            self.fill_row(TFK_ATTR, d as f64, adj_row, si as f64, j, t, quantity, fpx, price, comm, req, rem, Some(&result), 0.0, 0.0);
+            self.fill_row(cx, TFK_ATTR, d as f64, adj_row, si as f64, j, t, quantity, fpx, price, comm, req, rem, Some(&result), 0.0, 0.0);
             account_fill(cx, money, si, j, &result, &self.te);
             if result.opened > 0.0 && (result.closed > 0.0 || cq == 0.0) {
                 if let Some(p) = pos.get_mut(k) {
@@ -2319,7 +2344,7 @@ impl TargetBook {
         for &j in &xord {
             if xq[j].abs() <= 1e-12 { continue; }
             let comps = members[j].len() as f64;
-            self.fill_row(TFK_EXT, d as f64, -1.0, -1.0, j, t, xq[j], raw_px[j], ex[j], xc[j], 0.0, 0.0, None, comps, 0.0);
+            self.fill_row(cx, TFK_EXT, d as f64, -1.0, -1.0, j, t, xq[j], raw_px[j], ex[j], xc[j], 0.0, 0.0, None, comps, 0.0);
         }
         Ok(())
     }
@@ -2332,7 +2357,8 @@ impl TargetBook {
         let open = pos.iter().enumerate().filter_map(|(k, p)| p.as_ref().map(|p|
             (k / self.n_sym, k % self.n_sym, p.side_of(&spec.strategies[k / self.n_sym]), p.shares))).collect();
         TargetRecords { td: self.td.concat(), ts: self.ts.clone(), ta: self.ta.concat(), tf: self.tf.concat(),
-            te: self.te.concat(), prior, open, marks: self.vclose.clone() }
+            te: self.te.concat(),
+            rates: [self.ta_rate.clone(), self.tf_rate.clone(), self.te_rate.concat()], prior, open, marks: self.vclose.clone() }
     }
 }
 
@@ -2458,7 +2484,7 @@ fn split_at(cx: &Ctx, local: &Local, t: usize, j: usize) -> f64 {
 
 /// A new target slot; the position fields of an order-mode entry do not apply.
 fn target_slot(t: usize) -> Pos {
-    Pos { shares: 0.0, pyramid_level: 0, entry_qty: 0.0, exit_num: 0.0, category: -1, fill_price: f64::NAN, raw_fill: f64::NAN,
+    Pos { shares: 0.0, pyramid_level: 0, entry_qty: 0.0, exit_num: 0.0, category: -1, fill_price: f64::NAN, rate: 1.0, raw_fill: f64::NAN,
         anchor: f64::NAN, entry_row: t, bars_held: 0.0, bars_prev: 0.0, entry_commission: 0.0, dividends: 0.0, roll_costs: 0.0,
         funding: 0.0, margin_unit: 0.0, entry_trade_value: 0.0, entry_kind: "", allocation_basis: 0.0, fraction: 0.0,
         fraction_basis: 0.0, exit_queued: false, open_due: false, session_close_decision: None, queued_qty: 0.0, src: 0, level_day: (-1, -1), levels: (None, None),
@@ -2571,7 +2597,7 @@ fn cap_reason(cx: &Ctx, policy: &TargetPortfolio, j: usize, cur: f64, delta: f64
     let n = raw.len();
     let (mut longs, mut shorts) = (vec![0.0; n], vec![0.0; n]);
     for k in 0..n {
-        let v = (if k == j { proj } else { pq[k] }) * raw[k] * cx.pv(k);
+        let v = (if k == j { proj } else { pq[k] }) * raw[k] * cx.pv_seen(k);
         longs[k] = if v >= 0.0 { v } else { 0.0 };
         shorts[k] = if -v >= 0.0 { -v } else { 0.0 };
     }
@@ -2584,7 +2610,7 @@ fn cap_reason(cx: &Ctx, policy: &TargetPortfolio, j: usize, cur: f64, delta: f64
     let max_net = cap(policy.caps[CAP_MAX_NET]);
     let short_v = -short_abs;
     // [PY] driver_accounting._exposure_caps_breached: the net band is one-sided by the leg's own net change
-    let net_change = delta * (raw[j] * cx.pv(j));
+    let net_change = delta * (raw[j] * cx.pv_seen(j));
     if (cap_long.is_finite() && cap_breached_above(long_v, cap_long))
         || (cap_short.is_finite() && cap_breached_above(-short_v, cap_short))
         || (min_net.is_finite() && net_change < 0.0 && cap_breached_below(long_v + short_v, min_net))
@@ -2603,7 +2629,7 @@ fn cap_reason(cx: &Ctx, policy: &TargetPortfolio, j: usize, cur: f64, delta: f64
 /// `target_fill_equity`: equity at the carried boundary marks after the quoted fills and their costs.
 fn fill_equity(cx: &Ctx, mut cash: f64, held: &[f64], net: &[f64], val: &[f64], ex: &[f64], comm: &[f64]) -> f64 {
     for j in 0..net.len() {
-        let pv = cx.pv(j);
+        let pv = cx.pv_seen(j);
         if net[j] != 0.0 { cash -= (net[j] * ex[j]) * pv + comm[j]; }
         let value = ((held[j] + net[j]) * val[j]) * pv;
         if value.is_finite() { cash += value; }
@@ -2626,7 +2652,7 @@ fn fill_fits(cx: &Ctx, policy: &TargetPortfolio, mut cash: f64, held: &[f64], ne
              shift: f64) -> bool {
     let (mut marks, mut long_value) = (0.0, 0.0);
     for j in 0..net.len() {
-        let pv = cx.pv(j);
+        let pv = if policy.leverage == 1.0 { cx.pv(j) } else { cx.pv_seen(j) };
         if net[j] != 0.0 { cash -= (net[j] * ex[j]) * pv + comm[j]; }
         let value = ((held[j] + net[j]) * val[j]) * pv;
         if value.is_finite() {
@@ -2650,8 +2676,8 @@ fn fill_reason(cx: &Ctx, policy: &TargetPortfolio, held: &[f64], net: &[f64], va
     let mut marks = val.to_vec();
     for j in 0..n {
         if net[j] != 0.0 { marks[j] = ex[j]; }
-        let old = ((held[j] + reduced_net[j]) * marks[j]) * cx.pv(j);
-        let new = ((held[j] + net[j]) * marks[j]) * cx.pv(j);
+        let old = ((held[j] + reduced_net[j]) * marks[j]) * cx.pv_seen(j);
+        let new = ((held[j] + net[j]) * marks[j]) * cx.pv_seen(j);
         if old.is_finite() {
             bl += pymax(old, 0.0);
             bs += pymax(-old, 0.0);
@@ -2669,8 +2695,8 @@ fn fill_reason(cx: &Ctx, policy: &TargetPortfolio, held: &[f64], net: &[f64], va
     if reason > 0 { return reason; }
     if let Some(symcap) = policy.caps[CAP_SYM].filter(|v| v.is_finite()) {
         for j in 0..n {
-            let old = (((held[j] + reduced_net[j]) * marks[j]) * cx.pv(j)).abs();
-            let new = (((held[j] + net[j]) * marks[j]) * cx.pv(j)).abs();
+            let old = (((held[j] + reduced_net[j]) * marks[j]) * cx.pv_seen(j)).abs();
+            let new = (((held[j] + net[j]) * marks[j]) * cx.pv_seen(j)).abs();
             let limit = pymax(equity, 0.0) * symcap;
             let prior_limit = pymax(before_equity, 0.0) * symcap;
             if new > limit + pymax(0.0, old - prior_limit) + 1e-8 { return 11; }
@@ -2827,8 +2853,8 @@ fn group_fill_reason(cx: &Ctx, gf: &GroupFill, val: &[f64], marks: &[f64], equit
                     let k = owner * n + j;
                     let q = gf.pos[k].as_ref().map_or(0.0, |p| p.side_of(st) * p.shares);
                     let (delta, reduced) = gf.cell_e.get(&k).map_or((0.0, 0.0), |&e| (gf.ef[e][2], gf.reduced[e]));
-                    let old = ((q + reduced) * marks[j]) * cx.pv(j);
-                    let new = ((q + delta) * marks[j]) * cx.pv(j);
+                    let old = ((q + reduced) * marks[j]) * cx.pv_seen(j);
+                    let new = ((q + delta) * marks[j]) * cx.pv_seen(j);
                     if old.is_finite() { bl += pymax(old, 0.0); bs += pymax(-old, 0.0); }
                     if new.is_finite() { gl += pymax(new, 0.0); gs += pymax(-new, 0.0); }
                 }
@@ -2853,8 +2879,8 @@ fn group_fill_reason(cx: &Ctx, gf: &GroupFill, val: &[f64], marks: &[f64], equit
                         let k = owner * n + j;
                         let q = gf.pos[k].as_ref().map_or(0.0, |p| p.side_of(&cx.spec.strategies[owner]) * p.shares);
                         let (delta, reduced) = gf.cell_e.get(&k).map_or((0.0, 0.0), |&e| (gf.ef[e][2], gf.reduced[e]));
-                        old += (((q + reduced) * marks[j]) * cx.pv(j)).abs();
-                        new += (((q + delta) * marks[j]) * cx.pv(j)).abs();
+                        old += (((q + reduced) * marks[j]) * cx.pv_seen(j)).abs();
+                        new += (((q + delta) * marks[j]) * cx.pv_seen(j)).abs();
                     }
                     if new > limit + pymax(0.0, old - prior_limit) + 1e-8 { return 11; }
                 }

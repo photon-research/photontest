@@ -180,6 +180,8 @@ def combine_children(
         "symbols": sorted({symbol for account in accounts for symbol in account.get("symbols", [])}),
         "trades": [], "offsets": [],
     }
+    if accounts[0].get("currency"):  # every offset holds the same symbols at the same daily rates
+        combined["currency"] = accounts[0]["currency"]
     for key in _EXPOSURE_KEYS:
         combined[key] = curve[key].tolist()
     for spec, weight, result, account in zip(specs, weights, results, accounts):

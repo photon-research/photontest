@@ -306,7 +306,7 @@ licenses, live trading, markets and platforms, and links each tool's own docs.
 ## What it covers
 
 - US stocks and ETFs, futures and crypto, on daily and intraday bars.
-- Options, FX, bonds and multi-currency portfolios are not covered.
+- Options, bonds and trading currency pairs are not covered.
 - Runs on Windows 10/11 (x64; ARM PCs run the x64 build), macOS (Apple
   Silicon and Intel) and Linux x86-64; live trading (PhotonLive Pro) runs on a
   Linux server. PhotonTest and its Rust core run on Python 3.10 and newer.

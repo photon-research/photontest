@@ -107,6 +107,7 @@ export const METRIC_META: Record<string, MetricMeta> = {
   ROR: { label: "ROR", format: keyPctFromFraction, polarity: "higher", group: "Return", desc: "Annualized rate of return. Higher is better." },
   "Final Equity": { label: "Account", format: money, polarity: "higher", group: "Return", desc: "Account value at the end of the backtest. Higher is better." },
   "Initial Capital": { label: "Initial Capital", format: money, polarity: "neutral", group: "Return", desc: "Starting account value the backtest was sized against." },
+  Interest: { label: "Interest", format: money, polarity: "neutral", group: "Return", desc: "Interest on cash no position used, part of the net profit. Only a run with IdleCash has it." },
 
   // ---------------- Risk ----------------
   MaxDD: { label: "Worst fall", format: keyPctRaw, polarity: "lower", group: "Risk", desc: "MaxDD, maximum drawdown — the largest peak-to-trough equity decline, as a percent. Lower (shallower) is better." },
@@ -114,6 +115,7 @@ export const METRIC_META: Record<string, MetricMeta> = {
   Calmar: { label: "Calmar", format: num2, polarity: "higher", group: "Risk", desc: "Calmar ratio — annualized return divided by maximum drawdown. Higher is better." },
   Volatility: { label: "Volatility", format: pctRaw, polarity: "lower", group: "Risk", desc: "Annualized standard deviation of returns — how much equity swings around. Lower is steadier." },
   Sharpe: { label: "Sharpe", format: num2, polarity: "higher", group: "Risk", desc: "Sharpe ratio — risk-adjusted return (excess return per unit of total volatility). Higher is better; above 1 is generally good." },
+  SharpeAboveInterest: { label: "Sharpe above interest", format: num2, polarity: "higher", group: "Risk", desc: "Sharpe of the returns above the rate idle cash earned. Only a run with IdleCash has it. Higher is better." },
   Sortino: { label: "Sortino", format: num2, polarity: "higher", group: "Risk", desc: "Sortino ratio — like Sharpe but penalizes only downside volatility. Higher is better." },
   RecoveryFactor: { label: "Recovery Factor", format: num2, polarity: "higher", group: "Risk", desc: "Total return divided by maximum drawdown — how much profit was earned per unit of worst-case loss. Higher is better." },
   VaR99: { label: "VaR 99%", format: pctFromFraction, polarity: "lower", group: "Risk", desc: "Value at Risk (99%) — the loss the worst 1% of periods exceed. Lower magnitude is better." },

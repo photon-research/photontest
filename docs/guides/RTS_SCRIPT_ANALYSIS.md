@@ -51,7 +51,8 @@ other selected numbers equal baseline), and a two-number `grid` of x/y/metrics
 points. Metrics are NetProfit, CAGR, MaxDD, Sharpe, MAR and Trades from the existing
 calculator. Daily equity uses each reporting session's final mark (the existing intraday session aggregation); the random fan
 uses only dates shared by completed variants, with no extrapolation. Undefined
-metrics are null. Alone analysis contains `units` and `missed_trades`.
+metrics are null. Alone analysis contains `units` and `missed_trades`;
+`in_book` of a unit has the trades and net profit of its strategies inside the full book.
 
 MCP exposes `list_numbers`, `sweep_script` and `alone_runs`. Supply `session_id`
 when Desk is running, or `path`/`source_text`. Runs use Desk when discovered and

@@ -2885,7 +2885,7 @@ def _exit_scalars(P, St, t, si, j, fb, fill_eval):
     if not np.isfinite(mk):
         return 0.0, 0.0, mae, mfe
     sd = float(P.SIDE[si])
-    pnl = (sd * sh) * (mk - fill_eval)
+    pnl = (sd * sh) * (mk - fill_eval) * _pv(P, j)
     if fill_eval == 0.0:
         return pnl, 0.0, mae, mfe
     return pnl, sd * (mk / fill_eval - 1.0), mae, mfe

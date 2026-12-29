@@ -275,6 +275,19 @@ def _starting_money(run: Any, curve: np.ndarray) -> float:
     return float(stored if stored is not None else curve[0])
 
 
+def _in_account_money(symbol: str, closes: pd.Series, account: str) -> pd.Series:
+    from photontest.data import saved_yahoo_path, yahoo_currency
+    from photontest.data_sources.rates import account_rates, currency_code
+
+    try:
+        saved = saved_yahoo_path(symbol)
+        said = (pd.read_parquet(saved).attrs.get("symbol_currency") or {}).get(symbol.upper()) if saved.is_file() else None
+        rates, _, _ = account_rates(account, [currency_code(said or yahoo_currency(symbol))], pd.DatetimeIndex(closes.index), {})
+    except ValueError as exc:
+        raise _Unavailable(f"{symbol} could not be counted in {account}: {exc}") from exc
+    return closes * rates[0]
+
+
 def _build_line(run: Any, symbol: str, series: dict, run_curve: np.ndarray, own_data: bool) -> _Line:
     from photontest.metrics.benchmark import project_reference_to_chart
 
@@ -291,6 +304,8 @@ def _build_line(run: Any, symbol: str, series: dict, run_curve: np.ndarray, own_
     if best is None:
         raise _Unavailable(f"{symbol} was not found. Looked in: {', '.join(looked)}.")
     _, source, closes = best
+    if account := (run.rts or {}).get("currency"):  # as the account counts, with the rates the run uses
+        closes = _in_account_money(symbol, closes, account)
     price_days = closes.index.to_numpy(dtype="datetime64[D]")
     latest, covered = _latest_price(price_days, grid.days)
     line = {"source": source, "grid": grid, "buy_session": buy, "price_days": price_days}

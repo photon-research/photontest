@@ -132,7 +132,10 @@ def run_facts(rts):
     the prices, notes, warnings, tries, an Optimize's ranked tests and the first matches of a Scan. PhotonDesk's runs
     and those of this server answer with it."""
     facts = {'core_path': rts.get('core_path'), 'core_fallback': rts.get('core_fallback'), 'data_used': rts.get('data_used')}
-    facts.update((key, rts[key]) for key in ('notes', 'tries', 'holdout', 'optimize') if rts.get(key))
+    facts.update((key, rts[key]) for key in ('notes', 'tries', 'holdout', 'optimize', 'currency') if rts.get(key))
+    if rts.get('after_tax'):
+        from photontest.cli_results import after_tax_numbers
+        facts['after_tax'] = after_tax_numbers(rts['after_tax'])
     warnings = rts.get('warnings') or []
     # At most 20 distinct engine warnings, each cut to 300 characters.
     facts.update(warnings=[message[:300] for message in warnings[:20]], warnings_total=len(warnings))

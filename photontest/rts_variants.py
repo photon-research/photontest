@@ -692,7 +692,10 @@ def prepare_alone(script, *, source_text=None, workers=1, data=None, portfolio=N
     path, parsed, index, files = _snapshot(script, source_text, file_bindings)
     names, groups = _strategy_groups(parsed)
     if only is None:
-        units = [("strategy", name, [name]) for name in names] + [("statsgroup", name, members) for name, members in groups.items() if members]
+        # Only Combined takes every strategy without Using; another such group holds none (rts_import._resolve_stats_group_members).
+        held = {g.name for g in parsed.stats_groups if g.members or g.name.casefold() == "combined"}
+        units = [("strategy", name, [name]) for name in names] + [("statsgroup", name, members) for name, members in groups.items()
+                                                                  if members and name in held]
     else:
         units = _named_units(parsed, names, only)
     shared = {"data": data, "engine_options": engine_options, "book": book_family(path, source_text, data, file_bindings),
@@ -717,7 +720,10 @@ def prepare_alone(script, *, source_text=None, workers=1, data=None, portfolio=N
         else:
             lines = _strategy_subset(index, parsed, groups, members, primaries=primaries)
         jobs.append({"variant_id": str(len(jobs) + 1), "numbers": {}, "unit": {"kind": kind, "name": name},
-                     "path": str(path), "execution_text": "\n".join(lines), **unit_shared})
+                     "path": str(path), "execution_text": "\n".join(lines), **unit_shared,
+                     # As the book's trades name them: an Ensemble block trades as its copies.
+                     "strategies": [s.name for s in parsed.strategies
+                                    if (s.ensemble.block if s.ensemble is not None else s.name) in members]})
     return {"kind": "alone", "workers": workers, "jobs": jobs, "portfolio": portfolio,
             "files": files, "resolved_source_sha256": _source_hash(files),
             "refused_entries": refused_entries or []}
@@ -934,6 +940,12 @@ def summarize_alone(plan, rows):
     portfolio = plan.get("portfolio") or next((r for r in rows if r["unit"]["kind"] == "portfolio"), None)
     if not portfolio or portfolio.get("status") != "completed":
         return {"units": units, "missed_trades": [], "error": "Portfolio run unavailable; missed trades cannot be determined"}
+    strategies = {job["variant_id"]: job["strategies"] for job in plan.get("jobs", []) if "strategies" in job}
+    for unit in units:
+        if (names := strategies.get(unit.get("variant_id"))) is not None:  # counted here: the units leave without trades
+            pnl = [(t.get("pnl") if t.get("pnl_incl_funding") is None else t["pnl_incl_funding"]) or 0
+                   for t in portfolio.get("trades", []) if t.get("strategy", t.get("strategy_name")) in names]
+            unit["in_book"] = {"trades": len(pnl), "net_profit": sum(pnl)}
     evidence = plan["refused_entries"] or portfolio.get("refused_entries") or []
     truncated = any("truncated" in row for row in evidence)
     refusals = {_trade_key(r): r for r in evidence if "truncated" not in r}

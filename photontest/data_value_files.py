@@ -208,14 +208,14 @@ def _numeric_csv_column(values: pd.Series, name: str) -> pd.Series:
     return converted.astype(np.float64)
 
 
-def _parse_dates(values: pd.Series, *, date_only: bool = False) -> pd.Series:
+def _parse_dates(values: pd.Series, *, date_only: bool = False, day_first: bool = False) -> pd.Series:
     # ``format="mixed"`` keeps a valid date-only row and a valid timestamp row
     # in the same CSV usable on pandas versions that otherwise infer one format
     # from the first row.
     try:
-        dates = pd.to_datetime(values, errors="coerce", format="mixed")
+        dates = pd.to_datetime(values, errors="coerce", format="mixed", dayfirst=day_first)
     except (TypeError, ValueError):  # pandas versions before format=mixed
-        dates = pd.to_datetime(values, errors="coerce")
+        dates = pd.to_datetime(values, errors="coerce", dayfirst=day_first)
     if date_only:
         # Already-parsed timestamps carry their time in the value itself; the text check is for strings.
         has_time = False
@@ -335,23 +335,23 @@ def _read_data_value_file(path: str | Path) -> pd.DataFrame:
     # Parse each distinct date and time once: a long file repeats a few thousand of them.
     day_codes, days = pd.factorize(frame["Date"])
     days = pd.Series(np.asarray(days, dtype=object), dtype=object)
+    from photontest.realtest_execution import _normalize_csv_time, _undeclared_csv_day_first
+    day_first = _undeclared_csv_day_first(days)  # one order for the whole file
     if has_time:
-        from photontest.realtest_execution import _normalize_csv_time
-
         frame.rename(columns={names[1]: "Time"}, inplace=True)
         time_codes, times = pd.factorize(frame["Time"])
         times = pd.Series(np.asarray(times, dtype=object), dtype=object)
         stamp_codes, stamps = pd.factorize(day_codes.astype(np.int64) * max(len(times), 1) + time_codes)
         text = (days.str.strip().to_numpy(dtype=object)[stamps // max(len(times), 1)] + " "
                 + times.map(_normalize_csv_time).to_numpy(dtype=object)[stamps % max(len(times), 1)])
-        dates = pd.Series(_parse_dates(pd.Series(text, dtype=object)).to_numpy()[stamp_codes], index=frame.index)
+        dates = pd.Series(_parse_dates(pd.Series(text, dtype=object), day_first=day_first).to_numpy()[stamp_codes], index=frame.index)
         if bool((dates.notna() & (dates != dates.dt.floor("min"))).any()):
             raise ValueError(
                 "DataValueFile subminute Time values are refused: native RealTest truncates "
                 "seconds and can expose a record before its timestamp"
             )
     else:
-        dates = pd.Series(_parse_dates(days, date_only=True).to_numpy()[day_codes], index=frame.index)
+        dates = pd.Series(_parse_dates(days, date_only=True, day_first=day_first).to_numpy()[day_codes], index=frame.index)
     if bool(dates.isna().any()):
         row = int(np.flatnonzero(dates.isna().to_numpy())[0]) + first_row
         raise ValueError(f"DataValueFile Date is malformed at {kind} row {row}")

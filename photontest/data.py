@@ -105,7 +105,7 @@ def _read_price_csv(path: str, *, symbols: bool, csv_date_format: Optional[str] 
         given = pd.read_csv(handle)
     if len(given.columns) == 1 and ";" in str(given.columns[0]):
         raise ValueError(f"{name} separates its columns with semicolons. Save it with commas, or read it in an Import section with "
-                         "CSVDelim: Semicolon")
+                         "CSVDelim: Semicolon, and CSVNumFmt: Comma when its prices look like 98,54")
     df = normalize_ohlcv_columns(given)
     wanted = {"date": DATE_NAMES, **({"symbol": SYMBOL_NAMES} if symbols else {})}
     df = df.rename(columns={found: plain for plain, names in wanted.items() if plain not in df.columns
@@ -152,33 +152,40 @@ def load_csv(path: str, symbol: Optional[str] = None, *,
     # Standardize required OHLCV column names but KEEP any additional columns.
     base_cols = ['symbol', 'O', 'H', 'L', 'C', 'V']
     extra_cols = [c for c in df.columns if c not in base_cols and c != 'symbol']
-    return df[base_cols + extra_cols]
+    return widen_bar_ranges(df[base_cols + extra_cols], os.path.basename(path))
 
 
 def _widen_yahoo_bar_ranges(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
-    """Repair Yahoo bars whose open or close sits outside their own high-low range, with a warning.
+    return widen_bar_ranges(df, f"load_yfinance({symbol})", "Yahoo bar(s)", limit=np.inf)
+
+
+def widen_bar_ranges(df: pd.DataFrame, source: str, bars: str = "bar(s)", limit: float = 0.01) -> pd.DataFrame:
+    """Repair bars whose open or close sits outside their own high-low range, with a warning.
 
     Yahoo's adjusted daily bars carry a few such bars (SPY and QQQ have three between 2007 and 2012), and one of
-    them used to reject the whole download. The bar's high becomes the largest and its low the smallest of its own
+    them used to reject the whole download, or a CSV saved from it. The bar's high becomes the largest and its low the smallest of its own
     O, H, L and C: same-bar data only, so no look-ahead, and the open and close are never changed. Repaired
-    bars are named in the warning; float rounding is repaired without one. Bars with missing, non-finite or non-positive prices are left for the validator.
+    bars are named in the warning; float rounding is repaired without one. Bars with missing, non-finite or non-positive prices are left
+    for the validator, and so are bars further off than ``limit``, a share of the price.
     """
     prices = df[['O', 'H', 'L', 'C']].apply(pd.to_numeric, errors='coerce')
+    if not any((prices[name] > prices['H']).any() or (prices[name] < prices['L']).any() for name in 'OC'):
+        return df  # quick, for millions of rows
     usable = np.isfinite(prices).all(axis=1) & (prices > 0).all(axis=1)
     top = prices.max(axis=1)
     bottom = prices.min(axis=1)
-    bad = usable & ((prices['H'] < top) | (prices['L'] > bottom))
+    gap = np.maximum((top - prices['H']) / top, (prices['L'] - bottom) / bottom)
+    bad = usable & (gap > 0) & (gap <= limit)
     if not bool(bad.any()):
         return df
-    rows = prices.loc[bad]
-    gap = np.maximum((top[bad] - rows['H']) / top[bad], (rows['L'] - bottom[bad]) / bottom[bad])
+    rows, gap = prices.loc[bad], gap[bad]
     shown = "; ".join(
-        f"{pd.Timestamp(ts).date()}: O={r.O:.6g} H={r.H:.6g} L={r.L:.6g} C={r.C:.6g}"
+        f"{f'{ts[1]} {ts[0].date()}' if isinstance(ts, tuple) else pd.Timestamp(ts).date()}: O={r.O:.6g} H={r.H:.6g} L={r.L:.6g} C={r.C:.6g}"
         for ts, r in rows.head(5).iterrows()
     )
     more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
     message = (
-        f"load_yfinance({symbol}): {len(rows)} Yahoo bar(s) had the open or close outside the high-low range "
+        f"{source}: {len(rows)} {bars} had the open or close outside the high-low range "
         f"({shown}{more}; largest gap {100 * float(gap.max()):.3g}%). Their high and low were widened to cover "
         f"the open and close; the rest of the data is unchanged."
     )
@@ -186,8 +193,8 @@ def _widen_yahoo_bar_ranges(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
         warnings.warn(message, UserWarning, stacklevel=3)
         logger.warning(message)
     df = df.copy()
-    df.loc[bad, 'H'] = top[bad]
-    df.loc[bad, 'L'] = bottom[bad]
+    df['H'] = np.where(bad, top, prices['H'])
+    df['L'] = np.where(bad, bottom, prices['L'])
     return df
 
 
@@ -428,6 +435,7 @@ def _yfinance_bars(symbol, start, end, period, interval, allow_synthetic, kept=N
     # load_csv and the flexdata daily loaders; intraday bars keep the zone for the session code.
     daily_or_longer = interval in {"1d", "5d", "1wk", "1mo", "3mo"}
     zone = str(getattr(df.index, "tz", None) or "") or None
+    money = None if fetch_error or allow_synthetic else (getattr(ticker, "history_metadata", None) or {}).get("currency")
     if daily_or_longer and isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
         df.index = df.index.tz_localize(None)
 
@@ -463,7 +471,10 @@ def _yfinance_bars(symbol, start, end, period, interval, allow_synthetic, kept=N
     df = _widen_yahoo_bar_ranges(df, symbol)
     base_cols = ['symbol', 'O', 'H', 'L', 'C', 'V']
     extra_cols = [c for c in df.columns if c not in base_cols and c != 'symbol']
-    return df[base_cols + extra_cols]
+    df = df[base_cols + extra_cols]
+    if money:  # what the prices are quoted in, for Settings Currency: GBp in London is a hundredth of GBP
+        df.attrs["symbol_currency"] = {symbol: money}
+    return df
 
 
 def _infer_days_from_period(period: str) -> int:
@@ -564,6 +575,7 @@ def load_yfinance_multiple(
         logger.warning("Loaded %s symbols; failed: %s", len(dfs), failed_symbols)
 
     combined = prepare_multiindex_data(dfs)
+    combined.attrs["symbol_currency"] = {symbol: code for df in dfs for symbol, code in (df.attrs.get("symbol_currency") or {}).items()}
     combined.attrs["symbols_requested"] = list(symbols)
     combined.attrs["symbols_fetched"] = [str(symbol) for symbol in symbols if symbol not in failed_symbols]
     combined.attrs["symbols_failed"] = list(failed_symbols)
@@ -648,7 +660,15 @@ def saved_yahoo_path(symbol: str) -> Path:
     return yahoo_folder() / f"{quote(symbol.upper(), safe='^=')}_1d.parquet"
 
 
-def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
+def _yahoo_bars_to(symbol: str, day: pd.Timestamp) -> pd.DataFrame:
+    """A symbol's saved Yahoo bars when they reach ``day``, else the ones ``load_saved_yahoo`` gets: what is over does not change, so
+    simulated history (``photontest.long_history``) asks Yahoo once."""
+    path = saved_yahoo_path(symbol)
+    saved = pd.read_parquet(path) if path.is_file() else None
+    return saved if saved is not None and saved.index[-1] >= day else load_saved_yahoo([symbol]).xs(symbol, level="symbol")
+
+
+def load_saved_yahoo(symbols: List[str], long_history: bool = False) -> pd.DataFrame:
     """Daily (date, symbol) bars from Yahoo Finance, whole history, adjusted for splits and dividends.
 
     Each symbol is saved in ``yahoo_folder()`` and downloaded again only when a session has closed since its last bar
@@ -658,6 +678,9 @@ def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
     again in the same way, and the run says so when the real one is another. A close read before it was final (``CLOSE_SETTLES``)
     is used, and asked for once more when it is. A symbol Yahoo does not
     have raises, naming every such symbol: running on the others would change rankings and trades.
+
+    ``long_history`` puts simulated bars before the first real one of each fund in ``photontest.long_history.FUNDS``;
+    ``attrs["yahoo_simulated"]`` says for each symbol up to which day, and from what. They are never saved.
     """
     try:
         import pyarrow  # noqa: F401
@@ -712,10 +735,51 @@ def load_saved_yahoo(symbols: List[str]) -> pd.DataFrame:
     if unknown:
         raise ValueError(f"Yahoo Finance has no prices for {', '.join(unknown)}. Check the spelling on "
                          "finance.yahoo.com, or take the symbol out of the list.")
+    made = {}
+    if long_history:
+        from photontest.long_history import described, simulated_bars
+
+        for symbol, real in bars.items():
+            try:
+                before = simulated_bars(symbol, real, _yahoo_bars_to)
+            except ValueError as exc:
+                raise ValueError(f"LongHistory: True needs the prices that {symbol} is simulated from. {exc}") from exc
+            if before is not None:
+                bars[symbol], made[symbol] = pd.concat([before, real]), described(symbol, before, _yahoo_bars_to)
+                bars[symbol].attrs = real.attrs  # what Yahoo said of the fund, its currency among it
     panel = pd.concat(bars, names=["symbol", "date"]).swaplevel().sort_index()
     said = {name: {symbol: frame.attrs[name] for symbol, frame in bars.items() if frame.attrs.get(name)} for name in YAHOO_ATTRS[1:]}
-    panel.attrs = {name: value for name, value in {"yahoo_stale": stale, **said}.items() if value}
+    panel.attrs = {name: value for name, value in {"yahoo_stale": stale, **said, "yahoo_simulated": made}.items() if value}
+    # None: the file is older than this fact; ``yahoo_currency`` asks when a run needs it
+    panel.attrs["symbol_currency"] = {symbol: (frame.attrs.get("symbol_currency") or {}).get(symbol.upper()) for symbol, frame in bars.items()}
     return panel
+
+
+def yahoo_currency(symbol: str) -> str:
+    """The currency Yahoo quotes ``symbol`` in, also written into its saved prices."""
+    path = saved_yahoo_path(symbol)
+    try:
+        ticker = yf.Ticker(symbol.upper())
+        ticker.history(period="5d")
+        money = ticker.history_metadata["currency"]
+    except Exception as exc:
+        raise ValueError(f"Could not ask Yahoo Finance for the currency of {symbol}. Check the internet connection and try again.") from exc
+    if path.is_file():
+        frame, times = pd.read_parquet(path), path.stat()
+        frame.attrs["symbol_currency"] = {symbol.upper(): money}
+        save_parquet(frame, path)
+        os.utime(path, (times.st_atime, times.st_mtime))  # the age of the prices decides when they are asked for again
+    return money
+
+
+def mixed_currency_note(data: pd.DataFrame) -> str | None:
+    """Yahoo prices in several currencies in a run that converts nothing."""
+    quoted = {symbol: code for symbol, code in (data.attrs.get("symbol_currency") or {}).items() if code}
+    if len(set(quoted.values())) < 2 or "import_currencies" in data.attrs:
+        return None
+    first = {code: symbol for symbol, code in reversed(quoted.items())}
+    shown = ", ".join(f"{symbol} ({code})" for code, symbol in list(reversed(first.items()))[:4])
+    return f"The prices are in several currencies and are counted as one: {shown}. Write Currency: USD, or your account's, in Settings to convert them"
 
 
 def stale_yahoo(data: pd.DataFrame) -> dict:
@@ -834,6 +898,7 @@ def load_crypto_csv(
     for col in ['O', 'H', 'L', 'C']:
         if col not in df.columns:
             raise ValueError(f"Missing OHLC column: {col}")
+    df = widen_bar_ranges(df, os.path.basename(path))
     validate_ohlcv_frame(df.reset_index(drop=False), context=f"load_crypto_csv({path})", mode=validation_mode)
     
     logger.info(

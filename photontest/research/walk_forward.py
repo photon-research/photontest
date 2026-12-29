@@ -745,7 +745,7 @@ def walk_forward_optimize(
             if opening_equity
             else None
         )
-        # WFE = OOS objective / IS objective (guard 0/None).
+        # WFE = OOS objective / IS objective (none when training did not gain).
         try:
             oos_metrics = MetricsCalculator(oos_slice).calculate_all()
         except Exception as exc:
@@ -755,7 +755,7 @@ def walk_forward_optimize(
         is_obj = is_res.best.objective
         wfe = None
         if (oos_obj is not None and is_obj is not None and isinstance(is_obj, (int, float))
-                and math.isfinite(float(is_obj)) and float(is_obj) != 0.0
+                and math.isfinite(float(is_obj)) and float(is_obj) > 0.0
                 and isinstance(oos_obj, (int, float)) and math.isfinite(float(oos_obj))):
             wfe = float(oos_obj) / float(is_obj)
 

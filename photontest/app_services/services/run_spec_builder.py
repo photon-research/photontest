@@ -446,6 +446,10 @@ def build_sweep_run_specs(
         # Clone base options and apply sweep params
         sweep_opts = dict(base_opts)
         sweep_opts.update(param_dict)
+        if "commission_rate" in param_dict:  # it sets both fee rates; the 0.0 filled in for them would win over it
+            for fee_key in ("entry_fee_rate", "exit_fee_rate"):
+                if fee_key not in param_dict and fee_key not in (portfolio_config.engine_options or {}):
+                    sweep_opts.pop(fee_key, None)
         conf_warnings, conf_errors = _validate_data_source_option_consistency(portfolio_config.data_source, sweep_opts)
         if conf_warnings:
             warn_set.update(conf_warnings)

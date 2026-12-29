@@ -37,4 +37,14 @@ describe("PeriodBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Unseen" }));
     expect(onChange).toHaveBeenCalledWith({ kind: "custom", start: "2024-05-01", end: "2024-05-14" });
   });
+
+  it("offers the days with real prices alone when the run starts on simulated history", () => {
+    const onChange = vi.fn();
+    const bar = (until: string) => <PeriodBar period={{ kind: "all" }} window={null} dates={dates} simulatedUntil={until} onChange={onChange} />;
+    const { rerender } = render(bar("2022-12-31"));
+    expect(screen.queryByRole("button", { name: "Real prices" })).toBeNull();
+    rerender(bar("2023-03-01"));
+    fireEvent.click(screen.getByRole("button", { name: "Real prices" }));
+    expect(onChange).toHaveBeenCalledWith({ kind: "custom", start: "2023-03-02", end: "2024-05-14" });
+  });
 });
