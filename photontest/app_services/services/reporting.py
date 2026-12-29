@@ -5,6 +5,8 @@ import csv
 import io
 from typing import Optional
 
+import pandas as pd
+
 from photontest.metrics.calculator import MetricsCalculator, stored_row
 
 from ..domain.models import ResultModel, RunRecord
@@ -48,6 +50,10 @@ def _stored_results(result: ResultModel) -> list[dict]:
         if key in result.equity_curves:
             rows.append({**stored_row(series, key), "strategy_name": name, "is_tracker": row.get("is_tracker"),
                          "trades": [trade for trade in result.trades if trade.get("strategy") == name]})
+    if (result.temporal_contract or {}).get("is_intraday") and result.session_labels:  # measured by session, as the run itself
+        times = list(pd.to_datetime(result.equity_dates, utc=True))  # one clock: the saved offsets change in summer
+        for row in rows:
+            row.update(is_intraday=True, bar_dates=times, session_labels=result.session_labels)
     return rows
 
 

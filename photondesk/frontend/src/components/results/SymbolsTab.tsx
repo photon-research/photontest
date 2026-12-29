@@ -33,9 +33,10 @@ interface Props {
   trades: TradeRecord[] | null;
   window?: ResultWindow | null;
   onSelectSymbol?: (symbol: string) => void;
+  currency?: string | null;
 }
 
-export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Props) {
+export default function SymbolsTab({ trades, window: win, onSelectSymbol, currency }: Props) {
   const inPeriod = useMemo(() => accountTrades(trades, win ?? null), [trades, win]);
   const hasFunding = inPeriod.some((t) => funding(t) !== null);
   const rows = useMemo(
@@ -60,7 +61,7 @@ export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Prop
         value: pick,
         text: (r) => {
           const v = pick(r);
-          return v === null ? "—" : v === Infinity ? "∞" : v === -Infinity ? "-∞" : col.format(v);
+          return v === null ? "—" : v === Infinity ? "∞" : v === -Infinity ? "-∞" : col.format(v).replace("$", currency ? `${currency} ` : "$$");
         },
         polarity: col.higherIsBetter ? "higher" : "lower",
       };
@@ -75,7 +76,7 @@ export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Prop
           polarity: "higher" as const,
         }]
       : []),
-  ], [hasFunding]);
+  ], [hasFunding, currency]);
 
   if (inPeriod.length === 0) {
     return <div className="h-full flex items-center justify-center text-tiny text-slate-500">No trades closed in this period</div>;
@@ -83,7 +84,7 @@ export default function SymbolsTab({ trades, window: win, onSelectSymbol }: Prop
 
   return (
     <div className="h-full overflow-auto" data-testid="symbols-tab">
-      <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} />
+      <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} currency={currency} />
       <div className="p-3 border-t border-slate-800">
         <div className="text-mini text-slate-500 mb-2">
           Trades that closed in the period, by symbol. Click a symbol to see its trades.

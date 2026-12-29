@@ -375,7 +375,7 @@ def test_float32_entry_trigger_equivalence(side: str, kind: str, price: float, o
 
 @pytest.mark.parametrize("side", ["long", "short"])
 @pytest.mark.parametrize("gap", [False, True])
-def test_daily_attached_limit_uses_raw_entry_fill(side: str, gap: bool) -> None:
+def test_daily_attached_limit_counts_from_the_price_paid(side: str, gap: bool) -> None:
     dates = pd.date_range("2024-01-01", periods=72, freq="h")
     frame = pd.DataFrame({"O": 100., "H": 100.5, "L": 99.5, "C": 100., "V": 1000.},
                          index=pd.MultiIndex.from_product([dates, ["S"]], names=["date", "symbol"]))
@@ -384,11 +384,10 @@ def test_daily_attached_limit_uses_raw_entry_fill(side: str, gap: bool) -> None:
     frame.loc[(dates[24], "S"), ["O", "H", "L", "C"]] = [
         entry_open, max(entry_open, 101.5), min(entry_open, 98.5), entry_open]
     factor = 1.1 if side == "long" else 0.9
-    raw_target = raw_fill * factor
-    exec_fill = raw_fill * (1.01 if side == "long" else 0.99)
-    # Touch the raw-fill target, while remaining short of the slipped-fill target.
-    touch = (raw_target + exec_fill * factor) / 2.
-    frame.loc[(dates[28], "S"), "H" if side == "long" else "L"] = touch
+    target = raw_fill * (1.01 if side == "long" else 0.99) * factor  # the price paid counts its slippage (0.13.1)
+    # The fourth hour reaches the target of the price before slippage only, the sixth the right one.
+    frame.loc[(dates[28], "S"), "H" if side == "long" else "L"] = (raw_fill * factor + target) / 2.
+    frame.loc[(dates[30], "S"), "H" if side == "long" else "L"] = 130. if side == "long" else 70.
     frame.attrs.update(timeframe="1h", bar_label="start")
 
     def build():
@@ -405,9 +404,9 @@ def test_daily_attached_limit_uses_raw_entry_fill(side: str, gap: bool) -> None:
         assert len(result["trades"]) == 1
         trade = result["trades"][0]
         assert trade["entry_date"] == 24
-        assert trade["exit_date"] == 28
+        assert trade["exit_date"] == 30
         assert trade["raw_entry_price"] == raw_fill
-        assert trade["raw_exit_price"] == pytest.approx(raw_target)
+        assert trade["raw_exit_price"] == pytest.approx(target, abs=0.0051)
         assert trade["exit_kind"] == "limit"
     report = compare_results(reference, candidate, kind="case")
     assert report.passed, report.text()

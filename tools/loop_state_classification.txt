@@ -216,7 +216,6 @@ book_view_row | scratch | the close book_view holds; set with book_view and read
 item_ | scratch | comprehension / lambda temporary
 stats_group_cap_values | scratch | the MaxNewPos column is rewritten every bar before the allocation reads it; other columns set once
 _j | scratch | setup loop variable (D1 sub_tick_price warnings) and per-candidate loop temporary
-working_entry_order_px | scratch | D3: written at a working order's fill (NaN for a direct open) and read only by an exit attached on that fill bar
 entry_order_dropped | scratch | E3: reset at bar start, set when an entry order is dropped at creation (zero shares, or a price order that can neither fill nor rest), read by that bar's ThisClose release pass
 ib_copy_wanted | scratch | 8b B: set by each fill pass before its opening levels read it
 ib_open_account | scratch | 8b B: the opening account copy, set when the bar's opening levels are set, read after them

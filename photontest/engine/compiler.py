@@ -3182,10 +3182,10 @@ def _compile_portfolio(
         if position_mode == "target":
             if normalize_exit_rule_time(getattr(strat, "exit_time", None) or opts.get("exit_time")) == "session_close":
                 raise ValueError(f"{name}: exit_time 'session_close' is not supported in target mode")
-            for skip_field in ("setup_skip", "entry_skip"):
+            for skip_field in ("setup_skip", "entry_skip", "entry_setup", "entry_limit", "entry_stop", "limit_extra", "exit_limit", "exit_stop", "exit_rule"):
                 skip_value = _strategy_expr(skip_field)
                 if skip_value is not None and str(skip_value).strip():
-                    # target decisions have no setup or entry step to skip
+                    # the target formula alone decides the position
                     raise ValueError(f"target strategy {name!r} does not support {skip_field}")
             entry_setup = None
             entry_limit_expr = None
@@ -3404,13 +3404,13 @@ def _compile_portfolio(
         entry_source_rows = scheduled_source_rows
         carry_from_malformed_setup = False
         missing_policy = getattr(strat, "allow_missing_bar", None)
-        # Weekly NextOpen fills at the first available symbol bar
-        # of the next week under both AllowMissingBar policies. The legacy
+        # Weekly and Monthly NextOpen fills at the first available symbol bar
+        # of the next week or month under both AllowMissingBar policies. The legacy
         # daily-grid clock uses the same source-row routing as scheduled clocks.
         if (
             not scheduled_clock
             and clock_plan is not None
-            and bar_size == "weekly"
+            and bar_size in {"weekly", "monthly"}
             and entry_time == "next_open"
             and not has_price_order
             and not live_decision_row

@@ -3155,7 +3155,8 @@ A broker CSV file is written only when every order in it can simply be sent. Els
 lines say why: `PASSED` (that open is over), `OLD PRICES` (a symbol lacks the last session: the last completed one with Yahoo
 prices or a `Calendar`, else the file's last day; one whose prices stopped more than two weeks before the newest ones has ended and does
 not stop the file; when the book held it then, in the last 60 sessions, the sheet's first lines name it, as you may still hold it), `INCOMPLETE`, `ENTRY LIMIT` (more entries than a `MaxEntries`, also
-one that strategies share, and the broker file has no column for it), `NO COLUMN` (the template lacks the price of a stop or the link between two sales) or `NOT KNOWN AS A US STOCK OR ETF`. The sheet ends with the simulated account its sizes
+one that strategies share, and the broker file has no column for it), `NO COLUMN` (the template lacks the price of a stop or the link between two sales) or `NOT KNOWN AS A US STOCK OR ETF`. `CASH` in the first lines
+says that the limit and stop buys of an `AccountType: Cash` script cost more than the money left: cancel the rest when it is used. The sheet ends with the simulated account its sizes
 are for, and with the net of a symbol that it both sells and buys. The sheet is for the next NYSE
 session (with your own price file: of the script's `Calendar`), or the next day your `HolidayList` allows. Order sheets are for US stocks and ETFs.
 Sheets run on the Rust core. If it cannot run the script, the slower Python engine writes the sheet, and one line on
@@ -4536,8 +4537,7 @@ Strategy: Sized
   is the default for price entries). If the price is not reached, the order is dropped.
 - `ExitLimitTime` and `ExitStopTime` set when a target or stop is checked: `Intraday` (the
   default), `ThisClose`, `NextOpen` or `NextClose`.
-- On the day of the buy, `FillPrice` in `ExitStop` and `ExitLimit` is the last close for a market entry on daily bars; from the next day on it is the
-  price paid.
+- `FillPrice` in `ExitStop` and `ExitLimit` is the price paid, from the day of the buy on.
 - A price that is `NaN` (not available) places no order. It is not a market order.
 - A price of exactly 0 is no price.
 - `{TIF: Day}` after a price keeps the order working for the rest of the session. The default is

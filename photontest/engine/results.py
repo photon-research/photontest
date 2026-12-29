@@ -141,6 +141,18 @@ def big_contract_line(book: dict[str, Any], options: Any) -> str | None:
                     f"and the account held {money}{held:,.0f}. To let the run check the margin, write FuturesMargin and MinFreeCash: 0")
 
 
+def borrowed_line(book: dict[str, Any], options: Any) -> str | None:
+    """A script's book that held stocks for more than twice the account on borrowed money; futures and target books do that on purpose."""
+    net, long = (np.asarray(book.get(key) or [0.0], dtype=float) for key in ("net_exposure_frac", "long_exposure_frac"))
+    if (not options.get("rt_source_lifecycle") or not (net > 2).any() or book.get("target")
+            or any(trade.get("point_value", 1) != 1 for trade in book.get("trades") or ())):
+        return None
+    row = int(np.nanargmax(net))
+    paid = any(options.get(key) for key in ("margin_interest_rate_annual", "MarginIntPct", "risk_free_rate_series"))
+    return (f"On {pd.Timestamp(book['bar_dates'][row]):%Y-%m-%d} the book held {long[row]:.1f} times the account"
+            f"{'' if paid else ', and no interest was charged'}. AccountType: Cash stops borrowing")
+
+
 def empty_days_line(strategies: Any, data: Any) -> str | None:
     """Daily stocks beside a coin, in a formula whose average counts the weekends, as no script's does (Average-Counts-Empty-Days-1)."""
     found = re.search(r"(?<!\w)(MA|Avg|SMA|Sum|ATR|ADX|PDI|MDI|CCI|BBTop|HVOL)(_?\d|\s*\()", str([getattr(s, "__dict__", s) for s in strategies]), re.I)

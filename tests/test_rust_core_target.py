@@ -12,6 +12,7 @@ import pytest
 from photontest.advanced_strategy import AdvancedStrategy
 from tests.engine_cases import target_case
 from photontest.engine.run import run_backtest
+from photontest.engine.rust.dispatch import RustFallbackRefused
 from photontest.engine.rust.compare import compare_results
 from photontest.shared_cache import SharedDataCache
 
@@ -542,19 +543,34 @@ def _with_field(field, text):
                             **{"entry_setup": "", "exit_rule": "", field: text})
 
 
-@pytest.mark.parametrize("field,text", (("exit_rule", "BarsHeld >= 15"), ("exit_stop", "FillPrice * 0.9"),
-                                        ("exit_limit", "FillPrice * 1.02")))
-def test_target_clears_exit_fields_as_python(field, text):
-    reference, candidate = _assert_strict([_with_field(field, text)], _quantity_column(_panel(), 10), 100_000.0, BASE)
-    assert not _rows(reference)[0]["trades"] and not _rows(candidate)[0]["trades"]
+@pytest.mark.parametrize("field,text", (("entry_setup", "C > 0"), ("entry_limit", "C * 0.99"), ("entry_stop", "C * 1.01"), ("limit_extra", "0.1"),
+                                        ("exit_rule", "BarsHeld >= 15"), ("exit_stop", "FillPrice * 0.9"), ("exit_limit", "FillPrice * 1.02")))
+def test_a_rule_a_target_strategy_would_not_keep_is_refused(field, text):
+    for engine, error, words in (("rust", ValueError, f"does not support {field}"), ("python", ValueError, f"does not support {field}"),
+                                 ("rust_only", RustFallbackRefused, f"{field}|price-order timing")):
+        with pytest.raises(error, match=words):
+            run_backtest([_with_field(field, text)], _quantity_column(_panel(), 10), 100_000.0, {**BASE, "core": engine})
 
 
-@pytest.mark.parametrize("field,text", (("entry_limit", "C * 0.99"), ("entry_stop", "C * 1.01")))
-@pytest.mark.parametrize("selector", ("sequential", "realtest"))
-def test_target_entry_price_fields_keep_a_named_refusal(field, text, selector):
-    options = {**BASE, "selector_mode": selector}
-    _assert_refused([_with_field(field, text)], _quantity_column(_panel(), 10), 100_000.0, options,
-                    "target mode with price-order timing")
+def test_a_target_strategy_without_its_formula_is_refused():
+    strategy = AdvancedStrategy(name="t0", side="long", position_mode="target", entry_setup="", exit_rule="", entry_time="next_open", exit_time="next_open")
+    for engine, error in (("rust", ValueError), ("python", ValueError), ("rust_only", RustFallbackRefused)):
+        with pytest.raises(error, match="quantity_expr"):
+            run_backtest([strategy], _panel(), 100_000.0, {**BASE, "core": engine})
+
+
+@pytest.mark.parametrize("timing", ("next_open", "this_close", "next_close"))
+@pytest.mark.parametrize("cost", ("slippage_bps", "open_slip_bps"))
+def test_a_target_fill_pays_the_market_slippage(cost, timing):
+    """500 shares at 100 bought at 101 and sold at 99: -1,000; then 495 shares: -990; and 4 commissions of a dollar."""
+    dates = pd.bdate_range("2024-01-02", periods=16)
+    frame = pd.DataFrame({"O": 100., "H": 100., "L": 100., "C": 100., "V": 1e9, "W": np.repeat([.5, 0., .5, 0.], 4)},
+                         index=pd.MultiIndex.from_product([dates, ["AAA"]], names=["date", "symbol"]))
+    strategy = AdvancedStrategy(name="t0", side="long", position_mode="target", quantity_expr="W", qty_type="weight", entry_setup="", exit_rule="",
+                                entry_time=timing, exit_time=timing)
+    for engine in ("rust_only", "python"):
+        result = _rows(run_backtest([strategy], frame, 100_000.0, {**BASE, cost: 100., "core": engine}))[-1]
+        assert float(result["equity_curve"][-1]) == pytest.approx(98_006.0)
 
 
 @pytest.mark.parametrize("field", ("setup_skip", "entry_skip"))

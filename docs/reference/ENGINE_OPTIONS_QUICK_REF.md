@@ -380,7 +380,7 @@ A run without them is unchanged. Every timestamp must be a bar of the data befor
   `fee_model="commission"` — declaring one under `"price_impact"` is reported in
   `engine_warning_details`, not silently dropped. The per-strategy `commission` formula is a
   signed account-currency amount per fill; negative formula results are allowed credits.
-- **`open_slip_bps`**, **`close_slip_bps`**, **`stop_slip_bps`**, **`limit_slip_bps`**: `float` (default `0.0`). Per-fill-type slippage.
+- **`open_slip_bps`**, **`close_slip_bps`**, **`stop_slip_bps`**, **`limit_slip_bps`**: `float` (default `0.0`). Per-fill-type slippage: market fills at the open and at the close (`open_slip_bps`, target strategies too), positions closed because the data end (`close_slip_bps`), stops, limits.
 - **`rt_fillprice_pre_fee`**: `bool` (default `True`).
 - **`rt_default_tick`**: `bool` (default `False`). Set by the RTS importer when a script states no `PriceRound` and supplies no tick metadata: strategies without their own `price_round` round order and fill prices to a default tick size, 0.01 at or above 1 and 0.0001 below, chosen by the price being rounded. Under any step a nonzero price that would round to 0 keeps its unrounded value (warning `sub_tick_price`).
 - **`price_round_step_ge1`** / **`price_round_step_lt1`**: `float` (default `0.0`). Global directional order-level rounding step for prices >= 1 / < 1. It is applied before each strategy's `price_round`, which is the final rounding step. Imported `.rts` `PriceRound` is per strategy (scalar or prepared market/Data expression); an omitted value does not infer a uniform `TickSize`. See the Prices row in [What PhotonTest reads](../PHOTONTEST_AND_REALTEST.md#1-what-photontest-reads).

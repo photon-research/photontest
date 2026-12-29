@@ -913,3 +913,12 @@ def test_a_page_says_that_interest_is_in_the_return(cli_results: Path) -> None:
     summary = pd.read_csv(cli_results / "summary.csv")
     summary.assign(interest=[1200.0, None, None, None]).to_csv(cli_results / "summary.csv", index=False)
     assert said in settings(share.from_run(run, title="b")) and said in settings(share.load(cli_results))
+
+
+@pytest.mark.parametrize("path, sent", [
+    (r"C:\Users\Ann Lee\Documents\bars.csv", r"~\Documents\bars.csv"), ("/Users/Ann Lee/bars.csv", "~/bars.csv"),
+    (r"D:\Users\ann\bars.csv", r"~\bars.csv"), ("/home/ann and then a/b", "~ and then a/b")])
+def test_a_name_with_a_space_is_cut_from_a_home_path(cli_results: Path, path: str, sent: str) -> None:
+    source = share.load(cli_results)
+    source.script_text, source.script_name = f"Notes: {path}\n{SCRIPT}", "book.rts"
+    assert share.build_payload(source, with_script=True)["script"]["text"].splitlines()[0] == f"Notes: {sent}"

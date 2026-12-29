@@ -108,6 +108,11 @@ class ScriptBook(list):
         if re.search(r"^\s*TaxRates\s*:", self.text, re.I | re.M):
             notes.append("TaxRates counts in tests only: it changes no order.")
         test = test or (self._test(frame, liquidate_on_end=True) if self.unsaid else None)
+        orders = self._orders(test) if test else ()
+        buys, sells = ({(day, symbol) for day, _, symbol, act in orders if act == side} for side in ("buys", "sells"))
+        if both := sorted(buys & sells):
+            notes.append(f"On {len({day for day, _ in both})} mornings its test sells and buys the same stock at one open (first: {' '.join(both[0])}). "
+                         "On your own Alpaca account only the sale goes and the buy is lost. Let ExitRule be false for a stock you keep.")
         if test and max(test["long_exposure_frac"]) > 0.95:
             notes.append("It puts more than 95 % into stocks. When a stock opens higher than it closed, the account can owe a little "
                          "until the next sale (98 % in stocks and 5 % up: 2.9 %).")

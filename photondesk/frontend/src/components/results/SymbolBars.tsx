@@ -17,15 +17,16 @@ interface Props {
   trades: TradeRecord[] | null;
   window?: ResultWindow | null;
   onSelectSymbol?: (symbol: string) => void;
+  currency?: string | null;
 }
 
-export default function SymbolBars({ trades, window: win, onSelectSymbol }: Props) {
+export default function SymbolBars({ trades, window: win, onSelectSymbol, currency }: Props) {
   const rows = useMemo(() => computeStrategyStats(accountTrades(trades, win ?? null), "symbol"), [trades, win]);
-  return <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} />;
+  return <SymbolRowBars rows={rows} onSelectSymbol={onSelectSymbol} currency={currency} />;
 }
 
 /** The bars of symbol rows that are already worked out (By symbol shares its own). */
-export function SymbolRowBars({ rows, onSelectSymbol }: { rows: StrategyStatsRow[]; onSelectSymbol?: (symbol: string) => void }) {
+export function SymbolRowBars({ rows, onSelectSymbol, currency }: { rows: StrategyStatsRow[]; currency?: string | null; onSelectSymbol?: (symbol: string) => void }) {
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
   const { ranked, shown } = useMemo(() => symbolExtremes(rows), [rows]);
@@ -51,7 +52,7 @@ export function SymbolRowBars({ rows, onSelectSymbol }: { rows: StrategyStatsRow
               y: shown.map((r) => r.name),
               x: shown.map((r) => r.totalPnl),
               customdata: shown.map((r) => r.name),
-              text: shown.map((r) => `$${money(r.totalPnl)} · ${r.trades.toLocaleString()} ${r.trades === 1 ? "trade" : "trades"} · win ${r.winRate.toFixed(0)}%`),
+              text: shown.map((r) => `${currency ? `${currency} ` : "$"}${money(r.totalPnl)} · ${r.trades.toLocaleString()} ${r.trades === 1 ? "trade" : "trades"} · win ${r.winRate.toFixed(0)}%`),
               hovertemplate: "%{text}<extra></extra>",
               textposition: "none" as const,
               marker: { color: shown.map((r) => (r.totalPnl >= 0 ? tokens.positive : tokens.negative)) },

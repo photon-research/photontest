@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import pandas as pd
 from datetime import date
@@ -272,3 +274,39 @@ def test_default_funding_load_skips_an_unreadable_cache_file(tmp_path, monkeypat
     assert empty.empty
     with pytest.raises(Exception):
         load_daily_funding_rates(start_date="2024-01-01", end_date="2024-01-02", symbols=["BTCUSDT"])
+
+
+@pytest.mark.parametrize("interval", ["1d", "5m"])
+@pytest.mark.parametrize("asked", [None, True])
+def test_funding_that_covers_part_of_the_bars_is_named_with_its_dates(tmp_path, monkeypatch, interval, asked):
+    import warnings
+
+    from photontest.data_sources import binance_funding_rates as funding, binance_vision
+
+    monkeypatch.setattr(binance_vision, "_get_symbol_path", lambda market, symbol, interval: tmp_path / f"{symbol}.parquet")
+    monkeypatch.setattr(funding, "_manifest_path", lambda market: tmp_path / "funding.json")
+    monkeypatch.setattr(funding, "_symbol_path", lambda market, symbol: tmp_path / f"{symbol}-funding.parquet")
+    bars = pd.date_range("2024-01-01", "2024-01-20", freq="D" if interval == "1d" else "5min", tz="UTC")
+    ranges = {"AAAUSDT": ("2023-12-31", "2024-01-20 16:00"), "BBBUSDT": ("2024-01-01", "2024-01-09 16:00"),
+              "CCCUSDT": ("2024-01-05", "2024-01-20 16:00")}
+    for symbol, (first, last) in ranges.items():
+        events = pd.date_range(first, last, freq="8h", tz="UTC")
+        pd.DataFrame({"funding_rate": 0.0001}, index=events).to_parquet(tmp_path / f"{symbol}-funding.parquet")
+        pd.DataFrame({"O": 100., "H": 101., "L": 99., "C": 100., "V": 1., "QV": 1.},
+                     index=bars.date if interval == "1d" else bars).to_parquet(tmp_path / f"{symbol}.parquet")
+    _write_manifest(tmp_path / "funding.json", "um", sorted(ranges))
+    manifest = json.loads((tmp_path / "funding.json").read_text())
+    manifest["symbol_ranges"] = {symbol: {"start": pd.Timestamp(first, tz="UTC").isoformat(), "end": pd.Timestamp(last, tz="UTC").isoformat()}
+                                 for symbol, (first, last) in ranges.items()}
+    (tmp_path / "funding.json").write_text(json.dumps(manifest))
+
+    def said(start, end):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            binance_vision.BinanceVisionProvider(market="um", interval=interval).load(
+                start, end, symbols=sorted(ranges), include_funding_rates=asked)
+        return [str(item.message) for item in caught if "funding" in str(item.message)]
+
+    message, = said("2024-01-01", "2024-01-20")
+    assert "BBBUSDT after 2024-01-09" in message and "CCCUSDT before 2024-01-05" in message and "AAAUSDT" not in message
+    assert not said("2024-01-05", "2024-01-09")

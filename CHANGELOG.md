@@ -1,5 +1,120 @@
 # Changelog
 
+## 0.13.1
+
+Released 2026-12-29.
+
+### Check your old results: stops and targets with `FillPrice` on the day of the buy
+
+- **On the day of the buy a stop or target counts from the price paid**, on both engines and for market, limit and stop entries. Before, `FillPrice`
+  was the last close there for a market entry, and the order's price for a limit or stop order that the open jumped past. With `ExitStop:
+  FillPrice * 0.98` a stock that opened 3 percent lower was bought and sold at the same price at once. The price paid includes slippage, as it
+  did from the second day on.
+- **You are affected if** a strategy that buys at the open or with a limit or stop order names `FillPrice` in `ExitStop` or `ExitLimit`
+  (a Python strategy: `fill_price`, also in a class). With stops of 7 percent and more little moves; with stops of 1 to 3 percent on
+  single stocks 4 to 40 percent of the trades can end differently, for better or worse. Entries at the close were right; daily rules on
+  hourly bars only left out the slippage of the entry. Test yours again.
+- RealTest counts from the order's price on that day. PhotonTest differs on purpose. The order sheet says that a stop or target under a buy is an
+  estimate until the buy fills.
+- Live: the broker's stop and target already counted from the real fill, except for a limit or stop entry with a part target, where both count from
+  the order's price; the test counts from the price paid now. Two gaps stay: that one (KNOWN_BUGS.md,
+  Live-Part-Target-Price-1), and the engine inside live, which counts a market entry from the open of its bar (Live-Model-Decides-1). A running
+  book whose log holds such a day stops at the upgrade with "unexplained differences".
+
+### Check your old results: bands on funds that fell a million times, and averages of `ROC(V, 1)`
+
+- **`StdDev`, the Bollinger words and `Variance` were wrong in the newest years of funds that fell by about 200,000 times or more**: UVXY, SOXS, TECS, FAZ,
+  JDST, TOPS, SHIP, LUNC-USD, slightly SQQQ, BOIL and TZA, with a file that starts before about 2016 (LUNC-USD: before 2022). Remains of the first
+  prices, in the billions, stayed in the running sums. The sums now begin anew after each window, on both engines, at the same speed. Right after an
+  extreme jump inside the window itself a value can still be a little off. Other symbols move by less than a hundred-thousandth of the price.
+- **One day without volume emptied `MA(ROC(V, 1), 20)` for good**, also `Sum`, `EMA` and `StdDev` of it. `ROC` from a value of 0 is missing now, not infinite, so the
+  average comes back when that day has left the window. A plain `ROC(V, 1) > 50` was true on the day after a day without volume and is false now.
+- **You are affected if** a script uses a band or a deviation of prices on one of these symbols, or `ROC` of the volume. Test it again.
+
+### Check your old results: weekly and monthly strategies
+
+- **A weekly or monthly strategy that trades at the close left a freed place empty for a week or a month** on the Rust core. With `BarSize: Weekly` or
+  `Monthly`, `EntryTime: ThisClose`, `ExitTime: ThisClose` and all places taken, the next stock is now bought at the close that sells the old one, as the
+  Python engine and daily strategies did. Such tests show more trades and are more fully invested.
+- **A monthly stock strategy beside coins missed the months that begin on a weekend or holiday**, about a third of them. It buys at the stock's first
+  open of the month now, as it does without the coins and as `BarSize: Weekly` did.
+- **You are affected if** a script trades weekly or monthly at the close with a limit on its places, or buys stocks by the month in a list with coins.
+
+### Check your old results: target strategies written in Python
+
+- **`open_slip_bps` cost nothing in a target strategy** (`position_mode="target"`) and in `backtest_weights`. It is charged on every target fill now, at the open and
+  at the close, as `slippage_bps` was. `close_slip_bps` counts only for positions closed because the data end, so `backtest_weights` no longer takes it.
+- **A stop, target, entry or exit rule on a target strategy was thrown away without a word.** It is refused by name now: the target formula alone
+  decides the position. Scripts and portfolio files were refused already.
+- **A target strategy without `quantity_expr` put 95 percent into every symbol** on the Rust core. It is refused now, as on the Python engine.
+  A fixed weight written as `quantity=0.3` worked on the Rust core only; write it `quantity_expr="0.3"`.
+- **You are affected if** you write target strategies in Python and used one of these.
+
+### Check your old results: the overfit check of a search
+
+- **Settings that never trade no longer count in the overfit check** (PBO, the chance that a search's winner was luck). Each of them was
+  "beaten" by the winner, so a search on pure noise with as many idle settings as active ones read 0 % instead of about 50 %.
+- **You are affected if** a search had settings without a single trade, for example a strict corner of the grid. Run the check again: its
+  verdict can go from "robust" or "suspect" to "overfit". Searches in which every setting trades read as before.
+
+### Check your old results: the agent's report of an hourly run
+
+- **The page that `generate_html_report` makes from a stored run on hourly or minute bars shows the run's own numbers.** It counted every
+  bar as a day: a Sharpe of 2.8 read as 1.0, and the yearly return of a Python strategy could be many times too low.
+- **You are affected if** an agent made you a page of a run on bars shorter than a day. Make the page again; the stored run, its own numbers,
+  `photontest -test` and PhotonDesk were right.
+
+### Check your old results: scans of lists with young stocks
+
+- **A scan with a named average used it before it had its bars.** With `X: MA(C, 200)` and `Filter: C > X` a stock of 60 bars could be on the
+  list; with `Filter: C > MA(C, 200)` it never was. Both leave it out now. `Highest`, `Lowest` and `StdDev` were concerned too; `RSI`, `ATR`,
+  `EMA`, `Sum` and `ROC` were right.
+- **You are affected if** you scan symbols with fewer bars than the average is long. A price file shorter than the window gives an empty list
+  now, as in a test; `UseAvailableBars: True` brings the old rows back.
+
+### Shared pages
+
+- **A shared script could carry a family name:** of `C:\Users\Ann Lee\bars.csv` only `Ann` was cut. On Windows and Mac paths the whole name goes
+  now. If you shared such a script, delete the page and share it again.
+
+### Binance files (`binancevision:`)
+
+- **A test on perpetuals says for which coins and dates no funding is stored**, for example "BTCUSDT after 2026-01-15". It was charged as 0
+  without a word, which is what a price update without funding leaves behind. The numbers do not change; sync funding too and test again.
+- **Perpetual files since 2022 and spot files since 2025 can be read.** Every download of those years stopped with an error.
+
+### Scripts and the notes of a run
+
+- **The slower engine is quick again with an average, RSI or ATR of a plain price in an exit rule** beside `BarsHeld`; since 0.12.0 its time grew with
+  the square of the history (1,000 days of four stocks: 42 seconds, now 1.5). The trades are the same. A formula inside, such as
+  `MA((H + L) / 2, 5)`, is still read day by day.
+- **A pause after a sale that lets nothing in is said:** `EntrySkip: BarsSinceExit < 5` never buys, because `BarsSinceExit` has no value before
+  a stock's first exit. `-check` and the run say what to write: `NoNan(BarsSinceExit, 99)`. The same for `SetupSkip` and `EntrySetup`.
+- An `EntrySkip` that the slower engine cannot read, such as an average of `S.Equity`, skipped every entry without a word. The run's notes say so.
+- **A script that holds stocks for more than twice the account says so**, with the day and how many times: without a `Quantity` each position
+  takes the whole account, so eight stocks hold it eight times, and without `MarginIntPct` the borrowed money is free. `AccountType: Cash`
+  stops borrowing. No result changes.
+- **The order sheet of an `AccountType: Cash` script says when its limit and stop buys cost more than the money left** (`CASH:`), and to cancel
+  the rest when the money is used. The orders and the broker file are the same.
+- The first start of a script on paper says on how many mornings its test sells and buys the same stock at one open. On your own Alpaca account
+  that buy is lost.
+- A Python run that bought and still holds was told "no orders were accepted or filled". It says now that no trade was closed.
+
+### PhotonDesk
+
+- **Live, "By strategy": futures count with the value of a point.** Two MES with 10 points each showed 20,060 instead of 100. The profit of the
+  whole book was right, and no order used the wrong number.
+- **A `.py` file opened as a portfolio says in its notes that only its rules are sure to be read.** Its costs, options, capital, dates and data
+  have to be set; before, a strategy could win only because its costs were gone.
+- **"Delete script" says that the runs and notes of the script are deleted for good**, and that its file stays.
+- **By symbol, the bars and the table, writes the account's currency** instead of "$" when the script sets `Currency`.
+- After "Run each part alone", a sweep or an optimization a script opens on its own last run again, not on one of theirs.
+
+### Charts
+
+- `create_equity_chart` showed the worst fall 100 times too large (1004 % for 10.04 %) and called the yearly return "Total Return".
+- The charts of the monthly returns (with pandas 3) and of the spread of returns stopped with an error. They are drawn again.
+
 ## 0.13.0
 
 Released 2026-12-29.

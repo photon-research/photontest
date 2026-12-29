@@ -142,3 +142,54 @@ def test_a_later_missing_day_leaves_earlier_weekly_rows_unchanged(selector):
                                  1e5, {**options, "core": "python"})
     np.testing.assert_allclose(np.asarray(reference["equity_curve"])[:hole_row],
                                np.asarray(cut["equity_curve"])[:hole_row], rtol=1e-12)
+
+
+def _script(tmp_path, frame, strategy, core):
+    from photontest.realtest_execution import run_rts
+    frame.to_csv(tmp_path / "bars.csv", index=False)
+    path = tmp_path / "book.rts"
+    path.write_text(f"Settings:\n    DataFile: bars.csv\n    AccountSize: 100000\n    StartDate: {frame.date.min()}\n    EndDate: Latest\n{strategy}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_rts(path, engine_options={"core": core})
+    dates = sorted(set(frame.date))
+    return result, [(t["symbol"], dates[t["entry_date"]], dates[min(t["exit_date"], len(dates) - 1)]) for t in result.results[0]["trades"]]
+
+
+@pytest.mark.parametrize("core", ["rust_only", "python"])
+@pytest.mark.parametrize("clock, turn", [("Weekly", "2023-06-02"), ("Monthly", "2023-06-30")])
+def test_a_place_freed_at_the_close_is_taken_at_the_same_close(tmp_path, clock, turn, core):
+    """One place, held by A until June: B is bought at the close that sells A, not a week or a month later."""
+    days = pd.bdate_range("2023-01-02", "2023-12-29")
+    price = lambda symbol, month: (100 if month <= 5 else 90) if symbol == "A" else (50 if month < 5 else 60)
+    frame = pd.DataFrame([(f"{day:%Y-%m-%d}", symbol, *[price(symbol, day.month)] * 4, 1e6) for day in days for symbol in "AB"],
+                         columns="date symbol open high low close volume".split())
+    _, trades = _script(tmp_path, frame, f"""Strategy: S
+    Side: Long
+    BarSize: {clock}
+    EntrySetup: (Symbol = $A and C > 95) or (Symbol = $B and C > 55)
+    ExitRule: Symbol = $A and C < 95
+    EntryTime: ThisClose
+    ExitTime: ThisClose
+    QtyType: Percent
+    Quantity: 50
+    MaxPositions: 1
+""", core)
+    assert [(symbol, bought) for symbol, bought, _ in trades][1:] == [("B", turn)] and trades[0][2] == turn
+
+
+def test_a_monthly_stock_beside_a_coin_trades_in_months_that_begin_on_a_weekend(tmp_path):
+    """Bought at each month's first open and sold a month later, alone and beside a coin with weekends (on the Python engine)."""
+    stock, coin = (pd.DataFrame({"date": days.strftime("%Y-%m-%d"), "symbol": name, "open": 100., "high": 100., "low": 100., "close": 100., "volume": 1e6})
+                   for days, name in ((pd.bdate_range("2023-01-02", "2023-12-29"), "STK"), (pd.date_range("2023-01-02", "2023-12-31"), "COIN")))
+    strategy = """Strategy: S
+    Side: Long
+    BarSize: Monthly
+    EntrySetup: Symbol = $STK
+    ExitRule: BarsHeld >= 1
+    QtyType: Percent
+    Quantity: 50
+"""
+    _, alone = _script(tmp_path, stock, strategy, "rust")
+    _, beside = _script(tmp_path, pd.concat([stock, coin]).sort_values(["date", "symbol"]), strategy, "rust")
+    assert [bought for _, bought, _ in beside] == [bought for _, bought, _ in alone] and len(alone) > 4

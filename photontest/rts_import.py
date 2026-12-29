@@ -7976,6 +7976,11 @@ def _runtime_form_notes(cfg: dict[str, Any], static_context: dict[str, Any]) -> 
                     "(a count that changes per bar is not supported here)",
                     value))
                 break
+    for owner, field_name, value in roots:  # a stock never sold has no BarsSinceExit, and a missing value lets no entry through
+        text = str(value).casefold().replace("_", "")
+        if field_name in {"entry_setup", "setup_skip", "entry_skip"} and "barssinceexit" in text and not re.search(r"\b(nonan|nz|isnan)\s*\(", text):
+            out.append(_cn("warning", owner, field_name, "BarsSinceExit has no value before a stock's first exit, and a formula without a value "
+                           "buys nothing: write NoNan(BarsSinceExit, 99)", value))
     return out
 
 

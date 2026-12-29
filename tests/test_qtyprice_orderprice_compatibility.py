@@ -59,7 +59,8 @@ def _run_gap_strategy(*, qty_price: str | None, with_protection: bool = False) -
         entry_setup="BarTime == 900 or BarTime == 1200",
         entry_limit="C + 30",
         max_positions=1,
-        exit_stop="FillPrice * 0.9" if with_protection else None,
+        # native reads FillPrice as the order's price on the entry bar (kept different since 0.13.1), here written out
+        exit_stop="if(BarsHeld == 0, C + 30, FillPrice) * 0.9" if with_protection else None,
         exit_rule="bars_held >= 1",
         exit_time="next_open",
         commission_fixed=0.0,

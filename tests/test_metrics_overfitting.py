@@ -100,6 +100,15 @@ def test_pbo_discriminates_noise_from_genuine_edge():
     assert float(np.mean(noise_pbos)) > float(np.mean(edge_pbos)) + 0.2
 
 
+def test_pbo_does_not_rank_settings_that_never_trade():
+    noise = np.random.default_rng(6).normal(0.0, 0.01, size=(240, 6))
+    alone = OF.probability_of_backtest_overfitting(noise, n_splits=8)["pbo"]
+    with_idle = OF.probability_of_backtest_overfitting(np.c_[noise, np.zeros((240, 6))], n_splits=8)["pbo"]
+    assert alone > 0 and with_idle == alone
+    one = OF.probability_of_backtest_overfitting(np.c_[noise[:, :1], np.zeros((240, 6))], n_splits=8)
+    assert one["status"] == "insufficient_data" and one["pbo"] is None
+
+
 def test_pbo_insufficient_data():
     res = OF.probability_of_backtest_overfitting(np.zeros((3, 1)), n_splits=8)
     assert res["status"] == "insufficient_data" and res["pbo"] is None

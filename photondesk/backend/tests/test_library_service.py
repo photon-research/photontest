@@ -288,3 +288,11 @@ def test_load_pts_file(service):
     assert pc is not None
     assert pc["name"] == "Sample Portfolio"
     assert "Portfolio: Sample Portfolio" in result["source_text"]
+
+
+def test_a_py_file_says_what_was_not_read(service):
+    """Costs, options, capital, dates and data of the file's own run are not, or not all, taken over."""
+    result = service.load("builtin", "simple.py")
+    assert result["error"] is None
+    said = "Only the rules are sure to come from this .py file. Its costs, options, capital, dates and data were not read"
+    assert result["metadata"]["description"].startswith(said) and said in result["source_text"]

@@ -880,6 +880,10 @@ def _eval_expr_over_scalar_bars(expr: Expr, ctx: "BarContext") -> np.ndarray:
             break
     if length is None:
         raise ExpressionError("Rolling function could not infer series length")
+    if isinstance(expr, Variable) and expr.name.lower() not in _SPECIAL_NAMES:  # a plain column is read at once
+        column = ctx.data_arrays.get(expr.name)
+        if isinstance(column, np.ndarray) and column.shape == (length,):
+            return column.astype(np.float64)[:, None]
 
     vals = np.empty((int(length), 1), dtype=np.float64)
     vals[:] = np.nan

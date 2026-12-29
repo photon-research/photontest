@@ -128,8 +128,8 @@ def deflated_sharpe_ratio(returns: Sequence[float], trial_sharpes: Sequence[floa
 # --------------------------- PBO via CSCV ---------------------------
 
 def _sharpe_per_column(mat: np.ndarray) -> np.ndarray:
-    """Per-period Sharpe of each column (config) over the given rows. Zero-variance => -inf so it
-    can never be picked as IS-best nor inflate an OOS rank."""
+    """Per-period Sharpe of each column (config) over the given rows. Zero-variance (a setting that
+    never traded there) => -inf: no score, so it is never picked as IS-best and not ranked."""
     mu = np.mean(mat, axis=0)
     sd = np.std(mat, axis=0, ddof=1)
     out = np.full(mat.shape[1], -np.inf, dtype=np.float64)
@@ -150,7 +150,8 @@ def probability_of_backtest_overfitting(returns_matrix, n_splits: int = 16,
 
     The OOS relative rank is rank/N (MET-00). Under pure noise the IS-best's OOS rank is uniform on
     1..N, so the null PBO is floor(N/2)/N: 0.5 for even N but 1/3, 0.4, 0.43 for N = 3, 5, 7 (odd N
-    reads less overfit than it is). rank/(N+1) is biased by the same amount the other way (2/3,
+    reads less overfit than it is). N counts the configs with a score in the split's OOS half: one that
+    never trades beats nobody and is beaten by nobody. rank/(N+1) is biased by the same amount the other way (2/3,
     0.6, 0.57), so neither is changed to; a 2,000-draw null simulation for N = 2..8 confirmed both.
     Returns a dict (JSON-safe); status='insufficient_data' if too small."""
     M = np.asarray(returns_matrix, dtype=np.float64)
@@ -177,8 +178,11 @@ def probability_of_backtest_overfitting(returns_matrix, n_splits: int = 16,
         if not np.any(np.isfinite(is_perf)):
             continue
         n_star = int(np.nanargmax(np.where(np.isfinite(is_perf), is_perf, -np.inf)))
-        # relative OOS rank of the IS-best config in (0,1)
-        rank = float(np.sum(oos_perf <= oos_perf[n_star])) / float(N)
+        scored = oos_perf[np.isfinite(oos_perf)]
+        if not np.isfinite(oos_perf[n_star]) or scored.size < 2:
+            continue
+        # relative OOS rank of the IS-best config in (0,1), among the configs with a score there
+        rank = float(np.sum(scored <= oos_perf[n_star])) / float(scored.size)
         rank = min(max(rank, 1e-9), 1.0 - 1e-9)
         logits.append(math.log(rank / (1.0 - rank)))
     if not logits:

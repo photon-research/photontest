@@ -81,6 +81,33 @@ def test_prepared_stddev_is_bottleneck_move_std(quantity, available):
             capital=1e9)
 
 
+def _fallen_frame():
+    """A fund after many reverse splits: from 1e11 down to about 10 in 400 bars, then sideways (UVXY, SOXS, TECS)."""
+    rng = np.random.default_rng(3)
+    close = np.concatenate([np.geomspace(1e11, 10, 400), 10 + rng.normal(0, 0.5, 300)])
+    dates = pd.date_range("2010-01-01", periods=len(close), freq="D")
+    volume = np.where(np.arange(len(close)) == 100, 0.0, 1e6 + 1e5 * np.sin(np.arange(len(close))))  # one empty day
+    return pd.DataFrame({"O": close, "H": close * 1.01, "L": close * 0.99, "C": close, "V": volume},
+                        index=pd.MultiIndex.from_product([dates, ["AAA"]], names=["date", "symbol"]))
+
+
+@pytest.mark.parametrize("quantity, right", [
+    ("StdDev(C,20) * 1000", lambda c, v: 1000 * np.std(c)), ("StdDev(C*1,20) * 1000", lambda c, v: 1000 * np.std(c)),
+    ("BBTop(20,2) * 100", lambda c, v: 100 * (np.mean(c) + 2 * np.std(c))), ("X * 1000", lambda c, v: 1000 * np.std(c)),
+    ("MA(ROC(V,1),20) + 100", lambda c, v: 100 + np.mean(100 * (v[1:] / v[:-1] - 1)))])
+def test_a_price_or_an_empty_day_of_long_ago_leaves_nothing_in_todays_window(quantity, right):
+    frame = _fallen_frame()
+    options = {**BASE, "use_available_bars": False, "library": {"X": "StdDev(C,20)"}}
+    for engine in ("python", "rust_only"):
+        rows = _rows(run_backtest(_strategy(quantity_expr=quantity, entry_setup="BarNum > 450"), frame, 1e9, {**options, "core": engine}))
+        trades = rows[-1]["trades"]
+        assert len(trades) > 50
+        for trade in trades:
+            signal = int(trade["entry_date"]) - 1
+            close, volume = (frame[name].to_numpy()[signal - 19 - (name == "V"):signal + 1] for name in "CV")
+            assert trade["shares"] == pytest.approx(right(close, volume), rel=1e-4)
+
+
 @pytest.mark.parametrize("available", [False, True])
 def test_prepared_stddev_follows_the_dense_grid_row_of_a_late_listing(available):
     _strict(lambda: [_strategy(quantity_expr="StdDev(C,5) * 100000", max_positions=2)], _thousand_frame(400, late=37),

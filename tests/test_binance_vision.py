@@ -796,3 +796,14 @@ class TestBinanceVisionNetworkTests:
         assert "BTCUSDT" in df.index.get_level_values("symbol")
         
         paths.clear_data_dir_cache()
+
+
+@pytest.mark.parametrize("interval,column", [("1d", "date"), ("5m", "timestamp")])
+def test_parses_newer_files_with_a_header_line_or_microseconds(interval, column):
+    header = b"open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n"
+    old = b"1735689600000,10,12,9,11,1000,1735775999999,11000,5,500,5500,0\n"
+    micro = b"1735689600000000,10,12,9,11,1000,1735775999999999,11000,5,500,5500,0\n"
+    expected = parse_kline_csv(old, interval)
+    assert str(expected.index[0])[:10] == "2025-01-01" and expected.index.name == column
+    for newer in (header + old, micro, header + micro):
+        pd.testing.assert_frame_equal(parse_kline_csv(newer, interval), expected)

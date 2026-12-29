@@ -260,6 +260,7 @@ def _run_scan(
     cache = _as_cache(data)
     opts = dict(options or {})
     use_available_bars = bool(opts.get('rt_library_use_available_bars', opts.get('use_available_bars', False)))
+    windows = bool(opts.get('rt_library_use_available_bars', opts.get('use_available_bars', True)))  # of the named columns
     user_library = dict(opts.get("library") or {})
     user_library.update(library or {})
     column_positions = {
@@ -319,7 +320,7 @@ def _run_scan(
         data_columns = {str(name).lower() for name in base}
         base.update({
             key: value for key, value in compute_indicators(
-                cache, indicator_requests, use_available_bars=True,
+                cache, indicator_requests, use_available_bars=windows,
                 roc_use_available_bars=roc_use_available_bars,
             ).items() if str(key).lower() not in data_columns
         })
@@ -329,7 +330,7 @@ def _run_scan(
         rewritten_user_library,
         base,
         symbols=cache.symbols,
-        use_available_bars=True,
+        use_available_bars=windows,
         roc_use_available_bars=roc_use_available_bars,
     )
     available = {str(name).lower() for name in matrices}

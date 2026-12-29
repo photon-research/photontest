@@ -95,8 +95,9 @@ def test_combined_net_caps_match():
                            "max_gross_exposure": 0.6}}
     reference, _ = _parity(_book(), frame, {**OPTIONS, "stats_groups": groups})
     uncapped = run_backtest(_book(), frame, 100000.0, {**OPTIONS, "core": "python", "bar_core": "off"})
-    count = lambda rows: sum(len(r.get("trades") or []) for r in rows if r.get("strategy_name") != "PORTFOLIO")
-    assert count(reference) < count(uncapped), "the net band must bind in this case"
+    entries = lambda rows: {(r["strategy_name"], t["symbol"], t["entry_date"]) for r in rows if r.get("strategy_name") != "PORTFOLIO"
+                            for t in r.get("trades") or []}
+    assert len(entries(uncapped) - entries(reference)) > 20, "the net band must bind in this case"
 
 
 def test_daily_setup_gates_hourly_entries_match():

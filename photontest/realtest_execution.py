@@ -1901,11 +1901,13 @@ def _with_script_columns(script_options: Mapping[str, Any] | None, given: Mappin
 def _causal_check_off_lines(results: Sequence[Mapping[str, Any]], *, learn: bool = True) -> tuple[str, ...]:
     """The engine's info lines for the RTS notes the CLI and MCP summaries show: the look-ahead check off or passed and,
     unless ``learn`` is False, the Learn step's notes (handlers named ``learn_...``, for example a row cap or pending
-    labels), what a weights book asked for and the account did not hold (``weights_...``), and entries lost for want of a
-    next bar."""
-    return tuple(dict.fromkeys(str(detail.get('message', '')) for result in results
+    labels), what a weights book asked for and the account did not hold (``weights_...``), entries lost for want of a
+    next bar, and an EntrySkip that could not be read."""
+    unread = 'EntrySkip of {strategy} could not be read, so its entries were skipped: {message}'
+    return tuple(dict.fromkeys(unread.format_map(detail) if detail.get('handler') == 'entry_skip_eval' else str(detail.get('message', ''))
+                               for result in results
                                for detail in result.get('build_warning_details') or ()
-                               if detail.get('handler') in ('causal_check_off', 'causal_check_passed')
+                               if detail.get('handler') in ('causal_check_off', 'causal_check_passed', 'entry_skip_eval')
                                or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_', 'dropped_entries', 'data_notice'))))
 
 
@@ -2024,6 +2026,7 @@ def _strategy_from_dict(payload: Mapping[str, Any], *, parameters: Mapping[str, 
     fields = {item.name for item in dataclass_fields(AdvancedStrategy)
               if item.init and item.name != "parameters" and not item.name.startswith("_")}
     kwargs = {key: payload[key] for key in fields if key in payload}
+    kwargs = {**({"entry_setup": "", "exit_rule": ""} if payload.get("position_mode") == "target" else {}), **kwargs}
     kwargs.setdefault("entry_setup", "False")
     kwargs.setdefault("exit_rule", "False")
     kwargs.setdefault("side", "long")
@@ -5405,6 +5408,14 @@ def _run_rts_orders(source, authored, bindings, output_dir, *, index, default_da
     gone = basket.held_when_prices_ended(results, ended)
     if yahoo_symbols(spec.data_source) and (settles := close_settles(last.tz_localize(None).normalize())) and _utc_now() < settles:
         gone = [*gone, f"Yahoo's closes of {last:%m/%d/%y} may still move until {settles.to_pydatetime().astimezone():%H:%M} here, so make this sheet again then."]
+    buys = [row for row in rows if row['action'] == 'entry' and row['side'] == 'long' and row['boundary'] != 'close']
+    if config['engine_options'].get('account_type') == 'cash' and not whole.get('currency') and any(row['order_type'] != 'market' for row in buys):
+        cost = sum(map(basket._entry_value, buys))
+        left = whole['equity_curve'][-2] * (1 - whole['long_exposure_frac'][-2]) + sum(
+            basket._entry_value(row) for row in rows if (row['action'], row['side'], row['order_type'], row['boundary']) == ('exit', 'long', 'market', 'open'))
+        if cost > 1.01 * left:
+            gone = [*gone, f"CASH: these {len(buys)} buys cost ${cost:,.0f} and the account has about ${max(left, 0):,.0f} for them. "
+                           "When the money is used, cancel the rest; the test does so too."]
     if money := whole.get('currency'):  # the last row is the made-up bar: its rate is the last known one
         gone = [*gone, f"The account counts in {money['account']}, the prices here are in each stock's own currency. Sizes use the rates of {last:%m/%d/%y}: "
                        + ', '.join(f"1 {code} = {rates[-2]:.5g} {money['account']}" for code, rates in money['rates'].items())]

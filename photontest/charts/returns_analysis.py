@@ -330,7 +330,7 @@ class ReturnsChart(ChartEngine):
         returns_series = pd.Series(calc.returns, index=dates)
         
         # Resample to monthly returns
-        monthly_returns = (1 + returns_series).resample('M').prod() - 1
+        monthly_returns = (1 + returns_series).resample('ME').prod() - 1
         monthly_returns *= 100  # Convert to percentage
         
         if len(monthly_returns) < 2:
@@ -469,7 +469,7 @@ class ReturnsChart(ChartEngine):
         self.add_watermark(fig)
         return fig
     
-    def _add_normal_overlay(self, fig: go.Figure, returns: np.ndarray, row: int = 1, col: int = 1):
+    def _add_normal_overlay(self, fig: go.Figure, returns: np.ndarray, row: int | None = None, col: int | None = None):
         """Add normal distribution overlay to histogram"""
         mu, sigma = np.mean(returns), np.std(returns)
         if (not np.isfinite(mu)) or (not np.isfinite(sigma)) or sigma == 0:

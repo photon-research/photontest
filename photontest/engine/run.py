@@ -2499,7 +2499,7 @@ def _say_data_notices(results: Any, options: Mapping[str, Any] | None, strategie
     """What a run found in the data, the same on both engines: one warning for each of the first three symbols whose data ended
     before the test, and one for all entries lost because their symbol had no next bar."""
     from photontest.data_sources.symbol_info import foreign_currency_line
-    from photontest.engine.results import DataNotice, big_contract_line, dropped_entries_lines, empty_days_line
+    from photontest.engine.results import DataNotice, big_contract_line, borrowed_line, dropped_entries_lines, empty_days_line
 
     if (options or {}).get("_live_step"):
         return results
@@ -2510,7 +2510,7 @@ def _say_data_notices(results: Any, options: Mapping[str, Any] | None, strategie
     marked = (options or {}).get("instrument_metadata_by_symbol") if sleeves and not (options or {}).get("currency") else None
     present = getattr(getattr(data, "index", None), "levels", (None, marked))[1] if marked else ()
     foreign = foreign_currency_line({symbol: marked[symbol] for symbol in present if symbol in marked})
-    for line in filter(None, [big_contract_line(book, options or {}), empty_days_line(sleeves, data), foreign]):
+    for line in filter(None, [big_contract_line(book, options or {}), borrowed_line(book, options or {}), empty_days_line(sleeves, data), foreign]):
         for row in rows:
             row.update({key: [*(row.get(key) or ()), {"stage": "info", "handler": "data_notice", "exception_type": "Info", "message": line}]
                         for key in ("warning_events", "build_warning_details")})

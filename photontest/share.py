@@ -44,7 +44,8 @@ _AMOUNT_KEYS = re.compile(r"^(account|starting|initial|start)?(size|capital|equi
 # A setting whose value is a full path goes out as the file name only.
 _ABSOLUTE_PATH = re.compile(r"^(~|/|[A-Za-z]:[\\/]|\\\\)")
 # A file path inside someone's home folder: the user name is cut, the rest stays readable.
-_HOME_PATH = re.compile(r"(/home/|/Users/|[A-Za-z]:\\Users\\)[^/\\\s\"']+")
+# Windows and Mac names may hold a space: there, all up to the next slash is the name.
+_HOME_PATH = re.compile(r"((?:/Users/|[A-Za-z]:\\Users\\)[^/\\\r\n\"']+(?=[/\\])|(?:/home/|/Users/|[A-Za-z]:\\Users\\)[^/\\\s\"']+)")
 # Script lines that write files. ``rerun`` refuses a downloaded script that has one.
 WRITES_FILES = re.compile(r"^\s*(Save\w*As|ResultsFile|SaveChartsTo)\s*:", re.IGNORECASE | re.MULTILINE)
 _WRITE_KEY = re.compile(r"^(save\w*as|resultsfile|savechartsto)$", re.IGNORECASE)

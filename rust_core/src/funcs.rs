@@ -385,87 +385,16 @@ fn rolling(x: &[f64], w: usize, available: bool, mean: bool) -> Vec<f64> {
     }).collect()
 }
 
-/// shared_indicators._roll_std_2d (a strict Library call's f64 post-process): population standard deviation from
-/// running sums of the non-missing values in the window; a full window, or at least two values with available bars;
-/// a one-bar window is missing.
-fn population_std(x: &[f64], w: usize, available: bool) -> Vec<f64> {
-    let n = x.len();
-    let (mut sum, mut square, mut count) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0usize; n + 1]);
-    for i in 0..n {
-        let v = if x[i].is_nan() { 0.0 } else { x[i] };
-        sum[i + 1] = sum[i] + v;
-        square[i + 1] = square[i] + v * v;
-        count[i + 1] = count[i] + usize::from(!x[i].is_nan());
-    }
-    (0..n).map(|i| {
-        let a = (i + 1).saturating_sub(w);
-        let cnt = count[i + 1] - count[a];
-        if w <= 1 || !(cnt == w || (available && cnt >= 2)) { return f64::NAN; }
-        let (s, s2) = if i + 1 > w { (sum[i + 1] - sum[a], square[i + 1] - square[a]) } else { (sum[i + 1], square[i + 1]) };
-        let mean = s / cnt as f64;
-        let var = s2 / cnt as f64 - mean * mean;
-        (if var > 0.0 { var } else { 0.0 }).sqrt()
-    }).collect()
-}
-
-/// indicators_v2.stddev_2d (the prepared indicator): bottleneck move_std (ddof 0, min_count 2 with available bars,
-/// else the window), statement for statement. Its phases follow the dense grid row, which is `first_row + k` for
-/// slice row k (the rows before hold NaN). A one-bar window is 0 on every row.
-fn move_std(x: &[f64], w: usize, available: bool, first_row: usize) -> Vec<f64> {
-    if w <= 1 { return vec![0.0; x.len()]; }
-    let min_count = if available { 2 } else { w };
-    let (mut amean, mut assqdm, mut count) = (0.0f64, 0.0f64, 0usize);
-    // Set when the grid leaves the first window; a slice starting later found no values there.
-    let mut count_inv = 1.0 / 0.0;
+/// indicators_v2._window_std: Bottleneck's move_std begun anew at every `w`-th grid row from the `w - 1` rows before it,
+/// so a price of long ago (a fund that fell a million times) leaves nothing in today's deviation. Slice row k is grid
+/// row `first_row + k`; the rows before hold NaN.
+fn window_std(x: &[f64], w: usize, available: bool, first_row: usize) -> Vec<f64> {
+    let (end, min_count) = (first_row + x.len(), if available { 2 } else { w });
     let mut out = Vec::with_capacity(x.len());
-    for (k, &ai) in x.iter().enumerate() {
-        let index = first_row + k;
-        if index < w {
-            if !ai.is_nan() {
-                count += 1;
-                let delta = ai - amean;
-                amean += delta / count as f64;
-                assqdm += delta * (ai - amean);
-            }
-            if index + 1 < min_count { out.push(f64::NAN); continue; }
-            out.push(if count >= min_count {
-                if assqdm < 0.0 { assqdm = 0.0; }
-                (assqdm / count as f64).sqrt()
-            } else { f64::NAN });
-            continue;
-        }
-        if index == w { count_inv = 1.0 / count as f64; }
-        let aold = if k >= w { x[k - w] } else { f64::NAN };
-        if !ai.is_nan() {
-            if !aold.is_nan() {
-                let delta = ai - aold;
-                let aold = aold - amean;
-                amean += delta * count_inv;
-                let ai = ai - amean;
-                assqdm += (ai + aold) * delta;
-            } else {
-                count += 1;
-                count_inv = 1.0 / count as f64;
-                let delta = ai - amean;
-                amean += delta * count_inv;
-                assqdm += delta * (ai - amean);
-            }
-        } else if !aold.is_nan() {
-            count -= 1;
-            count_inv = 1.0 / count as f64;
-            if count > 0 {
-                let delta = aold - amean;
-                amean -= delta * count_inv;
-                assqdm -= delta * (aold - amean);
-            } else {
-                amean = 0.0;
-                assqdm = 0.0;
-            }
-        }
-        out.push(if count >= min_count {
-            if assqdm < 0.0 { assqdm = 0.0; }
-            (assqdm * count_inv).sqrt()
-        } else { f64::NAN });
+    for block in (first_row / w * w..end).step_by(w) {
+        let from = (block + 1).saturating_sub(w);
+        let rows: Vec<f64> = (from..end.min(block + w)).map(|r| if r < first_row { f64::NAN } else { x[r - first_row] }).collect();
+        out.extend_from_slice(&bottleneck_move_std(&rows, w, min_count)[block.max(first_row) - from..]);
     }
     out
 }
@@ -473,7 +402,7 @@ fn move_std(x: &[f64], w: usize, available: bool, first_row: usize) -> Vec<f64> 
 /// Bottleneck 1.6 move_sum / move_mean (indicators_v2.sma_2d and roll_sum_2d), statement for statement: the window
 /// sum is a running `asum += ai - aold`, NaN skipped; a value once `min_count` values are in the window. The mean
 /// divides by the count in the first window (`asum / count`) and multiplies by `1.0 / count` after it. Its phases
-/// follow the dense grid row, `first_row + k` for slice row k (the rows before hold NaN), as move_std's do.
+/// follow the dense grid row, `first_row + k` for slice row k (the rows before hold NaN), as window_std's do.
 fn bn_move(x: &[f64], w: usize, available: bool, first_row: usize, mean: bool) -> Vec<f64> {
     let min_count = if available { 1 } else { w };
     let (mut asum, mut count) = (0.0f64, 0usize);
@@ -1038,25 +967,15 @@ pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
             // move_std, min_count 1 and 2 with available bars, else the window), in float64.
             if w <= 1 { return Ok(x.to_vec()); }
             let mid = bn_move(x, w, options.available, first_row, true);
-            let sd = move_std(x, w, options.available, first_row);
+            let sd = window_std(x, w, options.available, first_row);
             return Ok(mid.iter().zip(sd).map(|(&m, s)| if name == "bbtop" { m + k * s } else { m - k * s }).collect());
         }
         let mean = rolling(x, w, options.available, true);
-        let (mut sum, mut square, mut count) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0usize; n + 1]);
-        for i in 0..n {
-            let v = if x[i].is_nan() { 0.0 } else { x[i] };
-            sum[i + 1] = sum[i] + v;
-            square[i + 1] = square[i] + v * v;
-            count[i + 1] = count[i] + (!x[i].is_nan()) as usize;
-        }
+        let sd = window_std(x, w, options.available, first_row);
         // shared_indicators.py:2081-2110: population variance, then cache dtype before band arithmetic.
         return Ok((0..n).map(|i| {
-            let a = (i + 1).saturating_sub(w);
-            let cnt = count[i + 1] - count[a];
-            if w <= 1 || n < w || !(cnt == w || (options.available && cnt >= 2)) { return f64::NAN; }
-            let avg = (sum[i + 1] - sum[a]) / cnt as f64;
-            let var = (square[i + 1] - square[a]) / cnt as f64 - avg * avg;
-            let sd = var.max(0.0).sqrt() as f32;
+            if w <= 1 || n < w { return f64::NAN; }
+            let sd = sd[i] as f32;
             let mid = mean[i] as f32;
             if name == "bbtop" { (mid + sd * k as f32) as f64 } else { (mid - sd * k as f32) as f64 }
         }).collect());
@@ -1154,8 +1073,9 @@ pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
                     _ if i >= w => i - w,
                     _ => return f64::NAN,
                 };
+                if x[back] == 0. { return f64::NAN; }  // not infinite: that would stay in every running sum
                 if options.precomputed {
-                    if x[back] == 0. { f64::NAN } else { (x[i] - x[back]) / x[back] * 100. }
+                    (x[i] - x[back]) / x[back] * 100.
                 } else { (x[i] / x[back] - 1.) * 100. }
             }).collect()
         }
@@ -1167,8 +1087,8 @@ pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
         }
         "adx" => adx(&cols[0], &cols[1], &cols[2], w, options),
         "cci" => cci(&cols[0], &cols[1], &cols[2], w, options, first_row),
-        "stddev" if options.precomputed => move_std(x, w, available, first_row),
-        "stddev" => population_std(x, w, available),
+        "stddev" if w <= 1 => vec![if options.precomputed { 0.0 } else { f64::NAN }; n],
+        "stddev" => window_std(x, w, available, first_row),
         "percentrank" => percentrank(x, w, false, false),
         "rt_percentrank" => percentrank(&values, w, true, options.available_count),
         _ => return Err(format!("function {name} is not implemented")),
@@ -1444,21 +1364,27 @@ mod tests {
     /// A slice starting at grid row r runs bottleneck's phases as the dense column with r leading NaNs does
     /// (the f64 state differs otherwise: a/n in the first window, a*(1/n) after it).
     #[test]
-    fn move_std_slice_matches_the_nan_padded_dense_column_bitwise() {
+    fn window_std_slice_matches_the_nan_padded_dense_column_bitwise() {
         let mut seed = 99u64;
         let mut next = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                             (seed >> 11) as f64 / (1u64 << 53) as f64 };
         let mut differs_without_offset = false;
         for &(late, w) in &[(3usize, 5usize), (5, 5), (37, 5), (2, 20), (60, 20)] {
             let x: Vec<f64> = (0..300).scan(1000.0, |c, i| { *c += next() - 0.5;
-                Some(if i % 41 == 7 { f64::NAN } else { *c as f32 as f64 }) }).collect();
+                Some(if i % 41 == 7 || (38..42).contains(&i) { f64::NAN } else { *c as f32 as f64 }) }).collect();
             let mut padded = vec![f64::NAN; late];
             padded.extend(&x);
             for available in [false, true] {
-                let dense = move_std(&padded, w, available, 0);
-                let slice = move_std(&x, w, available, late);
+                let dense = window_std(&padded, w, available, 0);
+                let slice = window_std(&x, w, available, late);
                 assert!(dense[late..].iter().zip(&slice).all(|(a, b)| a.to_bits() == b.to_bits()), "{late} {w}");
-                differs_without_offset |= move_std(&x, w, available, 0).iter().zip(&slice)
+                for (i, &got) in window_std(&x, w, available, 0).iter().enumerate() {  // each window on its own, holes too
+                    let v: Vec<f64> = x[(i + 1).saturating_sub(w)..=i].iter().copied().filter(|v| !v.is_nan()).collect();
+                    if v.len() < if available { 2 } else { w } { assert!(got.is_nan()); continue; }
+                    let mean = v.iter().sum::<f64>() / v.len() as f64;
+                    assert!((got - (v.iter().map(|a| (a - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt()).abs() < 1e-9, "{w} {i}");
+                }
+                differs_without_offset |= window_std(&x, w, available, 0).iter().zip(&slice)
                     .any(|(a, b)| a.to_bits() != b.to_bits());
             }
         }

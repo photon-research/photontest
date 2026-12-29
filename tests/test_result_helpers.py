@@ -150,3 +150,10 @@ def test_result_row_kind_names_the_account_leftover_cash_trackers_and_strategies
     assert result_row_kind({"strategy_name": "Spy", "is_tracker": True}) == "tracker"
     assert result_row_kind({"strategy_name": "Portfolio"}) == "strategy"  # a strategy the user named so
     assert result_row_kind("UNALLOCATED_CASH") == "leftover_cash"
+
+
+def test_a_position_still_open_is_not_called_an_order_that_did_not_fill():
+    strategy = AdvancedStrategy(name="hold", side="long", entry_setup="C > 0", exit_rule="C < 0", max_positions=1, qty_type="percent", quantity=0.5)
+    result = photontest.run_backtest(strategy, make_ohlcv(n_bars=8, symbols=("AAA",), seed=7), 10_000.0, {"liquidate_on_end": False})
+    assert not result["trades"] and max(result["gross_exposure_frac"]) > 0
+    assert "no trade was closed" in photontest.summary(result) and "no orders" not in photontest.summary(result)

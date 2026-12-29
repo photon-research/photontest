@@ -67,3 +67,12 @@ def test_returns_chart_intraday_uses_metric_daily_dates_not_raw_bar_dates():
     # If raw bar dates were used, timestamps would include HH:MM.
     # Metric daily dates should format as YYYY-MM-DD only.
     assert " " not in str(returns_trace.x[0])
+
+
+def test_the_monthly_and_the_distribution_chart_are_drawn():
+    dates = pd.bdate_range("2024-01-02", periods=60)
+    result = {"strategy_name": "s", "equity_curve": [100000.0 * (1.001 if i % 2 else 0.9995) ** i for i in range(60)],
+              "daily_dates": dates.date.tolist(), "bar_dates": list(dates), "trades": []}
+    chart = ReturnsChart()
+    assert len(chart.create_monthly_returns_heatmap(result).data) == 1
+    assert [trace.name for trace in chart.create_returns_distribution(result).data][-1] == "Normal Distribution"

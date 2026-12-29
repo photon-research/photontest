@@ -10357,20 +10357,18 @@ fn set_levels(cx: &Ctx, t: usize, local: &Local, pos: &mut Book, plan: &crate::c
                     }
                 } else if entry_bar { prev.map(|q| q.min(p.src)).or(Some(p.src)) } else { prev };
                 let bars = cx.bars_held(&p, si, j, t);
-                let mut ctx = PosCtx { bars_held: bars, fill_price: if entry_bar { p.raw_fill } else { p.fill_price }, shares: p.shares,
+                let mut ctx = PosCtx { bars_held: bars, fill_price: p.fill_price, shares: p.shares,
                     fill_value: (p.shares * p.fill_price * cx.pv_in(j, &p)).abs(), is_exit: 1.0, side, ..PosCtx::default() };
                 if cx.levels_read_book { cx.level_exposure(&mut ctx); }
                 // [PY] _ib_levels: each level, then its ExitQty only for a level that rests; a level whose key did not
-                // change keeps its frozen value and ExitQty. The ExitQty reads the actual fill (FillPrice, [PY]
-                // _formula_fill_price), never a level's order-price anchor (W2-0b R1).
-                let qty_ctx = PosCtx { fill_price: p.fill_price, ..ctx };
+                // change keeps its frozen value and ExitQty. Both read the price paid (FillPrice).
                 let (stop, stop_qty) = if stale_stop {
                     let stop = cx.resting_level(k, 0, stop_id, fbar, i, t, &ctx, pos)?;
-                    (stop, if stop.is_some() { cx.exit_qty(k, "stop", fbar, &qty_ctx, pos)? } else { 1.0 })
+                    (stop, if stop.is_some() { cx.exit_qty(k, "stop", fbar, &ctx, pos)? } else { 1.0 })
                 } else { (p.levels.0, p.level_qty.0) };
                 let (limit, limit_qty) = if stale_limit {
                     let limit = cx.resting_level(k, 1, limit_id, fbar, i, t, &ctx, pos)?;
-                    (limit, if limit.is_some() { cx.exit_qty(k, "limit", fbar, &qty_ctx, pos)? } else { 1.0 })
+                    (limit, if limit.is_some() { cx.exit_qty(k, "limit", fbar, &ctx, pos)? } else { 1.0 })
                 } else { (p.levels.1, p.level_qty.1) };
                 let (levels, quantities) = ((stop, limit), (stop_qty, limit_qty));
                 if let Some(q) = pos.get_mut(k) {
@@ -10382,19 +10380,13 @@ fn set_levels(cx: &Ctx, t: usize, local: &Local, pos: &mut Book, plan: &crate::c
             }
         } else {
             let held = cx.bars_held(&p, si, j, t);
-            let fill_price = if entry_bar {
-                if st.scheduled { p.raw_fill } else { p.anchor }
-            } else { p.fill_price };
-            let mut ctx = PosCtx { bars_held: held, fill_price,
+            let mut ctx = PosCtx { bars_held: held, fill_price: p.fill_price,
                 shares: p.shares, fill_value: (p.shares * p.fill_price * cx.pv_in(j, &p)).abs(), is_exit: 1.0, side, ..PosCtx::default() };
                 if cx.levels_read_book { cx.level_exposure(&mut ctx); }
-            // the ExitQty reads the actual fill, the level the order's anchor (W2-0b R1: "45 / FillPrice" on a
-            // limit filled at 90 below its 100 is 50 shares of 100 on every core and live)
-            let qty_ctx = PosCtx { fill_price: p.fill_price, ..ctx };
             let stop = cx.resting_level(k, 0, stop_id, prev, i, t, &ctx, pos)?;
-            let stop_qty = if stop.is_some() { cx.exit_qty(k, "stop", prev, &qty_ctx, pos)? } else { 1.0 };
+            let stop_qty = if stop.is_some() { cx.exit_qty(k, "stop", prev, &ctx, pos)? } else { 1.0 };
             let limit = cx.resting_level(k, 1, limit_id, prev, i, t, &ctx, pos)?;
-            let limit_qty = if limit.is_some() { cx.exit_qty(k, "limit", prev, &qty_ctx, pos)? } else { 1.0 };
+            let limit_qty = if limit.is_some() { cx.exit_qty(k, "limit", prev, &ctx, pos)? } else { 1.0 };
             (stop, limit, stop_qty, limit_qty)
         };
         rest.orders.push((k, p, stop, limit, stop_qty, limit_qty));

@@ -9,7 +9,7 @@ import pandas as pd
 #: Engine option keys that ``costs`` may set (see ``photontest/engine/options.py``).
 COST_KEYS = frozenset({
     "slippage_bps", "fee_bps", "fee_model", "entry_fee_rate", "exit_fee_rate",
-    "commission_fixed", "commission_rate", "open_slip_bps", "close_slip_bps",
+    "commission_fixed", "commission_rate", "open_slip_bps",
     "slippage_model", "slippage_model_coef", "impact_model", "impact_model_coef",
 })
 

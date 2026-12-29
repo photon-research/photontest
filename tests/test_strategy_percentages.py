@@ -218,8 +218,8 @@ def test_a_script_with_one_strategy_says_what_it_sizes_from(panel, tmp_path, lin
 
 def test_a_weight_book_uses_the_part_of_the_account_it_sizes_from(panel):
     """The engine sizes a target strategy from the account times its allocation, not from its own sleeve's balance."""
-    weights = {"position_mode": "target", "quantity": 0.3, "allocation": 0.5}
-    rows = _run(panel, _strategy("Half", **weights), _strategy(*OTHERS[0], **{**weights, "quantity": 0.1}))
+    weights = {"position_mode": "target", "quantity_expr": "0.3", "entry_setup": "", "exit_rule": "", "allocation": 0.5}
+    rows = _run(panel, _strategy("Half", **weights), _strategy("Dip", **{**weights, "quantity_expr": "0.1"}))
     row, account = rows["Half"], np.asarray(rows["PORTFOLIO"]["equity_curve"])
     profit = np.diff(row["equity_curve_alloc_net"], prepend=row["initial_capital"])
     assert row["percent_base"] == "allocation" and row["percent_start"] == CAPITAL / 2

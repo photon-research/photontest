@@ -536,7 +536,7 @@ export default function ResultsPanel({ run, sessionId, sessionName, allRuns, onD
           />
         )}
         {view === "symbols" && (
-          <SymbolsTab trades={run.trades} window={win} onSelectSymbol={handleSelectSymbol} />
+          <SymbolsTab trades={run.trades} window={win} onSelectSymbol={handleSelectSymbol} currency={run.rts?.currency} />
         )}
         {view === "rebalance" && <RebalanceTab target={run.target} />}
         {view === "strategies" && (

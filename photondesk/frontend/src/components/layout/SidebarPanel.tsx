@@ -513,7 +513,7 @@ function SessionsPanel({
         <ConfirmDialog
           open={true}
           title="Delete script"
-          message={`Delete "${deleteConfirm.name}"? This cannot be undone.`}
+          message={`Delete "${deleteConfirm.name}"? Its runs and notes are deleted for good.${sessions.find((s) => s.id === deleteConfirm.id)?.origin_path ? " The script file itself stays." : ""}`}
           confirmLabel="Delete"
           danger
           onConfirm={async () => {

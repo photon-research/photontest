@@ -194,7 +194,7 @@ export default function OverviewTab({ run, baseline, onOpenTrade, onSelectSymbol
             <div className={CARD}><TradeReturns trades={run.trades} window={win} /></div>
           </div>
           <div className={COLUMN}>
-            <div className={CARD}><SymbolBars trades={run.trades} window={win} onSelectSymbol={onSelectSymbol} /></div>
+            <div className={CARD}><SymbolBars trades={run.trades} window={win} onSelectSymbol={onSelectSymbol} currency={run.rts?.currency} /></div>
           </div>
         </div>
       </div>

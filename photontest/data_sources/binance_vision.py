@@ -271,7 +271,9 @@ def parse_kline_csv(csv_bytes: bytes, interval: str = "1d") -> pd.DataFrame:
         io.BytesIO(csv_bytes),
         header=None,
         names=KLINE_COLUMNS,
+        skiprows=0 if csv_bytes[:1].isdigit() else 1,  # perpetual files since 2022 begin with a header line
     )
+    df["open_time"] = df["open_time"].where(df["open_time"] < 10**14, df["open_time"] // 1000)  # spot since 2025: microseconds
     
     if interval == "5m":
         # Intraday data keeps the UTC open timestamp as the cache key.
@@ -1081,7 +1083,7 @@ class BinanceVisionProvider(DataSourceProvider):
                 raise ValueError("Funding rates are only available for Binance Vision market='um'.")
             try:
                 from photontest.data_sources.binance_funding_rates import (
-                    _warn_missing_funding, load_daily_funding_rates, load_intraday_funding_rates,
+                    _warn_funding_gaps, _warn_missing_funding, load_daily_funding_rates, load_intraday_funding_rates,
                 )
                 if self.interval == "1d":
                     funding = load_daily_funding_rates(
@@ -1110,6 +1112,7 @@ class BinanceVisionProvider(DataSourceProvider):
             if default_funding:
                 covered = result["funding_rate"].dropna().index.get_level_values("symbol") if not funding.empty else ()
                 _warn_missing_funding(set(loaded_symbols).difference(covered))
+            _warn_funding_gaps(result.index)
 
         result.attrs["data_provenance"] = {
             "provider": "binance_vision",

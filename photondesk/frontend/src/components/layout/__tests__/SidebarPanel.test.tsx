@@ -67,6 +67,15 @@ beforeEach(() => {
 });
 
 describe("SidebarPanel — sessions mode", () => {
+  it.each([["/me/scripts/dip.rts", true], [null, false]])("says what Delete takes away (file %s)", (origin_path, file) => {
+    const session = { id: "s1", name: "Dip", run_count: 2, tags: [], favorite: false, origin_path };
+    render(<SidebarPanel mode="sessions" {...defaultProps} sessions={[session] as never} />);
+    fireEvent.contextMenu(screen.getByText("Dip"));
+    fireEvent.click(screen.getByText("Delete"));
+    expect(screen.getByText(/Its runs and notes are deleted for good/)).toBeTruthy();
+    expect(screen.queryByText(/The script file itself stays/) !== null).toBe(file);
+  });
+
   it("shows the workbench sections when no sessions", () => {
     render(<SidebarPanel mode="sessions" {...defaultProps} />);
     expect(screen.getByText("Scripts")).toBeTruthy();

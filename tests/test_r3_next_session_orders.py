@@ -190,7 +190,7 @@ def test_a_date_only_session_id_works_with_timezone_aware_data() -> None:
 @pytest.mark.parametrize("fields, rows, said", [
     ({"entry_time": "this_close"}, 0, "This book trades next at the close of 2024-02-10; this sheet lists orders for the open only."),
     ({"position_mode": "target", "qty_type": "weight", "quantity": 1.0, "quantity_expr": "0.25", "entry_time": "this_close",
-      "exit_time": "this_close"}, 0,
+      "exit_time": "this_close", "entry_setup": None, "exit_rule": None}, 0,
      "This book trades next at the close of 2024-02-10; this sheet lists orders for the open only."),
     ({}, 2, None)])
 def test_a_book_that_trades_at_the_close_says_so_instead_of_an_empty_sheet(fields, rows, said) -> None:

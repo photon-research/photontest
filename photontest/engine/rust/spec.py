@@ -1010,12 +1010,10 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
             for op, label in (("position:barssinceentry", "BarsSinceEntry"), ("position:barssinceexit", "BarsSinceExit")):
                 if _reads_ops(program, root, {op}):
                     refuse(f"{st.name}: {label} in {name} (target mode)")
-        # [PY] compiler.py clears a target strategy's setup, price-order and exit fields and refuses its skip fields
-        for name in ("entry_setup", "entry_limit", "entry_stop", "limit_extra", "exit_limit", "exit_stop", "exit_rule"):
-            if name in table and _reads_ops(program, table[name], {"fn:atentry"}):
-                refuse(f"{st.name}: AtEntry in {name} (target mode clears that field)")
-            table.pop(name, None)
-        for name in ("setup_skip", "entry_skip"):
+        # [PY] compiler.py refuses a target strategy's skip, setup, price-order and exit fields, and one without a formula
+        if getattr(st, "target_events", None) is None and "quantity_expr" not in table:
+            refuse(f"{st.name}: no quantity_expr")
+        for name in ("setup_skip", "entry_skip", "entry_setup", "entry_limit", "entry_stop", "limit_extra", "exit_limit", "exit_stop", "exit_rule"):
             if name in table:
                 refuse(f"{st.name}: {name}")
         events = getattr(st, "target_events", None) is not None
@@ -3633,7 +3631,9 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             # turns the carry on after _check_qty_final_forms): the core would size the fill from a missing close
             raise RustUnsupported(f"{strategy.name}: QtyPrice: FillPrice with AllowMissingBar is not supported yet")
     for row, flag in zip(out, _close_release_flags(strategies, resolved, selector, groups,
-                                                   [row["scheduled"] for row in out])):
+                                                   # [PY] a Weekly or Monthly strategy on daily bars has no execution_source_rows
+                                                   [row["scheduled"] and canonical_clock(strategy_clock(st) or "") not in ("1w", "1mo")
+                                                    for row, st in zip(out, strategies)])):
         row["close_release"] = flag
     for strategy, row, own in zip(strategies, out, native):
         # Row 37(e): a test-clock strategy running [PY]'s test plan (an hour missing from the grid) has a native clock

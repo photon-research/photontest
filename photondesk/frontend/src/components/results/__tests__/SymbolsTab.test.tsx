@@ -59,4 +59,11 @@ describe("SymbolsTab", () => {
     expect(spy).toHaveBeenCalledTimes(2); // the symbols, and the total row
     spy.mockRestore();
   });
+
+  it("counts in the account's currency", () => {
+    render(<SymbolsTab trades={TRADES} currency="EUR" />);
+    const total = within(screen.getByRole("grid", { name: "Statistics by symbol" })).getByText("All symbols").closest("tr")!;
+    expect(total.textContent).toContain("EUR 60");
+    expect(screen.getByTestId("symbols-tab").innerHTML).not.toContain("$");
+  });
 });

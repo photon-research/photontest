@@ -835,6 +835,14 @@ describe("SessionTab", () => {
       expect(run?.id).toBe("rFastB");
     });
 
+    it("opens on the script's own last run, not on a part run alone or a run of a sweep", async () => {
+      const run = (id: string, n: number, extra = {}) => ({
+        id, session_id: "s001", run_number: n, status: "completed", sharpe: 1, error_message: null, created_at: "2026-01-01T00:00:00Z", duration_ms: 50, ...extra });
+      mockListRuns.mockResolvedValue([run("rOwn", 1), run("rPart", 2, { sweep_id: "sw1" }), run("rTrial", 3, { optimization_id: "o1" })]);
+      render(<SessionTab sessionId="s001" name="Test" />);
+      await waitFor(() => expect(screen.getByTestId("run-history-strip").getAttribute("data-active")).toBe("rOwn"));
+    });
+
   });
 
   describe("X1 — guided default / source preserve", () => {

@@ -52,3 +52,38 @@ def test_the_page_has_the_runs_own_numbers(server, tmp_path, monkeypatch):  # no
 def test_a_run_without_a_curve_says_so():
     page = generate_html_report(ResultModel("run", {"CAGR": 0.0, "Sharpe": None}, [], {}, [], {}, []))
     assert "no account curve" in page and "n/a" in page
+
+
+@pytest.mark.parametrize("script,zone", [(True, None), (False, None), (False, "America/New_York")])
+def test_an_hourly_run_keeps_its_own_numbers_on_the_page(script, zone, tmp_path):
+    import numpy as np
+    import pandas as pd
+    import photontest as pt
+    from photontest.app_services.services.reporting import _stored_results
+    from photontest.app_services.worker.worker_main import _rts_result_model
+    from photontest.cli_results import build_report
+    from photontest.realtest_execution import run_rts
+
+    times = pd.DatetimeIndex([day + pd.Timedelta(hours=hour, minutes=30) for day in pd.bdate_range("2023-01-02", periods=120)
+                              for hour in range(9, 16)]).tz_localize(zone)  # summer time begins in March
+    close = 50 * np.exp(np.cumsum(np.random.default_rng(2).normal(0.0002, 0.004, len(times))))
+    bars = pd.DataFrame({"O": close, "H": close * 1.002, "L": close * 0.998, "C": close, "V": 1e6},
+                        index=pd.MultiIndex.from_product([times, ["AAA"]], names=["date", "symbol"]))
+    if script:
+        bars.reset_index().to_csv(tmp_path / "bars.csv", index=False)
+        text = (f"Import:\n    DataSource: CSV\n    CSVFile: {tmp_path / 'bars.csv'}\n    IncludeList: AAA\n    BarSize: Hourly\n"
+                "    StartDate: 2023-01-01\n    EndDate: Latest\nSettings:\n    AccountSize: 100000\n    BarSize: Hourly\n"
+                "Strategy: Dip\n    Side: Long\n    Quantity: 50\n    QtyType: Percent\n    EntrySetup: C < MA(C, 5)\n    ExitRule: C > MA(C, 5)\n")
+        raw = run_rts("book.rts", mode="test", source_text=text, engine_options={"core": "rust_only"}).results
+    else:
+        raw = pt.run_backtest([pt.AdvancedStrategy(name=name, side="long", entry_setup=f"C < MA(C, {n})", exit_rule=f"C > MA(C, {n})",
+                                                   max_positions=1, qty_type="percent", quantity=0.4) for name, n in (("A", 5), ("B", 9))],
+                              bars, initial_capital=100_000, options={"core": "rust_only", "timeframe": "1h"})
+    stored = _rts_result_model("run", "book.rts", raw)
+    own, page = build_report(raw), build_report(_stored_results(stored))
+    if zone is None:  # trades with two offsets of one zone still stop the page: _trades_table
+        assert f"{own['book']['sharpe']:.3f}" in generate_html_report(stored)
+    assert page["period"]["start"] == own["period"]["start"] and page["period"]["end"] == own["period"]["end"]
+    for mine, shown in zip([own["book"], *own["strategies"]], [page["book"], *page["strategies"]]):
+        for key in ("sharpe", "sortino", "annual_return_pct", "max_drawdown_pct"):
+            assert shown[key] == pytest.approx(mine[key]), key

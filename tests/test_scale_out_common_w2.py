@@ -1,7 +1,6 @@
 """W2-0b scale-out legs, common form: the engine rules live builds on (both cores, Python's loop and bar core).
 
-R1 a leg's ExitQty reads the actual entry fill (FillPrice), its level the order-price anchor of a limit filled
-below its price; R2 a leg sized to nothing never takes the bar from the other leg; R5 a failed target ExitQty
+R1 a leg's ExitQty and its level read the actual entry fill (FillPrice), also of a limit filled below its price; R2 a leg sized to nothing never takes the bar from the other leg; R5 a failed target ExitQty
 drops the target and warns, the stop stays; R6 a session_close rule reads the position before a same-close level
 fill (ExitNum 0); R7 a partial close-qualified level on the session's last bar keeps the remainder's session close.
 """
@@ -47,14 +46,14 @@ FLAT = (100.0, 100.5, 99.5, 100.0)
 
 @pytest.mark.parametrize("core,bar_core", CORES)
 @pytest.mark.parametrize("kind", ["stop", "limit"])
-def test_entry_bar_leg_quantity_reads_the_fill_and_its_level_the_order_price(core, bar_core, kind):
-    """A buy limit at 100 fills at the 90 open: "45 / FillPrice" sizes 50 of 100 shares (the fill), and the level
-    reads the order's 100 (a stop at 95 fills at the 90 fill; a target at 102 rests above it). Rust sized 45."""
+def test_entry_bar_leg_quantity_and_its_level_read_the_fill(core, bar_core, kind):
+    """A buy limit at 100 fills at the 90 open: "45 / FillPrice" sizes 50 of 100 shares and the levels count from
+    90 too (a stop at 85.5, a target at 91.8; until 0.13.0 they read the order's 100)."""
     rows = [(101, 102, 100.5, 101)] * 3 + [(90, 103 if kind == "limit" else 92, 84, 91)] + [(95, 96, 94, 95)] * 4
     legs = ({"exit_stop": "FillPrice * 0.95", "exit_stop_qty": "45 / FillPrice"} if kind == "stop"
             else {"exit_limit": "FillPrice * 1.02", "exit_limit_qty": "45 / FillPrice"})
     first = _trades(core, bar_core, rows, entry_setup="BarNum = 3", entry_limit="100", **legs)[0]
-    assert first == (3, 50.0, 90.0 if kind == "stop" else 102.0, kind)
+    assert first == (3, 50.0, 85.5 if kind == "stop" else 91.8, kind)
 
 
 @pytest.mark.parametrize("core,bar_core", CORES)

@@ -109,3 +109,9 @@ def test_drawdown_rolling_handles_zero_equity_without_inf():
     assert len(fig.data) > 0
     dd = np.asarray(fig.data[0].y, dtype=float)
     assert np.isfinite(dd).all()
+
+def test_equity_chart_labels_the_fall_and_the_yearly_return_as_they_are():
+    fig = EquityCurveChart().create({"strategy_name": "s", "equity_curve": [100000.0, 90000.0, 110000.0]})
+    words = [note.text for note in fig.layout.annotations]
+    assert "Max Drawdown: 10.00%" in words
+    assert any(word.startswith("Annual Return: ") for word in words) and not any(word.startswith("Total Return") for word in words)

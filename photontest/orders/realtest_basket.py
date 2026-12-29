@@ -606,6 +606,8 @@ def render_text(rows: Sequence[Mapping[str, Any]], order_date: pd.Timestamp, *,
         lines += ["", "*** WHAT THE SIZES ASSUME ***", "",
                   f"    {'A simulated' if simulated[2] else 'Your'} account of ${simulated[0]:,.2f} at the close of {title_date(simulated[1])}."]
         lines += _net_lines(rows)
+        if any(r["parent_index"] is not None for r in rows):
+            lines.append("    The stop or target under a buy is an estimate. If it reads FillPrice, set it again after the fill, from the price you paid.")
     return _EOL.join(lines) + _EOL
 
 

@@ -366,7 +366,9 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
         setRuns(runList);
         // A linked run (G5) or a run selected while the list loaded wins over the latest.
         const wanted = useResultsViewStore.getState().takePendingRun(sessionId) ?? activeRunIdRef.current;
-        const latest = runList.find((r) => r.id === wanted) ?? [...runList].reverse().find((r) => r.status === "completed");
+        const finished = [...runList].reverse().filter((r) => r.status === "completed");
+        // A part run alone, a sweep and an optimization leave newer runs than the script's own.
+        const latest = runList.find((r) => r.id === wanted) ?? finished.find((r) => !r.sweep_id && !r.optimization_id) ?? finished[0];
         if (latest) {
           setActiveRunId(latest.id);
           activeRunIdRef.current = latest.id;

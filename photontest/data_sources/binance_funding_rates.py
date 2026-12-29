@@ -520,3 +520,14 @@ def _warn_missing_funding(symbols: Iterable[str]) -> None:
             f"Cached Binance USD-M funding is missing for {len(missing)} symbol(s): {preview}.",
             stacklevel=3,
         )
+
+
+def _warn_funding_gaps(bars: pd.MultiIndex) -> None:
+    """Name the symbols whose (time, symbol) bars begin or end more than a day outside their stored settlements."""
+    spans, gaps = load_json_safe(_manifest_path("um"), default={}).get("symbol_ranges", {}), []
+    for name, times in pd.Series(pd.to_datetime(bars.get_level_values(0), utc=True), bars.get_level_values(1)).groupby(level=0):
+        first, last = (pd.Timestamp(spans.get(_normalize_symbol(name), {}).get(edge)) for edge in ("start", "end"))
+        gaps += [f"{name} {word} {str(edge)[:10]}" for word, edge, gap in (("before", first, first - times.min()), ("after", last, times.max() - last))
+                 if gap > pd.Timedelta(days=1)]
+    if gaps:
+        warnings.warn(f"No stored Binance funding for {', '.join(gaps[:20] + ['...'] * (len(gaps) > 20))}: charged as 0. Sync funding too.", stacklevel=3)

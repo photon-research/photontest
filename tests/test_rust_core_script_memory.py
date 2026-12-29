@@ -466,7 +466,7 @@ def test_atentry_reads_the_decision_bar_across_a_missing_bar():
 
 
 @pytest.mark.parametrize("build, reason", [
-    (lambda: dict(position_mode="target", exit_rule="C < AtEntry(C)"), "AtEntry in exit_rule (target mode"),
+    (lambda: dict(position_mode="target", quantity_expr="0.5", setup="", exit_rule="C < AtEntry(C)"), "exit_rule"),
     (lambda: dict(setup="up", allow_pyramid=True, max_pyramid=2, exit_rule="BarsHeld > 3",
                   setup_skip="NoNaN(BarsSinceEntry, 9) < 2"), "BarsSinceEntry with pyramiding"),
     (lambda: dict(setup="Extern(@x, ValueWhen(up, C)) > 0"), "ValueWhen inside Extern"),

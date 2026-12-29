@@ -20,6 +20,10 @@ _BY_ITS_RETURN = {"voltarget", "drawdownbrake", "volratio"}
 #: What a slip formula knows of its own fill; every other word is a price or made of prices.
 _OF_THE_FILL = {"fillprice", "fill_price", "shares", "position_shares", "if", "max", "min", "abs", "round", "pointvalue", "point_value", "ticksize", "tick_size"}
 
+_DEVIATIONS = {"stddev", "variance", "bbtop", "bbbot", "bbpct", "bbwidth", "bbtopf", "bbbotf", "bbpctf", "bbwidthf", "bbtrend"}
+#: What fell by 100,000 times or more in its Yahoo file.
+_FALLEN = {"UVXY", "SOXS", "TECS", "FAZ", "JDST", "TOPS", "SHIP", "LUNC", "SQQQ", "BOIL", "TZA"}
+
 
 @dataclass(frozen=True)
 class Correction:
@@ -65,9 +69,15 @@ class _Run:
         return own
 
     def has(self, words: set[str], strategy, *fields: str) -> bool:
-        """Whether a formula of the strategy (only of these ``fields``), or an item it can use, names one of the words."""
+        """Whether a formula of the strategy (only of these ``fields``, with the Library items they name), or an item it can use, names one of the words."""
         texts = [strategy.get(field) for field in fields] if fields else [*strategy.values(), *self.shared]
+        if fields:
+            texts += [text for name, text in (self.config.get("library") or {}).items() if name.casefold() in _names(texts)]
         return bool(words & _names(texts))
+
+    def names(self, symbols: set[str]) -> bool:
+        """Whether a line of the script names one of the symbols."""
+        return bool(self.index) and any(symbols & set(re.findall(r"[A-Z]+", self.index.value_text(e))) for e in self.index.entries if e.key)
 
     def slower(self, strategy) -> bool:
         """Whether the strategy decides on longer bars than the data have."""
@@ -149,13 +159,24 @@ CORRECTIONS = [
                lambda s, run: run.nodes() & {*_BY_ITS_RETURN, "drawdownladder"}),
     Correction("0.13.0", "`UnrealizedPnL` in a rule left out the point value", "UnrealizedPnL in a rule left out a future's point value, so it was too small.",
                lambda s, run: run.has({"unrealized_pnl", "unrealizedpnl"}, s) and _has_point_value(run.options)),
+    Correction("0.13.1", "On the day of the buy a stop or target counts from the price paid", "On the day of the buy a stop or target with FillPrice counted from the close before, or from the order's price, not from the price paid.",
+               lambda s, run: run.has({"fillprice", "fill_price"}, s, "exit_stop", "exit_limit") and not _at_the_close(s, run) and not run.slower(s)),
+    Correction("0.13.1", "`StdDev`, the Bollinger words and `Variance` were wrong in the newest years", "Bands and deviations of prices were wrong in the newest years of funds that fell a million times, such as UVXY or SOXS.",
+               lambda s, run: run.has(_DEVIATIONS, s) and (_FALLEN & {str(name).upper() for name in s.get("symbols") or ()} or run.names(_FALLEN))),
+    Correction("0.13.1", "One day without volume emptied `MA(ROC(V, 1), 20)` for good", "One day without volume emptied an average of ROC(V, 1) for the rest of the test.",
+               lambda s, run: any(re.search(r"\broc\(\s*v(olume)?\s*,", text, re.I) for text in [*s.values(), *run.shared] if isinstance(text, str))),
+    Correction("0.13.1", "A weekly or monthly strategy that trades at the close left a freed place empty", "A weekly or monthly strategy at the close filled a freed place one period late.",
+               lambda s, run: str(s.get("bar_size") or s.get("decision_timeframe")).lower() in {"weekly", "monthly", "1w", "1mo"} and _at_the_close(s, run)
+               and s.get("exit_time") == "this_close" and ((s.get("max_positions") or 2**31) < 2**31 - 1 or run.options.get("stats_groups"))),
+    Correction("0.13.1", "`open_slip_bps` cost nothing in a target strategy", "The option open_slip_bps cost nothing in a strategy with target positions.",
+               lambda s, run: s.get("position_mode") == "target" and float(run.options.get("open_slip_bps") or 0) > 0),
 ]
 #: In the list are look aheads, a wrong symbol, a limit or stop that was not kept, and what concerns somebody's scripts.
 #: Corrections without an entry, and why. "stops": today's check refuses such a script and names the line. "rare": none of 4,900 script
 #: files is concerned; every entry is code somebody must keep right. "tiny": 2 of 21,932 trades of one book and none of another, and a
 #: note on every script with a stop is read by nobody. "data": only the table of prices shows it (a column's type, a day outside the members, a missing bar), never the script. "its code":
 #: only the block's own Python code shows whether it reads that. "no result":
-#: nothing was saved that could be wrong. "one entry": the entry of the line before it names this case too.
+#: nothing was saved that could be wrong. "a search": the verdict of a search moves, no run. "a page": the run and its numbers were right. "one entry": the entry of the line before it names this case too.
 LEFT_OUT = {
     "Scripts: `Symbol = SPY` without the dollar sign": "stops", "The first line of a section without its colon was left out": "stops",
     "An item written twice in one block": "stops", "`Combined(Shares = 0)` in `EntrySetup` was always true": "stops",
@@ -172,9 +193,13 @@ LEFT_OUT = {
     "Rule strategies on data with changing members now run": "data", "`#Rank`, `#Avg` and the like count members only": "data",
     "The same inside `Daily(...)`, `Weekly(...)`": "data", "A blank in the column counts as \"no member\"": "data",
     "A misspelled limit in `stats_groups`": "one entry", "Live with `core: python` is not cured yet:": "no result",
-    "MAE and MFE in a rule work by themselves": "rare",
+    "A monthly stock strategy beside coins missed the months that begin on a weekend": "data",
+    "A stop, target, entry or exit rule on a target strategy was thrown away without a word.": "stops",
+    "A target strategy without `quantity_expr` put 95 percent into every symbol": "stops",
+    "MAE and MFE in a rule work by themselves": "rare", "A scan with a named average used it before it had its bars": "no result",
     "Formulas (behaviour change): `clamp(x, lo, hi)`": "rare", "RTS weights books (`DynamicSizing` with `TargetNextOpen`": "rare",
     "`QtyType: Percent` without `Quantity` bought far too much": "rare", "Two `Using:` lines in a StatsGroup": "rare",
+    "Settings that never trade no longer count": "a search", "The page that `generate_html_report` makes": "a page",
 }
 
 

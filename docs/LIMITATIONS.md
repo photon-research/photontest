@@ -71,10 +71,6 @@ runs are protected. Operators can preview or perform conservative cleanup with
   at that open, after the sales before it, not at the close when the rule decided.
 - An `ExitRule` with `ExitTime: NextClose` that reads the position (`HighSinceEntry`, `ExitNum`, shares, cash) counts the day of the sale up to its
   close. Use `ExitTime: NextOpen` or `ThisClose` for such a rule.
-- `StdDev`, Bollinger bands and `Variance` of prices are wrong in the newest years of funds that fell by 200,000 times or more: UVXY, SOXS, TECS,
-  FAZ, JDST, TOPS, SHIP, LUNC-USD, slightly SQQQ, BOIL and TZA. Start their file in 2020 or later; that does not help LUNC.
-- On the day of the buy, `FillPrice` in a stop or target of a market entry is the last close, not the price paid (daily bars). Live puts the stop at
-  the price paid, and can still sell at that day's close.
 - A stop or limit exit inside a bar does not free its slot for a `ThisClose` entry on the same bar. When `MaxPositions` of the strategy
   or its StatsGroup is reached, that entry is skipped; RealTest takes it. This happens in every script and in Python runs with
   `selector_mode` or `allocator_mode: "realtest"`, on both engines. To see it, run with `include_refused_entries: true`: the skipped entry

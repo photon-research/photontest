@@ -244,11 +244,11 @@ ENGINE_OPTIONS_SCHEMA: dict[str, OptionSpec] = {
     ),
     "open_slip_bps": OptionSpec(
         key="open_slip_bps", type=(int, float), default=None,
-        description="Slippage in bp for fills at the open",
+        description="Slippage in bp for market fills, at the open and at the close",
     ),
     "close_slip_bps": OptionSpec(
         key="close_slip_bps", type=(int, float), default=None,
-        description="Slippage in bp for fills at the close",
+        description="Slippage in bp for positions closed because the data end",
     ),
     "stop_slip_bps": OptionSpec(
         key="stop_slip_bps", type=(int, float), default=None,

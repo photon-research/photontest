@@ -1,4 +1,5 @@
 """Tables as people have them: both engines read them alike, with answers worked out by hand."""
+import re
 import warnings
 
 import numpy as np
@@ -659,3 +660,21 @@ def test_a_symbol_marked_with_another_currency_is_said(tmp_path, engine):
     marked = lambda **currencies: {"instrument_metadata_by_symbol": {symbol: {"price_currency": name} for symbol, name in currencies.items()}}
     assert said(trades, indexed(prices(symbol="FUT")), engine, marked(FUT="EUR", GONE="GBP")) == [FOREIGN]
     assert said(trades, indexed(prices(symbol="FUT")), engine, marked(FUT="USDT", GONE="GBP")) == []
+
+
+@ENGINES
+def test_a_script_that_holds_many_times_the_account_says_so(tmp_path, engine):
+    stocks = [prices(symbol=symbol) for symbol in ("AAA", "BBB", "CCC")]
+    pd.concat(stocks).reset_index(drop=True).rename(columns={"date": "Date", "symbol": "Symbol", **LONG}).to_csv(tmp_path / "p.csv", index=False)
+    book = ("Import:\n    CSVFile: p.csv\nSettings:\n    BarSize: Daily\n    AccountSize: 100000\n{}"
+            "Strategy: S\n    Side: Long\n    EntrySetup: C = 12\n    ExitRule: C = 99\n")
+
+    def notes(line="", more=""):
+        (tmp_path / "s.rts").write_text(book.format(line) + more)
+        return [note for note in pt.run_rts(str(tmp_path / "s.rts"), mode="test", engine_options=engine).notes if "times the account" in note]
+
+    [line] = notes()
+    assert re.fullmatch(r"On 2024-01-0\d the book held [23]\.\d times the account, and no interest was charged. AccountType: Cash stops borrowing", line)
+    assert notes("    AccountType: Cash\n") == []
+    [paid] = notes("    AccountType: Margin\n    MarginIntPct: 6\n", "    Compounded: True\n")
+    assert "interest" not in paid

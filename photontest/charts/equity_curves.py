@@ -527,7 +527,7 @@ class EquityCurveChart(ChartEngine):
         y_pos = 0.95
         
         key_metrics = [
-            ('Total Return', 'ROR', '%'),
+            ('Annual Return', 'ROR', '%'),
             ('Sharpe Ratio', 'Sharpe', ''),
             ('Max Drawdown', 'MaxDD', '%'),
             ('Win Rate', 'PctWins', '%')
@@ -535,7 +535,7 @@ class EquityCurveChart(ChartEngine):
         
         for label, key, suffix in key_metrics:
             if key in metrics:
-                value = metrics[key]
+                value = metrics[key] / (100 if key == 'MaxDD' else 1)  # the fall is in percent already
                 if suffix == '%':
                     text = f'{label}: {value:.2%}'
                 else:

@@ -1516,3 +1516,22 @@ def test_row_arithmetic_on_comparisons_counts_them_as_numbers(basic_row_ctx, exp
     matrices = {name: values[None, :] for name, values in basic_row_ctx.data.items()}
     whole = eval_vectorized_static_ast(node, matrices)
     np.testing.assert_array_equal(np.asarray(whole, dtype=np.float64)[0], expected)
+
+
+def test_a_plain_column_in_a_window_is_read_at_once(monkeypatch):
+    """An exit rule reads its windows again on every bar, so a bar by bar read costs the square of the history."""
+    import photontest.expr_eval as module
+    from photontest.expr_ast import Variable
+    from photontest.expr_parser import parse_expression
+
+    close = np.array([3.0, np.nan, 5.0, 4.0, 6.0], dtype=np.float32)
+    context = module.BarContext(data={}, data_arrays={"C": close, "true": close, "Flag": close > 4}, bar=4)
+    slow = [module._eval_expr_over_scalar_bars(parse_expression(text), context) for text in ("C + 0", "true", "Flag + 0")]
+    calls = []
+    real = module.eval_scalar
+    monkeypatch.setattr(module, "eval_scalar", lambda *args: calls.append(1) or real(*args))
+    fast = [module._eval_expr_over_scalar_bars(Variable(name), context) for name in ("C", "true", "Flag")]
+    assert len(calls) == 5  # only for "true": a special name keeps its own meaning
+    for one, other in zip(slow, fast):
+        np.testing.assert_array_equal(one, other)
+        assert other.dtype == np.float64 and other.shape == (5, 1)

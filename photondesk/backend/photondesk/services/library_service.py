@@ -345,7 +345,8 @@ class LibraryService:
             }
         doc_lines = (docstring or "").strip().splitlines()
         title = doc_lines[0].strip() if doc_lines else Path(rel_path).stem
-        desc = doc_lines[1].strip() if len(doc_lines) > 1 else ""
+        desc = ("Only the rules are sure to come from this .py file. Its costs, options, capital, dates and data were not read, or only in part: "
+                "set them here. " + (doc_lines[1].strip() if len(doc_lines) > 1 else "")).strip()
         config = {
             "name": title if len(strategies) > 1 else strategies[0].get("name", title),
             "description": desc,

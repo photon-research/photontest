@@ -1003,10 +1003,9 @@ class TestEngineProtocolP1:
         for r in strategy_out:
             assert len(r["trades"]) >= 1
             t = r["trades"][0]
-            # The stop works from the entry bar (low 95). There it is priced from the market order's
-            # anchor, the decision close 100.5, as for DSL strategies.
+            # The stop works from the entry bar (low 95), priced from the open of 100 it bought at, as for DSL strategies.
             assert t["exit_date"] == t["entry_date"]
-            assert t["exit_price"] == pytest.approx(100.5 * 0.98, abs=1e-5)
+            assert t["exit_price"] == pytest.approx(100.0 * 0.98, abs=1e-5)
 
     def test_multi_strategy_dynamic_quantity(self):
         df = p1_ohlcv_df([(10.0, 11.0, 9.0, 10.5), (100.0, 102.0, 99.0, 101.0), (101.0, 103.0, 100.0, 102.0)])

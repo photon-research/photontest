@@ -68,4 +68,12 @@ describe("SymbolBars", () => {
     expect(section.hasAttribute("data-enlarge-root")).toBe(true);
     expect((section.querySelector("[data-chart-box]") as HTMLElement).style.height).toMatch(/px$/);
   });
+
+  it("writes the account's currency, and a dollar sign when the run names none", () => {
+    const words = () => (JSON.parse(screen.getByTestId("plotly-chart").getAttribute("data-traces")!)[0] as { text: string[] }).text[0];
+    const { rerender } = render(<SymbolBars window={null} trades={[t("ETH", 1, 5)]} currency="EUR" />);
+    expect(words()).toBe("EUR 5 · 1 trade · win 100%");
+    rerender(<SymbolBars window={null} trades={[t("ETH", 1, 5)]} />);
+    expect(words()).toBe("$5 · 1 trade · win 100%");
+  });
 });

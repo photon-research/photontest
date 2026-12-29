@@ -22,8 +22,8 @@ def zero_trade_guidance(*, trade_count: int, entry_signal_matches: Any) -> str |
             "rule, and check runtime gates, capacity and fill conditions."
         )
     return (
-        "Entry signals matched, but no orders were accepted or filled; "
-        "check capacity and fill conditions."
+        "Entry signals matched, but no trade was closed. Positions may still be open at the end; "
+        "if nothing was bought, check capacity and fill conditions."
     )
 
 

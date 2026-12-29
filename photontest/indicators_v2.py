@@ -462,19 +462,27 @@ def roll_sum_2d(
     ).astype(dtype)
 
 
+def _window_std(x: np.ndarray, window: int, min_count: int) -> np.ndarray:
+    """bottleneck.move_std (population) begun anew at every ``window``-th row from the ``window - 1`` rows before it, so a price
+    of long ago (a fund that fell a million times) leaves nothing in today's deviation."""
+    out = np.empty(x.shape)
+    for block in range(0, len(x), window):
+        start = max(0, block + 1 - window)
+        out[block:block + window] = bn.move_std(x[start:block + window], window=window, min_count=min_count, axis=0)[block - start:]
+    return out
+
+
 def stddev_2d(
     arr: np.ndarray, window: int, use_available_bars: bool = True, dtype=np.float32
 ) -> np.ndarray:
-    """Rolling standard deviation via bottleneck.move_std."""
+    """Rolling standard deviation (_window_std)."""
     if window <= 1:
         return np.zeros_like(arr, dtype=dtype)
     if arr.shape[0] == 0 or (window > arr.shape[0] and not use_available_bars):
         return np.full(arr.shape, np.nan, dtype=dtype)
     effective_window = min(window, arr.shape[0])
     mc = 2 if use_available_bars else effective_window
-    return bn.move_std(
-        arr.astype(np.float64), window=effective_window, min_count=mc, axis=0, ddof=0
-    ).astype(dtype)
+    return _window_std(arr.astype(np.float64), effective_window, mc).astype(dtype)
 
 
 def roll_median_2d(arr: np.ndarray, window: int, dtype=np.float32, use_available_bars: bool = True) -> np.ndarray:
@@ -1857,7 +1865,7 @@ def _roc_2d(arr: np.ndarray, period: int, dtype, use_available_bars: bool = Fals
         return out
     p = period
     with np.errstate(invalid="ignore", divide="ignore"):
-        out[p:, :] = (arr[p:, :] / arr[:-p, :] - 1.0) * 100.0
+        out[p:, :] = np.where(arr[:-p, :] == 0, np.nan, (arr[p:, :] / arr[:-p, :] - 1.0) * 100.0)
     if use_available_bars:
         _roc_from_first_bar(out, arr, period, dtype)
     return out
@@ -2833,34 +2841,13 @@ def _percentrank_kernel(arr: np.ndarray, window: int, out: np.ndarray) -> None:
 
 
 def _roll_std_2d(arr: np.ndarray, window: int, dtype, use_available_bars: bool = False) -> np.ndarray:
-    """Rolling std (population) using cumulative sums per column (O(D))."""
+    """Rolling std (population, _window_std); missing over one bar and on fewer rows than the window."""
     D, N = arr.shape
     out = np.full((D, N), np.nan, dtype=dtype)
     w = window
     if w <= 1 or D < w:
         return out
-    x = arr.astype(np.float64)
-    # Replace NaNs with 0 for sums; track count to adjust
-    isnan = np.isnan(x)
-    x_filled = np.where(isnan, 0.0, x)
-    # cumsum along axis 0 accumulates each column sequentially, exactly as the
-    # former per-column loop did.
-    csum = np.cumsum(x_filled, axis=0)
-    csum2 = np.cumsum(x_filled * x_filled, axis=0)
-    ccount = np.cumsum((~isnan).astype(np.int32), axis=0)
-    cnt = ccount.copy()
-    cnt[w:] = ccount[w:] - ccount[:-w]
-    keep = (cnt == w) | ((cnt >= 2) if use_available_bars else False)
-    s = csum.copy()
-    s2 = csum2.copy()
-    with np.errstate(invalid="ignore", divide="ignore"):
-        s[w:] = csum[w:] - csum[:-w]
-        s2[w:] = csum2[w:] - csum2[:-w]
-        mean = s / cnt
-        var = (s2 / cnt) - (mean * mean)
-    var = np.where(var > 0.0, var, 0.0)
-    vals = np.where(keep, np.sqrt(var), np.nan)
-    out[:] = vals.astype(dtype, copy=False)
+    out[:] = _window_std(arr.astype(np.float64), w, 2 if use_available_bars else w)
     return out
 
 

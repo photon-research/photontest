@@ -31,6 +31,13 @@ def ask(tmp_path):
     ("one symbol a day", HEAD + SIZED + "    Quantity: 50\n", HEAD + SIZED + "    Quantity: 50\n", {"symbols": (2, 1)}),
     ("nearest lot", HEAD + "Template: T\n    ExitLimitQty: Shares / 2\n    ExitLimit: FillPrice * 2\n" + RULE + "    Using: T\n", HEAD + RULE + "    ExitLimit: FillPrice * 2\n", {}),
     ("reached it after the entry", HEAD + RULE + "    EntryLimit: C * 0.99\n    ExitStop: FillPrice * 0.9\n", HEAD + RULE + "    ExitStop: FillPrice * 0.9\n", {}),
+    ("not from the price paid", HEAD + RULE + "    ExitStop: FillPrice * 0.9\n", HEAD + RULE + "    ExitStop: C * 0.9\n    Commission: 0.001 * FillPrice\n", {}),
+    ("not from the price paid", HEAD + RULE + "    EntryLimit: C * 0.99\n    ExitLimit: FillPrice * 1.1\n", HEAD + RULE + "    EntryTime: ThisClose\n    ExitLimit: FillPrice * 1.1\n", {}),
+    ("not from the price paid", HEAD + "Library:\n    Floor: FillPrice * 0.9\n" + RULE + "    ExitStop: Floor\n", HEAD + "Library:\n    Floor: FillPrice * 0.9\n" + RULE + "    ExitStop: C * 0.9\n", {}),
+    ("fell a million times", HEAD + RULE + "    EntrySkip: C < BBTop(20, 2)\n    Symbols: SPY, UVXY\n", HEAD + RULE + "    EntrySkip: C < BBTop(20, 2)\n    Symbols: SPY\n", {}),
+    ("fell a million times", HEAD.replace("Settings:\n    DataFile: bars.csv", "Import:\n    DataSource: Yahoo\n    IncludeList: SOXS\nSettings:\n    BarSize: Daily") + RULE + "    EntrySkip: C < StdDev(C, 20)\n", HEAD + RULE + "    Symbols: UVXY\n", {}),
+    ("without volume", HEAD + RULE + "    EntrySkip: MA(ROC(V, 1), 20) > 5\n", HEAD + RULE + "    EntrySkip: ROC(C, 5) > V\n", {}),
+    ("one period late", HEAD + RULE + "    MaxPositions: 3\n    BarSize: Monthly\n    EntryTime: ThisClose\n    ExitTime: ThisClose\n", HEAD + RULE + "    MaxPositions: 3\n    BarSize: Monthly\n", {}),
     ("A slip formula", HEAD + RULE + "    StopSlip: C * 0.001\n", HEAD + "Parameters:\n    Bp: 0.001\n" + RULE + "    StopSlip: FillPrice * Bp\n", {}),
 ])
 def test_an_entry_names_the_script_it_concerns_and_not_its_neighbour(ask, said, concerned, not_concerned, known):
@@ -47,6 +54,7 @@ def test_an_entry_names_the_script_it_concerns_and_not_its_neighbour(ask, said, 
     ("After a purchase at the close", {"exit_rule": "C < high_since_entry * 0.9"}, {"exit_rule": "C < 5"}, {"price_on_market": "close"}),
     ("name beside Symbol", {"entry_setup": "Symbol == $SPY"}, {"entry_setup": "Symbol == SPY"}, {}),
     ("UnrealizedPnL in a rule", {"exit_rule": "unrealized_pnl > 100"}, {"exit_rule": "unrealized_pct > 0.1"}, {"point_value": 50.0}),
+    ("open_slip_bps", {"position_mode": "target", "quantity_expr": "0.5"}, {"entry_setup": "C > 5"}, {"open_slip_bps": 5.}),
     ("name beside Symbol", {"entry_setup": "InSet(Symbol, \"SPY\")"}, {"entry_setup": "Extern($SPY, C) > 5"}, {}),
 ])
 def test_an_entry_of_python_strategies(said, strategy, neighbour, options):

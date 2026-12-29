@@ -2483,10 +2483,6 @@ def run_simulation(
     entry_kind_open: np.ndarray = np.full((s, n), "", dtype=object)
     raw_entry_open: np.ndarray = np.full((s, n), np.nan, dtype=np.float64)
     entry_qty_price_open = np.full((s, n), np.nan, dtype=np.float64)
-    # D3: a working order's own price at its fill (by fill kind, NaN for a direct fill): FillPrice of an exit
-    # attached to it on the fill bar (RealTest OrderPrice; re-reading the entry formula at the fill bar gave a price
-    # the order never had). Written and read on the fill bar only, so it is not carried across bars.
-    working_entry_order_px = np.full((s, n), np.nan, dtype=np.float64)
     entry_commission_open = np.zeros((s, n), dtype=np.float64)
     entry_allocation_open = np.zeros((s, n), dtype=np.float64)
     # Reporting allocation and the order's sizing allocation can differ. This
@@ -6925,7 +6921,7 @@ def run_simulation(
             slipped_px = _apply_cost_bps(raw_px=raw_px_, side=side_, is_entry=is_entry_, cost_bps=stop_slip_bps)
         elif slipped_px is None and fill_type_ == "limit" and limit_slip_bps > 0:
             slipped_px = _apply_cost_bps(raw_px=raw_px_, side=side_, is_entry=is_entry_, cost_bps=limit_slip_bps)
-        elif slipped_px is None and fill_type_ in ("market", "maintenance_liquidation") and open_slip_bps > 0:
+        elif slipped_px is None and (fill_type_ in ("market", "maintenance_liquidation") or fill_type_.startswith("target_")) and open_slip_bps > 0:
             # a maintenance liquidation is a market order at the open
             slipped_px = _apply_cost_bps(raw_px=raw_px_, side=side_, is_entry=is_entry_, cost_bps=open_slip_bps)
         elif slipped_px is None and fill_type_ in {"eod", "end_of_data", "data_ended"} and close_slip_bps > 0:
@@ -8457,7 +8453,6 @@ def run_simulation(
         entry_qty_price_open[si_, j_] = (
             qty_price_reference_value_ if uses_order_price_ else np.nan
         )
-        working_entry_order_px[si_, j_] = latent_order_px_  # NaN unless a latent order fills (F1)
         current_period_entries[si_] += 1
         entry_commission_ = 0.0
         if not _is_tracker:
@@ -10392,10 +10387,6 @@ def run_simulation(
                 },
             )
             return False
-        if entry_kind_ in ("limit", "stop"):
-            working_entry_order_px[si_, j_] = float(
-                state.pend_entry_limit_px[si_, j_] if entry_kind_ == "limit" else state.pend_entry_stop_px[si_, j_]
-            )
         state.pend_entry[si_, j_] = False
         state.pend_entry_age[si_, j_] = 0
         if float(state.pend_entry_unfilled_qty[si_, j_]) == 0.0:
@@ -13363,20 +13354,6 @@ def run_simulation(
                             limit_formula_bar_j = scheduled_source_row if scheduled_source_row >= 0 else None
                 if stop_formula_bar_j is None and limit_formula_bar_j is None:
                     continue
-                attached_order_price = None
-                if is_attached_exit_same_bar:
-                    if getattr(strat, "execution_source_rows", None) is not None:
-                        attached_order_price = float(state.fill_price[si, j])
-                    elif np.isfinite(working_entry_order_px[si, j]) and working_entry_order_px[si, j] > 0.0:
-                        attached_order_price = float(working_entry_order_px[si, j])
-                    else:
-                        attached_order_price = _scheduled_order_price_anchor(
-                            si,
-                            j,
-                            side,
-                            entry_times[si],
-                            fallback_px_=float(raw_entry_open[si, j]),
-                        )
                 _ib_tp = float(last_trade_profit[si, j])
                 _ib_tbh = float(last_trade_bars_held[si, j])
                 bars_held_intraday = bars_held_asof(t, si, j)
@@ -13431,7 +13408,6 @@ def run_simulation(
                         t_profit_=_ib_tp,
                         t_bars_held_=_ib_tbh,
                         bars_held_override_=bars_held_intraday,
-                        fill_price_override_=attached_order_price,
                         **prior_,
                     )
                     stop_qty_pct = (
@@ -13486,7 +13462,6 @@ def run_simulation(
                         t_profit_=_ib_tp,
                         t_bars_held_=_ib_tbh,
                         bars_held_override_=bars_held_intraday,
-                        fill_price_override_=attached_order_price,
                         **prior_,
                     )
                     limit_qty_pct = (

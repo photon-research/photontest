@@ -92,10 +92,38 @@ def test_a_close_entry_leaves_only_at_what_trades_after_it(entry, exit_, short, 
 @pytest.mark.parametrize("engine", list(ENGINES))
 @pytest.mark.parametrize("rules", list(RULES))
 @pytest.mark.parametrize("short", [False, True], ids=["long", "short"])
-def test_an_open_entry_may_still_leave_on_its_own_bar(short, rules, engine):
-    fields = _fields(short, dict(entry_time="next_open", entry_setup="C == 100 and BarNum == 2"), EXITS["stop"][0])
-    # its level is set before the bar opens, from the order's price: the close before, 100
-    assert _trades(engine, rules, short, _frame(short), **fields) == [(2, 2, *((102., 105.) if short else (98., 95.)), "stop", 10)]
+@pytest.mark.parametrize("entry", ["market", "limit", "stop"])
+def test_on_the_day_of_the_buy_a_stop_and_a_target_count_from_the_price_paid(entry, short, rules, engine):
+    """The close before is 100, the open 98 (short: 102). The limit at 99 and the stop at 97 fill at the open too."""
+    price = {"limit": dict(entry_limit=_pair("C - 1", "C + 1")), "stop": dict(entry_stop=_pair("C - 3", "C + 3"))}.get(entry, dict(entry_time="next_open"))
+    setup = dict(entry_setup="C == 100 and BarNum == 2")
+    for kind, leg, paid in (("stop", EXITS["stop"][0], (93.1, 107.1)), ("limit", dict(exit_limit=_pair("FillPrice * 1.04", "FillPrice * 0.96")), (101.92, 97.92))):
+        (trade,) = _trades(engine, rules, short, _frame(short), **_fields(short, setup, price, leg))
+        assert trade[:2] == (2, 2) and trade[2:] == (102. if short else 98., pytest.approx(paid[short], abs=1e-4), kind, 10)
+        costly = _trades(engine, rules, short, _frame(short), options={"slippage_bps": 10.}, **_fields(short, setup, price, leg))
+        assert costly[0][3] == pytest.approx(paid[short] * (0.999 if short else 1.001), abs=0.011)  # the price paid counts its slippage
+
+
+@pytest.mark.parametrize("engine", list(ENGINES))
+def test_a_daily_rule_on_hourly_bars_counts_its_first_day_from_the_price_paid(engine):
+    """Bought at the open of 96 plus 1 % slippage = 96.96: the stop stands at 92.112 from that day on, not at 91.2."""
+    hours = [(100, 100)] * 28 + [(96, 96)] * 3 + [(96, 92)] + [(96, 96)] * 17  # (open, low); day 5 gaps down, its fourth hour falls to 92
+    index = pd.DatetimeIndex([stamp for day in DAYS[:7] for stamp in pd.date_range(day + pd.Timedelta("9.5h"), periods=7, freq="h")], name="date")
+    frame = pd.DataFrame([(o, o, low, o, 1000.) for o, low in hours], columns=list("OHLCV"), index=index).assign(symbol="AAA").set_index("symbol", append=True)
+    frame.attrs.update(timeframe="1h", bar_label="start")
+    options = {"timeframe": "1h", "bar_label": "start", "bars_per_session": 7, "slippage_bps": 100.}
+    (first, *_) = _trades(engine, "default", False, frame, options, entry_setup="BarNum == 4", decision_timeframe="1d", entry_time="next_open",
+                          exit_stop="FillPrice * 0.95")
+    assert first[:5] == (28, 31, 96., pytest.approx(92.112, abs=0.011), "stop")
+
+
+@pytest.mark.parametrize("engine", list(ENGINES))
+def test_a_trailing_stop_after_a_gap_starts_at_the_price_paid_and_keeps_that_level(engine):
+    """96.96 paid, so 92.112. From the close before it was 95: never lowered again, and the low of 95.5, then 94, sold it."""
+    bars = [*QUIET[:2], (96, 97, 95.5, 96), (96, 96.5, 94, 96), (96, 96.5, 91, 92), *[(92, 92.5, 91.5, 92)] * 3]
+    (trade,) = _trades(engine, "default", False, _frame(False, bars), {"slippage_bps": 100.}, entry_setup="C == 100 and BarNum == 2", entry_time="next_open",
+                       exit_stop="Max(PrevExitStop, FillPrice * 0.95)")
+    assert trade[:5] == (2, 4, 96., pytest.approx(92.112, abs=0.011), "stop")
 
 
 @pytest.mark.parametrize("engine", list(ENGINES))

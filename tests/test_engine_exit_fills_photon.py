@@ -108,7 +108,8 @@ def test_same_bar_entry_exit_limit_to_limit_default_uses_bar_path():
     assert tr["exit_kind"] == "limit"
 
 
-def test_attached_same_bar_limit_uses_entry_order_price_for_fillprice() -> None:
+def test_attached_same_bar_limit_uses_the_price_paid_for_fillprice() -> None:
+    """The limit at 105 fills at the open of 100: the target stands at 200, inside the bar, not at 210."""
     mats = {
         "O": np.asarray([[100.0], [100.0]]),
         "H": np.asarray([[100.0], [205.0]]),
@@ -144,8 +145,8 @@ def test_attached_same_bar_limit_uses_entry_order_price_for_fillprice() -> None:
         },
     )
 
-    assert state.trades[0] == []
-    assert bool(state.active[0, 0])
+    (trade,) = state.trades[0]
+    assert (trade["entry_price"], trade["exit_price"], trade["exit_kind"]) == (100.0, 200.0, "limit")
 
 
 @pytest.mark.parametrize("bar_core", ["off"])

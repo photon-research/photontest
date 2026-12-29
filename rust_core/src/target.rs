@@ -2548,7 +2548,7 @@ fn price_net(cx: &Ctx, local: &Local, t: usize, ea: &[(usize, usize, Option<usiz
     let is_entry = cur == 0.0 || cur * proj < 0.0 || (cur * proj > 0.0 && proj.abs() > cur.abs());
     let side = if is_entry { if net > 0.0 { 1.0 } else { -1.0 } } else if cur > 0.0 { 1.0 } else { -1.0 };
     let bar = local.at(j, t);
-    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, policy.slippage_bps, net, pos)?;
+    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, if policy.open_slip_bps > 0.0 { policy.open_slip_bps } else { policy.slippage_bps }, net, pos)?;
     if rp > 0.0 && px <= 0.0 && cx.spec.sqrt_impact_coef > 0.0 {
         // [PY] _refuse_nonpositive_fill drops the net and warns: a size-priced cost of 100% or more, not copied
         return Err("target mode: sqrt_impact priced a target fill at or below zero (not supported yet)".into());
