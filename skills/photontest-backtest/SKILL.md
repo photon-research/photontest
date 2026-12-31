@@ -42,8 +42,8 @@ claude mcp add photontest -- photontest mcp --profile rts --data-root /abs/path/
 
 - `--profile rts` shows only the script tools; use it for `.rts` work. The default `full` profile adds
   PortfolioConfig, data and optimization tools.
-- `--data-root PATH` is a folder the agent may use (repeat for more). Without it the roots are `./data` and
-  `~/data`. Every script, data file, output folder and binding must be inside a data root; paths outside are refused.
+- `--data-root PATH` is a folder the agent may use (repeat for more). Without it the roots are `./data`, `~/data` and
+  `~/PhotonTest`. Every script, data file, output folder and binding must be inside a data root; paths outside are refused.
 - Other MCP clients run the same command. `photontest-mcp` is the same server.
 
 ## 3. The MCP loop

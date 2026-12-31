@@ -260,10 +260,10 @@ def test_untiltrue_reads_later_bars_and_stays_on_python():
     assert "look-ahead" in _fallback(lambda: [_strategy(exit_rule="UntilTrue(up, 3) > 1 or BarsHeld >= 9")], _frame())
 
 
-def test_helpers_on_a_strategy_clock_stay_on_python():
-    reason = _fallback(lambda: [_strategy(symbols=("A", "B"), setup="CountTrue(C > O, 3) >= 2", decision_timeframe="1d")],
+def test_a_window_as_long_as_the_position_stays_on_python_on_a_strategy_clock():
+    reason = _fallback(lambda: [_strategy(symbols=("A", "B"), exit_rule="HighestBars(H, BarsHeld + 1) >= 2", decision_timeframe="1d")],
                        _hourly(), HOURLY)
-    assert "strategy or Data clock" in reason
+    assert "highestbars with a computed control" in reason
 
 
 @pytest.mark.parametrize("field", ["exit_qty", "exit_stop_qty"])

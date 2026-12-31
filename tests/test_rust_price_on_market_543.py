@@ -56,7 +56,7 @@ def _frame_543():
                   nan_fields=False)
 
 
-def _book(tracker=False, price_order=True, **changes):
+def _book(tracker=False, **changes):
     specs = [
         dict(name="A", side="long", entry_setup="C < C[1] and C[1] < C[2]", setup_score="-ROC(C, 3)",
              exit_rule="BarsHeld >= 3", exit_stop="Lowest(L, 4)", qty_type="percent", quantity=0.25,
@@ -70,8 +70,6 @@ def _book(tracker=False, price_order=True, **changes):
         dict(name="D", side="long", entry_setup="C <= Lowest(C, 5)", entry_time="next_open", exit_rule="BarsHeld >= 2",
              qty_type="percent", quantity=0.1, max_positions=1),
     ]
-    if not price_order:  # the sequential selector refuses a close market beside a price order
-        specs = [spec for spec in specs if spec["name"] != "C"]
     if tracker:
         specs.append(dict(name="T", side="long", entry_setup="C > C[1]", exit_rule="BarsHeld >= 2", qty_type="shares",
                           quantity=30., max_positions=3, is_tracker=True))
@@ -88,9 +86,21 @@ def _book(tracker=False, price_order=True, **changes):
 @pytest.mark.parametrize("tracker", [False, True], ids=["real", "tracker"])
 def test_price_on_market_close_runs_on_rust_equal_to_python(options, tracker):
     options = {"liquidate_on_end": True, **options, "price_on_market": "close"}
-    book = lambda: _book(tracker, price_order=options["selector_mode"] == "realtest")  # noqa: E731
-    loop = _equal_on_rust(book(), _frame_543(), options)
-    assert _trades(loop) != _trades(_run(book(), _frame_543(), {**options, "price_on_market": "open"}, "python"))
+    loop = _equal_on_rust(_book(tracker), _frame_543(), options)
+    assert _trades(loop) != _trades(_run(_book(tracker), _frame_543(), {**options, "price_on_market": "open"}, "python"))
+
+
+def test_a_price_order_without_a_level_fills_at_the_close_and_is_sized_before_the_open():
+    """A limit of exactly 0 is a market order: decided at a close of 50, sized there (half of 100,000 = 1,000 shares) and
+    filled at the next close, 40; the open of 80 in between is not known when the order goes out."""
+    frame = _frame_543()
+    frame = frame.loc[frame.index.get_level_values("symbol") == frame.index[0][1]].iloc[:8].copy()
+    frame[["O", "H", "L", "C"]] = [[50., 50., 50., 50.]] * 3 + [[80., 80., 40., 40.]] + [[40., 40., 40., 40.]] * 4
+    strategy = AdvancedStrategy(name="z", side="long", entry_setup="BarNum == 3", entry_limit="0", exit_rule="BarsHeld >= 2",
+                                qty_type="percent", quantity=0.5, max_positions=1)
+    options = {"selector_mode": "sequential", "liquidate_on_end": True, "price_on_market": "close"}
+    (_, _, row, shares, price, _), = _trades(_equal_on_rust([strategy], frame, options))
+    assert (row, shares, price) == (3, 1000., 40.)
 
 
 def test_price_on_market_close_fills_at_the_fill_bar_close():
@@ -115,10 +125,9 @@ def test_realtest_timing_defaults_ignore_price_on_market():
     ({"A": {"open_slip": "0.01"}}, {}, "price_on_market='close' with open_slip"),
     ({"A": {"entry_trade_value": "FillPrice * 2"}}, {}, "price_on_market='close' with entry_trade_value"),
     ({}, {"use_prev_bar_for_entries": False}, "use_prev_bar_for_entries=False requires explicit EntryTime"),
-    ({}, {"selector_mode": "sequential"}, "price_on_market='close' with a price order under the sequential"),
     ({}, {"entry_order_days": 0}, "price_on_market='close' with entry_order_days=0 or leverage"),
     ({}, {"enable_leverage": True, "max_leverage": 2.0}, "price_on_market='close' with entry_order_days=0 or lev"),
-], ids=["route_formula", "entry_trade_value", "unshifted", "sequential_price_order", "day_orders", "leverage"])
+], ids=["route_formula", "entry_trade_value", "unshifted", "day_orders", "leverage"])
 def test_price_on_market_close_shapes_outside_the_port_stay_refused(changes, options, match):
     options = {"selector_mode": "realtest", "liquidate_on_end": True, "price_on_market": "close", **options}
     with pytest.raises(RustFallbackRefused, match=match):

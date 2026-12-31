@@ -95,8 +95,8 @@ the [PhotonDesk README](../../photondesk/README.md).
 photontest -test ~/PhotonTest/scripts/buy_the_dip.rts
 ```
 
-In PhotonDesk, **New script** offers the same three. They also trade on a paper account as they are, with PhotonLive.
-Can live read yours? `photontest -check FILE --live` says it, and what to change. The start still tests it on today's prices.
+In PhotonDesk, **New script** offers the same three. With PhotonLive Pro they also trade on a paper account as they are: `photontest-live trade FILE`.
+Can live trade yours? `photontest -check FILE --live` says it, and what to change.
 
 ## 4. Change the book
 

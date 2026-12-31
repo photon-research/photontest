@@ -43,10 +43,6 @@ vi.mock("../AccountStatePanel", () => ({
 
 vi.mock("../HeldOrdersPanel", () => ({ default: () => <div data-testid="held-orders" /> }));
 
-vi.mock("../DeploymentFormDialog", () => ({
-  default: () => <div data-testid="deployment-form-dialog" />,
-}));
-
 vi.mock("../../common/ConfirmDialog", () => ({
   default: (props: {
     open: boolean;
@@ -77,7 +73,6 @@ vi.mock("@/utils/csv", () => csv);
 const mockEnableDeployment = vi.fn();
 const mockDisableDeployment = vi.fn();
 const mockDeleteDeployment = vi.fn();
-const mockHaltDeployment = vi.fn();
 const storeState: Record<string, unknown> = {};
 const mockClearRequestedTab = vi.fn();
 
@@ -88,7 +83,6 @@ vi.mock("@/stores/liveStore", () => ({
       enableDeployment: mockEnableDeployment,
       disableDeployment: mockDisableDeployment,
       deleteDeployment: mockDeleteDeployment,
-      haltDeployment: mockHaltDeployment,
       accountStateDate: null,
       setAccountStateDate: vi.fn(),
       requestedTab: null,
@@ -173,7 +167,7 @@ describe("DeploymentDetail", () => {
       rows: [{ symbol: "AAA", exit_time: "2026-12-08 09:30:00", fees: null }, { symbol: "BBB", exit_time: null, fees: 1.5 }],
     });
     render(<DeploymentDetail deploymentId="dep1" />);
-    fireEvent.click(await screen.findByText("Trades as CSV"));
+    fireEvent.click(await screen.findByText("Strategy trades (CSV)"));
     expect(await screen.findByText("Closed: 1. Still open: 1. The broker has reported no fee for AAA (1 trade).")).toBeTruthy();
     expect(csv.downloadCsv).toHaveBeenCalledWith("trades-Test Deploy.csv", ["symbol", "exit_time", "fees"], [["AAA", "2026-12-08 09:30:00", ""], ["BBB", "", "1.5"]]);
   });
@@ -245,7 +239,7 @@ describe("DeploymentDetail", () => {
     });
     render(<DeploymentDetail deploymentId="dep1" />);
 
-    expect(await screen.findByText("LIVE — REAL MONEY")).toBeTruthy();
+    expect(await screen.findByText("REAL MONEY")).toBeTruthy();
     fireEvent.click(screen.getByText("Enable"));
     expect(await screen.findByText("Enable LIVE deployment")).toBeTruthy();
     expect(screen.getByText(/stub \/ paper-main.*REAL orders on the dedicated account/i)).toBeTruthy();
@@ -255,7 +249,7 @@ describe("DeploymentDetail", () => {
     await vi.waitFor(() => expect(mockEnableDeployment).toHaveBeenCalledWith("dep1", undefined, undefined));
   });
 
-  it("offers enable (resume) and disable when halted, but no second halt", async () => {
+  it("offers enable (resume) and disable when halted", async () => {
     (api.getDeploymentSnapshot as ReturnType<typeof vi.fn>).mockResolvedValue({
       ...MOCK_SNAPSHOT,
       deployment: { ...MOCK_DETAIL, state: "halted" },
@@ -264,21 +258,29 @@ describe("DeploymentDetail", () => {
     expect(await screen.findByText("HALTED")).toBeTruthy();
     expect(screen.getByText("Enable")).toBeTruthy();
     expect(screen.getByText("Disable")).toBeTruthy();
-    expect(screen.queryByText("Halt")).toBeNull();
   });
 
-  it("halts only after confirmation and refreshes", async () => {
-    mockHaltDeployment.mockResolvedValue(undefined);
+  it("disables only after confirmation and refreshes", async () => {
+    mockDisableDeployment.mockResolvedValue(undefined);
     render(<DeploymentDetail deploymentId="dep1" />);
-    fireEvent.click(await screen.findByText("Halt"));
-    expect(await screen.findByText("Halt deployment")).toBeTruthy();
-    expect(mockHaltDeployment).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText("Disable"));
+    expect(await screen.findByText("Disable deployment")).toBeTruthy();
+    expect(mockDisableDeployment).not.toHaveBeenCalled();
     const before = (api.getLiveState as ReturnType<typeof vi.fn>).mock.calls.length;
     fireEvent.click(screen.getByText("Confirm action"));
-    await vi.waitFor(() => expect(mockHaltDeployment).toHaveBeenCalledWith("dep1", undefined));
+    await vi.waitFor(() => expect(mockDisableDeployment).toHaveBeenCalledWith("dep1", undefined));
     await vi.waitFor(() =>
       expect((api.getLiveState as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(before),
     );
+  });
+
+  it("on a phone keeps the day, what is wrong, and Disable", async () => {
+    render(<DeploymentDetail deploymentId="dep1" phone />);
+    expect(await screen.findByText("Disable")).toBeTruthy();
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.queryByText(/Delete|Enable|CSV/)).toBeNull();
+    await openTab("Problems");
+    expect(screen.queryByTestId("live-status")).toBeNull(); // the technical panels are for a wide screen
   });
 
   it("opens on Today, the first tab, with the fault level badge, and passes active faults on", async () => {
@@ -325,9 +327,11 @@ describe("DeploymentDetail", () => {
     if (line) expect(now?.textContent).toMatch(line); else expect(now).toBeNull();
     if (tab === "Problems") return;
     fireEvent.click(screen.getByRole("button", { name: "See Problems" }));
-    const items = within(screen.getByRole("list", { name: "Problems now" })).getAllByRole("listitem");
-    expect(items).toHaveLength(Number(tab.slice(9)));
-    for (const item of items) expect(item.textContent).toMatch(/PhotonLive: .+You: (Check|Turn|Look at|Nothing to do|Review|Its planned sales)/);
+    await vi.waitFor(() => { // the sentences come with the fault table, read beside the state
+      const items = within(screen.getByRole("list", { name: "Problems now" })).getAllByRole("listitem");
+      expect(items).toHaveLength(Number(tab.slice(9)));
+      for (const item of items) expect(item.textContent).toMatch(/PhotonLive: .+You: (Check|Turn|Look at|Nothing to do|Review|Its planned sales)/);
+    });
   });
 
   it.each<[string, object, RegExp]>([
@@ -390,10 +394,9 @@ describe("DeploymentDetail", () => {
     expect(screen.getByTestId("audit")).toBeTruthy();
   });
 
-  it("renders Edit and Delete buttons", async () => {
+  it("renders the Delete button", async () => {
     render(<DeploymentDetail deploymentId="dep1" />);
-    expect(await screen.findByText("Edit")).toBeTruthy();
-    expect(screen.getByText("Delete")).toBeTruthy();
+    expect(await screen.findByText("Delete")).toBeTruthy();
   });
 
   it("says that the book trades the account alone at its start, not above every page", async () => {
@@ -473,12 +476,12 @@ describe("DeploymentDetail", () => {
       .mockRejectedValueOnce(new Error("400: {\"detail\":\"temporary poll failure\"}"));
     render(<DeploymentDetail deploymentId="dep1" pollIntervalMs={20} />);
     await screen.findByText("Test Deploy");
-    fireEvent.click(screen.getByText("Edit"));
-    expect(screen.getByTestId("deployment-form-dialog")).toBeTruthy();
+    fireEvent.click(screen.getByText("Delete"));
+    expect(screen.getByTestId("confirm-dialog")).toBeTruthy();
     expect(await screen.findByText(/temporary poll failure/)).toBeTruthy();
 
     expect(screen.getByText("Test Deploy")).toBeTruthy();
-    expect(screen.getByTestId("deployment-form-dialog")).toBeTruthy();
+    expect(screen.getByTestId("confirm-dialog")).toBeTruthy();
   });
 
   it("shows a readable delete failure and keeps the confirmation open", async () => {

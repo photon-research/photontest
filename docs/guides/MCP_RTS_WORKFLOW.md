@@ -11,7 +11,8 @@ photontest-mcp --profile rts --data-root /path/to/project
 ```
 
 `--profile rts` shows the 23 tools below (`share_upload` only with `--enable-sharing`). `--profile full` (the default) shows all 77
-tools, including PortfolioConfig/DSL runs, data sync, optimisation and live monitoring.
+tools, including PortfolioConfig/DSL runs, data sync and optimisation.
+With PhotonLive Pro both profiles also have its [live tools](../agent/AGENTS.md#trade-with-photonlive-pro).
 On connect the server sends MCP `instructions` that describe the loop: write, check,
 run, read results, change, compare.
 
@@ -52,7 +53,7 @@ Only `.rts` paths are accepted; traversal and symlinks outside those roots are
 refused. Scripts, data files, output folders, bindings and the files a script names
 (Includes, prices, exports) must all be inside the roots. Pass repeatable `--data-root /path/to/scripts` arguments to `photontest-mcp`,
 or pass `data_roots=(...)` when constructing its Python server. Without an
-override, the existing catalogue defaults are `./data` and `~/data`. `write_script` requires `write_safe` or `destructive`
+override, the defaults are `./data`, `~/data` and `~/PhotonTest`. `write_script` requires `write_safe` or `destructive`
 permissions; inspection tools also work in `read_only`. Existing cp1252 files
 retain their encoding; characters outside cp1252 are refused before writing. New
 files get normal file permissions. Paths inside the roots are shown in full in

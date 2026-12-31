@@ -1,4 +1,4 @@
-// Confirmation for a live operator action (halt, enable, disable). The reason
+// Confirmation for a live operator action (enable, disable). The reason
 // goes to the daemon's operator audit log with actor "photondesk"; a daemon
 // refusal (e.g. kill switch active) is shown here instead of being swallowed.
 
@@ -9,16 +9,9 @@ import type { DeploymentCheck } from "@/types/live";
 import { Problems, ScriptTrades } from "./CheckList";
 import { errorText, isBusy } from "./liveFormat";
 
-export type OperatorAction = "halt" | "enable" | "disable";
+export type OperatorAction = "enable" | "disable";
 
 const COPY: Record<OperatorAction, { title: string; label: string; message: string; danger: boolean }> = {
-  halt: {
-    title: "Halt deployment",
-    label: "Halt",
-    message:
-      "The book stops: no new orders and no planned exits. Its stops at the broker stay, and a position that cannot have one is closed. Enable starts it again.",
-    danger: true,
-  },
   enable: {
     title: "Enable deployment",
     label: "Enable",

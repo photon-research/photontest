@@ -63,13 +63,13 @@ function listProblem(error: unknown): string {
 
 /** When the first day comes, and why there is none yet. */
 function firstDay(active: boolean, state: LiveState | null): string {
-  const why = "No result yet. A day shows here once its last prices and its fills are stored.";
-  if (!active) return `${why} This book is switched off, so no day is coming until you enable it.`;
+  const why = "No result yet.";
+  if (!active) return `${why} It is off, so no day comes until you start it again.`;
   if (state?.last_cycle_completed_at) {
     return `${why} The first one comes with the next daily report. If none comes within a day, check that the daily report runs on the server.`;
   }
-  return `${why} The first one comes with the daily report after this book's first run${
-    state?.next_cycle_due_at ? `, which is due ${fmtTime(state.next_cycle_due_at)}` : ""}.`;
+  return `${why} A day shows here after the run that follows it, so the first one the next trading day${
+    state?.next_cycle_due_at ? `. Its first run is due ${fmtTime(state.next_cycle_due_at)}` : ""}.`;
 }
 
 export default function TodayPanel({ deploymentId, active, liveState, linkedDay = null, brief = false }: {
@@ -177,12 +177,12 @@ export default function TodayPanel({ deploymentId, active, liveState, linkedDay 
           <div className="text-micro text-slate-400">Amounts in {full.currency ?? "the account's currency"}. {full.not_counted}</div>
         </div>
       )}
-      {!brief && list && days.length > 0 && (list.since_start.some((row) => row.compared) ? (
+      {!brief && list && days.length > 0 && (list.since_start.filter((row) => row.compared).length > 1 ? (
         <LiveVsBacktestChart title="Live and backtest since the start" filename={`live-days-${deploymentId}`}
           yTitle={full?.currency ?? "Profit"} selected={date} onPick={pick}
           points={list.since_start.map((row) => ({ ts: row.date, live: row.live, backtest: row.backtest, compared: row.compared }))} />
       ) : (
-        <div className="text-mini text-slate-400">The chart starts with the first day that has both a live and a backtest result.</div>
+        <div className="text-mini text-slate-400">The chart starts with the second day that has both a live and a backtest result.</div>
       ))}
       {!brief && <details onToggle={(e) => setDetails(e.currentTarget.open)} className="border-t border-slate-800 pt-2">
         <summary className="cursor-pointer text-mini font-semibold text-slate-400">Details</summary>

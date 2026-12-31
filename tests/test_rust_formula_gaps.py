@@ -57,11 +57,39 @@ def _equal_on_rust(strategies, frame=None):
     "sqr(C / 100) > 1.0",
     "Clamp(C / 100, 0.95, 1.05) > 1.0",
     "rt_sin(C * 1) > 0 or rt_cos(C / 2) > 0",
+    "rt_sin(C) > 0",
+    "rt_tan(C) < 1 and tanh(ROC(C, 5) / 3) > 0.1 and tanh(1000 * C) = 1 and tanh(-1000 * C) = -1",
     "logit(Clamp(C / 200, 0, 1)) > -0.05",
     "nz(C[200], 1) > 0 and BarNum > 30",
 ])
 def test_math_functions_run_on_rust(setup):
     _equal_on_rust([_strategy(entry_setup=f"BarNum > 30 and ({setup})")])
+
+
+def test_a_script_with_its_own_ema_precision_runs_on_rust(tmp_path):
+    import photontest as pt
+
+    _frame().reset_index()[["date", "symbol", "O", "H", "L", "C", "V"]].to_csv(tmp_path / "x.csv", index=False)
+    text = """Import:
+    DataSource: CSV
+    CSVFile: x.csv
+    CSVFields: Date, Symbol, Open, High, Low, Close, Volume
+Settings:
+    AccountSize: 100000
+    BarSize: Daily
+    EMAPrecision: %s
+Strategy: S
+    Side: Long
+    EntrySetup: C > EMA(C, 10) and RSI(C, 3) < 90
+    ExitRule: BarsHeld >= 3
+    QtyType: Percent
+    Quantity: 10
+"""
+    def trades(core, precision):
+        run = pt.run_rts(tmp_path / "x.rts", source_text=text % precision, engine_options={"core": core}, trial_log=False)
+        return [(t["symbol"], t["entry_date"], t["exit_date"], t["shares"]) for t in run.results[0]["trades"]]
+
+    assert trades("rust_only", 50) == trades("python", 50) != trades("rust_only", 0.005)
 
 
 def test_math_functions_in_a_runtime_exit_and_score_run_on_rust():
@@ -138,12 +166,15 @@ def test_clamp_of_a_missing_operand_and_sign_of_zero_on_rust(setup):
     _equal_on_rust([_strategy(entry_setup=setup)])
 
 
-@pytest.mark.parametrize("setup", ["exp(C) > 0", "rt_sin(C) > 0", "#median(C) > 0", "#std(ROC(C, 5)) > 0",
-                                   "tanh(C / 100) > 0",
-                                   # float32 / float32 stays float32 (P7-S2)
-                                   "C / MA(C, 5) > #median(C / MA(C, 5))", "#std(C / Highest(C, 10)) > 0"])
-def test_float32_reductions_and_numpy_only_functions_stay_on_python(setup):
-    """Python keeps a float32 price's dtype in these (or uses numpy's own tanh): the Rust core refuses them."""
+@pytest.mark.parametrize("setup", ["C < #median(C)", "#std(ROC(C, 5)) > 1", "C / MA(C, 5) > #median(C / MA(C, 5))", "#std(C / Highest(C, 10)) > 0"])
+def test_the_median_and_spread_of_a_float32_price_run_on_rust(setup):
+    """Python computes the column in the price's own dtype (column_inputs.py)."""
+    _equal_on_rust([_strategy(entry_setup=f"BarNum > 30 and {setup}")])
+
+
+@pytest.mark.parametrize("setup", ["exp(C) > 0"])
+def test_exp_of_a_price_stays_on_python(setup):
+    """Python keeps a float32 price's dtype in it: the Rust core refuses them."""
     strategy = _strategy(entry_setup=f"BarNum > 30 and {setup}")
     result = run_backtest([strategy], _frame(), 100000.0, {**OPTIONS, "core": "rust"})
     port = result[-1] if isinstance(result, list) else result

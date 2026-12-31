@@ -34,7 +34,9 @@ result = pt.run_backtest(strategies, cache, options={})
 # Engine: v1 is rejected because V1 was removed.
 ```
 
-- **Python strategies**: `run_backtest_protocol(...)` runs them on the same engine with the same options.
+- **Python strategies**: `run_backtest_protocol(...)` runs them on the Python engine with the same options, and the result says so.
+  It refuses by name what only the Rust core does (`currency`, `idle_cash`, `shrink_to_fit`, `core: "rust_only"`) and a StatsGroup
+  limit that needs `selector_mode="realtest"`. `pt.run_backtest` refuses a `PythonStrategy` and names this call.
 
 ## Test dates
 
@@ -51,11 +53,11 @@ result = pt.run_backtest(strategies, cache, options={})
 - **`core`**: `"rust"`, `"rust_only"` or `"python"`. Backtests default to `"rust"`: managed and
   PhotonDesk runs, RTS Test and Optimize, script sweeps, the research optimizers, the CLI, and
   `pt.run_backtest` when `core` is not set (since 2026-11-25).
-  `"python"` is the reference engine. Scans, step sessions and runs with live
-  step inputs use Python without `core`, with no warning. `-orders` tries Rust first and says when it cannot. Live trading steps on Rust by default
+  `"python"` is the reference engine. Scans and step sessions use Python without
+  `core`, with no warning. Next-bar orders (`-orders`, `emit_next_bar_orders`, with a `seed` too) try Rust first and say when it cannot. Live trading steps on Rust by default
   (`portfolio_options.core: python` keeps a deployment on Python; since 2026-12-20).
-- **Fallback**: when the Rust core cannot run a backtest exactly (for example Python strategy
-  hooks, or `photon_rust_core` not installed), the whole run goes to Python. Nothing is mixed
+- **Fallback**: when the Rust core cannot run a backtest exactly (for example `StratData`,
+  or `photon_rust_core` not installed), the whole run goes to Python. Nothing is mixed
   inside one run. The run also issues a `CoreFallbackWarning`
   (`photontest.engine.rust.dispatch`) with the reason, once per reason per process, so a large
   optimization prints it once, not once per trial.

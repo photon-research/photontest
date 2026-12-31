@@ -217,6 +217,17 @@ def bind_instrument_nodes(program: Any, options: Mapping[str, Any], symbols: lis
             program.nodes[ident] = Node("symbol_value", (), values, node.clock)
 
 
+def bind_list_nodes(program: Any, options: Mapping[str, Any], symbols: list[str]) -> None:
+    """InList(...) and ListNum: one number per symbol, whatever the bar."""
+    from photontest.engine.rust.lower import Node
+    from photontest.tf_resolve import bind_realtest_list_constants
+
+    lists = bind_realtest_list_constants(options.get("realtest_data_bindings") or {}, symbols, 1, dtype=np.dtype("float64"))
+    for ident, node in enumerate(program.nodes):
+        if node.op.startswith("syminfo:") and node.op[8:] in lists:
+            program.nodes[ident] = Node("symbol_value", (), tuple(lists[node.op[8:]].values[0].tolist()), node.clock)
+
+
 def roll_inputs(frame: Any, strategies: list[Any], options: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     from photontest.futures_identity import (
         attached_roll_costs_from_frame, validate_authored_roll_events, validate_roll_cost_contract,

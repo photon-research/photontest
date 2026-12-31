@@ -188,14 +188,7 @@ Orders:
 
 Current `.rts` import status: `photontest rt-audit` should surface RealTest `Orders:` sections as `unsupported` rather than letting the script proceed to a misleading backtest run.
 
-Current Photon order sheet: `photontest -orders SCRIPT` writes tomorrow's orders as a file and never sends one. PhotonLive Pro (a separate paid product) adds `photontest-live tomorrow-orders`, which turns an existing broker-neutral `OrderExport` artifact, or a JSON list of `PendingOrderSpec` records, into a deterministic CSV/JSON order sheet without starting the daemon or touching broker APIs.
-
-```bash
-photontest-live tomorrow-orders order_export.json --output tomorrow_orders.csv
-photontest-live tomorrow-orders pending_orders.json --deployment-id dep1 --session-id 2026-06-22 --format json
-```
-
-This is first-class as an operator/export workflow, but it is deliberately bounded: it does not translate RealTest `Orders:` source, evaluate strategy data, fetch broker positions, submit/cancel broker orders, or certify live parity. Treat the input artifact as the audited handoff from a prior strategy evaluation or live dry-run.
+Current Photon order sheet: `photontest -orders SCRIPT` writes tomorrow's orders as a file and never sends one. It does not translate RealTest `Orders:` source.
 
 ## Migration Advice
 

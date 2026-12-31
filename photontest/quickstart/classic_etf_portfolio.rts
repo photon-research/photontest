@@ -16,10 +16,16 @@
 //
 // Sources: Jegadeesh and Titman (1993) and Moskowitz, Ooi and Pedersen (2012), momentum; Faber (2007, 2010),
 // trend and ETF rotation; Antonacci (2014), rotation with a cash rule; the Treasury month-end effect (Quantpedia).
-// `photontest quickstart` downloads the prices and runs this file. Change your own copy in ~/PhotonTest/scripts.
+// `photontest quickstart` runs this file. Change your own copy in ~/PhotonTest/scripts: it reads Yahoo's prices by itself.
+
+Import:
+    DataSource: Yahoo
+    IncludeList: SPY, QQQ, EFA, EEM, TLT, IEF, GLD, DBC, SHY
+    // The first day all nine traded.
+    StartDate: 2006-02-06
+    EndDate: Latest
 
 Settings:
-    DataFile: data/quickstart_etfs.parquet
     BarSize: Daily
     // A PhotonTest addition (the check notes it): month ends follow NYSE holidays.
     Calendar: NYSE

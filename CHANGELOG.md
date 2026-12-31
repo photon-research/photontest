@@ -1,5 +1,176 @@
 # Changelog
 
+## 0.14.0
+
+Released 2026-12-31.
+
+What is new on the engine runs in tests and order sheets, and most of it in live and paper trading too. What live refuses, and why, stands with the
+other news of live and paper trading at the end of this version; the notes of a test name it in one line.
+
+### Check your old results: new stocks with `KAMA`, `ChaikinOsc`, `MFI`, `SuperTrend` and others
+
+- **A stock whose data begin after the first day of the test, or that was halted, was calculated wrong with some indicators,** in scripts and in Python,
+  on both engines. It gets the values now that it has when tested alone. A list with stocks that join and leave can show other trades.
+  - **`KAMA` and `ChaikinOsc`: such a stock was never bought.** The indicator had no value from the listing or the halt on.
+  - **`MFI` and `SuperTrend`** gave values, and trades, before their window was full. `StochRSI`, `OBV`, `SAR`, `AEMA`, `KCTop`, `KCBot` and `NATR`
+    had other first values.
+  - After a day without a bar `HMA`, `CMO`, `WILLR`, `UO`, `PPO`, `CMF`, `EOM`, `ChaikinVol`, `ZLEMA`, `PVT` and those above count the days the stock traded.
+- **A young stock has `KAMA`, `TSI`, `PPO` and `VO` as soon as its own bars give them.** Until a stock had 30 bars (`KAMA`) or some bars more than the window (the others),
+  a live book saw no value where the test had one.
+
+### Check your old results: `MaxSameSym` over `DynamicSizing` strategies
+
+- **A group's `MaxSameSym` did nothing for `DynamicSizing` (target) strategies**, without a word: two of them could hold the same stock under
+  `MaxSameSym: 1`. The limit holds now, on both engines.
+- **You are affected if** a `StatsGroup` or `Combined` with two or more such strategies sets `MaxSameSym`. A live or paper
+  book with `core: python` keeps the limit too: strategies that both hold the stock keep it, a further one is turned away.
+
+### More scripts run on the fast engine
+
+- **About 35 more indicators run on the fast engine in tests and order sheets**, among them `SuperTrend`, `KCTop`, `SAR`, `CRSI`, `StochRSI`, `TSI`, `Rank(x, n)`,
+  `#DenseRank`, `#ZScore`, and `Slope`, `LinReg` and `Correl` of a formula such as `Slope(Log(C), 20)`. Scripts that combine them with `IdleCash`,
+  `Currency` or `ShrinkToFit` run now; they stopped before. All of the test must use one bar size. The list is in
+  docs/LIMITATIONS.md. With `UseAvailableBars: False`, `RMA(C, 20)` in a rule now waits for all its bars, as it does in a Data item.
+- **Ranks inside a sector**, `#BySect #Rank ROC(C, 20)`, also `#ByIndu` and `#ByGroup`, run on the fast engine in tests and order sheets.
+- **Lists of symbols:** `InList(1)`, `InList("Nasdaq")` and `ListNum`, and a `Session` with other hours for one list.
+- **`EntrySkip` that reads past trades:** `EntrySkip: T.Profit < 0`. A trade that closes at the same open counts. `TradeStat...` has no value
+  before the first trade and then skips the entry: write `NoNan(TradeStatSum(T.Profit, 3), 0) < 0`.
+- **`EMAPrecision`** in Settings, and **`Sine`, `Cosine`, `Tangent`** of a price and **`TanH`**.
+- **A no-trade band** in a script with one `DynamicSizing` strategy: `Quantity: IF(Abs(20 - 100 * Shares * C / S.Equity) > 2, 20, NaN)`.
+  On a day a held stock has no bar it still counts in `S.Equity`, at its last close; the Python engine left it out, so a few old results move.
+  With `StartPercent` below 100 it runs on the Python engine.
+- **A `DynamicSizing` strategy that trades at the close beside a strategy with stops or limits.** Results of such a book change: stops and limits
+  of the day now come first, then the close, so the money of a stopped position is there at the close. Before, it was missing until the next day.
+- **`CashInOut`, `CashList` and `FeesList`** in a script with a `DynamicSizing` strategy.
+- **The costs of `event_realism`** (half the spread, the size of the order against the day's volume, the fee to borrow), so its default settings
+  run on the fast engine, with the same trades and prices.
+- **Costs of `DynamicSizing` (target) strategies**: `OpenSlip`, `CloseSlip`, `LimitSlip` and `StopSlip`, and the options `fee_bps` and `impact_model`, run
+  on the Rust core. The saved RealTest run gives the same prices.
+
+### Limits for sectors and groups on the fast engine
+
+- **`MaxSameCat` in a `StatsGroup` or in `Combined`** (at most N positions per sector for the whole group) runs on the Rust core. A group
+  with a target strategy still runs on the slower Python engine.
+- **`MaxNewExp`** (a limit on what one bar's new orders may add, in percent) runs on the Rust core, for a strategy, a `StatsGroup` and `Combined`.
+- **`MaxNetInv` and `MinNetInv`** (limits on long less short in dollars) run on the Rust core, in the same places. A buy meets only `MaxNetInv`, a
+  short only `MinNetInv`; `Reduce` never cuts a short to `MinNetInv`.
+- **`MaxCatExp` and `MaxCatInv`** (limits on the money in one `Category`, such as a sector, in percent or dollars) run on the Rust core, in the same
+  places. Longs and shorts add up, waiting orders count, and category 0 is a category like the others. `Reduce` cuts an order to the room
+  left.
+- **`MaxSameSym` of a `StatsGroup` or `Combined` with `DynamicSizing` strategies** runs on the Rust core. It turns away only a strategy that does not
+  hold the stock yet, never a sale or a change of size.
+- With `Reduce` and `QtyPrice: FillPrice` or `QtyFinal` the size is set again at the fill and can pass these limits, as it can pass the older ones
+  (KNOWN_BUGS Reduce-Final-Size-1).
+
+### Weekly, monthly and daily strategies on the fast engine
+
+- **Weekly and monthly strategies run on the Rust core when a stock's data end early or a stock misses a day**, as they do in a list with stocks that left the
+  market. Groups, `MaxEntries`, part exits and trades at the close included, with the same trades and much faster. Only a strategy that trades at the
+  close beside a stock that misses a day in the middle still needs the Python engine, and the message says so.
+  A daily strategy beside them with a setup that needs no price, such as `BarNum % 3 == 0`, no longer buys a stock on the strength of a day the stock missed.
+- **`MACD`, `Cross`, `CountTrue`, `Median`, `Slope`, `Correl`, `HighestBars`, `WMA`, `DCTop`, `HVol(20)`, `Peak` and about 25 more run on the Rust core on a
+  slower clock**: in a `Weekly` or `Monthly` strategy, in a `Daily` one on hourly bars, in `Extern(~Weekly, ...)` and in a Data item with its own `BarSize`.
+  The trades are those of the Python engine.
+- **`BarSize: Weekly` or `Monthly` works in a script on hourly or minute bars.** It stopped before. A week or month ends with its last bar, and the
+  strategy trades at the next open or at that close.
+- **`S.Equity` in the size of a `Weekly` or `Monthly` strategy** runs on the Rust core, `Combined(S.Equity)` too.
+- **An ordinary `Weekly` or `Monthly` strategy beside `DynamicSizing` strategies** runs on the Rust core; each trades as it does alone.
+- **`MaxNewPos` that reads `S.DDPct` in a strategy with its own `BarSize`**, for example a daily strategy on hourly bars that buys nothing in a drawdown,
+  runs on the Rust core. It reads the account at the last closed bar of the test.
+
+### Scripts that stopped before
+
+- **`ExitStop: Highest(H, BarsHeld) * 0.97` runs** on both engines, for entries at the open and with a limit or stop order; before, it stopped the test.
+  It starts at the price paid, like `HighSinceEntry * 0.97`. Also with `HHV`, `Lowest(L, BarsHeld)`, `LLV` and the closes.
+- **`Cross(...)` beside another condition** (`C > 5 and Cross(C, MA(C, 50))`) runs. It stopped with a message about missing values.
+- **The free Classic ETF Portfolio reads Yahoo's prices by itself** (`DataSource: Yahoo`), so your copy runs without a price file. On the same prices its
+  results are the same. An older copy in `~/PhotonTest/scripts` goes on with its price file.
+- `SMA(x, n)` is `MA(x, n)` in a script. `-check` names `OBV` without a length and `DayOfYear`, which stopped only the run before.
+
+### From Python
+
+- **`run_rts(..., slim_result=True)` for optimisation and batch runs** gives each strategy's profit at every bar and its trades as arrays,
+  with the numbers of the full result, and builds nothing else. One symbol on 5-minute bars runs about six times faster and in a quarter
+  of the memory.
+- **Stop-limit entries in a Python strategy** (`entry_stop` with `entry_limit`) run on the Rust core with the default selector too.
+- **`qty_type="fraction"`** (a part of the cash) runs on the Rust core with the default selector. Each order takes its part of the cash that the bar's
+  earlier fills left: half of 100,000, then half of 50,000. Beside the limits of a `StatsGroup` it needs `selector_mode: realtest`.
+- **`price_on_market="close"` in a strategy with `entry_limit` or `entry_stop`** runs on the Rust core with the default selector.
+- **A default that you write out no longer sends the run to the Python engine**: `fill_latency_bars: 0`, `pyramid_trailing_stop_pct: 0.0`,
+  `alloc_base_mode: portfolio_equity`, `alloc_minus_orders: False`, `exposure_groups: []`, `include_orders: False`, `symbol_skip_mode: warn`,
+  `include_lists: {}`, `strat_data: {}`, `exit_stop_time: intraday` and `exit_limit_time: intraday`.
+  `timeframe: daily` is read as `1d`, and the labels `missing_data_policy` and `split_policy`, which change nothing on either engine, no longer count.
+- **Next-bar orders run on the Rust core by default**: `emit_next_bar_orders` and `build_next_session_orders` without `core`, with a `seed` too, and
+  with `core: rust`. When the core cannot run them, the Python engine does, and a line says why. Before, they always used the Python engine.
+  Live and paper trading name their core themselves and do not change.
+- **A Python strategy says where it runs, and refuses what its engine would drop.** `pt.run_backtest_protocol` puts `core_path: "python"` on the result and
+  stops at `currency`, `idle_cash`, `shrink_to_fit`, `core: "rust_only"` and a StatsGroup limit that needs `selector_mode: realtest`; before, it ignored
+  them without a word. `pt.run_backtest` with a `PythonStrategy` made no trades; it stops now and names `run_backtest_protocol`.
+- **A script with `StratData` says that it runs on the Python engine.** Before, the run said nothing and the summary blamed an unknown name.
+
+### Live and paper trading
+
+This part is about PhotonLive Pro, the separate paid product. Tests are not concerned.
+
+- **A book straight on Alpaca sells what it holds.** It bought, and then never sold: every holding was taken for something PhotonTest does not trade, with the
+  warning `unsupported_instrument_held` and, a day later, `exit_unfilled`. On bars inside the day a waiting entry order was cancelled and sent
+  again at each run. **You are affected if** a book uses the broker type `alpaca`. The next run after the upgrade sends the sales that are due. Books over
+  PhotonOMS always sold.
+- **Live and paper trading take most of the engine's news of this version.** For each part a live book was opened, stepped every day, restarted and
+  deployed again while it held a position, on a shorter history than the test: its orders were those of one long test. It takes
+  - the indicators that Python computes once, such as `SuperTrend`, `SAR`, `RMA`, `CRSI`, `#DenseRank` and `#BySect #Rank`, in rules, sizes, scores, stops and targets,
+    without `ADL`, `PVT` and `ATHC`;
+  - `Cross`, `Median`, `Slope`, `MACD` and the like in a `Weekly` or `Monthly` strategy, in a `Daily` one on hourly bars and in a Data item with its own `BarSize`;
+  - `BarSize: Weekly` or `Monthly` on bars inside the day, sized by `S.Equity` or beside target strategies on daily bars too, and a Session with other hours for one list;
+  - the no-trade band of one `DynamicSizing` strategy, `MaxSameSym` over such strategies, and one that trades at the close beside stops;
+  - `InList`, `ListNum`, and `MaxSameCat`, `MaxNewExp`, `MaxNetInv`, `MinNetInv`, `MaxCatExp` and `MaxCatInv` of a group;
+  - `EMAPrecision`, `Sine`, `Cosine`, `Tangent`, `TanH`, written-out defaults, stop-limit entries with the default selector, and `fee_bps` and `impact_model` of target
+    strategies, which count in the test alone: live pays what the broker charges.
+- **It refuses the rest by name at the first start, and docs/live/LIMITATIONS.md says why**: the three indicators above, `EntrySkip` with past trades, `S.DDPct` in `MaxNewPos`,
+  a part of the cash as size with the default selector,
+  `timeframe: daily` in place of `1d`, and what exists in a test only: `event_realism`, `OpenSlip` of a target, deposits by date. A `.rts` script has
+  a shorter list of its own; `photontest -check SCRIPT --live` names each line.
+- **A `Monthly` book, and a `Weekly` one with a group's limit, part exits or trades at the close, goes on when one of its stocks ends or misses a day.** Every
+  run failed from that day on, and its sales did not go out. The others trade; a stock without a bar on the day of the decision is sold a day later.
+- **Three kinds of running books stop at the upgrade with "unexplained differences"** and change nothing until you explain them: a target for a part of the
+  position behind a limit or stop entry, a daily strategy on bars inside the day whose stop or target reads a price or a Library item, and one with
+  `KAMA`, `MFI` or another indicator of the first part above on a stock that listed late or was halted. See
+  KNOWN_BUGS.md, Live-Upgrade-0-14-1.
+- **A target that sells a part of the position counts from the price paid**, and so does the stop beside it, as in a test. A buy limit at 98 that was
+  filled at 94 with `ExitLimit: FillPrice * 1.05` and `ExitLimitQty: 0.5` rested its target at 102.9; it rests at 98.7 now.
+- **Shorts straight on Alpaca go in whole shares.** Alpaca refuses parts of a share there, so a book that sizes in per cent of the account ran its longs
+  only. An order below one share is left out and said. Longs and what closes a position keep their parts. A short is cut
+  the same way when another strategy of the book holds the stock. PhotonOMS trades whole shares anyway.
+- **Paper results change from this start on, with PhotonLive's own PhotonOMS on a paper account: orders for the opening and closing auction fill now.**
+  Alpaca's paper account fills only 10 to 20 % of them, so a paper run told another story than the test. They go as market orders at the auction there
+  (`emulate_auctions`); `emulate_auctions: false` in the account block keeps the old way. Real accounts send real auction orders, as before.
+- **A book straight on Alpaca keeps its account record while it holds a stock or an order.** Since the first buy the record stopped, the account page stood
+  still until the next run, and the log filled with `report_failed: broker observation`.
+- **`photontest-live validate` before the first `enable` no longer breaks a Python book at the next restart of the daemon.** The enable ran the copy of the
+  book that the check had made in a temporary folder. After a restart the book skipped every run with `engine_activation_failed` and kept what it held.
+  Scripts (`.rts`) without a Python part were not concerned.
+- **PhotonLive with its own PhotonOMS on Alpaca confirms splits with the account's key.** Without that a real account with stocks rang a critical alarm on every
+  trading day. For IBKR name `split_sources` yourself.
+- **A book that trades on Alpaca directly saves its account while it holds a stock or has an open order.** Each read failed there
+  (`UUID is not JSON serializable` in the log), so the account page kept the state of the last run. Orders were not concerned, nor books with PhotonOMS.
+- **`confirm_before_send` on bars inside the day: a list that you lower or reject counts for the resting entry too.** The order approved a bar earlier went on
+  working in its old size. Now it is cancelled at each run, and it goes again only with your yes.
+- **Settings that live would trade differently from the test are refused by name** at the first start, at a deploy of a changed portfolio and in `validate`.
+  A book that runs already goes on, at a restart and at an upgrade too.
+  - **`engine_options` inside a portfolio file (JSON or YAML).** Live never used them: a file with three stocks at 30 % each and
+    `max_gross_exposure: 0.35` bought all three. Copy them to `portfolio_options`.
+  - **`max_volume_participation` beside an entry limit or stop.** The test bought 10 shares, and live sent the order for all 100.
+  - **`entry_time: next_open` with an entry limit or stop.** The test did nothing after the open, and live bought hours later when the price came. It was
+    refused only with both prices.
+  - **`same_bar_entry_exit: false` with a market entry that has a stop or target.** Live placed them a bar later than the test: a stock bought at 100 with a
+    stop at 95 that fell to 90 on that day was sold at the close or the next open.
+  - **A registered Python strategy in a portfolio file (`strategy_type: python`).** Live traded the formulas left in the file, or `C > MA(C, 20)`.
+  - **A schedule slower than the bars a strategy decides on**, such as `crypto_daily` with hourly bars. A test with 58 fills became 14 orders.
+  - **`risk.symbols` that is no list of names**: `symbols: GE` traded the stocks G and E, and YAML reads `ON` without quotes as true. In a configuration
+    file the daemon starts and warns, and that book keeps the configuration it has.
+  - **`EndOfMonth` and similar words on daily stock bars without a calendar.** Every run was skipped, for the other strategies of the book too. Scripts were
+    refused already.
+
 ## 0.13.1
 
 Released 2026-12-29.

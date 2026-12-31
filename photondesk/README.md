@@ -47,8 +47,11 @@ The `photondesk` command is the supported product launcher; for source developme
 use only `python -m scripts.photondesk_dev`. Direct Uvicorn and Vite launches are
 unsupported, and the backend omits all live routes without a launcher capability.
 The live screens are part of PhotonLive Pro, a separate paid product with a free trial:
-without it the backend has no live routes and the Live button stays hidden. With it the button is always there; while the
-server does not answer, the Live view says so and has a Retry.
+without it the backend has no live routes and the Live button stays hidden. With it, **Trade** beside a script's Test starts the script on your
+paper account, or sends its changed version, and **Live** lists your scripts with Pause, Resume, Stop and sell, Money and Next orders. On the first
+visit it asks for your Alpaca paper keys when PhotonLive runs on the same computer. Later, **Add an account** there connects a real Alpaca account or one
+at Interactive Brokers, paper or real (TWS or IB Gateway must run on that computer), and **Messages** changes your phone and watch address. Each
+restarts PhotonLive. While PhotonLive does not answer, the page says so.
 Both supported launchers create the ephemeral local
 capability used for API and WebSocket access. The installed same-origin launcher
 delivers it through an HttpOnly cookie, to a browser that has the start code; the development launcher injects it at
@@ -264,7 +267,7 @@ proxy:
 
 ```bash
 curl http://127.0.0.1:3201/api/health
-# {"status": "ok", "version": "0.13.1"}
+# {"status": "ok", "version": "0.14.0"}
 ```
 
 ### Environment Variables

@@ -115,7 +115,7 @@ A careless agent can freeze the user's computer. Follow every rule here.
   with `--data PATH`, `--bind SOURCE=LOCAL`, or the `PHOTONTEST_DEFAULT_DATA` variable.
 - Outputs: pass `--output DIR` to CLI runs. Write outputs to a folder made for them, never into
   the package folders.
-- MCP: `--data-root` (default `./data` and `~/data`) limits every path of the MCP tools: their arguments, where
+- MCP: `--data-root` (default `./data`, `~/data` and `~/PhotonTest`) limits every path of the MCP tools: their arguments, where
   exports go and the files a script names itself (Import CSVFile, DataValueFile, Include).
 - PhotonDesk stores sessions and runs in `~/.local/share/photondesk` (`PHOTONDESK_DATA_DIR`
   changes it).

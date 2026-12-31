@@ -39,6 +39,15 @@ For people who need the exact rule. Search this page for the setting or function
 Backtests run on the Rust core. When it cannot run something, PhotonTest uses the slower Python engine and says so
 with a `CoreFallbackWarning`. With `core="rust_only"` the run stops instead.
 
+- **Indicators that Python computes once before the run.** `SuperTrend`, `KCTop`, `KCBot`, `SAR`, `CRSI`, `StochRSI`, `TSI`, `TRIX`,
+  `HVol(n, periods)`, `RMA`, `ZLEMA`, `ESD`, `ChaikinVol`, `ChaikinOsc`, `ADL`, `PVT`, `OBV(n)`, `EOM`, `VO`, `KER(C, n)`, `ATHC`,
+  `Product`, `Rank(x, n)`, `VolRank`, `RankN`, `StdErr`, `Kurtosis`, `Skewness`, `Spearman`, `SigSpike`, `Week`, `#DenseRank`, `#ZScore`, `#Median`,
+  `#StdDev`, `#BySect`, `#ByIndu`, `#ByGroup` and the other `#By...` tags, and `Slope`, `LinReg`, `RSquared` and `Correl` of a formula. The Rust core reads their values and runs the rest.
+  - All strategies, Data items and `Extern` of the test must use the test's own bar size. With one weekly strategy beside them, or
+    `Extern(~Weekly, ...)`, the whole test runs on Python.
+  - What they read must be prices, columns of the data, numbers or items made of those, not the position or the account.
+  - Live and paper trading takes them too, except `ADL`, `PVT` and `ATHC`, which count from the first day of the history.
+
 The bundled demo is deterministic synthetic data. It is redistributable and
 works offline, but it is not market history, point-in-time evidence, a current
 quote, or evidence of strategy performance. User-supplied market data must carry
@@ -64,6 +73,15 @@ runs are protected. Operators can preview or perform conservative cleanup with
 
 **Known limits:**
 
+- A stock that misses a day between its first and its last bar sends a test of a `Weekly` or `Monthly` strategy that trades at the close to the slower
+  Python engine, which sells at the stock's last close where it has no bar on the day of the decision. A daily strategy with `EndOfMonth` or
+  `EndOfWeek` has no such limit.
+- On a clock slower than the test's (a `Weekly` strategy, a `Daily` one on hourly bars, `Extern(~Weekly, ...)`) these need the Python engine or
+  are refused: `ValueWhen`, `BarsSince`, `HighestSince`, `LowestSince`, a window as long as the position such as `HighestBars(H, BarsHeld)`, and on
+  `Weekly` and `Monthly` the calendar words such as `EndOfMonth`. After a day or week that a stock missed, most functions go on over
+  the stock's own bars. `KER`, `HVol`, `DCTop`, `DCBot` and `DCMid` have no value until their window is full again, and `PDI`, `MDI`,
+  `SinceHigh` and `SinceLow` count the missed one, on the test's own bars too.
+- `MaxNewPos` that reads `S.DDPct` in a strategy with its own `BarSize` runs in tests only, not live or on paper.
 - Funding on hourly formulas reads the rate hour by hour.
 - Hedge sizes from the whole portfolio, so small differences earlier in the run can move later hedge trades.
 - An ExitRule reading portfolio state across a symbol gap uses the symbol's last close.
@@ -124,6 +142,7 @@ runs are protected. Operators can preview or perform conservative cleanup with
   last row's holdings until a later row loads.
 - On the Rust core a StatsGroup with caps cannot hold a target sleeve and an ordinary (order-mode, rules) sleeve
   together, nor a target tracker; such a run is refused by name. Give each kind its own group, or cap the account.
+- A group's `MaxSameSym` holds for target strategies in tests, live and on paper.
 - Target books with FuturesMargin run on the Rust core only: the Python engine refuses FuturesMargin on a target
   strategy (and beside a rules sleeve with collateral its target cash check reads the plain cash, not the futures
   free cash), and Orders runs and live trading refuse it.
@@ -148,10 +167,9 @@ runs are protected. Operators can preview or perform conservative cleanup with
   - Daily bars from such a file do not work beside a changing membership column when a strategy clock, a daily Data item or a `DailySetup`
     with `#Rank` or the like reads them: the Rust core refuses the test, and a live book whose `DailySetup` does so decides
     nothing while it holds a coin that has left the exchange's list.
-- `event_realism` runs on both cores for its fill blocks (halts, LULD pauses, no shares to borrow, SSR). The Rust
-  core refuses its costs by name (`event_realism_participation_bps` above 0, which is the default, a nonzero
-  `SpreadBps` with `event_realism_spread_slippage_factor` above 0, a nonzero `BorrowFee` on a short book) and
-  target-mode books; those run on the Python engine.
+- `event_realism` runs on both cores, with its fill blocks (halts, LULD pauses, no shares to borrow, SSR) and its costs
+  (`SpreadBps`, `event_realism_participation_bps`, `BorrowFee`). Target-mode books, a missing `SpreadBps` or `BorrowFee`
+  value and event columns that are computed run on the Python engine. The costs are for tests only, not live or paper.
 
 **Malformed bars.** With `data_validation_mode` set to `warn` or `off`, a malformed bar (partial or
 non-positive prices, high below low, open or close outside the range) is still read by formulas on every core.
@@ -642,8 +660,8 @@ interactive dialogs and a Data assertion are not supported.
 - **Orders runs.** A column stops at the last real bar. Its value on the made-up order bar of `-orders` is
   missing.
 - **Cores.** The column is always computed in Python; the bars then run on either core. Script columns lift the
-  Rust core's provider refusal for SymInfo files. Scripts that read imported lists (`InList`, `ListNum`) or
-  PhotonData timeframe sources still fall back to Python for other reasons. Existing `feature_providers` configs
+  Rust core's provider refusal for SymInfo files. Scripts that read PhotonData timeframe sources still fall back to
+  Python for other reasons. Existing `feature_providers` configs
   keep their old refusal. Intraday selector snapshots with any feature provider or column run on Python. When
   every provider is a script column, a column's own error stops a Rust run with its own message; the run does not
   fall back to Python to repeat it.

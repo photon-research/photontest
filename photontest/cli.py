@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import sys
 import warnings
 from pathlib import Path
@@ -24,6 +25,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args and args[0] == "-check":
         return _rts_check_main(args[1:])
+    if args and args[0] in {"live", "trade", "paper", "test"}:  # what people type first: the command it is
+        words = {"live": ["photontest-live"], "test": ["photontest", "-test"]}.get(args[0], ["photontest-live", "trade"])
+        print(("To test a script: " if args[0] == "test" else "Live trading is PhotonLive's: ") + shlex.join([*words, *args[1:]]), file=sys.stderr)
+        return 2
     if args and args[0] == "evening":
         from photontest.orders.evening import main as evening_main
 

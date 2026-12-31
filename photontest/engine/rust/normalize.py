@@ -18,7 +18,7 @@ class Normalized:
     options: dict[str, Any]
     skipped: tuple[str, ...] = ()
     notes: list[str] = field(default_factory=list)
-    indicator_requests: dict[str, Any] = field(default_factory=dict)  # stage E's analysis (run.py's warm-up input)
+    analysis: Any = None  # stage E's analysis: run.py's warm-up input, and the pairs it took out of the strategies
 
 
 def normalize(strategies: Any, options: Mapping[str, Any] | None, *, frame: Any = None) -> Normalized:  # noqa: ARG001
@@ -70,4 +70,4 @@ def normalize(strategies: Any, options: Mapping[str, Any] | None, *, frame: Any 
     for source, strategy in zip(coerce_strategies(strategies)[0], rewritten):
         if bool(getattr(source, "_live_run_off", False)):
             strategy._live_run_off = True
-    return Normalized(rewritten, library, opts, skipped, indicator_requests=dict(analysis.indicator_requests))
+    return Normalized(rewritten, library, opts, skipped, analysis=analysis)

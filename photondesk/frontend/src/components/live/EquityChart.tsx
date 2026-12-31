@@ -10,11 +10,14 @@ import ChartPanel from "@/components/common/ChartPanel";
 interface Props {
   deploymentId: string;
   pollIntervalMs?: number;
+  /** What the curve is. */
+  says?: string;
 }
 
 const DEFAULT_POLL_MS = 300_000; // the daemon keeps at most one point an hour
 
-export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POLL_MS }: Props) {
+export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POLL_MS,
+  says = "Account value, as reported by the broker. Deposits and withdrawals are part of it." }: Props) {
   const theme = useThemeStore((s) => s.theme);
   const tokens = tokensFor(theme);
   const [snapshots, setSnapshots] = useState<EquitySnapshot[]>([]);
@@ -58,9 +61,11 @@ export default function EquityChart({ deploymentId, pollIntervalMs = DEFAULT_POL
     return <div className="text-mini text-slate-500 py-2">No equity data</div>;
   }
 
+  if (snapshots.length === 1) return <div className="text-tiny text-slate-400">The chart of its worth starts with its second day.</div>;
+
   return (
     <>
-    <div className="text-micro text-slate-500">Account value, as reported by the broker. Deposits and withdrawals are part of it.</div>
+    <div className="text-tiny text-slate-400">{says}</div>
     <ChartPanel
       filename={`live-equity-${deploymentId}`}
       className="h-[160px]"

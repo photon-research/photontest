@@ -1,6 +1,8 @@
 """The `core: rust` option: the Python engine runs the whole backtest when the Rust core cannot, and says why."""
 from __future__ import annotations
 
+import pytest
+
 from photontest.engine import orders_mode
 from photontest.engine.run import run_backtest
 from photontest.engine.rust import dispatch
@@ -41,14 +43,15 @@ def test_default_core_leaves_results_unmarked():
     assert all("core_path" not in r for r in result_items(run_backtest(strategies, frame, case.initial_capital, options)))
 
 
-def test_orders_context_and_python_hooks_are_refused_before_lowering():
+def test_python_hooks_are_refused_before_lowering_and_orders_are_not():
     class Hooked:
         def on_bar(self, *args):
             return None
 
-    assert dispatch._refusal([Hooked()], {"core": "rust"}) == "Python strategy hooks run on the Python engine"
+    assert dispatch._refusal([Hooked()], {"core": "rust"}) == "Python strategy: runs on the Python engine"
+    assert dispatch.python_run_line(dispatch.PYTHON_STRATEGY) == "Python strategy: runs on the Python engine."
     with orders_mode.next_bar_orders():
-        assert dispatch._refusal([], {"core": "rust"}) == "next-bar orders run on the Python engine"
+        assert dispatch._refusal([], {"core": "rust"}) is None
 
 
 def test_requested_reads_the_option():
@@ -100,3 +103,32 @@ def test_strict_window_execution_warmup_runs_on_rust_and_matches_python():
         reference = run_backtest(strategies, frame, case.initial_capital, options)
         report = compare_results(reference, candidate, kind="case")
         assert report.passed, report.text()
+
+
+@pytest.mark.parametrize("key", ["_live_step", "_item_row"])
+def test_a_shape_that_is_not_live_yet_is_refused_only_while_live_asks(monkeypatch, key):
+    from photontest.engine.rust import spec
+
+    def core(*_):
+        dispatch.not_live("EntrySkip")
+        return [{}]
+
+    monkeypatch.setattr(spec, "run", core)
+    assert len(dispatch._run_rust([], None, 1.0, {})) == 1
+    with pytest.raises(dispatch.RustUnsupported, match="EntrySkip runs in tests only, not live or on paper yet"):
+        dispatch._run_rust([], None, 1.0, {key: 1})
+    assert len(dispatch._run_rust([], None, 1.0, {})) == 1
+
+
+def test_a_test_says_what_live_does_not_take_yet(monkeypatch):
+    from photontest.engine.rust import spec
+
+    def run(*_):
+        dispatch.not_live("ADL")
+        dispatch.not_live("ADL")
+        return [{}, {}]
+
+    monkeypatch.setattr(spec, "run", run)
+    said = "For tests only so far, live and paper trading do not take it yet: ADL"
+    for row in dispatch._run_rust([], None, 1.0, {}):
+        assert row == {"tests_only": said}

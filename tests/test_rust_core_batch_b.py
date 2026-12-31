@@ -624,3 +624,17 @@ def test_review6_qty_in_across_a_split_is_in_entry_units():
     trades = _rows(result)[0]["trades"]
     assert [t["shares"] for t in trades] == [10.0, 10.0]  # two pieces of the 20 post-split shares
     assert len({t["entry_date"] for t in trades}) == 1
+
+
+@pytest.mark.parametrize("second_open, entries", [(90, 1), (110, 2)])
+def test_entry_skip_reads_the_trade_that_closed_at_the_same_open(second_open, entries):
+    """Bought at 100 on day 2 and sold at the open of day 4, where the next buy waits: a loss (90) stops that buy, a gain (110) does not."""
+    p = second_open
+    strategy = AdvancedStrategy(name="a", side="long", entry_setup="BarNum == 1 or BarNum == 3", entry_skip="T.Profit < 0",
+                                exit_rule="BarsHeld >= 2", qty_type="shares", quantity=10, max_positions=1)
+    frame = _c55_bars([(100, 100, 100, 100)] * 3 + [(p, p, p, p)] * 5)
+    options = {"timeframe": "1d", "selector_mode": "realtest", "liquidate_on_end": False}
+    for core in ("rust_only", "python"):
+        trades = _rows(run_backtest(strategy, frame, 100_000.0, {**options, "core": core}))[0]["trades"]
+        assert [t["entry_price"] for t in trades] == [100, p][:entries], core
+        assert trades[0]["exit_price"] == p

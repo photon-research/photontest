@@ -18,7 +18,8 @@ Each installer check does what a new user does. It installs PhotonTest, runs `ph
 the reference results, starts a backtest in PhotonDesk, talks to the MCP server, and on Windows and macOS opens
 PhotonDesk from its icon.
 
-**Live and paper trading** needs PhotonLive Pro and a Linux x86-64 server. It does not run on Windows or macOS.
+**Live and paper trading** needs PhotonLive Pro and a Linux x86-64 computer or server that is on when the market opens and closes. It does not run on
+Windows or macOS; PhotonDesk there can work with a PhotonLive on Linux.
 
 ## Python
 

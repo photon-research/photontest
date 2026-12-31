@@ -205,8 +205,8 @@ def test_live_takes_the_word_and_says_that_it_does_not_count(tmp_path, saved):
     from photontest.live_check import read_script
 
     book = read_script(_script(tmp_path))
-    assert "LongHistory counts in tests only: live decides on real prices alone." in book.decided(None)
-    assert not any("LongHistory" in line for line in read_script(_script(tmp_path, "")).decided(None))
+    assert "LongHistory counts in tests only." in book.notes
+    assert not any("LongHistory" in line for line in read_script(_script(tmp_path, "")).notes)
 
 
 @pytest.mark.parametrize("old, new, message", [
@@ -276,8 +276,8 @@ def test_long_history_idle_cash_and_tax_rates_in_one_script(tmp_path, saved):
     assert all(any(word in line.message for line in refused if line.severity == "error") for word in ("LongHistory", "IdleCash", "TaxRates"))
     marked = expand_rts(path)
     assert all(f"// not RealTest: {word} (PhotonTest engine feature)" in marked for word in ("LongHistory", "IdleCash", "TaxRates"))
-    said = read_script(path).decided(None)  # live takes all three and says that they do not count
-    assert all(any(line.startswith(f"{word} counts in tests only") for line in said) for word in ("LongHistory", "IdleCash", "TaxRates"))
+    said = read_script(path).notes  # live takes all three and says that they do not count
+    assert "LongHistory, IdleCash, TaxRates count in tests only." in said
     sheet = _run(path, mode="orders", output_dir=tmp_path / "a")
     plain = _run(_script(tmp_path, ""), mode="orders", output_dir=tmp_path / "b")
     assert sheet.tables["orders"].equals(plain.tables["orders"])

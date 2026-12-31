@@ -326,7 +326,8 @@ photontest-mcp --permissions write_safe
 ```
 
 This uses the default `--profile full` for PortfolioConfig research. For RTS script
-work only, use `--profile rts` (see Track 1). Live changes are disabled by default.
+work only, use `--profile rts` (see Track 1). With PhotonLive Pro an agent only looks at live scripts until the server
+is started with `--enable-live-mutations`.
 
 ### HTTP client example
 

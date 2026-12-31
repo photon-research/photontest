@@ -38,6 +38,9 @@ def ask(tmp_path):
     ("fell a million times", HEAD.replace("Settings:\n    DataFile: bars.csv", "Import:\n    DataSource: Yahoo\n    IncludeList: SOXS\nSettings:\n    BarSize: Daily") + RULE + "    EntrySkip: C < StdDev(C, 20)\n", HEAD + RULE + "    Symbols: UVXY\n", {}),
     ("without volume", HEAD + RULE + "    EntrySkip: MA(ROC(V, 1), 20) > 5\n", HEAD + RULE + "    EntrySkip: ROC(C, 5) > V\n", {}),
     ("one period late", HEAD + RULE + "    MaxPositions: 3\n    BarSize: Monthly\n    EntryTime: ThisClose\n    ExitTime: ThisClose\n", HEAD + RULE + "    MaxPositions: 3\n    BarSize: Monthly\n", {}),
+    ("came later or was halted", HEAD + RULE + "    EntrySkip: SuperTrend(10, 3) > C\n", HEAD + RULE + "    EntrySkip: ATR(10) > 5\n", {}),
+    ("MaxSameSym of a group", HEAD + SIZED + "    Quantity: 5\n" + (SIZED + "    Quantity: 5\n").replace("S\n", "T\n", 1) + "StatsGroup: G\n    Using: S, T\n    MaxSameSym: 1\n",
+     HEAD + RULE + RULE.replace("S\n", "T\n", 1) + "StatsGroup: G\n    Using: S, T\n    MaxSameSym: 1\n", {}),
     ("A slip formula", HEAD + RULE + "    StopSlip: C * 0.001\n", HEAD + "Parameters:\n    Bp: 0.001\n" + RULE + "    StopSlip: FillPrice * Bp\n", {}),
 ])
 def test_an_entry_names_the_script_it_concerns_and_not_its_neighbour(ask, said, concerned, not_concerned, known):

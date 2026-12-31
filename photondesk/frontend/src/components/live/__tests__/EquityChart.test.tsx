@@ -26,16 +26,13 @@ vi.mock("@/constants/tokens", () => ({
 import * as api from "@/api/live";
 
 describe("EquityChart", () => {
-  it("shows a marker for the current single equity observation", async () => {
+  it("has no chart of a single value, whose axis would be in thousandths of a second", async () => {
     vi.mocked(api.getDeploymentEquity).mockResolvedValue([
       { snapshot_id: "s1", session_id: "sess1", equity: 10000, cash: null, snapshot_ts: "2026-01-01T00:00:00" },
     ]);
     render(<EquityChart deploymentId="dep1" />);
-    const chart = await screen.findByTestId("plotly-chart");
-    const trace = JSON.parse(chart.getAttribute("data-traces")!)[0];
-    expect(trace.mode).toContain("markers");
-    expect(trace.name).toBe("Account value, as reported by the broker");
-    expect(trace.y).toEqual([10000]);
+    expect(await screen.findByText("The chart of its worth starts with its second day.")).toBeTruthy();
+    expect(screen.queryByTestId("plotly-chart")).toBeNull();
   });
   beforeEach(() => {
     vi.clearAllMocks();

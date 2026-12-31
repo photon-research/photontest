@@ -6,7 +6,7 @@
 - Row 50b impact_model "linear" / "sqrt" (+ impact_model_coef): extra bps from the fill's participation in the
   previous completed bar's volume, after the slippage model and before the fee; the fill is size-priced.
 Parity is Rust (core="rust_only") == Python loop, exact; every case trades and the cost changes the trades.
-Target mode keeps both refused (R2.9).
+A target strategy pays both, and its OpenSlip and CloseSlip formulas, by hand below.
 """
 from __future__ import annotations
 
@@ -97,12 +97,50 @@ def test_fee_bps_tracker_takes_the_full_path_beside_fast_real_strategies():
     _equal_on_rust(book, _frame_543(), {**_BASE, "fee_bps": 2.5})
 
 
-def test_fee_bps_with_a_target_strategy_stays_refused_on_rust():
+TARGET_COSTS = {"fee_model": "price_impact", "fee_bps": 10.0, "impact_model": "linear", "impact_model_coef": 0.1,
+                "liquidate_on_end": True}
+
+
+@pytest.mark.parametrize("core", ("python", "rust_only"))
+@pytest.mark.parametrize("side", (1, -1))
+@pytest.mark.parametrize("timing,raw,slip", (("next_open", 100.0, 0.98), ("this_close", 98.0, 1.96)))
+def test_target_costs_by_hand(core, side, timing, raw, slip):
+    # Every day opens at 100, closes at 98 and trades 10,000 shares. Target 100 shares, then 40, then the data end.
+    # An opening fill pays OpenSlip or CloseSlip on the decision's close of 98 (1 % and 2 %), a reduction and the forced
+    # sale at the last close pay Slippage (0.05). Then the impact: 0.1 x share of the volume (100 shares: 10 bps, 60: 6,
+    # 40: 4), then the fee of 10 bps.
+    dates = pd.bdate_range("2024-01-01", periods=6, name="date")
+    frame = pd.DataFrame({"O": 100.0, "H": 100.0, "L": 98.0, "C": 98.0, "V": 10_000.0, "tq": [0.0, 100.0, 40.0, 40.0, 40.0, 40.0]},
+                         index=pd.MultiIndex.from_product([dates, ["AAA"]], names=["date", "symbol"]))
     target = AdvancedStrategy(name="G", side="long", position_mode="target", entry_setup="", exit_rule="",
-                              quantity_expr="If(C > C[5], 40, 0)", qty_type="shares", entry_time="next_open",
-                              exit_time="next_open")
-    with pytest.raises(RustFallbackRefused, match="target mode: fee_bps"):
-        _run([target], _frame_543(), {**_BASE, "fee_bps": 3.0}, "rust_only")
+                              quantity_expr=f"{side} * tq", qty_type="shares", entry_time=timing, exit_time=timing,
+                              slippage="0.05", open_slip="FillPrice * 0.01", close_slip="FillPrice * 0.02")
+    row = _rows(_run([target], frame, TARGET_COSTS, core))[0]
+    fills = [(f["signed_quantity"], f["execution_price"]) for f in row["target"]["fills"]]
+    expected = [(side * 100.0, (raw + side * slip) * (1 + side * 0.0010) * (1 + side * 0.001)),
+                (-side * 60.0, (raw - side * 0.05) * (1 - side * 0.0006) * (1 - side * 0.001)),
+                (-side * 40.0, (98.0 - side * 0.05) * (1 - side * 0.0004) * (1 - side * 0.001))]
+    assert [q for q, _ in fills] == [q for q, _ in expected]
+    assert [px for _, px in fills] == pytest.approx([px for _, px in expected], rel=1e-12)
+    assert row["equity_curve"][-1] == pytest.approx(100_000.0 - sum(q * px for q, px in expected), rel=1e-12)
+
+
+@pytest.mark.parametrize("timing", ("next_open", "this_close", "next_close"))
+@pytest.mark.parametrize("costs", ("fee", "impact", "slips", "all"))
+def test_target_costs_are_the_same_on_both_engines(timing, costs):
+    # two owners that cross in one stock, a cash clip, a lot step, a stock that lists late and one that ends early
+    from tests.test_rust_target_volume import _assert_same, _panel, _run as _run_target, _target
+    slips = dict(open_slip="Max(0.02, FillPrice * 0.0005)", close_slip="0.03") if costs in ("slips", "all") else {}
+    strategies = [_target("weight", timing, name="t0", expr="If(C > C[3], 0.6, -0.2)", **slips),
+                  _target("weight", timing, name="t1", expr="If(C > C[2], -0.1, 0.4)")]
+    options = {"liquidate_on_end": True, "slippage_bps": 5.0}
+    options |= {"fee_bps": 8.0} if costs in ("fee", "all") else {}
+    options |= {"impact_model": "sqrt", "impact_model_coef": 0.02} if costs in ("impact", "all") else {}
+    options |= {"fill_price_round_step": 0.01} if costs == "all" else {}
+    loop, _ = _assert_same(strategies, _panel(), options, kernel=False)
+    free = _run_target([_target("weight", timing, name=s.name, expr=s.quantity_expr) for s in strategies], _panel(),
+                       {"liquidate_on_end": True, "slippage_bps": 5.0}, "python")
+    assert _rows(loop)[0]["equity_curve"][-1] < _rows(free)[0]["equity_curve"][-1]
 
 
 # ---------------------------------------------------------------- row 50b impact_model

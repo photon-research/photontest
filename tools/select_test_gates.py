@@ -803,6 +803,8 @@ DEPENDENTS_BY_PATH["photontest/support_bundle.py"] = (
 )
 DEPENDENTS_BY_PATH["photontest/doctor.py"] = ((), ("tests/test_doctor_cli.py",))
 DEPENDENTS_BY_PATH["photontest/corrections.py"] = ((), ("tests/test_corrections.py", "photondesk/backend/tests/test_old_results.py"))
+DEPENDENTS_BY_PATH["photontest/exit_template.py"] = ((), ("tests/test_live_exit_template_library_1210.py", "tests/test_live_exit_template_fill_time_library_1210.py",
+    "tests/test_live_check.py", "tests/test_live_script_days.py"))
 DEPENDENTS_BY_PATH["photontest/live_check.py"] = ((), ("tests/test_live_check.py", "tests/test_live_script_portfolio.py",
                                                        "tests/test_live_script_runtime.py", "tests/test_live_census.py"))
 DEPENDENTS_BY_PATH["photontest/cli_results.py"] = ((), ("tests/test_cli_results.py", "tests/test_rts_workflows_cli.py"))

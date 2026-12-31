@@ -17,13 +17,13 @@ All of these use the same backtest engine. Start with one. You can switch later.
 | Let an AI agent do the work | The MCP server with the script tools | [Agent guide](../agent/AGENTS.md) |
 | Run many tests from your own code | Python: `pt.run_rts` for scripts, `pt.run_backtest` for strategies written in Python | [Quick start, Python part](QUICK_START.md#5-write-a-backtest-in-python) |
 | Have the report page of a Python run | `pt.write_report(result, "results", data=data)` | [Reading the results](QUICK_START.md#6-reading-the-results) |
-| Write entries and exits as Python code, bar by bar | A Python strategy. It runs on the slower Python engine | [Python strategies](../../examples/python_strategies/README.md) |
+| Write entries and exits as Python code, bar by bar | A Python strategy. It runs on the Python engine | [Python strategies](../../examples/python_strategies/README.md) |
 | Use your own indicator or a machine learning forecast | A `Column` or `Learn` item in a script | [Columns and Learn](COLUMNS_AND_LEARN.md) |
 | Run several strategies in one account | One script with several strategies | [Portfolio books](PORTFOLIO_BOOKS.md) |
 | Know how much money to give each of your finished runs | A few lines of Python over their `equity.csv` | [How much of each finished run?](PORTFOLIO_BOOKS.md#how-much-of-each-finished-run) |
 | Say how much to hold instead of when to trade | Weights: `pt.backtest_weights` for a table you already have, or a weight book | [Weight books](WEIGHT_BOOKS.md) |
 | Get tomorrow's orders to place by hand | `photontest evening` each evening; `photontest -orders` for one sheet of the simulated account | [The evening run](EVENING_RUN.md) |
-| Have the orders placed for you | PhotonLive Pro, a paid add-on with a free trial | [README](../../README.md#free-and-paid) |
+| Have the orders placed for you | PhotonLive Pro, a paid add-on with a free trial: `photontest-live trade SCRIPT` starts a tested script on a paper account | [README](../../README.md#free-and-paid) |
 
 **Not sure?** Run the quick start, open the sample book in PhotonDesk, change one rule and run it again.
 

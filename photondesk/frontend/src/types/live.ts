@@ -35,12 +35,6 @@ export interface DeploymentDetail extends DeploymentSummary {
   account_ref: string;
 }
 
-export interface LiveDeploymentOptions {
-  schema_version: string;
-  summary: string;
-  allow_fill_driven_exits_default: boolean;
-}
-
 export interface LiveRunSummary {
   run_id: string;
   deployment_id: string;
@@ -89,31 +83,6 @@ export interface EquitySnapshot {
   equity: number;
   cash: number | null;
   snapshot_ts: string;
-}
-
-export interface DeploymentCreateInput {
-  name: string;
-  portfolio_ref: string;
-  broker_ref: string;
-  account_ref: string;
-  schedule_rule: Record<string, unknown> | string;
-  mode?: string;
-  execution_policy?: Record<string, unknown>;
-  risk_policy?: Record<string, unknown>;
-  portfolio_options?: Record<string, unknown>;
-  tags?: string[];
-  notes?: string;
-}
-
-export interface DeploymentUpdateInput {
-  name?: string;
-  portfolio_ref?: string;
-  schedule_rule?: Record<string, unknown> | string;
-  execution_policy?: Record<string, unknown>;
-  risk_policy?: Record<string, unknown>;
-  portfolio_options?: Record<string, unknown>;
-  tags?: string[];
-  notes?: string;
 }
 
 export interface LiveRunDetail extends LiveRunSummary {
@@ -655,12 +624,81 @@ export interface OverviewDeployment {
   next_cycle_due_at: string | null; pnl: BookPnl;
 }
 
-export interface LiveOverview {
-  daemons: {
-    name: string; url: string; available: boolean; error: string | null;
-    kill_switch_active: boolean | null; deployments: OverviewDeployment[];
-  }[];
+/** One broker account of PhotonLive; `free` is the money no script has. */
+export interface LiveAccount {
+  ref: string; kind: "paper" | "real"; broker: string; number: string;
+  connected: boolean; ready: boolean; say: string; value: number | null; free: number | null;
 }
+
+export type ScriptAction = "trade" | "pause" | "resume" | "stop" | "money" | "orders";
+
+/** One script that trades, or traded. Every sentence is the server's. */
+export interface LiveScript {
+  id: string; name: string; account: string; kind: "paper" | "real";
+  state: "running" | "paused" | "stopping" | "stopped" | "needs_you";
+  headline: string; detail: string; todo: string;
+  next_at: string | null; next_say: string;
+  money: number | null; value: number | null; day_change: number | null;
+  holds: { symbol: string; shares: number; value: number | null }[];
+  can: ScriptAction[];
+  /** It runs from a config file, not from "Trade" (PhotonDesk's own mark). */
+  book?: boolean;
+}
+
+export interface OverviewDaemon {
+  name: string; url: string; available: boolean; error: string | null;
+  /** It is there and works, for example it starts a script. */
+  busy?: boolean;
+  /** It runs and answered with a fault of its own. */
+  faulty?: boolean;
+  kill_switch_active: boolean | null;
+  accounts: LiveAccount[]; scripts: LiveScript[];
+  /** What runs on a PhotonLive that is too old to list its scripts. */
+  deployments: OverviewDeployment[];
+  /** When it answered last (kept by the store: the rows are then of that moment). */
+  answeredAt?: number | null;
+}
+
+export interface LiveOverview { daemons: OverviewDaemon[] }
+
+/** What "Trade" says before anything starts. The same request sent again with its digest starts exactly this. */
+export interface TradeAnswer {
+  problems: DeploymentCheck["problems"];
+  name?: string;
+  account?: string;
+  /** The running script, once there is one. */
+  id?: string | null;
+  /** false: it trades already, and `changes` is what this text changes. */
+  new?: boolean;
+  changes?: string[];
+  trades: Record<string, string[]>;
+  /** What to read before the yes: rows of a label and its text, then short sentences. */
+  summary?: [string, string][];
+  notes: string[];
+  /** For who wants to know more. */
+  details?: string[];
+  money?: number | null;
+  free?: number | null;
+  digest?: string;
+  started?: boolean;
+  /** What its test holds now and the script would not, in shares for this money. */
+  test_holds?: { symbol: string; shares: number }[];
+  /** Real money only: it needs the person's yes to the terms once. */
+  terms?: { accepted: boolean; say: string; link: string };
+  /** PhotonLive does not answer: this is about the script alone. */
+  alone?: boolean;
+}
+
+/** What a pause or a stop would do (`confirm` false), or did. */
+export interface ActionAnswer {
+  say: string;
+  sells?: { symbol: string; shares: number }[];
+}
+
+/** Whether a broker can be connected from this window, and which accounts are saved here. */
+export type AccountKind = "paper" | "real" | "ibkr_paper" | "ibkr_real";
+/** `phone` and `watch`: only the host of a saved address, "" for none. */
+export interface SetupState { here: boolean; elsewhere: string; accounts: AccountKind[]; phone: string; watch: string }
 
 export interface SleeveSymbol {
   symbol: string; quantity: number; model_quantity: number | null; avg_cost: number | null;
@@ -712,19 +750,10 @@ export interface HeldOrderList {
 
 /** Everything that keeps a deployment from starting; for a script also what it would trade. */
 export interface DeploymentCheck {
-  problems: { where: string; problem: string; fix: string }[];
+  /** `fix_text`: the whole script file with this put right, to be tested again. */
+  problems: { where: string; problem: string; fix: string; fix_text?: string }[];
   warnings: string[];
   script: { fingerprint: string; trades?: Record<string, string[]>; changes?: string[]; notes?: string[] } | null;
-}
-
-/** A script checked for the paper account; `deployment_id` once it has a deployment. */
-export interface PaperAnswer extends DeploymentCheck {
-  account?: { account_id: string } | null;
-  deployment_id: string | null;
-  /** The script runs already and this text is another: sent back, it becomes the running version. */
-  digest?: string;
-  /** PhotonLive does not answer: this is about the script alone. */
-  alone?: boolean;
 }
 
 /** A live book's trades, one per round trip; what the server does not know is null in the row and named in `notes`. */

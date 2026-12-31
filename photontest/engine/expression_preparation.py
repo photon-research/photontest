@@ -1038,7 +1038,7 @@ def _prepare_strategy_clock_expressions(
             return strategies, {}, None, [], 0, 0, dict(library)
         base_timeframe = str(options.get("timeframe", "1d") or "1d").strip().lower()
         if base_timeframe not in {"1d", "daily", "d"}:
-            raise ValueError("non-daily strategy clocks require one daily portfolio input grid")
+            raise ValueError("bar_size='weekly' or 'monthly' needs daily bars. On bars inside the day write decision_timeframe='1w' or '1mo'")
         dates = getattr(cache, "all_dates", getattr(cache, "dates", None))
         if dates is None:
             raise ValueError("non-daily strategy clocks require explicit daily dates")

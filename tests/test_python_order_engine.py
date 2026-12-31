@@ -171,3 +171,25 @@ def test_exit_stop_hook_reads_its_own_position_at_the_decision_close_across_a_sp
     strategy = _SplitStopWatcher()
     run_backtest_protocol(strategy, frame, 100_000.0, options={"corporate_action_policy": "separate_actions"})
     assert (2, 100.0, 0.0) in strategy.seen
+
+
+def test_a_python_strategy_names_its_engine_and_the_right_call():
+    from photontest.engine.run import run_backtest
+
+    frame = _frame([100.0, 101.0, 102.0, 103.0])
+    result = run_backtest_protocol(_Recorder(), frame, 100_000.0)
+    assert result["core_path"] == "python"
+    assert [e["message"] for e in result["warning_events"]] == ["Python strategy: runs on the Python engine"]
+    for core in ({}, {"core": "rust"}, {"core": "python"}):
+        with pytest.raises(ValueError, match="run_backtest_protocol"):
+            run_backtest(_Recorder(), frame, 100_000.0, core)
+
+
+@pytest.mark.parametrize("options, words", [
+    ({"currency": "EUR"}, "Currency"), ({"idle_cash": "4"}, "IdleCash"), ({"shrink_to_fit": 0.5}, "ShrinkToFit"),
+    ({"core": "rust_only"}, "rust_only"),
+    ({"stats_groups": {"g": {"strategies": ["recorder"], "max_positions": 1}}}, "keeps max_positions only with"),
+], ids=["currency", "idle_cash", "shrink_to_fit", "rust_only", "group"])
+def test_a_python_strategy_refuses_what_its_engine_would_drop(options, words):
+    with pytest.raises((ValueError, RuntimeError), match=words):
+        run_backtest_protocol(_Recorder(), _frame([100.0, 101.0, 102.0, 103.0]), 100_000.0, options)

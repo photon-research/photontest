@@ -384,6 +384,7 @@ def _legacy_daily_clocks(frame, strategies, options, definitions):
     unpublished leading and trailing periods), a period is published at its decision row, executions are the daily
     bars. None when the run is not on that path."""
     import re
+    from photontest.engine.rust.dispatch import _LIVE_RUN
     from photontest.engine.rust.lower import canonical_clock, strategy_clock
     from photontest.engine.source_clock import resolve_source_clock_metadata
 
@@ -425,11 +426,11 @@ def _legacy_daily_clocks(frame, strategies, options, definitions):
     has_bar = np.zeros((len(dates), len(symbols)), dtype=bool)
     has_bar[dates.get_indexer(frame.index.get_level_values(0)),
             pd.Index(symbols).get_indexer(frame.index.get_level_values(1))] = whole
-    # A symbol missing a day after its first bar: [PY]'s unscheduled path decides, carries and exits around such a
-    # day in its own way (an exit on a decision day without the symbol's bar fills at its last close); not ported.
-    # Such runs keep their earlier route (the core's own Weekly clock, Monthly refused).
-    seen = np.maximum.accumulate(has_bar, axis=0)
-    if np.any(seen & ~has_bar):
+    # A strategy of such a clock that trades at a close: [PY] sells at a symbol's last close on a decision day without its bar (a weekend beside a
+    # coin, a halt); the core waits for the next decision. A test keeps the earlier route then; live has no order for such a day, and waits.
+    alive = np.maximum.accumulate(has_bar, axis=0) & np.maximum.accumulate(has_bar[::-1], axis=0)[::-1]
+    if not _LIVE_RUN.get() and np.any(alive & ~has_bar) and any(
+            strategy_clock(st) and not tg and {st.entry_time, st.exit_time} & {"this_close", "next_close"} for st, tg in zip(strategies, target)):
         return None
     try:
         import photon_rust_core as _rust_core

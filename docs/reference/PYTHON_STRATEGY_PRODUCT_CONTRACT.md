@@ -42,7 +42,8 @@ safe no-action/default value and must not be used as release or live evidence.
 
 Order-mode and target-mode strategies run on the one engine (`engine/python_portfolio.py`), with
 the engine's options, fills, costs, sizing and result records, on its Python loop (the compiled
-core and the Rust glue refuse Python hooks). Order hooks decide at a bar's close and see the book,
+core and the Rust glue refuse Python hooks); the result has `core_path: "python"`. Options that only the
+Rust core keeps are refused by name, and so is a StatsGroup limit without `selector_mode="realtest"`. Order hooks decide at a bar's close and see the book,
 equity and cash at that close; their orders fill from the next bar. Strategy fields the engine
 supports (`max_setups`, `qty_price`, `qty_round`, `price_round`, `allow_missing_bar`,
 `allow_no_volume`) apply as for DSL strategies. Mixed DSL/Python portfolios, data clocks,

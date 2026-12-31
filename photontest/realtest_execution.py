@@ -1904,11 +1904,12 @@ def _causal_check_off_lines(results: Sequence[Mapping[str, Any]], *, learn: bool
     labels), what a weights book asked for and the account did not hold (``weights_...``), entries lost for want of a
     next bar, and an EntrySkip that could not be read."""
     unread = 'EntrySkip of {strategy} could not be read, so its entries were skipped: {message}'
-    return tuple(dict.fromkeys(unread.format_map(detail) if detail.get('handler') == 'entry_skip_eval' else str(detail.get('message', ''))
+    said = tuple(dict.fromkeys(unread.format_map(detail) if detail.get('handler') == 'entry_skip_eval' else str(detail.get('message', ''))
                                for result in results
                                for detail in result.get('build_warning_details') or ()
                                if detail.get('handler') in ('causal_check_off', 'causal_check_passed', 'entry_skip_eval')
                                or learn and str(detail.get('handler') or '').startswith(('learn_', 'weights_', 'dropped_entries', 'data_notice'))))
+    return said + tuple(dict.fromkeys(result['tests_only'] for result in results if result.get('tests_only')))
 
 
 def _learn_optimize_lines(config: Mapping[str, Any]) -> tuple[str, ...]:
@@ -5588,6 +5589,7 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             options: Mapping[str, Any] | None = None,
             include_refused_entries: bool = False,
             include_pnl_attribution: bool = False,
+            slim_result: bool = False,
             trial_log: str | Path | bool | None = None,
             holdout_start: str | None = None,
             open_holdout: str | None = None,
@@ -5615,6 +5617,15 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     them (``research.tries``). ``trial_log`` is another registry path, or False for a run that is no try of its own.
     Counting never changes, slows or fails a run.
 
+    ``slim_result=True`` (Test only, on the Rust core alone) is for optimisation and batch runs that read profits and trades: it
+    skips the rest, which takes most of a run's time. Each strategy's row, trackers too, then holds only ``name``; ``bar_dates``,
+    one DatetimeIndex of the run's bars, shared by the rows; ``realtest_period_profit``, an array of the dollars earned at each of these
+    bars after costs, as in the full result (intraday it has one value a bar too: add up a session's bars for its day); ``trades``, a dict of
+    arrays ``pd.DataFrame`` takes as it is (``entry_date`` and ``exit_date`` are positions in ``bar_dates``, prices are in the
+    symbol's own currency, per point); and ``core_path``. There is no PORTFOLIO row, no ``tables`` and no warning about the data or
+    the rules, so run what you keep once in full. A Weights strategy has no trades, as in the full result. The try is counted
+    without its Sharpe. A script with Results, Graphs, a Save... file, TaxRates or Offsets is refused.
+
     ``holdout_start`` sets the days from that date on aside for the script's project (``research.holdout``): this and every
     later Test, Optimize and research run ends the bar before it, before any preparation, also after a rename or an edit.
     ``open_holdout="reason"`` (Test only) shows those days alone, once, for this one setup, and records it; a second
@@ -5640,6 +5651,15 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         _check_rts_engine_options(engine_options)
         include_refused_entries = include_refused_entries or bool(engine_options.get('include_refused_entries'))
         include_pnl_attribution = include_pnl_attribution or bool(engine_options.get('include_pnl_attribution'))
+    if slim_result:
+        asked = [name for name, on in (('include_refused_entries', include_refused_entries), ('include_pnl_attribution', include_pnl_attribution),
+                                       ('return_portfolio', (engine_options or {}).get('return_portfolio'))) if on]
+        if mode != 'test' or asked:
+            raise ValueError('slim_result holds profits and trades of a Test alone: leave it out with '
+                             + (' and '.join(asked) or f'mode={mode!r}'))
+        if (engine_options or {}).get('core') == 'python':
+            raise ValueError("slim_result runs on the Rust core alone: leave out core='python'")
+        engine_options = {**(engine_options or {}), 'core': 'rust_only'}
     if mode in {'test', 'optimize'}:
         engine_options = with_backtest_default(engine_options)
     rust_requested = requested(engine_options)  # Validate even for Scan and Orders.
@@ -5653,6 +5673,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
                                          source_text=source_text)
     if _account_size is None and (offset is not None or authored.offsets is not None):
         from photontest.rts_offsets import run_rts_offsets
+        if slim_result:
+            raise ValueError('slim_result cannot run an offset set, which joins full results: leave it out')
         return run_rts_offsets(source, authored, index, mode=mode, offset=offset, file_bindings=file_bindings,
                                output_dir=output_dir, source_text=source_text, data=data,
                                engine_options=engine_options, include_refused_entries=include_refused_entries,
@@ -5705,6 +5727,11 @@ def run_rts(path: str | Path, *, mode: str = 'test',
                 raise
             except ValueError as exc:
                 raise refusal_from_exception(index, exc, file=str(source)) from exc
+            if slim_result:
+                needs = [*paths, *(name for name, items in formulas.items() if items),
+                         *(['TaxRates'] if _rts_value(settings, 'TaxRates') is not None else [])]
+                if needs:
+                    raise ValueError(f"slim_result cannot give what the script asks for in {', '.join(needs)}: leave out one of the two")
             # An opened holdout is one logged look, not another development trial.
             log = trial if trial and trial['path'] and not open_holdout else None
             spec = _rts_data_spec(config, engine_options)
@@ -5759,7 +5786,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
             config = {**config, 'engine_options': {
                 **(config.get('engine_options') or {}),
                 **_with_script_columns(config.get('engine_options'), engine_options)}}
-        capture, overrides = _rts_capture(config, reports, formulas, source_fields, spec.initial_capital)
+        capture, overrides = (None, {'_slim_result': True}) if slim_result else _rts_capture(
+            config, reports, formulas, source_fields, spec.initial_capital)
         overrides = {**(engine_options or {}), **(overrides or {})}
         overrides.update(
             include_refused_entries=include_refused_entries,
@@ -5773,17 +5801,15 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         setup = [] if log is None else [setup_hash(log)]
         try:
             results = _run_photon(config, {'initial_capital': spec.initial_capital}, data, engine_option_overrides=overrides)
-        except Exception as exc:
+        except Exception:
             _rts_trial_log(log, {}, setup, {}, None)  # a run the engine stopped was tried too
-            said, sma = re.subn(r"Unknown function 'sma'.*", "There is no function 'SMA'. Use MA(x, n).", str(exc), flags=re.I | re.S)
-            if sma:  # what most people type first: the right word, with its line
-                raise refusal_from_exception(index, ValueError(said), file=str(source)) from exc
             raise
         if not results:
             raise RuntimeError('Photon returned no RTS results')
         from photontest.long_history import mark_simulated
-        mark_simulated(results, data)
-        if 'simulated' in data_used:
+        if not slim_result:
+            mark_simulated(results, data)
+        if 'simulated' in data_used and not slim_result:
             from photontest.cli_results import _book_row, simulated_days
             data_used['simulated'] = {**data_used['simulated'], 'real': (simulated_days(_book_row(results)) or {}).get('real')}
         dates = pd.DatetimeIndex(pd.to_datetime(results[0]['bar_dates']))
@@ -5794,8 +5820,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         # With return_portfolio a one-strategy book also returns its PORTFOLIO row; the report tables still read the
         # strategy's own row (with an explicit Combined StatsGroup the PORTFOLIO metadata would change its statistics).
         own = [r for r in results if r.get('strategy_name') != 'PORTFOLIO']
-        tables = _rts_test_tables(config, data, own if len(own) == 1 else results, capture, reports, formulas,
-                                  spec.initial_capital)
+        tables = {} if slim_result else _rts_test_tables(config, data, own if len(own) == 1 else results, capture, reports,
+                                                         formulas, spec.initial_capital)
     written, opening = {}, bool(holdout_info.get('holdout_opened'))
     table_names = {'SaveTradesAs': 'trades', 'SaveStatsAs': 'stats', 'SavePositionsAs': 'positions',
                    'SaveTestListAs': 'testlist', 'SaveScanAs': 'scan'}
@@ -5838,8 +5864,8 @@ def run_rts(path: str | Path, *, mode: str = 'test',
     trial_info = None
     if log is not None or holdout is not None:
         from photontest.cli_results import book_line
-        book = book_line(results) if log is not None else None
-        trial_info, count_note = _rts_trial_log(log, holdout_info, setup, dict.fromkeys(setup, book), book, data)
+        book = book_line(results) if log is not None and not slim_result else None
+        trial_info, count_note = _rts_trial_log(log, holdout_info, setup, {} if slim_result else dict.fromkeys(setup, book), book, data)
         run_notes = (*filter(None, (trial_info['holdout_note'],)), *run_notes, *filter(None, (count_note,)))
     return RTSRunResult(
         mode=mode, results=results, tables=tables, artifact_paths=written, data_used=data_used,
@@ -5850,6 +5876,6 @@ def run_rts(path: str | Path, *, mode: str = 'test',
         trial_log=trial_info,
         has_costs=script_has_costs(config, engine_options) if mode == 'test' else None,
         spy=in_account_money(data['C'].xs('SPY', level='symbol').rename('SPY'), results[0].get('currency') if results else None)
-            if mode == 'test' and 'SPY' in data.index.unique('symbol') else None,
+            if mode == 'test' and not slim_result and 'SPY' in data.index.unique('symbol') else None,
         notes=(*run_notes, *_rts_warnings(notes, engine_options, data), *_causal_check_off_lines(results)),
     )

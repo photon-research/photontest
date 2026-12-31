@@ -21,7 +21,7 @@ Strategy: Trend
 
 async def test_the_app_gives_the_answer_of_the_free_command(book, capsys):  # noqa: F811
     client, base, path, _ = book
-    for text, problems in ((SCRIPT, 0), (SCRIPT + "    ExitStop: FillPrice * 0.95\n", 1)):
+    for text, problems in ((SCRIPT, 0), (SCRIPT + "    BarSize: Hourly\n", 1)):
         path.write_text(text)
         said = (await client.get(base + "/live-check")).json()
         assert len(said["problems"]) == problems and (said["script"] is None) == bool(problems)

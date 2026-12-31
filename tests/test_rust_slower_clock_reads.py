@@ -41,11 +41,35 @@ def _same(strategy, frame, **options):
     dict(FOUR, entry_setup="Extern(~Daily, DayOfWeek) <= 3 and Extern(~Daily, ROC(C, 2)) > 0"),
     dict(FOUR, entry_setup="C > MA(C, 3)", daily_setup="RSI(3) > 50"),
     dict(DAY, entry_setup="C > MA(C, 3)", daily_setup="C > C[1]"),
+    dict(DAY, entry_setup="Cross(C, MA(C, 3)) or CountTrue(C > C[1], 5) >= 4", exit_rule="HighestBars(H, 5) >= 3 or BarsHeld >= 4"),
+    dict(DAY, entry_setup="C >= DCTop(4) or C > Median(C, 5)", exit_rule="TrueInRow(C < C[1], 4) >= 2 or BarsHeld >= 4"),
+    dict(entry_setup="Extern(~Daily, MACDH(3, 6, 4)) > 0 and Extern(~h4, LowestBars(L, 6)) <= 1"),
     dict(entry_setup="Extern(~Daily, Hour) == 0 and Hour == 7"),
 ], ids=lambda fields: fields["entry_setup"][:30])
 def test_both_engines_trade_the_same(fields, gaps):
     _same(AdvancedStrategy(**{"name": "s", "side": "long", "quantity": 1, "qty_type": "shares", "max_positions": 2,
                               "exit_rule": "BarsHeld >= 2", **fields}), _hours(gaps), timeframe="1h")
+
+
+@pytest.mark.parametrize("formula, by_hand", [
+    ("Slope(C, 3)", lambda closes: (closes[-1] - closes[-3]) / 2),
+    ("Median(C, 3)", lambda closes: sorted(closes[-3:])[1]),
+    ("CountTrue(C > C[1], 3)", lambda closes: sum(late > early for early, late in zip(closes[-4:], closes[-3:]))),
+])
+def test_a_daily_window_counts_the_stocks_own_days(formula, by_hand):
+    """AAA misses two whole days: the window reaches over them. The size of a buy shows the value of the last finished day."""
+    frame = _hours(0)
+    days = frame.index.get_level_values(0).normalize()
+    missing = (frame.index.get_level_values(1) == "AAAUSDT") & (days >= "2024-02-10") & (days <= "2024-02-11")
+    frame = frame[~missing]
+    frame.attrs.update(timeframe="1h", bar_label="start")
+    trades = run_backtest(AdvancedStrategy(name="s", side="long", qty_type="shares", quantity_expr=f"1000 + 10 * {formula}", symbols=["AAAUSDT"],
+                                           entry_setup="C > 0", exit_rule="BarsHeld >= 1", **DAY), frame, 1e9, {"timeframe": "1h", "core": "rust_only"})["trades"]
+    dates, bars = frame.index.levels[0], frame.xs("AAAUSDT", level=1).C
+    closes = bars.groupby(bars.index.normalize()).last()
+    sizes = {dates[t["entry_date"]]: t["shares"] for t in trades}
+    for day in ("2024-02-13", "2024-02-14", "2024-02-15"):
+        assert sizes[pd.Timestamp(day)] == pytest.approx(1000 + 10 * by_hand(list(closes[:pd.Timestamp(day) - pd.Timedelta(days=1)])), abs=0.01)
 
 
 @pytest.mark.parametrize("word", ["Hour == 5", "BarTime == 500", "BarDate == 20240212", "Extern(~Daily, C > MA(C, 5)) and Hour == 6"])

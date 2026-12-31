@@ -484,7 +484,8 @@ fn run_backtest<'py>(
     let trade_values_on = spec.strategies.iter().any(|st|
         st.fields.contains_key("entry_trade_value") || st.fields.contains_key("exit_trade_value"));
     let roll_values_on: Vec<bool> = spec.strategies.iter().map(|st| st.fields.contains_key("roll_cost")).collect();
-    for tr in &out.trades {
+    let listed: &[engine::Trade] = if spec.trade_columns { &[] } else { &out.trades };
+    for tr in listed {
         let row = PyDict::new(py);
         row.set_item("strategy", tr.strategy)?;
         row.set_item("entry_date", tr.entry_row)?;
@@ -535,7 +536,11 @@ fn run_backtest<'py>(
         }
         trades.append(row)?;
     }
-    d.set_item("trades", trades)?;
+    if spec.trade_columns {
+        d.set_item("trades", trade_columns(py, &out.trades)?)?;
+    } else {
+        d.set_item("trades", trades)?;
+    }
     let s_count = spec.strategies.len();
     d.set_item("equity_curves", PyArray1::from_vec(py, out.equity).reshape([n_rows, s_count + 1])?)?;
     d.set_item("strategy_net_equity_curves", PyArray1::from_vec(py, out.net).reshape([n_rows, s_count])?)?;
@@ -621,6 +626,36 @@ fn run_backtest<'py>(
     }
     release_freed_memory();
     Ok(d)
+}
+
+/// The trades as one array per field (`PortfolioSpec::trade_columns`); the kinds are positions in `kinds`.
+fn trade_columns<'py>(py: Python<'py>, trades: &[engine::Trade]) -> PyResult<Bound<'py, PyDict>> {
+    let columns = PyDict::new(py);
+    let ints: [(&str, fn(&engine::Trade) -> i64); 5] = [
+        ("strategy", |tr| tr.strategy as i64), ("symbol", |tr| tr.symbol as i64), ("side", |tr| tr.side as i64),
+        ("entry_date", |tr| tr.entry_row as i64), ("exit_date", |tr| tr.exit_row as i64)];
+    for (name, value) in ints {
+        columns.set_item(name, PyArray1::from_iter(py, trades.iter().map(value)))?;
+    }
+    let floats: [(&str, fn(&engine::Trade) -> f64); 6] = [
+        ("entry_price", |tr| tr.entry_price), ("raw_entry_price", |tr| tr.raw_entry_price),
+        ("exit_price", |tr| tr.exit_price), ("shares", |tr| tr.shares),
+        ("entry_commission", |tr| tr.entry_commission), ("exit_commission", |tr| tr.exit_commission)];
+    for (name, value) in floats {
+        columns.set_item(name, PyArray1::from_iter(py, trades.iter().map(value)))?;
+    }
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let texts: [(&str, fn(&engine::Trade) -> &'static str); 2] = [
+        ("entry_kind", |tr| tr.entry_kind), ("exit_kind", |tr| tr.exit_kind)];
+    for (name, value) in texts {
+        let codes: Vec<i64> = trades.iter().map(|tr| {
+            let kind = value(tr);
+            kinds.iter().position(|&known| known == kind).unwrap_or_else(|| { kinds.push(kind); kinds.len() - 1 }) as i64
+        }).collect();
+        columns.set_item(name, PyArray1::from_vec(py, codes))?;
+    }
+    columns.set_item("kinds", kinds)?;
+    Ok(columns)
 }
 
 /// Return the run's freed memory to the system: glibc keeps freed blocks in its per-thread arenas, so after a

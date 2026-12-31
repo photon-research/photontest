@@ -3,7 +3,7 @@ import { getLiveTrades } from "@/api/live";
 import { downloadCsv } from "@/utils/csv";
 import { errorText } from "./liveFormat";
 
-/** The deployment's round trips as a file, for a spreadsheet, a tax tool or "Compare with a file"; below it what is not known. */
+/** A script's round trips as a file, for a spreadsheet or "Compare with a file"; below it what is not known. */
 export default function TradesDownload({ deploymentId, name }: { deploymentId: string; name: string }) {
   const [said, setSaid] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -24,7 +24,8 @@ export default function TradesDownload({ deploymentId, name }: { deploymentId: s
 
   return (
     <div className="mt-1 text-mini text-slate-400">
-      <button type="button" onClick={() => void download()} disabled={busy} className="text-indigo-400 hover:text-indigo-300 cursor-pointer disabled:opacity-50">Trades as CSV</button>
+      <button type="button" onClick={() => void download()} disabled={busy} className="text-indigo-400 hover:text-indigo-300 cursor-pointer disabled:opacity-50">Strategy trades (CSV)</button>
+      <span className="ml-2">For tax use your broker&apos;s statement.</span>
       {said.length > 0 && <span role="status" className="ml-2">{said.join(" ")}</span>}
     </div>
   );

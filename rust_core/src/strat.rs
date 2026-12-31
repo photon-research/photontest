@@ -322,7 +322,7 @@ pub struct StatsGroupSpec {
     pub members: Vec<usize>,
     /// 0 = unlimited.
     pub max_same_symbol: i64,
-    /// MaxSameCat (sequential selector): the members' positions, working orders and this pass's cells in the
+    /// MaxSameCat: the members' positions, working orders and this pass's cells in the
     /// candidate's Category ([PY] allocator.try_schedule); None = unlimited.
     #[serde(default)]
     pub max_same_category: Option<i64>,
@@ -348,6 +348,20 @@ pub struct StatsGroupSpec {
     /// cap row's max_new_invested, reset every bar).
     #[serde(default)]
     pub max_new_invested: Option<f64>,
+    /// MaxNewExp: the same dollars as a fraction of allocation equity.
+    #[serde(default)]
+    pub max_new_exposure: Option<f64>,
+    /// MaxNetInv for a long, MinNetInv for a short: the group's net dollars (long less short), either sign.
+    #[serde(default)]
+    pub max_net_invested: Option<f64>,
+    #[serde(default)]
+    pub min_net_invested: Option<f64>,
+    /// MaxCatExp (a fraction of allocation equity) and MaxCatInv (dollars): the group's gross dollars in one Category,
+    /// frozen at the entry; 0 is a category like the others.
+    #[serde(default)]
+    pub max_category_exposure: Option<f64>,
+    #[serde(default)]
+    pub max_category_invested: Option<f64>,
     /// Net (long - short) exposure band of positions, working orders and this call's orders, as fractions of
     /// allocation equity (MinNetExp / MaxNetExp).
     #[serde(default)]
@@ -668,9 +682,14 @@ pub struct PortfolioSpec {
     pub min_order_nodes: Option<[usize; 3]>,
     #[serde(default)]
     pub dividend_node: Option<usize>,
-    /// event_realism's fill blocks: the HaltState, LuldState, CanShort and SsrActive input nodes (empty: off).
+    /// event_realism's input nodes: the fill blocks' HaltState, LuldState, CanShort and SsrActive, then the costs'
+    /// SpreadBps and BorrowFee (empty: off).
     #[serde(default)]
     pub event_realism: Vec<Option<usize>>,
+    /// event_realism's cost factors: the share of SpreadBps each fill pays, and the bps at 100% of the `fill_volumes`
+    /// volume.
+    #[serde(default)]
+    pub event_costs: [f64; 2],
     #[serde(default)]
     pub split_node: Option<usize>,
     /// The `is_in_universe` membership column (spec.py, target runs only): a target decision may open or add a
@@ -741,6 +760,9 @@ pub struct PortfolioSpec {
     pub commission_fees: bool,
     #[serde(default)]
     pub account_ledger_audit: bool,
+    /// The trades as arrays, one per field, instead of one dict per trade: output only.
+    #[serde(default)]
+    pub trade_columns: bool,
     /// Record refused entries ([PY] include_refused_entries): output only, no decision reads it.
     #[serde(default)]
     pub include_refused_entries: bool,
@@ -935,9 +957,9 @@ impl PortfolioSpec {
     /// The account money of one point of a share or contract at `row`'s rate.
     pub fn money(&self, j: usize, row: usize) -> f64 { self.point(j) * self.rate(j, row) }
 
-    /// [PY] size_priced_entries: a cost that depends on the fill size (sqrt_impact, impact_model) prices a sized fill
-    /// again with its quantity.
-    pub fn size_priced(&self) -> bool { self.sqrt_impact_coef > 0.0 || self.impact_model != 0 }
+    /// [PY] size_priced_entries: a cost that depends on the fill size (sqrt_impact, impact_model, event_realism's
+    /// participation) prices a sized fill again with its quantity.
+    pub fn size_priced(&self) -> bool { self.sqrt_impact_coef > 0.0 || self.impact_model != 0 || self.event_costs[1] > 0.0 }
 
     pub fn apply_fixed_slippage(&self, price: f64, direction: f64) -> f64 {
         if self.fixed_slippage_bps > 0.0 {

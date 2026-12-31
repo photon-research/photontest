@@ -14587,6 +14587,17 @@ def run_simulation(
             stats_group_cap_long_values[:] = snapshots_[2]
             stats_group_cap_short_values[:] = snapshots_[3]
 
+    def _target_same_symbol_reason(si_: int, j_: int, delta_: float, decided_: list[TargetAdjustment]) -> str | None:
+        """A group's MaxSameSym counts its strategies that hold the symbol, wait for it or were let in earlier in this batch;
+        it turns away only a strategy without a place there."""
+        for g_ in np.flatnonzero(stats_group_members_arr[:, si_] & (stats_group_max_same_symbol_arr > 0)):
+            let_in_ = {a_.strategy_name for a_ in decided_ if a_.symbol == target_symbol_names[j_] and a_.approved_delta}
+            taken_ = [m_ for m_ in np.flatnonzero(stats_group_members_arr[g_]) if state.active[m_, j_]
+                      or state.target_state.working_orders.get((m_, j_)) or str(portfolio.strategies[m_].name) in let_in_]
+            if delta_ and si_ not in taken_ and len(taken_) >= stats_group_max_same_symbol_arr[g_]:
+                return f"max_same_symbol:{stats_group_names[g_]}"
+        return None
+
     def _reserve_target_stats_group_increase(
         si_: int,
         j_: int,
@@ -15371,7 +15382,7 @@ def run_simulation(
                     float(raw_prices_[j_]),
                     float(capital_),
                     counts_only_=not batch_is_tracker_ and int(t) not in _step_fill_rows,
-                )
+                ) or _target_same_symbol_reason(si_, j_, float(effective_adjustment_.approved_delta), effective_execution_adjustments_)
                 if short_blocked_:
                     # a no-shorting account model: the slot closes to flat, no short opens
                     close_ = -projected_ if projected_ > 0.0 else 0.0
@@ -15389,7 +15400,7 @@ def run_simulation(
                     )
                 elif cap_reason_ is not None:
                     cap_name_, cap_owner_ = cap_reason_.split(":", 1)
-                    _record_refused_entry(si_, j_, codes.REJ_CAPACITY, cap_name_, "stats_group",
+                    _record_refused_entry(si_, j_, codes.REJ_MAX_SAME_SYMBOL if cap_name_ == "max_same_symbol" else codes.REJ_CAPACITY, cap_name_, "stats_group",
                                           stats_group_names.index(cap_owner_))
                     reversal_close_ = (
                         -current_signed_

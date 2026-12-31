@@ -1,5 +1,5 @@
-"""run_backtest without core runs on the Rust core (owner decision 2026-11-25); Orders runs, step sessions and live
-step inputs stay on Python silently; a refused form falls back to Python with one warning and the reason."""
+"""run_backtest without core runs on the Rust core (owner decision 2026-11-25), next-bar orders too; step sessions and
+live steps stay on Python silently; a refused form falls back to Python with one warning and the reason."""
 from __future__ import annotations
 
 import warnings
@@ -86,17 +86,36 @@ def _assert_untouched_python(rows, fallbacks):
     assert not any("core_path" in r or "core_fallback" in r for r in rows)
 
 
-def test_step_input_stays_python():
-    _assert_untouched_python(*_run({"stale_symbols": {}}))
-
-
-def test_orders_mode_stays_python():
+def _orders_run(options):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with orders_mode.next_bar_orders() as capture:
-            rows = _rows(run_backtest(_strategies(), _frame(), 10_000.0, dict(BASE)))
-        capture.orders(rows if len(rows) > 1 else rows[0])
-    _assert_untouched_python(rows, [w for w in caught if issubclass(w.category, CoreFallbackWarning)])
+            rows = _rows(run_backtest(_strategies(), _frame().iloc[:-6], 10_000.0, {**BASE, **options}))
+        orders = capture.orders(rows if len(rows) > 1 else rows[0])
+    return rows, orders.orders, [str(w.message) for w in caught if issubclass(w.category, CoreFallbackWarning)]
+
+
+def test_next_bar_orders_run_on_rust_and_say_when_they_cannot():
+    rows, orders, notes = _orders_run({})
+    assert {r["core_path"] for r in rows} == {"rust"} and not notes and len(orders)
+    keys = ["strategy", "symbol", "action", "side", "order_type", "boundary", "quantity"]
+    pd.testing.assert_frame_equal(orders[keys], _orders_run({"core": "python"})[1][keys])
+    rows, orders, notes = _orders_run(UNSUPPORTED)  # one capture for both tries: no order comes twice
+    assert notes == [f"This run uses the slower Python engine: {REASON}."] and {r["core_path"] for r in rows} == {"python"}
+    assert not orders.duplicated(["strategy", "symbol", "action", "order_type"]).any()
+
+
+def test_a_run_with_a_seed_says_that_python_runs_it():
+    rows, fallbacks = _run({"stale_symbols": {}})
+    assert [str(w.message) for w in fallbacks] == [
+        "This run uses the slower Python engine: live step input stale_symbols runs on the Python engine."]
+    assert all(r["core_path"] == "python" for r in rows)
+
+
+def test_a_live_step_keeps_the_core_it_names():
+    """A live step without ``core`` is a book on the Python engine: it stays there, without a word."""
+    options = {"_live_step": True, "seed": {}}
+    assert dispatch.with_engine_default(options) is options
 
 
 def test_step_session_stays_python():
@@ -116,8 +135,6 @@ def test_rt_compare_native_lookahead_stays_python():
 
 def test_default_rule_keeps_options_untouched_where_python_stays():
     options = {"core": "rust_only"}
-    assert dispatch.with_engine_default(options) is options
-    options = {"seed": {}}
     assert dispatch.with_engine_default(options) is options
     assert dispatch.with_engine_default(None) == {"core": "rust"}
 
@@ -168,3 +185,28 @@ def test_an_option_given_as_a_table_is_refused_by_name(table):
     np.testing.assert_array_equal(row["equity_curve"], python["equity_curve"])
     with pytest.raises(dispatch.RustFallbackRefused, match=reason):
         _run({**options, "core": "rust_only"}, frame)
+
+
+@pytest.mark.parametrize("option", [
+    {"fill_latency_bars": 0}, {"pyramid_trailing_stop_pct": 0.0}, {"alloc_base_mode": "portfolio_equity"},
+    {"alloc_minus_orders": False}, {"exposure_groups": []}, {"include_orders": False}, {"symbol_skip_mode": "warn"},
+    {"include_lists": {}}, {"strat_data": {}}, {"exit_stop_time": "intraday"}, {"exit_limit_time": "intraday"},
+    {"missing_data_policy": "drop"}, {"split_policy": "split_adjusted"}, {"timeframe": "daily"},
+], ids=lambda option: next(iter(option)))
+def test_an_option_that_asks_for_nothing_runs_on_rust_like_the_run_without_it(option):
+    plain, _ = _run({})
+    rows, fallbacks = _run({**option, "core": "rust_only"})
+    assert [r["core_path"] for r in rows] == ["rust"] * len(rows) and not fallbacks
+    assert [r["trades"] for r in rows] == [r["trades"] for r in plain]
+    assert [list(r["equity_curve"]) for r in rows] == [list(r["equity_curve"]) for r in plain]
+
+
+def test_the_word_daily_stays_out_of_live():
+    """Live's price readers know 1d alone: they would take daily for bars inside the day."""
+    with orders_mode.next_bar_orders(), pytest.raises(dispatch.RustFallbackRefused, match="not live or on paper yet"):
+        run_backtest(_strategies(), _frame(), 10_000.0, {**BASE, "timeframe": "daily", "core": "rust_only", "_live_step": True})
+
+
+def test_stratdata_says_its_own_name():
+    rows, fallbacks = _run({"strat_data": {"EqMA": "MA(S.Equity, 20)"}})
+    assert [str(w.message) for w in fallbacks] == ["This run uses the slower Python engine: StratData is not in the fast engine yet."]

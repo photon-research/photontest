@@ -638,15 +638,15 @@ export default function AppShell() {
   const handleOpenLive = useCallback(() => {
     flexRef.current?.addLiveDashboardTab();
   }, []);
-  useEffect(() => { // "Paper trade this" made or found a deployment
+  useEffect(() => { // "Trade" started a script, or sends the person to connect a broker
     const handler = (e: Event) => {
       handleOpenLive();
-      const live = useLiveStore.getState();
-      void live.fetchDeployments(); // the list beside it, now and not at its next poll
-      void live.openLink({ deploymentId: (e as CustomEvent<string>).detail, tab: null, date: null });
+      const started = (e as CustomEvent<string | null>).detail;
+      if (started) void useLiveStore.getState().openLink({ deploymentId: started, tab: null, date: null });
+      else useLiveStore.getState().selectDeployment(null);
     };
-    window.addEventListener("photondesk:open-deployment", handler);
-    return () => window.removeEventListener("photondesk:open-deployment", handler);
+    window.addEventListener("photondesk:open-live", handler);
+    return () => window.removeEventListener("photondesk:open-live", handler);
   }, [handleOpenLive]);
   // The Live button and palette item show in a copy with the live part.
   const hasLive = useLiveInstalled(liveTradingEnabled());

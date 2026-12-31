@@ -31,8 +31,7 @@ def test_migration_examples_cover_stage8_realtest_wedge_patterns() -> None:
         "`Ref(C, 1)`",
         "`C[1]`",
         "RealTest `Orders:`",
-        "photontest-live tomorrow-orders",
-        "without starting the daemon",
+        "photontest -orders SCRIPT",
         "not translate RealTest `Orders:` source",
     )
     for anchor in required_anchors:

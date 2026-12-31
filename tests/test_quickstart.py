@@ -179,7 +179,7 @@ def test_the_book_in_python_and_its_script_write_the_same_report(home, monkeypat
     classic.run(panel)
     (home / demo.DATA_FILE).parent.mkdir(parents=True, exist_ok=True)
     panel.to_parquet(home / demo.DATA_FILE)
-    (script := home / demo.SCRIPT_NAME).write_text(demo.SCRIPT.read_text())
+    (script := home / demo.SCRIPT_NAME).write_text(demo.on_saved_prices(demo.SCRIPT.read_text()))
     assert main(["-test", str(script), "--core", "rust_only", "--output", str(home / "script")]) == 0
     capsys.readouterr()
     report = pt.write_report(runs[0], home / "python", title=script.stem, data=panel)
@@ -221,7 +221,8 @@ def test_rebalances_on_the_last_nyse_session_even_before_a_holiday(home):
     panel.to_parquet(path)
     from photontest.realtest_execution import run_rts
 
-    result = run_rts(demo.SCRIPT, file_bindings={demo.DATA_FILE: str(path)}, engine_options={"core": "rust_only"})
+    result = run_rts(demo.SCRIPT, source_text=demo.on_saved_prices(demo.SCRIPT.read_text()), file_bindings={demo.DATA_FILE: str(path)},
+                     engine_options={"core": "rust_only"})
     assert result.core_path == "rust"
     rotation = next(row for row in result.results if row.get("strategy_name") == "Rotation")
     sessions = pd.DatetimeIndex(rotation["bar_dates"])
@@ -230,6 +231,28 @@ def test_rebalances_on_the_last_nyse_session_even_before_a_holiday(home):
     expected = {sessions[sessions.get_loc(d) + 1] for d in month_ends if sessions.get_loc(d) >= 252}
     assert pd.Timestamp("2010-06-01") in expected
     assert entries == expected
+
+
+@needs_rust
+def test_the_script_on_yahoos_prices_and_on_the_saved_ones_is_one_test(home, monkeypatch):
+    """The user's copy reads Yahoo's prices, the command its own file: on the same prices every trade and every day are the same."""
+    import photontest as pt
+    import photontest.data
+    from photontest.realtest_execution import run_rts
+
+    panel = demo_data.made_up_panel()
+    panel.to_parquet(path := home / "prices.parquet")
+    asked = []
+    monkeypatch.setattr(photontest.data, "load_saved_yahoo", lambda symbols, *args, **kwargs: asked.append(sorted(symbols)) or panel)
+    text = demo.SCRIPT.read_text()
+    runs = [run_rts(demo.SCRIPT, engine_options={"core": "rust_only"}),
+            run_rts(demo.SCRIPT, source_text=demo.on_saved_prices(text), file_bindings={demo.DATA_FILE: str(path)}, engine_options={"core": "rust_only"})]
+    assert asked and asked[0] == sorted(SYMBOLS) and "DataSource" not in demo.on_saved_prices(text)
+    trades = [pt.trades_frame(run.results) for run in runs]
+    assert len(trades[0]) > 100
+    pd.testing.assert_frame_equal(*trades)
+    first, second = (demo._account(run.results)["equity_curve"] for run in runs)
+    assert first == second
 
 
 @needs_rust

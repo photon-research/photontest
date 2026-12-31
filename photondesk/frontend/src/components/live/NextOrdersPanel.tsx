@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "@/api/live";
 import type { NextOrders } from "@/types/live";
-import { errorText, fmtTime } from "./liveFormat";
+import { errorText } from "./liveFormat";
 
 const POLL_MS = 30_000;
 const SLOW_MS = 5_000;
@@ -42,7 +42,7 @@ export default function NextOrdersPanel({ deploymentId }: { deploymentId: string
   return (
     <section aria-label="Next orders" className="space-y-1.5 rounded border border-slate-800 bg-slate-900/40 p-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-tiny text-slate-200">
-        <span>{next.when && <><span className="font-semibold">Next:</span> {next.when}. </>}{next.say}</span>
+        <span>{next.when && <><span className="font-semibold">Next orders:</span> {next.when}. </>}{next.say}</span>
         {next.can_ask && (
           <button type="button" onClick={() => ask()} disabled={asking}
             className="min-h-[32px] rounded border border-slate-600 px-3 text-tiny text-slate-100 hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
@@ -83,7 +83,7 @@ export default function NextOrdersPanel({ deploymentId }: { deploymentId: string
           )}
           {answer.notes.map((line) => <p key={line} className="text-tiny text-amber-300">{line}</p>)}
           <p className="text-mini text-slate-400">
-            Prices to {answer.prices_to}, account read {age(answer.read_at)} ({fmtTime(answer.read_at)}).
+            Prices to {answer.prices_to}, account read {age(answer.read_at)}.
             {answer.stops > 0 && ` It also sets ${answer.stops} ${answer.stops === 1 ? "stop or target" : "stops and targets"}.`}
           </p>
         </>

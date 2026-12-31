@@ -41,6 +41,8 @@ _LIVE_CLIENT_INSTALLED = find_spec("photontest_agent.live") is not None
 # Tool definitions with JSON schemas
 from photontest_mcp.variant_tools import DEFINITIONS as VARIANT_TOOL_DEFINITIONS
 from photontest_mcp.desk_tools import DEFINITIONS as DESK_TOOL_DEFINITIONS
+from photontest_mcp.live_tools import (ACTING_TOOLS, DEFINITIONS as LIVE_TOOL_DEFINITIONS, LIVE_TOOLS, SCRIPT_LIVE_TOOLS,
+                                       live_tool)
 
 from photontest_mcp.variant_tools import DATA_PROPERTY, SCRIPT_PATH_PROPERTY
 
@@ -1041,155 +1043,7 @@ TOOL_DEFINITIONS = list(VARIANT_TOOL_DEFINITIONS + DESK_TOOL_DEFINITIONS + AGENT
             "required": ["run_id"]
         }
     },
-    # ── Live trading tools (read-only) ─────────────────────────────────────
-    {
-        "name": "live_daemon_health",
-        "description": "Get live daemon health status (connected, kill-switch state, connected brokers).",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "live_list_brokers",
-        "description": "List configured broker refs and their connection/equity status.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "live_list_deployments",
-        "description": "List all live trading deployments (id, name, mode, state, strategy_count).",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "live_get_deployment",
-        "description": "Get deployment configuration and persistent scheduled execution state.",
-        "parameters": {
-            "type": "object",
-            "properties": {"deployment_id": {"type": "string"}},
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_get_deployment_runs",
-        "description": "Get recent runs for a deployment.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "deployment_id": {"type": "string"},
-                "n": {"type": "integer", "default": 10},
-            },
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_get_deployment_fills",
-        "description": "Get best-effort non-blocking fill records for a deployment.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "deployment_id": {"type": "string"},
-                "limit": {"type": "integer", "default": 500},
-            },
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_get_day_report",
-        "description": "Get one live day in money: live, the backtest, the gap and what made it (carried over, size, missed fills, fill price, costs), with one word: OK, Look or Act.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "deployment_id": {"type": "string"},
-                "date": {"type": "string"},
-            },
-            "required": ["deployment_id"],
-        },
-    },
-    # ── Live trading mutations (all require explicit capability enablement) ─
-    {
-        "name": "live_enable_deployment",
-        "description": "Enable a live trading deployment (destructive permission required).",
-        "parameters": {
-            "type": "object",
-            "properties": {"deployment_id": {"type": "string"}},
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_disable_deployment",
-        "description": "Disable a live trading deployment (write-safe).",
-        "parameters": {
-            "type": "object",
-            "properties": {"deployment_id": {"type": "string"}},
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_trigger_run",
-        "description": "Trigger one real scheduled-account batch (destructive).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "deployment_id": {"type": "string"},
-                "execution_boundary": {"type": "string", "enum": ["open", "close", "intraday"]},
-            },
-            "required": ["deployment_id"],
-        },
-    },
-    {
-        "name": "live_create_deployment",
-        "description": "Create a disabled deployment bound to one exact dedicated broker account.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "portfolio_config_json": {"type": "string", "description": "JSON string of PortfolioConfig"},
-                "broker_ref": {"type": "string"},
-                "account_ref": {"type": "string"},
-                "schedule": {"type": "string", "default": "manual"},
-                "mode": {"type": "string", "enum": ["paper", "live"], "default": "paper"},
-                "risk_policy": {"type": "object"},
-            },
-            "required": [
-                "portfolio_config_json",
-                "broker_ref",
-                "account_ref",
-            ],
-        },
-    },
-    {
-        "name": "live_prepare_paper",
-        "description": "Check an .rts script for an Alpaca paper account: every problem with its line and fix, and what it "
-                       "would trade. With create, also its disabled deployment. It never starts one: a person does.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "script": {"type": "string"},
-                "broker_ref": {"type": "string"},
-                "create": {"type": "boolean", "default": False},
-            },
-            "required": ["script"],
-        },
-    },
-    {
-        "name": "live_kill_switch_deactivate",
-        "description": "Deactivate the kill switch (destructive permission required).",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    # ── Live trading tools (destructive) ───────────────────────────────────
-    {
-        "name": "live_kill_switch_activate",
-        "description": "⚠ DESTRUCTIVE: Activate global kill switch — halts all deployments and cancels orders.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "live_update_deployment_portfolio",
-        "description": "⚠ DESTRUCTIVE: Replace the portfolio of a DISABLED deployment (the daemon refuses active or halted ones). An engine deployment keeps running its pinned version until an operator runs `photontest-live deploy`; MCP has no deploy tool.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "deployment_id": {"type": "string"},
-                "portfolio_config_json": {"type": "string"},
-            },
-            "required": ["deployment_id", "portfolio_config_json"],
-        },
-    },
+    *LIVE_TOOL_DEFINITIONS,
 ]
 
 # One-line meaning and example for parameters whose schema above has none; "tool.param" wins over "param".
@@ -1198,7 +1052,6 @@ PARAMETER_DESCRIPTIONS = {
     "run_id_a": "The first run id (the baseline), e.g. from run_rts_script",
     "run_id_b": "The second run id; deltas are b minus a",
     "compare_runs.metrics": "Metric names to compare, e.g. ['CAGR', 'Sharpe', 'MaxDD']; default five common ones",
-    "deployment_id": "A live deployment id from live_list_deployments",
     "initial_capital": "Starting account equity, e.g. 100000",
     "portfolio_name": "A saved PortfolioConfig name from list_portfolios, e.g. 'demo_momentum'",
     "portfolio_config_json": "A PortfolioConfig as a JSON string (see get_portfolio for the shape)",
@@ -1226,9 +1079,6 @@ PARAMETER_DESCRIPTIONS = {
     "build_universe_from_data.score_by": "How symbols are ranked: average dollar volume, average volume or coverage",
     "build_universe_from_data.min_coverage_pct": "Keep symbols with data on at least this share of dates, e.g. 0.8",
     "list_runs.limit": "How many recent runs to list, e.g. 20",
-    "live_get_deployment_fills.limit": "How many recent fills to return, e.g. 500",
-    "live_get_day_report.date": "The day as YYYY-MM-DD; the newest written day when left out",
-    "live_get_deployment_runs.n": "How many recent runs to return, e.g. 10",
     "offset": "Index of the first point or row of the page, e.g. 0",
     "limit": "Points or rows per page, e.g. 1000",
     "list_portfolios.include_demos": "Also list the bundled demo portfolios",
@@ -1241,15 +1091,6 @@ PARAMETER_DESCRIPTIONS = {
                            "ranges",
     "run_rts_script.wait": "Desk only: wait for the run and add a metrics summary",
     "run_rts_script.wait_s": "Desk only: longest wait in seconds",
-    "live_trigger_run.execution_boundary": "Which session boundary the run trades at: open, close or intraday",
-    "live_create_deployment.broker_ref": "A broker name from live_list_brokers",
-    "live_prepare_paper.script": "An .rts script inside the data roots; PhotonLive gets its text",
-    "live_prepare_paper.broker_ref": "Which paper account, when live_list_brokers shows more than one",
-    "live_prepare_paper.create": "Create the disabled deployment when nothing is in the way (default: only check)",
-    "live_create_deployment.account_ref": "The account reference configured for that broker",
-    "live_create_deployment.schedule": "When it runs: manual (default) or a schedule the daemon accepts",
-    "live_create_deployment.mode": "paper (default) or live",
-    "live_create_deployment.risk_policy": "Optional risk limits object for the deployment",
 }
 
 # --profile rts: the tools a script workflow needs (write, check, run, read results, compare, vary).
@@ -1259,7 +1100,7 @@ RTS_PROFILE_TOOLS = frozenset({
     "get_metric_definitions", "list_numbers", "sweep_script", "alone_runs", "robustness_report", "signal_report",
     "share_preview", "share_upload", "share_delete",
 })
-PROFILES: Dict[str, Optional[frozenset]] = {"full": None, "rts": RTS_PROFILE_TOOLS}
+PROFILES: Dict[str, Optional[frozenset]] = {"full": None, "rts": RTS_PROFILE_TOOLS | SCRIPT_LIVE_TOOLS}
 
 for _tool in TOOL_DEFINITIONS:
     for _name, _schema in (_tool.get("parameters") or {}).get("properties", {}).items():
@@ -1269,7 +1110,7 @@ for _tool in TOOL_DEFINITIONS:
                 _schema["description"] = _text
 
 # Tools whose answer holds text of a script, which anybody may have written.
-SCRIPT_TEXT_TOOLS = {"read_script", "list_numbers", "check_script", "audit_realtest_script", "gui_state"}
+SCRIPT_TEXT_TOOLS = {"read_script", "list_numbers", "check_script", "audit_realtest_script", "gui_state", "live_trade"}
 SHARE_YOURSELF = ("The user publishes a page with `photontest share PATH` in a terminal or PhotonDesk's Share button. To let you do it, "
                   "the user starts this server with --enable-sharing.")
 
@@ -1289,6 +1130,8 @@ Script loop:
 To share a result by link: share_preview(run_id | results_dir | script_path) returns what the page would show; show the user that list and ask. The user then publishes it with `photontest share PATH` or in PhotonDesk; share_upload(digest), after a clear yes, is there only when the user started this server with --enable-sharing (link-only unless public). share_delete(id) removes it.
 To vary numbers: list_numbers(path) gives each number's name (item@line:col, e.g. data.slowavg@10:20); sweep_script(path, numbers=[...], mode="list", values={name: [...]}) returns one row per variant with its own run_id and names the best variant (highest Sharpe unless best_by says otherwise).
 Before building on a formula: signal_report(path, item="Score") shows what prices did after it. Before believing a result: robustness_report(path) asks questions about it; its conclusion has one line for each.
+
+Trading (only with PhotonLive Pro; without it the live_ tools are not there): live_status shows the accounts and scripts. live_trade(script, money=...) shows what would come and returns a digest; show the user those sentences, ask, and only after a clear yes call it again with the digest. live_pause and live_stop also show first and act with confirm=true. live_orders, live_day and live_trades read. Real money stays with the user: an agent may only pause such a script.
 
 Rules:
 - Every path (scripts, data, outputs, bindings, the files a script names) must be inside the server's --data-root folders.
@@ -1406,6 +1249,8 @@ class PhotonTestMCPServer:
         if not self.idempotency_scope:
             raise ValueError("idempotency_scope must not be blank")
         self._portfolio_save_lock = Lock()
+        if data_roots is None:  # and the folder where quickstart and PhotonDesk keep the user's scripts
+            data_roots = ("./data", "~/data", "~/PhotonTest")
         # --python-dir: the person who starts the server trusts agent-written column modules in this folder, for
         # this process only. Nothing else (a script, a config, a tool call) can set it.
         self.agent_folder: Optional[Path] = None
@@ -1460,33 +1305,6 @@ class PhotonTestMCPServer:
                 return False
         return default
 
-    # Live tools that always require destructive permission.
-    _DESTRUCTIVE_LIVE_TOOLS = {
-        "live_enable_deployment",
-        "live_trigger_run",
-        "live_kill_switch_activate",
-        "live_kill_switch_deactivate",
-        "live_update_deployment_portfolio",
-    }
-    # Live tools that require at least 'write_safe' permission. Creation makes a
-    # disabled deployment (paper or live mode); enabling it is destructive.
-    _WRITE_SAFE_LIVE_TOOLS = {
-        "live_disable_deployment",
-        "live_create_deployment",
-        "live_prepare_paper",
-    }
-    _LIVE_MUTATION_TOOLS = _DESTRUCTIVE_LIVE_TOOLS | _WRITE_SAFE_LIVE_TOOLS
-    # Live read-only tools (always allowed)
-    _READ_ONLY_LIVE_TOOLS = {
-        "live_list_deployments",
-        "live_get_deployment",
-        "live_get_deployment_runs",
-        "live_get_deployment_fills",
-        "live_get_day_report",
-        "live_daemon_health",
-        "live_list_brokers",
-    }
-    _LIVE_TOOLS = _LIVE_MUTATION_TOOLS | _READ_ONLY_LIVE_TOOLS
     _READ_ONLY_GENERAL_TOOLS = {
         "list_numbers", "list_scripts", "read_script", "check_script", "language_guide", "default_data", "get_rts_run",
         "list_columns", "gui_state", "view_run",
@@ -1532,26 +1350,13 @@ class PhotonTestMCPServer:
             return False
         if tool_name in AGENT_TOOLS:
             return self.agent_folder is not None and self.permissions in ("write_safe", "destructive")
-        if tool_name in self._LIVE_TOOLS and not _LIVE_CLIENT_INSTALLED:
+        if tool_name in LIVE_TOOLS and not _LIVE_CLIENT_INSTALLED:
             return False
         allowed = PROFILES[self.profile]
         if allowed is not None and tool_name not in allowed:
             return False
-        if tool_name in self._LIVE_MUTATION_TOOLS and not self.live_mutations_enabled:
-            return False
         if self.permissions == "read_only":
-            return (
-                tool_name in self._READ_ONLY_GENERAL_TOOLS
-                or tool_name in self._READ_ONLY_LIVE_TOOLS
-            )
-        # Live read-only tools are always allowed.
-        if tool_name in self._READ_ONLY_LIVE_TOOLS:
-            return True
-        if tool_name in self._WRITE_SAFE_LIVE_TOOLS:
-            return self.permissions in ("write_safe", "destructive")
-        # Static destructive tools are hidden and rejected below that tier.
-        if tool_name in self._DESTRUCTIVE_LIVE_TOOLS:
-            return self.permissions == "destructive"
+            return tool_name in self._READ_ONLY_GENERAL_TOOLS or tool_name in LIVE_TOOLS - ACTING_TOOLS
         # Default: allow everything for write_safe (current default).
         return self.permissions in ("write_safe", "destructive")
     
@@ -1578,7 +1383,7 @@ class PhotonTestMCPServer:
                      "run_sensitivity_analysis": "run_trade_contribution_analysis"}.get(tool_name, tool_name)
         dispatch_started = False
         try:
-            if tool_name in self._LIVE_TOOLS and not _LIVE_CLIENT_INSTALLED:
+            if tool_name in LIVE_TOOLS and not _LIVE_CLIENT_INSTALLED:
                 raise PermissionError(
                     f"PhotonLive Pro is not installed: {tool_name} needs its live client. "
                     "The free PhotonTest backtests and writes order sheets; live trading is PhotonLive Pro.")
@@ -1599,6 +1404,8 @@ class PhotonTestMCPServer:
         except Exception as e:
             category = self._error_category(e)
             diagnostic_code, remedy = self._ERROR_GUIDE[category]
+            if category == "PermissionError" and dispatch_started and tool_name in LIVE_TOOLS:
+                remedy = "Tell the user what the error says: a person does or switches on this, not an agent."
             keep_roots = self._readable_roots()
             if keep_roots and getattr(e, "folder", ""):
                 keep_roots += (e.folder,)  # the folder to allow, which the script's own text names
@@ -1626,6 +1433,9 @@ class PhotonTestMCPServer:
                      "file": redact_diagnostic_text(row.file, keep_roots=keep_roots)}
                     for row in e.diagnostics
                 ]
+            if getattr(e, "problems", None):  # PhotonLive's list of what is in the way
+                failure["problems"] = [{key: redact_diagnostic_text(words, keep_roots=keep_roots) for key, words in row.items()}
+                                       for row in e.problems]
             if isinstance(e, _ToolReportedError):
                 failure["result"] = e.result
             return failure
@@ -1696,9 +1506,8 @@ class PhotonTestMCPServer:
                 args = {**args, "data": data_override(args["data"], catalog.list_directories())}
             if Path(str(args.get("data_source") or "")).suffix.lower() in catalog.SUPPORTED_FORMATS:
                 args = {**args, "data_source": str(resolve_within_roots(args["data_source"], catalog.list_directories()))}
-        # The files that engine options and portfolios name, given with the call or saved under a name. A live tool's
-        # portfolio names files on the live host.
-        if tool_name not in self._LIVE_TOOLS and any(args.get(key) for key in (
+        # The files that engine options and portfolios name, given with the call or saved under a name.
+        if any(args.get(key) for key in (
                 "engine_options", "portfolio_config_json", "portfolio_json", "portfolio_name")):
             from photontest_mcp.script_tools import check_named_paths
             saved = args.get("portfolio_name") and self.session.get_portfolio(args["portfolio_name"])
@@ -1735,7 +1544,7 @@ class PhotonTestMCPServer:
                 "limitations": [
                     "large tables and curves are paginated or downsampled",
                     "optimization and WFO continuation ids are process-local",
-                    "research results do not authorize live mutation",
+                    "research results do not authorize trading",
                     "RealTest compatibility claims require separate Windows evidence",
                 ],
             }
@@ -2392,95 +2201,8 @@ class PhotonTestMCPServer:
             return self.session.generate_notebook_snippet(args["run_id"])
         elif tool_name == "analyze_trade_patterns":
             return self.session.analyze_trade_patterns(args["run_id"])
-        # ── Live trading tools ──────────────────────────────────────────────
-        elif tool_name == "live_list_deployments":
-            from photontest_agent import live as _live
-            return _live.list_deployments()
-        elif tool_name == "live_get_deployment":
-            from photontest_agent import live as _live
-            return _live.get_deployment(args["deployment_id"])
-        elif tool_name == "live_get_deployment_runs":
-            from photontest_agent import live as _live
-            return _live.get_deployment_runs(args["deployment_id"], n=int(args.get("n", 10) or 10))
-        elif tool_name == "live_get_deployment_fills":
-            from photontest_agent import live as _live
-            return _live.get_deployment_fills(
-                args["deployment_id"],
-                limit=int(args.get("limit", 500) or 500),
-            )
-        elif tool_name == "live_get_day_report":
-            from photontest_agent import live as _live
-            return _live.get_day_report(args["deployment_id"], date=args.get("date") or None)
-        elif tool_name == "live_daemon_health":
-            from photontest_agent import live as _live
-            return _live.get_daemon_health()
-        elif tool_name == "live_list_brokers":
-            from photontest_agent import live as _live
-            return _live.list_brokers()
-        elif tool_name == "live_enable_deployment":
-            from photontest_agent import live as _live
-            return _live.enable_deployment(
-                args["deployment_id"],
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_disable_deployment":
-            from photontest_agent import live as _live
-            return _live.disable_deployment(
-                args["deployment_id"],
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_trigger_run":
-            from photontest_agent import live as _live
-            boundary = args.get("execution_boundary")
-            return _live.trigger_run(
-                args["deployment_id"],
-                execution_boundary=boundary if boundary not in (None, "") else None,
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_create_deployment":
-            from photontest_agent import live as _live
-            return _live.create_deployment(
-                portfolio_config_json=args["portfolio_config_json"],
-                broker_ref=args["broker_ref"],
-                account_ref=args["account_ref"],
-                schedule=args.get("schedule", "manual"),
-                mode=args.get("mode", "paper"),
-                risk_policy=args.get("risk_policy"),
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_prepare_paper":
-            from photontest_agent import live as _live
-            return _live.prepare_paper(
-                resolve_within_roots(args["script"], self.session._data_catalog.list_directories()),
-                broker_ref=args.get("broker_ref") or "",
-                create=args.get("create") is True,
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_kill_switch_activate":
-            from photontest_agent import live as _live
-            return _live.kill_switch_activate(
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_kill_switch_deactivate":
-            from photontest_agent import live as _live
-            return _live.kill_switch_deactivate(
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
-        elif tool_name == "live_update_deployment_portfolio":
-            from photontest_agent import live as _live
-            return _live.update_deployment_portfolio(
-                args["deployment_id"],
-                args["portfolio_config_json"],
-                session_permissions=self.permissions,
-                live_mutations_enabled=self.live_mutations_enabled,
-            )
+        elif tool_name in LIVE_TOOLS:
+            return live_tool(tool_name, args, self.session._data_catalog.list_directories(), self.live_mutations_enabled)
         else:
             raise ValueError(f"Unknown tool: {tool_name}")
     
@@ -2666,7 +2388,7 @@ class PhotonTestMCPServer:
             return {"success": False, "error": str(exc),
                     "next": "try again later, or run_quickstart(offline=true) for made-up prices" if exc.retry else None}
         # The original script text, anchored at the user's copy, so the run_id is the same book even after edits.
-        run = self._run_rts_script({"path": summary["script_copy"], "source_text": quickstart.SCRIPT.read_text(encoding="utf-8"),
+        run = self._run_rts_script({"path": summary["script_copy"], "source_text": quickstart.on_saved_prices(quickstart.SCRIPT.read_text(encoding="utf-8")),
                                     "bindings": {quickstart.DATA_FILE: summary["data"]["path"]},
                                     "engine_options": {"core": "rust_only"}})
         keys = ("book_name", "made_up", "period", "core_path", "book", "spy", "equal_weight", "year_summary",
@@ -3078,14 +2800,15 @@ def main(argv=None):
     parser.add_argument(
         "--enable-live-mutations",
         action="store_true",
-        help="Expose agent live-mutation tools (default: monitoring only)",
+        help="Let the agent start, change, pause and stop scripts on paper with PhotonLive (default: it only looks). "
+             "Real money stays with a person: there it may only pause",
     )
     parser.add_argument("--enable-sharing", action="store_true",
                         help="Let the agent publish a page you said yes to (default: it prepares the page, you publish it)")
     parser.add_argument("--data-root", action="append", default=None,
-                        help="Allowed data/script root (repeatable; defaults to ./data and ~/data)")
+                        help="Allowed data/script root (repeatable; defaults to ./data, ~/data and ~/PhotonTest)")
     parser.add_argument("--profile", default="full", choices=sorted(PROFILES),
-                        help=f"Tool set: full (every tool, default) or rts (the {len(RTS_PROFILE_TOOLS)} tools for .rts script work)")
+                        help=f"Tool set: full (every tool, default) or rts (the {len(RTS_PROFILE_TOOLS)} tools for .rts script work, and with PhotonLive Pro its live tools)")
     parser.add_argument("--python-dir", default=None, metavar="PATH",
                         help="Let the agent write Python column modules into PATH/agent_columns (made if missing) and "
                              "trust them in this process: trusted local code with your rights, not a sandbox. "

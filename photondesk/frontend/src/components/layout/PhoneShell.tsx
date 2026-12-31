@@ -32,7 +32,7 @@ import type { SessionSummary, Session } from "@/types/session";
 import { TERMINAL_RUN_STATUSES, type RunListItem, type RunResult, type RunSummary } from "@/types/run";
 import { UNTITLED_SCRIPT } from "@/constants/words";
 
-const PhoneLive = lazy(() => import("@/components/live/PhoneLive"));
+const LiveDashboard = lazy(() => import("@/components/live/LiveDashboard"));
 
 export type PhoneView = "files" | "script" | "results" | "runs" | "live";
 
@@ -350,7 +350,7 @@ export default function PhoneShell({
         {view === "files" && <Files sessions={sessions} loading={loading} activeSessionId={sessionId} onPick={(id) => pick(id, null, "results")} />}
         {view === "script" && <Script sessionId={sessionId} onTest={(session, text) => { void runTest(session, text); }} testing={!!test} />}
         {view === "results" && <Results key={sessionId} sessionId={sessionId} runId={runId} onRun={setRunId} period={period} onPeriod={setPeriod} />}
-        {view === "live" && (hasLive ? <Suspense fallback={<Empty>Loading…</Empty>}><PhoneLive /></Suspense> : <Empty>Connecting to PhotonLive…</Empty>)}
+        {view === "live" && (hasLive ? <Suspense fallback={<Empty>Loading…</Empty>}><LiveDashboard phone /></Suspense> : <Empty>Connecting to PhotonLive…</Empty>)}
         {view === "runs" && <Runs onPick={(r) => pick(r.session_id, r.id, "results")} />}
       </main>
       <nav aria-label="Phone sections" className="grid auto-cols-fr grid-flow-col border-t border-slate-700 bg-slate-900 pb-[env(safe-area-inset-bottom)]">

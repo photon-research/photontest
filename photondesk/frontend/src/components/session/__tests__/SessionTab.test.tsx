@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
 import type { ReactNode } from "react";
 import RecordBox from "@/components/results/RecordBox";
 
@@ -48,6 +48,11 @@ vi.mock("../RtsSourceEditor", () => ({
       </button>
       <button data-testid="save-source-for-test" onClick={() => props.onSave?.()}>Save</button>
     </div>
+  ),
+}));
+vi.mock("@/components/live/TradeDialog", () => ({
+  default: (props: { onFix: (text: string) => void; onClose: () => void }) => (
+    <button data-testid="fix-for-test" onClick={() => { props.onFix("Import: Yahoo\n"); props.onClose(); }}>Fix</button>
   ),
 }));
 vi.mock("../EngineOptionsPopover", () => ({
@@ -1184,6 +1189,51 @@ describe("SessionTab with an authored RTS script", () => {
     await waitFor(() => expect(screen.getByTestId("rts-save-state").textContent).toBe("Saved"));
     await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith("s002", "rts_test", { engine_options: {} }));
     window.localStorage.removeItem("photondesk:rts-run-on-save");
+  });
+
+  it("Trade puts what was typed into the file first, and opens only when that worked", async () => {
+    mockGetSessionFile.mockResolvedValue({ state: "same", disk_text: rtsSession.source_text, sha256: "disk", encoding: "utf-8", path: "/work/scripts/hold.rts" });
+    mockListRuns.mockResolvedValue([{ id: "test", session_id: "s002", run_number: 1, status: "completed", created_at: "t", trades: 3 }]);
+    render(<SessionTab sessionId="s002" name="hold" />);
+    await waitFor(() => expect(screen.getByTestId("rts-trade")).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    await waitFor(() => expect(screen.getByTestId("rts-save-state").textContent).toBe("Unsaved"));
+    mockSaveSessionFile.mockResolvedValueOnce({ status: "changed_on_disk", disk_text: "other" });
+    fireEvent.click(screen.getByTestId("rts-trade"));
+    await waitFor(() => expect(mockSaveSessionFile).toHaveBeenCalledOnce());
+    await act(async () => {});
+    expect(screen.queryByTestId("fix-for-test")).toBeNull();
+    cleanup();
+    mockSaveSessionFile.mockImplementation(async (_id: string, text: string) => ({ status: "saved", session: { ...rtsSession, source_text: text } }));
+    render(<SessionTab sessionId="s002" name="hold" />);
+    await waitFor(() => expect(screen.getByTestId("rts-trade")).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByTestId("edit-source-for-test"));
+    fireEvent.click(screen.getByTestId("rts-trade"));
+    expect(await screen.findByTestId("fix-for-test")).toBeTruthy();
+    expect(mockSaveSessionFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("what Trade puts right is written to the file and tested, and nothing before the file is written", async () => {
+    mockGetSessionFile.mockResolvedValue({ state: "same", disk_text: rtsSession.source_text, sha256: "disk", encoding: "utf-8", path: "/work/scripts/hold.rts" });
+    mockListRuns.mockResolvedValue([{ id: "test", session_id: "s002", run_number: 1, status: "completed", created_at: "t", trades: 3 }]);
+    mockSaveSessionFile.mockResolvedValueOnce({ status: "changed_on_disk", disk_text: "other" });
+    render(<SessionTab sessionId="s002" name="hold" />);
+    await waitFor(() => expect(screen.getByTestId("rts-trade")).toHaveProperty("disabled", false));
+    mockStartRun.mockClear();
+    fireEvent.click(screen.getByTestId("rts-trade"));
+    fireEvent.click(await screen.findByTestId("fix-for-test"));
+    await waitFor(() => expect(mockSaveSessionFile).toHaveBeenCalledWith("s002", "Import: Yahoo\n", { baseSha: "disk" }));
+    expect(screen.queryByTestId("fix-for-test")).toBeNull();
+    await act(async () => {});
+    expect(mockStartRun).not.toHaveBeenCalled(); // somebody changed the file outside: the person decides
+    cleanup();
+    mockSaveSessionFile.mockResolvedValue({ status: "saved", session: { ...rtsSession, source_text: "Import: Yahoo\n" } });
+    render(<SessionTab sessionId="s002" name="hold" />);
+    await waitFor(() => expect(screen.getByTestId("rts-trade")).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByTestId("rts-trade"));
+    fireEvent.click(await screen.findByTestId("fix-for-test"));
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith("s002", "rts_test", { engine_options: {} }));
+    expect(mockUpdateSessionSource).toHaveBeenLastCalledWith("s002", { source_text: "Import: Yahoo\n", source_format: "rts" }, undefined);
   });
 
   it("Robustness opens its tab on the newest Test, also from another kind of run", async () => {

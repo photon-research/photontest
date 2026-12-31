@@ -185,16 +185,6 @@ def test_static_floor_division_refuses_two_float32_operands(expression, close):
     assert reference["trades"]
 
 
-@pytest.mark.parametrize("cap", ["max_category_exposure", "max_category_invested"])
-def test_minimum_clamp_and_scoped_caps_remain_precisely_refused(cap):
-    strategy = AdvancedStrategy(name="rules", side="long", entry_setup="1", exit_rule="0")
-    frame = _frame()
-    frame["V"] = 1000.
-    with pytest.raises(RustUnsupported, match=f"{cap} is not supported yet"):
-        run_rust(strategy, frame, 10_000., dict(timeframe="1d",
-            stats_groups={"caps": {"members": ["rules"], cap: .5}}))
-
-
 def test_rewritten_daily_setup_remains_precisely_refused():
     strategy = AdvancedStrategy(name="rules", side="long", entry_setup="1", exit_rule="0",
         daily_setup="rt_inline_rsi(C,2,C,0)<30")

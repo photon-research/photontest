@@ -378,9 +378,9 @@ def test_quantity_account_and_m2m_reads_keep_named_refusals():
         b = AdvancedStrategy(name="b", side="long", entry_setup="BarNum == 3 and C[1] < 60", exit_rule="BarsHeld >= 1",
                              qty_type="shares", quantity_expr=quantity, max_positions=1)
         _refused([a, b], frame, "same-bar open", 1000.0, options={"use_prev_bar_for_entries": False})
-        target = AdvancedStrategy(name="t", side="long", position_mode="target", entry_setup="", exit_rule="",
-                                  quantity_expr=quantity, qty_type="shares")
-        _refused([target], frame, "target mode", 1000.0)
+        targets = [AdvancedStrategy(name=name, side="long", position_mode="target", entry_setup="", exit_rule="",
+                                    quantity_expr=quantity, qty_type="shares") for name in ("t", "u")]
+        _refused(targets, frame, "target mode", 1000.0)  # one alone reads the account's equity
 
 
 # C17: close- and open-qualified ExitStop / ExitLimit ([PY] kernel _close_exits / _open_exits)

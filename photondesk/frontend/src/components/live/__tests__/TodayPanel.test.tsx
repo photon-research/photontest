@@ -98,7 +98,7 @@ describe("TodayPanel", () => {
       .toBe("AAA223not known-392.48not knownnot known");
     expect(screen.getByText("compared again from the live positions here")).toBeTruthy();
     expect(screen.queryByTestId("chart")).toBeNull(); // two lines at zero would be numbers nobody knows
-    expect(screen.getByText(/The chart starts with the first day that has both/)).toBeTruthy();
+    expect(screen.getByText(/The chart starts with the second day that has both/)).toBeTruthy();
   });
 
   it("marks the days without a comparison in the chart and opens the day clicked there", async () => {
@@ -119,14 +119,14 @@ describe("TodayPanel", () => {
   });
 
   it.each([
-    [{}, /The first one comes with the daily report after this book's first run\.$/],
-    [{ liveState: { ...RAN, last_cycle_completed_at: null } }, /first run, which is due 2026-12-08 14:15 UTC\.$/],
+    [{}, /A day shows here after the run that follows it, so the first one the next trading day\.$/],
+    [{ liveState: { ...RAN, last_cycle_completed_at: null } }, /Its first run is due 2026-12-08 14:15 UTC\.$/],
     [{ liveState: RAN }, /The first one comes with the next daily report\. If none comes within a day, check/],
-    [{ active: false }, /This book is switched off, so no day is coming until you enable it\.$/],
+    [{ active: false }, /It is off, so no day comes until you start it again\.$/],
   ])("before the first day says when it comes and why there is none (%#)", async (props, text) => {
     vi.mocked(api.getDays).mockResolvedValue({ days: [], since_start: [] });
     show(props);
-    expect((await screen.findByText(/^No result yet\. A day shows here once/)).textContent).toMatch(text);
+    expect((await screen.findByText(/^No result yet\./)).textContent).toMatch(text);
     expect(screen.queryByLabelText("Day")).toBeNull();
     expect(api.getDay).not.toHaveBeenCalled();
   });

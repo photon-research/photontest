@@ -10,12 +10,12 @@ describe("OperatorActionDialog", () => {
   it("sends the trimmed reason and closes on success", async () => {
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
-    render(<OperatorActionDialog action="halt" target="Crypto · binance / acct" onConfirm={onConfirm} onClose={onClose} />);
-    expect(screen.getByRole("dialog", { name: "Halt deployment" })).toBeTruthy();
+    render(<OperatorActionDialog action="disable" target="Crypto · binance / acct" onConfirm={onConfirm} onClose={onClose} />);
+    expect(screen.getByRole("dialog", { name: "Disable deployment" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "  check drift  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Halt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Disable" }));
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(onConfirm).toHaveBeenCalledWith("halt", "check drift", undefined);
+    expect(onConfirm).toHaveBeenCalledWith("disable", "check drift", undefined);
   });
 
   it("keeps the dialog open and shows the daemon's refusal", async () => {

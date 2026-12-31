@@ -16,6 +16,7 @@ from typing import Any
 
 from photontest import expr_ast as A
 from photontest.dsl_field_contract import STRATEGY_EXPRESSION_FIELDS, target_event_formulas
+from photontest.engine.rust.dispatch import not_live
 from photontest.engine.rust.pieces import in_pieces
 from photontest.engine.rust.producer_plan import DECISION_PREFIX
 from photontest.expr_eval import window_count_is_runtime
@@ -81,7 +82,6 @@ _SHORTHAND_INDICATOR = re.compile(r"(ma|ema|rsi|roc|cci|atr|adx)(?:(\d+)|_([1-9]
 # The available-bar aliases (normalize.py: a window with a min(BarNum, n) count), expanded by _Lowerer.helper.
 _AVAILABLE_MA = re.compile(r"ma_(?:(volume|dollar)_)?([1-9]\d*)_avail")
 _AVAILABLE_EXTREME = re.compile(r"(highest|lowest)_([ohlcv])_([1-9]\d*)_avail")
-_FLOAT32_KEEPING = frozenset({"exp", "rt_sin", "rt_cos", "rt_tan"})
 # Prepared indicator families the Rust core computes as Python's base-clock matrix (funcs.rs prepared()): the
 # implicit price fields each reads (in order) and its number of literal lengths.
 _PREPARED_FAMILIES: dict[str, tuple[tuple[str, ...], int]] = {
@@ -142,6 +142,9 @@ _SERIES_WINDOWS = frozenset({"sum", "ma", "ema", "rt_ma", "rt_sum", "highest", "
                              "rsi", "percentrank", "rt_percentrank", "bbtop", "bbbot", "rt_percentrankn", "stddev"})
 _RT_WINDOWS = frozenset(f"rt_{context}_{kind}" for context in ("inline", "stored")
                         for kind in ("ema", "atr", "rsi", "rsif", "adx"))
+# Functions of a fixed length that also run on a slower clock (a Weekly strategy, Extern(~Weekly, ...), a Data item with its
+# own BarSize), on the clock's own bars.
+_CLOCK_FUNCTIONS = frozenset({*_PREPARED_FAMILIES, *_BOTH_HELPERS, *_RT_HELPERS}) - {"nthofmonth", "rt_nthofmonth"}
 # eval_scalar's window over rows bar + 1 - n .. bar for a count that reads the position (R15): the family's op.
 _RUNTIME_WINDOWS = {"highest": "win_highest", "lowest": "win_lowest", "ma": "win_avg", "stddev": "win_stddev",
                     "sincehigh": "highestbars", "sincelow": "lowestbars"}
@@ -659,10 +662,10 @@ class _Lowerer:
                         return add(Node("fn:rt_min", (inner, args[2])), self._flags((inner, args[2])))
                     if self.in_library:
                         self.program.refusals["function:Clamp in Library with unproven operand widths"] += 1
-                if lname in _FLOAT32_KEEPING and fargs and self._dtype(fargs[0]) != "f64":
-                    # expr_eval._VEC_FUNCTIONS: exp and the degree trigonometry keep a float32 price or indicator
-                    # cache's dtype; the Rust core computes in float64.
-                    self.program.refusals[f"function:{lname} of a float32 price or indicator"] += 1
+                if lname == "exp" and fargs and self._dtype(fargs[0]) != "f64":
+                    # expr_eval._VEC_FUNCTIONS keep a float32 price's dtype; the Rust core computes in float64. An angle (Sine) differs in
+                    # its last digits only; exp has no float32 value from a price of 89 on.
+                    self.program.refusals["function:exp of a float32 price or indicator"] += 1
                 if lname == "pow" and len(fargs) == 2 and self.width_mode in {"static", "bar"} and not (
                         self.clock or self.in_data or self.producer):
                     kinds = (self._width(fargs[0]), self._width(fargs[1]))
@@ -676,8 +679,11 @@ class _Lowerer:
                     if len(args) != 1:
                         self.program.refusals["function:Round with digits"] += 1
                 if lname == "tanh":
-                    # expr_eval's vector tanh is numpy's own routine (not the C library's): not reproduced.
-                    self.program.refusals["function:tanh (numpy's own tanh)"] += 1
+                    # the core has no tanh: 1 - 2 / (exp(2x) + 1), right at both ends
+                    flags = self._flags(args)
+                    one, two = (add(Node("const", (), value), set()) for value in (1.0, 2.0))
+                    power = add(Node("fn:exp", (add(Node("bin*", (*args, two)), flags),)), flags)
+                    return add(Node("bin-", (one, add(Node("bin/", (two, add(Node("bin+", (power, one)), flags))), flags))), flags)
                 if lname == "inset" and args and (not self._only_exact_leaves(args[0]) or any(
                         isinstance(item, A.Variable) and item.name.lower() in self.library.keys() | self.data.keys()
                         for item in A.walk(fargs[0]))):
@@ -797,7 +803,7 @@ class _Lowerer:
                 if low in ("exp", "sign", "rt_sin", "rt_cos", "rt_tan") and kinds:
                     return kinds[0] if kinds[0] in ("f32", "f64") else "?"
                 if low in ("sqrt", "log", "sqr", "sin", "cos", "tan", "asin", "acos", "atan", "arcsin", "arccos",
-                           "arctan", "rt_asin", "rt_acos", "rt_atan", "nz", "nonan", "cdf", "icdf", "logit"):
+                           "arctan", "tanh", "rt_asin", "rt_acos", "rt_atan", "nz", "nonan", "cdf", "icdf", "logit"):
                     return "f64"  # evaluated on a float64 copy
                 if low == "isnan":
                     return "b"
@@ -923,8 +929,7 @@ class _Lowerer:
             fields = (args[0],)  # base_period naming: the named price field
         else:
             fields = tuple(A.Variable(s) for s in sources)  # close_period names read the implicit sources
-        if self.clock or self.in_data:
-            # Clock and Data preparation build these families in their own (float64) dtype.
+        if (self.clock or self.in_data) and name not in _CLOCK_FUNCTIONS:
             self.program.refusals[f"series:{name} on a strategy or Data clock"] += 1
         ids = tuple(self.expr(a) for a in (*fields, *lengths))
         if name in {"pdi", "mdi"}:
@@ -993,7 +998,7 @@ class _Lowerer:
             node, flags = self.program.nodes[ident], self.program.flags[ident]
             if node.op == "const":
                 continue
-            if not flags & {"position", "portfolio"} or not static_ok:
+            if not flags & {"position", "portfolio"} or not static_ok or self.clock:  # rt.rs reads a base-clock source
                 return self._refuse(f"helper:{op} with a computed control")
         args = (*sources, *ids)
         # eval_scalar's native rule for a count that reads a value (window.rs `at`)
@@ -1031,7 +1036,7 @@ class _Lowerer:
             return self._refuse("helper:UntilTrue reads bars after the formula bar (look-ahead)")
         if name in {"sincetrue", "barssince"} and len(args) == 1:
             return self.script_memory("barssince", args)
-        if self.clock or self.in_data_item:
+        if (self.clock or self.in_data_item) and name not in _CLOCK_FUNCTIONS:
             return self._refuse(f"helper:{name} on a strategy or Data clock")
         if self.in_extern:
             return self._refuse(f"helper:{name} inside Extern")
@@ -2336,7 +2341,7 @@ class _Lowerer:
             if self.clock:
                 self.program.refusals[f"input:{key} on {self.clock}"] += 1
             return add(Node("input", (), self.input_fields[key]), set())
-        if key.startswith(_SYMBOL_INFO_PREFIXES) or key in _SYMBOL_INFO_NAMES:
+        if key.startswith(_SYMBOL_INFO_PREFIXES) or key in _SYMBOL_INFO_NAMES or key == "list_num" and key not in self.input_fields:
             return add(Node(f"syminfo:{key}", ()), set())
         if key in PRICE_FIELDS:
             return add(Node("field", (), PRICE_FIELDS[key]), set())

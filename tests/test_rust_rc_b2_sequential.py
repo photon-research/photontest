@@ -11,6 +11,7 @@ import pytest
 
 from photontest import AdvancedStrategy
 from photontest.engine.run import run_backtest
+from photontest.engine.rust import dispatch
 from photontest.engine.rust.compare import compare_results
 
 core = pytest.importorskip("photon_rust_core")
@@ -170,10 +171,34 @@ def test_group_count_held_by_a_cell_that_makes_no_order(cap, holder):
     assert holders & behind
 
 
-def test_group_category_cap_with_the_realtest_selector_stays_refused():
+@pytest.mark.parametrize("timeframe,clock", SHAPES)
+@pytest.mark.parametrize("entry_time", ["next_open", "this_close"])
+@pytest.mark.parametrize("cap", [1, 2])
+def test_group_max_same_category_with_the_realtest_selector(timeframe, clock, entry_time, cap):
+    # the selector of every script: a group's positions, orders and this pass's entries in the candidate's category
+    fields = {"category": "X_CAT", "entry_time": entry_time}
+    reference = _strict(_pair(fields, {**fields, "max_same_cat": 1}, clock=clock), _shape(timeframe, 20),
+                        _options("realtest", timeframe, allow_multi_strategy_same_symbol=True,
+                                 stats_groups=[{"name": "grp", "strategies": ["a", "b"], "MaxSameCat": cap}]))
+    assert ("max_same_category", "stats_group") in _reasons(reference)
+
+
+def test_group_category_cap_counts_waiting_orders_with_the_realtest_selector():
     groups = [{"name": "grp", "strategies": ["a", "b"], "max_same_cat": 1}]
-    _refused(_pair({"category": "X_CAT"}, {"category": "X_CAT"}), _shape("1d", 20),
-             _options("realtest", "1d", stats_groups=groups), "StatsGroup MaxSameCat with the RealTest selector")
+    build = _pair({"category": "X_CAT", "entry_limit": "C * 0.97"}, {"category": "X_CAT"})
+    reference = _strict(build, _shape("1d", 18), _options("realtest", "1d", stats_groups=groups, entry_order_days=3,
+                                                          allow_multi_strategy_same_symbol=True))
+    assert ("max_same_category", "stats_group") in _reasons(reference)
+
+
+def test_group_category_cap_over_a_target_strategy_stays_refused():
+    def build():
+        return [*_pair({"category": "X_CAT"})()[:1],
+                AdvancedStrategy(name="t", side="long", position_mode="target", entry_setup="", exit_rule="",
+                                 quantity_expr="20", qty_type="shares", entry_time="next_open", exit_time="next_open")]
+    groups = [{"name": "grp", "strategies": ["a", "t"], "max_same_cat": 1}]
+    _refused(build, _shape("1d", 20), _options("realtest", "1d", stats_groups=groups),
+             "StatsGroup MaxSameCat with a target strategy in the group")
 
 
 # (d) leverage
@@ -286,3 +311,94 @@ def test_next_open_price_order(leg):
     reference = _strict(_pair({"entry_time": "next_open", leg: price}, {"entry_time": "next_open"}), _shape("1d", 29),
                         _options("sequential", "1d", allow_multi_strategy_same_symbol=True))
     assert any(row.get("trades") for row in reference if row.get("strategy_name", row.get("name")) == "a")
+
+
+# Stop-limit entries and QtyType fraction under the default selector
+LEVELS = {"long": {"entry_stop": "C * 1.004", "entry_limit": "C * 1.012"},
+          "gap": {"entry_stop": "C * 0.999", "entry_limit": "C * 1.001"},
+          "short": {"side": "short", "entry_stop": "C * 0.996", "entry_limit": "C * 0.988"}}
+
+
+@pytest.mark.parametrize("timeframe,clock", SHAPES)
+@pytest.mark.parametrize("days", [0, 3])
+@pytest.mark.parametrize("levels", sorted(LEVELS))
+def test_stop_limit(timeframe, clock, days, levels):
+    reference = _strict(_pair({**LEVELS[levels], "quantity": .4}, {**LEVELS["gap"], "qty_type": "shares", "quantity": 700},
+                              clock), _shape(timeframe, 31),
+                        _options("sequential", timeframe, entry_order_days=days, allow_multi_strategy_same_symbol=True))
+    assert sum(len(row.get("trades") or []) for row in reference if row.get("strategy_name") in ("a", "b")) > 2
+
+
+@pytest.mark.parametrize("a,b,options", [
+    ({}, {}, {}), ({"quantity": 1.}, {}, {}), ({"side": "short"}, {"quantity": 1.}, {}), ({}, {"side": "short"}, {"shared_cash": False}),
+    ({"entry_time": "this_close"}, {}, {}), ({"entry_limit": "C * 0.99"}, LEVELS["gap"], {"entry_order_days": 3}),
+    ({"qty_round": 10}, {"qty_price": "fill_price"}, {"slippage_bps": 20.}), ({"is_tracker": True}, {}, {}),
+    ({"quantity_expr": "IF(C > O, 0.2, 0.4)"}, {"qty_final": "Shares / 10000"}, {"max_volume_participation": .005}),
+], ids=["market", "full", "short", "own_cash", "close", "resting", "rounded", "tracker", "formulas"])
+def test_fraction_of_the_cash(a, b, options):
+    fraction = {"qty_type": "fraction", "quantity": .5}
+    _strict(_pair({**fraction, **a}, {**fraction, **b}), _shape("1d", 32),
+            _options("sequential", "1d", allow_multi_strategy_same_symbol=True, **options))
+
+
+def _one_bar(bar=(100., 100., 100., 100.), options=None, run=_strict, **strategy):
+    """Three symbols that stand at 100; the orders of row 1 meet ``bar`` on row 2. The fills: (shares, price) in fill order."""
+    frame = _frame(1, n_sym=3, bars=6)
+    frame[["O", "H", "L", "C"]] = 100.
+    frame["X_SCORE"] = [3., 2., 1.] * 6
+    frame.loc[(frame.index.get_level_values("date").unique()[2], slice(None)), ["O", "H", "L", "C"]] = bar
+    build = lambda: [AdvancedStrategy(**{**dict(name="a", side="long", entry_setup="BarNum == 2", setup_score="X_SCORE",  # noqa: E731
+                                                exit_rule="BarsHeld >= 2", max_positions=3), **strategy})]
+    reference = run(build, frame, _options("sequential", "1d", commission_fixed=0., entry_order_days=0, **(options or {})))
+    return [(trade["shares"], trade["entry_price"]) for trade in
+            sorted(reference[0].get("trades") or [], key=lambda trade: trade["symbol"])]
+
+
+def test_three_fractions_on_one_bar_by_hand():
+    # half of 100,000, of the 50,000 left, of the 25,000 left; a short brings its proceeds: 100,000, 150,000, 225,000
+    assert _one_bar(qty_type="fraction", quantity=.5) == [(500., 100.), (250., 100.), (125., 100.)]
+    assert _one_bar(qty_type="fraction", quantity=1.) == [(1000., 100.)]
+    assert _one_bar(qty_type="fraction", quantity=.5, side="short") == [(500., 100.), (750., 100.), (1125., 100.)]
+    # sized at the order price: a limit of 80 that the bar reaches
+    assert _one_bar((100., 100., 80., 100.), qty_type="fraction", quantity=.5, entry_limit="80") == [
+        (625., 80.), (312.5, 80.), (156.25, 80.)]
+    # the order price of a stop-limit is its limit, also when it fills at the stop
+    assert _one_bar((100., 104., 100., 103.), qty_type="fraction", quantity=.4, entry_stop="102", entry_limit="125")[0] == (320., 102.)
+
+
+@pytest.mark.parametrize("side,bar,price", [
+    ("long", (100., 104., 100., 103.), 102.),    # the stop is met inside the bar: filled there
+    ("long", (103., 108., 103., 106.), 103.),    # the open is past the stop and within the limit
+    ("long", (110., 112., 104., 111.), 105.),    # a gap past both, back to the limit
+    ("long", (110., 112., 106., 111.), None),    # a gap past both, the limit is not reached: no order is filled
+    ("short", (100., 100., 96., 97.), 98.),
+    ("short", (90., 96., 88., 89.), 95.),
+    ("short", (90., 94., 88., 89.), None),
+])
+def test_stop_limit_with_scarce_cash_by_hand(side, bar, price):
+    levels = {"entry_stop": "102", "entry_limit": "105"} if side == "long" else {"entry_stop": "98", "entry_limit": "95"}
+    fills = _one_bar(bar, side=side, qty_type="shares", quantity=400, **levels)
+    if price is None:
+        assert not fills
+        return
+    # 100,000 pays for two longs of 400 and a part of the third; a short needs no cash
+    third = 400. if side == "short" else 100_000. / price - 800.
+    assert [shares for shares, _ in fills] == pytest.approx([400., 400., third]) and {px for _, px in fills} == {price}
+
+
+@pytest.mark.parametrize("core_name", ["python", "rust_only"])  # not _strict: the trade's `fraction` label reads the stop on Rust
+def test_a_cap_reads_a_stop_limit_at_its_limit(core_name):
+    # QtyPrice: OrderPrice, 60,000 at the limit of 95 under a limit of 60,000: it fits, though the stop of 98 fills it
+    fills = _one_bar((100., 100., 96., 97.), {"max_gross_exposure": 60_000.}, side="short", qty_type="percent", quantity=.6,
+                     qty_price="order_price", entry_stop="98", entry_limit="95",
+                     run=lambda build, frame, options: _rows(run_backtest(build(), frame, CAPITAL, {**options, "core": core_name})))
+    assert fills == [(pytest.approx(60_000. / 95.), 98.)]
+
+
+@pytest.mark.parametrize("own,options,what", [
+    ({"qty_type": "fraction"}, {}, "QtyType fraction with the default selector"),
+    ({"entry_limit": "C * 0.99"}, {"price_on_market": "close"}, "price_on_market='close' with a price order"),
+])
+def test_the_shapes_that_stay_out_of_live(own, options, what):
+    with pytest.raises(dispatch.RustUnsupported, match=f"{what}.* runs in tests only"):
+        dispatch._run_rust(_pair(own)(), _shape("1d", 33), CAPITAL, {**_options("sequential", "1d", **options), "_live_step": True})

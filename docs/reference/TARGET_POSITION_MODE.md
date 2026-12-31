@@ -76,6 +76,13 @@ formula is evaluated. A reversal closes existing FIFO lots before opening the op
 Splits, dividends, commissions, slippage, point value, lot size, exposure, cash, equity, and PnL use
 the same engine accounting as ordinary fills.
 
+What a target fill costs, in this order: the slippage, `slippage_model`, `impact_model` for the shares the account trades, `fee_bps`, then the
+price step. A fill that opens or adds pays `OpenSlip` at the open and `CloseSlip` at the close; `FillPrice` in them is the close the decision was
+made on. A reduction and the sale at the end of the data pay `Slippage` (native RealTest runs show this); a margin sale at the open pays
+`OpenSlip`. Without these formulas `open_slip_bps`, else `slippage_bps`, is charged (at the end of the data `close_slip_bps`,
+else `slippage_bps`). On the Rust core `impact_model`, `fee_bps` and the four slip
+formulas run in tests only; the formulas read `FillPrice`, `Side`, `IsExit` and numbers.
+
 ## Event-timed targets
 
 One target owner can trade at the open and at the close of the same bar. Give it `target_events`, a
@@ -160,6 +167,11 @@ On the Rust core a StatsGroup with caps over a target sleeve and an ordinary (or
 refused by name (`StatsGroup '<name>' caps over target members beside ordinary (order-mode) members`): one shared
 count and value book across the target batches and the ordinary allocator is not built. Put the two sleeves in
 separate groups, or use the account caps, which both kinds share.
+
+`MaxSameSym` of a `StatsGroup` or `Combined` counts how many of its strategies hold the same stock, or wait for an order in it. A strategy
+that has its place may sell, shrink, grow or turn around, also when the group is full. Only a strategy without a place in that stock
+is turned away; it asks again at its next decision. A place that is sold is free from the next decision on, as with `MaxPositions`.
+Tests only: live and paper trading do not apply it to target strategies yet.
 
 At an execution boundary, decreasing and closing legs fund the increasing legs. Target quantities
 remain as planned at the causal decision row. When the money is short, all increasing legs are scaled down by one

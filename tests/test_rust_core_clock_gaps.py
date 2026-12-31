@@ -3,9 +3,10 @@
 1. A Weekly market entry carries past weeks without the symbol's bar ([PY] order_timing._missing_bar_source_rows).
 2. [PY] applies "no bar means no setup" (compiler.py, P7-L M2) only without a clock plan, and a Weekly strategy gives
    every strategy of the run a plan. A test-clock setup true on a row without a bar then orders on the next bar. That
-   breaks [PY]'s own rule, so the core refuses exactly that case instead of copying it.
-3. In a static field Sum is roll_sum_2d's float32 result; NATR blanks only the dense grid's first true range, so a late
-   lister's first bar counts.
+   breaks [PY]'s own rule, so the core does not copy it: it decides on the symbol's own bars, as [PY] does when the setup
+   asks for a price too. A setup that can be true before the symbol lists falls back.
+3. In a static field Sum is roll_sum_2d's float32 result; NATR runs over the symbol's own bars and has no true range on
+   the first of them, also for a late lister.
    Setups, scores, skips, exit rules and quantities follow [PY]'s float32 arithmetic on each evaluation path, and so do
    Library items and symbol Extern formulas (lower.py begin_width, _body_width).
 """
@@ -92,9 +93,13 @@ def test_weekly_entry_without_a_gap_stays_exact():
 
 
 @pytest.mark.parametrize("setup", ["BarNum % 3 == 0", "MA(C,5) > 0"])
-def test_daily_setup_true_on_a_row_without_a_bar_beside_weekly_falls_back(setup):
-    _falls_back(lambda: [_daily(setup), _weekly(quantity=.05, max_positions=1)], _frame(late=False),
-                "entry setup true on a row without a bar")
+def test_daily_setup_true_on_a_row_without_a_bar_beside_weekly_orders_nothing_there(setup):
+    build = lambda text: [_daily(text), _weekly(quantity=.05, max_positions=1)]
+    reference = run_backtest(build(f"C > 0 and ({setup})"), _frame(late=False), 1e5, dict(OPTIONS))
+    candidate = run_backtest(build(setup), _frame(late=False), 1e5, {**OPTIONS, "core": "rust"})
+    assert candidate[0]["core_path"] == "rust", candidate[0].get("core_fallback")
+    report = compare_results(reference, candidate, kind="case", exact=True)
+    assert report.passed, report.text()
 
 
 def test_daily_setup_true_before_a_listing_beside_weekly_falls_back():

@@ -24,8 +24,8 @@ SEEDS = range(8)
 SLICE_REFUSALS = ("target mode:", "is not supported yet", "lowering:", "not in the fast engine yet", "not supported", "outside the exact")
 # KNOWN_BUGS Target-Close-Order-1 (Rust first): [PY] runs the NextClose and ThisClose target batches before the bar's
 # stop and limit exits. These cases meet it (an ordinary sleeve's same-bar intrabar exits beside close-time targets):
-# Rust refuses the shape by name and the run is Python's. (Python with the close batches after the exits equalled
-# Rust exactly, seed 2 mode mixed: 36/36 events, 2026-12-16; when [PY] is fixed, drop the refusal and the set.)
+# Rust is right and the runs differ. (Python with the close batches after the exits equalled Rust exactly, seed 2 mode
+# mixed: 36/36 events, 2026-12-16.)
 PYTHON_CLOSE_ORDER = {(2, "mode", False)}
 _DROP = ("slippage_model", "slippage_model_bps", "slippage_model_coef", "impact_model", "impact_model_coef",
          "max_volume_participation", "qty_round_mode", "allocator_mode", "alloc_base_mode",
@@ -151,8 +151,8 @@ def test_target_corpus_on_rust(family, seed, target_only):
         candidate = _rust(strategies, frame, capital, options)
         fallback = next((row["core_fallback"] for row in _rows(candidate) if row.get("core_fallback")), None)
         if (seed, family, target_only) in PYTHON_CLOSE_ORDER:
-            assert fallback is not None and "a close-time target sleeve beside" in fallback["reason"], fallback
-            assert all(row.get("core_path") == "python" for row in _rows(candidate))
+            assert fallback is None, fallback
+            return
         elif fallback is not None:
             assert any(text in fallback["reason"] for text in SLICE_REFUSALS), fallback
             return
@@ -502,10 +502,7 @@ def test_target_book_with_a_rebalance_runs_on_rust():
 
 
 REFUSED = {
-    "runtime_target": ([_target("t0", "If(Shares == 0, 10, Shares)")], {}, "quantity_expr reading position:shares"),
-    "stats_group_max_same_symbol": (
-        [_target("t0")], {"stats_groups": [{"name": "g", "strategies": ["t0"], "max_same_symbol": 1}]},
-        "MaxSameSymbol with a target member"),
+    "runtime_target": ([_target("t0", "If(BarsHeld == 0, 10, 20)")], {}, "quantity_expr reading position:bars_held"),
     "round_formula": ([_target("t0", "Round(C / C[3] * 10, 2)")], {}, "Round with digits"),
 }
 

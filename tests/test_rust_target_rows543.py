@@ -134,6 +134,6 @@ def test_weekly_target_meeting_a_missing_bar_stays_refused(timing, weekday):
     _assert_refused([strategy], _missing(weekday), 100_000.0, BASE, "a Weekly target meets")
 
 
-def test_ordinary_weekly_strategy_beside_a_target_stays_refused():
+def test_ordinary_weekly_strategy_beside_a_target():
     strategies = [_target("t0", "If(C > C[2], 0.2, -0.1)", "weight"), _orders("o0", decision_timeframe="1w")]
-    _assert_refused(strategies, _panel(bars=80), 100_000.0, BASE, "an ordinary strategy on a strategy clock")
+    _assert_strict(strategies, _panel(bars=80), 100_000.0, BASE)

@@ -62,13 +62,12 @@ def test_the_values_of_the_python_engine_on_the_same_bars(early):
 
 
 def test_mfi_waits_for_a_symbols_own_bars():
-    # The Python engine counts the empty rows before a symbol lists: a value on its second bar, from one flow alone.
     symbols, values = expression_values(["MFI(14)"], _panel())
     python, rust = values["MFI(14)"]
     late, short = symbols.index("LATE"), symbols.index("SHORT")
-    assert np.flatnonzero(~np.isnan(python[late]))[0] == 57 + 1 and np.flatnonzero(~np.isnan(rust[late]))[0] == 57 + 13
-    assert np.isnan(rust[short]).all()
-    _same(rust[late][57 + 13:], python[late][57 + 13:])
+    assert np.flatnonzero(~np.isnan(python[late]))[0] == np.flatnonzero(~np.isnan(rust[late]))[0] == 57 + 13
+    assert np.isnan(rust[short]).all() and np.isnan(python[short]).all()
+    _same(rust[late], python[late])
 
 
 @WINDOWS
@@ -128,5 +127,94 @@ def test_what_a_slower_strategy_cannot_have_yet_is_named():
     options = {"timeframe": "1h"}
     rust, python = _trades(hours, "Stoc(5, 3) > 50", decision_timeframe="1d", options=options)
     assert sorted(rust) == sorted(python) and rust
-    with pytest.raises(RustFallbackRefused, match="WMA is not in the fast engine yet"):
-        _trades(hours, "WMA(C, 5) > C", decision_timeframe="1d", options=options)
+    with pytest.raises(RustFallbackRefused, match="KAMA is not in the fast engine yet"):
+        _trades(hours, "KAMA(C, 5) > C", decision_timeframe="1d", options=options)
+
+
+# ---- columns that Python computes once (photontest/engine/rust/column_inputs.py) ----
+
+COLUMNS = ["SuperTrend(10, 3)", "KCTop(10, 1)", "KCBot(10, 1)", "SAR(0.02, 0.2)", "CRSI(3, 2, 20)", "StochRSI(7, 7, 3)", "TSI(12, 6)", "TRIX(5, 3)",
+           "rt_hvol(C, 10, 252)", "ZLEMA(10)", "ESD(C, 10)", "ChaikinVol(10)", "ChaikinOsc(3, 10)", "ADL", "PVT", "OBV(10)", "EOM(10)", "VO(3, 10)",
+           "KER(C, 10)", "ATHC", "rt_product(C / C[1], 5)", "rt_rank(C, 10)", "VolRank(10)", "RankN(2, C, 10)", "rt_stderr(C, 10)", "Kurtosis(C, 10)",
+           "Skewness(C, 10)", "Spearman(C, V, 10)", "StdErr(C, V, 10)", "rt_sigspike(C, 10)", "RTWeek", "#DenseRank(ROC(C, 10))", "#ZScore(ROC(C, 10))", "#Median(C)",
+           "#std(ROC(C, 5))", "rt_slope(Log(C), 10)", "rt_linreg(Log(C), 10)", "RSquared(Log(C), 10)", "Correl(Log(C), V, 10)",
+           "Correl(C, Extern($AAA, C), 10)", "Extern($AAA, SuperTrend(10, 3))"]
+
+
+@pytest.mark.parametrize("text", COLUMNS)
+def test_an_indicator_that_python_computes_once_trades_the_same_on_both_engines(text):
+    """In the entry, the stop and an exit beside bars_held, with a late stock and one that misses days."""
+    leave = "bars_held >= 6" if text.startswith("RSquared") else f"(C < {text} and bars_held >= 2) or bars_held >= 6"  # Python has no such exit
+    rust, python = _trades(_panel(holes=True), f"{text} > 0 and C > C[1]", leave, exit_stop=f"C * IF({text} > C, 0.97, 0.98)")
+    assert sorted(rust) == sorted(python) and rust
+
+
+@pytest.mark.parametrize("text", ["#Rank(ROC(C, 5)) <= 3", "C > #Avg(MA(C, 5))", "RSI(C, 3) < 40 and C > MA(C, 20)", "C > Highest(H, 5)[1]", "Slope(C, 10) > 0"])
+def test_what_the_core_runs_itself_needs_no_column(monkeypatch, text):
+    from photontest.engine.rust import column_inputs
+
+    monkeypatch.setattr(column_inputs, "_evaluate", None)
+    strategy = AdvancedStrategy(name="S", side="long", entry_setup=text, exit_rule="bars_held >= 3", qty_type="shares", quantity=1, max_positions=3)
+    assert "tests_only" not in run_backtest(strategy, _panel(rows=60), 1e6, {"core": "rust_only"})
+
+
+def test_a_rank_inside_each_sector_trades_the_same_on_both_engines():
+    panel = _panel(holes=True)
+    symbols = panel.index.get_level_values(1)
+    panel["sector"] = symbols.map({name: k % 3 for k, name in enumerate(sorted(set(symbols)))}).astype(float)
+    rust, python = _trades(panel, "#BySect(#Rank(ROC(C, 10))) <= 1")
+    everyone, _ = _trades(panel, "#Rank(ROC(C, 10)) <= 1")
+    assert sorted(rust) == sorted(python) and len(rust) > len(everyone)
+
+
+def test_an_indicator_waits_for_its_bars_where_the_setting_says_so():
+    """UseAvailableBars: False. RMA(C, 20) has no value on a stock's first 19 bars, in a rule as in the Library."""
+    panel = _panel(rows=60)
+    for setup, library in (("RMA(C, 20) > 0", {}), ("Smooth > 0", {"Smooth": "RMA(C, 20)"})):
+        strategy = AdvancedStrategy(name="S", side="long", entry_setup=setup, exit_rule="bars_held >= 3", qty_type="shares", quantity=1, max_positions=20)
+        trades = run_backtest(strategy, panel, 1e6, {"core": "rust_only", "use_available_bars": False, "library": library})["trades"]
+        assert min(trade["entry_date"] for trade in trades) == 20  # bar 19 is the 20th: it decides, the next one buys
+
+
+def test_a_stock_that_left_the_universe_still_sells_on_its_indicator():
+    """As with an indicator of the core: MA(C, 20) goes on too."""
+    panel = _panel()
+    days = panel.index.get_level_values("date")
+    panel["is_in_universe"] = (days <= days.unique()[60]).astype(float)
+    strategy = AdvancedStrategy(name="S", side="long", entry_setup="C > MA(C, 20)", exit_rule="C < SuperTrend(5, 1)", qty_type="shares", quantity=1,
+                                max_positions=20)
+    exits = [trade["exit_date"] for trade in _book(strategy, panel, "rust_only")["trades"]]
+    assert any(61 < bar < 100 for bar in exits)
+
+
+def _book(strategies, frame, core, **options):
+    return run_backtest(strategies, frame, 1e6, {"core": core, "bar_core": "off", "liquidate_on_end": True, "time_index_guard": "off", **options})
+
+
+def _rule(name, setup, **more):
+    return AdvancedStrategy(name=name, side="long", entry_setup=setup, exit_rule="bars_held >= 2", qty_type="shares", quantity=1, max_positions=20, **more)
+
+
+@pytest.mark.parametrize("strategies, data", [
+    ([_rule("D", "C > Trend"), _rule("W", "C > Trend", bar_size="weekly")], None),  # one item, two clocks
+    ([_rule("W", "C > SuperTrend(5, 2)", bar_size="weekly")], None),
+    ([_rule("D", "C > Trend and Extern(~Weekly, C > Trend)")], None),
+    ([_rule("D", "C > Trend and Week > 0")], {"Week": {"expression": "C > Trend", "bar_size": "1w"}}),
+], ids=["daily and weekly strategy", "weekly strategy", "Extern", "Data item"])
+def test_a_column_of_days_never_stands_for_weeks(strategies, data):
+    options = {"library": {"Trend": "SuperTrend(5, 2)"}, **({"data_definitions": data} if data else {})}
+    with pytest.raises(RustFallbackRefused):
+        _book(strategies, _panel(), "rust_only", **options)
+
+
+@pytest.mark.parametrize("cost", ["SuperTrend(5, 2) * 0", "Trend * 0", "Spearman(C, V, 5) * 0"])
+def test_a_column_does_not_hide_that_a_cost_reads_the_unfinished_bar(cost):
+    strategy = _rule("S", "C > Trend", slippage=cost)
+    with pytest.raises(RustFallbackRefused, match="a Slippage formula reading the fill bar's H/L/C/V"):
+        _book(strategy, _panel(), "rust_only", library={"Trend": "SuperTrend(5, 2)"})
+
+
+def test_a_column_that_reads_the_account_or_fails_stays_on_python():
+    for setup in ("Rank(S.Equity, 10) > 0", "SuperTrend(C, 3) > 0"):
+        with pytest.raises(RustFallbackRefused):
+            _book(_rule("S", setup), _panel(), "rust_only")

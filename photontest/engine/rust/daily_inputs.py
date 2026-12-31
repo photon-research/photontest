@@ -32,6 +32,17 @@ def _plain_daily_source(source, supplied):
     return set(map(str, daily.index.get_level_values(1).unique())) == set(map(str, pd.unique(np.asarray(frame_symbols))))
 
 
+def keep_authored(before, after):
+    """run.py: the fill-time availability checks (a same-bar entry, PriceRound, Slippage, a fill-bar quantity) read the
+    authored formula; a prepared column's name no longer says it reads the bar's own close (or the forming period)."""
+    from photontest.engine.compiler import AUTHORED_TIMING_FIELDS
+
+    changed = {field: getattr(before, field, None) for field in AUTHORED_TIMING_FIELDS
+               if getattr(before, field, None) != getattr(after, field, None)}
+    if changed:
+        after._authored_same_bar_fields = {**changed, **getattr(before, "_authored_same_bar_fields", {})}
+
+
 def prepare(source, strategies, library, options, *, intraday, has_other_clock, bar_label=None, timezone=None):
     from photontest.engine.expression_preparation import clock_indicator_options
     from photontest.engine.mtf import _TF_CALL_RE, resolve_mtf
@@ -147,14 +158,8 @@ def prepare(source, strategies, library, options, *, intraday, has_other_clock, 
         # the core reads each as a float64 column beside [PY]'s float32 matrices
         raise RustUnsupported(f"Daily()/Weekly()/Hourly()/TF() columns would need {size / 2**30:.1f} GiB "
                               f"(budget {_COLUMN_BUDGET // 2**30} GiB)")
-    from photontest.engine.compiler import AUTHORED_TIMING_FIELDS
     for before, after in zip(authored, strategies):
-        # run.py: the fill-time availability checks (a same-bar entry, PriceRound, Slippage, a fill-bar quantity)
-        # read the authored formula; a prepared column's name no longer says it reads the forming period
-        fields = {field: getattr(before, field, None) for field in AUTHORED_TIMING_FIELDS
-                  if getattr(before, field, None) != getattr(after, field, None)}
-        if fields:
-            after._authored_same_bar_fields = {**fields, **getattr(before, "_authored_same_bar_fields", {})}
+        keep_authored(before, after)
     dates = pd.DatetimeIndex(cache.all_dates)
     if dates.tz is not None:
         dates = dates.tz_convert(None)

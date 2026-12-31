@@ -25,8 +25,7 @@ async def test_mcp_stdio_server_list_tools_and_call_tool(tmp_path):
             tools = await session.list_tools()
             assert any(t.name == "get_expression_reference" for t in tools.tools)
             # The live tools are listed only where PhotonLive Pro's live client is installed.
-            assert any(t.name == "live_get_deployment" for t in tools.tools) is _LIVE_CLIENT_INSTALLED
-            assert not any(t.name == "live_get_runtime_cohorts" for t in tools.tools)
+            assert any(t.name == "live_status" for t in tools.tools) is _LIVE_CLIENT_INSTALLED
             ref = await session.call_tool("get_expression_reference", {"mode": "compact"})
             assert isinstance(ref, types.CallToolResult)
             assert ref.isError is False

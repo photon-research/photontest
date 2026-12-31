@@ -5,8 +5,7 @@ order's fill bar): a Day order, an AllowMissingBar carry, an Intraday order on a
 hourly bars). Across a split its two legs follow the working order's units ([PY] pend_entry_stop_px /
 pend_entry_limit_px / ratio). An explicit NextOpen price order (filled only at the open) is a Day order or an
 AllowMissingBar carry the same way. Refused by name: an explicit NextOpen price order on a managed clock (C8: Python
-raises), Weekly price orders (they wait for the weekly execution-clock work), Daily-only (coarse) symbols, and the
-sequential selector.
+raises), Weekly price orders (they wait for the weekly execution-clock work) and Daily-only (coarse) symbols.
 """
 from __future__ import annotations
 
@@ -156,11 +155,3 @@ def test_stop_limit_beside_coarse_symbols_stays_refused(own, reason):
                           **(own or {})), *strategies[1:]]
     with pytest.raises(RustFallbackRefused, match=reason):
         run_backtest(strategies, frame, capital, {**options, "core": "rust_only"})
-
-
-def test_sequential_stop_limit_stays_refused():
-    strategy = AdvancedStrategy(name="q", side="long", entry_setup="C > C[1]", exit_rule="BarsHeld >= 2",
-                                qty_type="shares", quantity=10, **STOP_LIMIT_LONG)
-    with pytest.raises(RustFallbackRefused, match="stop-limit entries require the RealTest selector"):
-        run_backtest(strategy, _frame(n=60), 100_000.,
-                     {**BASE, "selector_mode": "sequential", "allocator_mode": "sequential", "core": "rust_only"})

@@ -6,7 +6,7 @@ vi.mock("@/hooks/useRunProgress", () => ({ useRunProgress: () => progress.value 
 vi.mock("@/components/layout/PhoneScriptEditor", () => ({
   default: ({ onTest }: { onTest?: (text: string) => void }) => <button type="button" onClick={() => onTest?.("Strategy: T\n")}>Test</button>,
 }));
-vi.mock("@/components/live/PhoneLive", () => ({ default: () => <div data-testid="phone-live" /> }));
+vi.mock("@/components/live/LiveDashboard", () => ({ default: () => <div data-testid="phone-live" /> }));
 vi.mock("@/api/runs", () => ({
   startRun: vi.fn(async () => ({ id: "r3", session_id: "s1", run_number: 3, status: "pending" })),
   listRuns: vi.fn(async () => [

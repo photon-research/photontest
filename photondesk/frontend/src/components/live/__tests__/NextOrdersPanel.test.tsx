@@ -28,7 +28,7 @@ it("asks only on a click, and keeps the answer with its age", async () => {
   fireEvent.click(button);
   expect(await screen.findByText("Buys 12 SPY")).toBeTruthy();
   expect(screen.getByText("Stocks")).toBeTruthy();
-  expect(screen.getByText(/Prices to Wed 23 Dec, account read 3 h ago \(2026-12-23 22:05 UTC\)\. It also sets 2 stops and targets\./)).toBeTruthy();
+  expect(screen.getByText(/Prices to Wed 23 Dec, account read 3 h ago\. It also sets 2 stops and targets\./)).toBeTruthy();
   expect(screen.getByText(/left out/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "Ask again" }) as HTMLButtonElement).disabled).toBe(false);
 });
@@ -75,7 +75,7 @@ it("says that the first time takes longer when it does", async () => {
 it("gives no button when the orders cannot be known, and nothing at all for a server without it", async () => {
   api.getNextOrders.mockResolvedValue({ ...READY, can_ask: false, say: "It decides minutes before its orders, so they are not known now." });
   const { unmount } = render(<NextOrdersPanel deploymentId="d1" />);
-  expect((await screen.findByText(/not known now/)).textContent).toContain("Next: Thu 24 Dec, 09:30 New York. It decides minutes before its orders");
+  expect((await screen.findByText(/not known now/)).textContent).toContain("Next orders: Thu 24 Dec, 09:30 New York. It decides minutes before its orders");
   expect(screen.queryByRole("button")).toBeNull();
   unmount();
   api.getNextOrders.mockRejectedValue(new ApiError(404, '{"detail":"Not Found"}'));

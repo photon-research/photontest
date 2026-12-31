@@ -12,7 +12,6 @@ import { NowLine, ProblemsLabel, ProblemsNow } from "./ProblemsNow";
 import AlertsPanel from "./AlertsPanel";
 import PositionTable from "./PositionTable";
 import EquityChart from "./EquityChart";
-import DeploymentFormDialog from "./DeploymentFormDialog";
 import ConfirmDialog from "../common/ConfirmDialog";
 import TabBar, { tabPanelId } from "../common/TabBar";
 import OperatorActionDialog, { type OperatorAction } from "./OperatorActionDialog";
@@ -28,10 +27,13 @@ import { LevelBadge, errorText, fmtTime, isBusy } from "./liveFormat";
 
 const TABS = ["Today", "Positions", "Problems", "Log"] as const;
 type Tab = (typeof TABS)[number];
+const PHONE_TABS = ["Today", "Problems"] as const satisfies readonly Tab[];
 
 interface Props {
   deploymentId: string;
   pollIntervalMs?: number;
+  /** What a phone needs: the day, what is wrong, and Disable. */
+  phone?: boolean;
 }
 
 const STATE_COLORS: Record<string, string> = {
@@ -42,13 +44,12 @@ const STATE_COLORS: Record<string, string> = {
 
 const DEFAULT_POLL_MS = 30_000;
 
-export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAULT_POLL_MS }: Props) {
+export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAULT_POLL_MS, phone = false }: Props) {
   const [detail, setDetail] = useState<DeploymentDetailType | null>(null);
   const [runs, setRuns] = useState<LiveRunSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [showEdit, setShowEdit] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [action, setAction] = useState<OperatorAction | null>(null);
   const [operator, setOperator] = useState<OperatorWorkspace | null>(null);
@@ -59,12 +60,12 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
   const requestedTab = useLiveStore((s) => s.requestedTab);
   const clearRequestedTab = useLiveStore((s) => s.clearRequestedTab);
   const linkedTab = (TABS as readonly string[]).includes(requestedTab ?? "") ? (requestedTab as Tab) : null;
-  const [tab, setTabState] = useState<Tab>(() => linkedTab ?? "Today");
+  const [picked, setTabState] = useState<Tab>(() => linkedTab ?? "Today");
+  const tab: Tab = phone && picked !== "Problems" ? "Today" : picked;
   const [auditKey, setAuditKey] = useState(0);
 
   const enableDeployment = useLiveStore((s) => s.enableDeployment);
   const disableDeployment = useLiveStore((s) => s.disableDeployment);
-  const haltDeployment = useLiveStore((s) => s.haltDeployment);
   const storeDeleteDeployment = useLiveStore((s) => s.deleteDeployment);
   const accountStateDate = useLiveStore((s) => s.accountStateDate);
   const setAccountStateDate = useLiveStore((s) => s.setAccountStateDate);
@@ -147,7 +148,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
       )}
       {/* Header */}
       <div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-snug font-semibold text-slate-200">{detail.name}</h2>
           <span className={`text-mini font-medium ${STATE_COLORS[detail.state] ?? "text-slate-500"}`}>
             {lost && "LAST KNOWN: "}{detail.state.toUpperCase()}
@@ -158,27 +159,23 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
           </span>
           {isLive ? (
             <span className="rounded bg-red-600 px-1.5 py-0.5 text-mini font-semibold text-white">
-              LIVE — REAL MONEY
+              REAL MONEY
             </span>
           ) : null}
           <div className="flex-1" />
           {/* Operator actions: each one asks for confirmation and a reason (audit log) */}
-          {detail.state === "active" && (
-            <button onClick={() => setAction("halt")} className="text-mini font-semibold text-red-400 hover:text-red-300 cursor-pointer">Halt</button>
-          )}
-          {(detail.state === "disabled" || detail.state === "halted") && (
+          {!phone && (detail.state === "disabled" || detail.state === "halted") && (
             <button onClick={() => setAction("enable")} className="text-mini text-green-400 hover:text-green-300 cursor-pointer">Enable</button>
           )}
           {(detail.state === "active" || detail.state === "halted") && (
-            <button onClick={() => setAction("disable")} className="text-mini text-amber-400 hover:text-amber-300 cursor-pointer">Disable</button>
+            <button onClick={() => setAction("disable")} className={`${phone ? "min-h-10 rounded-lg border border-amber-500/50 px-4 text-snug" : "text-mini"} text-amber-400 hover:text-amber-300 cursor-pointer`}>Disable</button>
           )}
-          <button onClick={() => setShowEdit(true)} className="text-mini text-indigo-400 hover:text-indigo-300 cursor-pointer">Edit</button>
-          <button onClick={() => setShowDelete(true)} className="text-mini text-red-400 hover:text-red-300 cursor-pointer">Delete</button>
+          {!phone && <button onClick={() => setShowDelete(true)} className="text-mini text-red-400 hover:text-red-300 cursor-pointer">Delete</button>}
         </div>
         <div className="text-mini text-slate-500 mt-0.5" title={detail.portfolio_ref}>
           {isScript ? detail.portfolio_ref.split(/[\\/]/).pop() : detail.portfolio_ref} · {detail.broker_ref} · {detail.account_ref}
         </div>
-        <TradesDownload key={deploymentId} deploymentId={deploymentId} name={detail.name} />
+        {!phone && <TradesDownload key={deploymentId} deploymentId={deploymentId} name={detail.name} />}
         {isScript && detail.state === "disabled" && (
           <div className="mt-1 text-mini text-slate-200">Nothing trades until you start it with Enable.</div>
         )}
@@ -188,14 +185,14 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
       <HeldOrdersPanel deploymentId={deploymentId} pollIntervalMs={pollIntervalMs} live={isLive}
         onChanged={() => { setAuditKey((k) => k + 1); fetchAll.current(); now.refresh(); }} />
 
-      <TabBar tabs={TABS} value={tab} onChange={setTab} ariaLabel="Deployment views"
+      <TabBar tabs={phone ? PHONE_TABS : TABS} value={tab} onChange={setTab} ariaLabel="Deployment views"
         label={(name) => name === "Problems" ? <ProblemsLabel problems={now.problems} /> : name} idPrefix="live-deployment" className="border-b border-slate-800" />
       <div id={tabPanelId("live-deployment")} role="tabpanel" className="space-y-4">
         {tab === "Today" && (
           <>
             <NowLine now={now} onOpen={() => setTab("Problems")} />
             <NextOrdersPanel deploymentId={deploymentId} />
-            <TodayPanel deploymentId={deploymentId} active={lost || detail.state === "active"} liveState={liveState}
+            <TodayPanel brief={phone} deploymentId={deploymentId} active={lost || detail.state === "active"} liveState={liveState}
               linkedDay={linkedTab === "Today" ? accountStateDate : null} />
           </>
         )}
@@ -252,6 +249,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         {tab === "Problems" && (
           <>
             <ProblemsNow now={now} />
+        {!phone && <>
         {/* Alerts */}
         <section>
           <h3 className="text-mini font-semibold text-slate-400 uppercase tracking-wider mb-1">Alerts</h3>
@@ -259,6 +257,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         </section>
             {liveState && <LiveStatusPanel state={liveState} />}
             <FaultTablePanel deploymentId={deploymentId} activeFaults={liveState?.faults ?? []} />
+        </>}
           </>
         )}
         {tab === "Log" && (
@@ -296,7 +295,6 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
       </div>
 
       {/* Dialogs */}
-      <DeploymentFormDialog open={showEdit} onClose={() => setShowEdit(false)} deployment={detail} />
       <OperatorActionDialog
         action={action}
         target={`${detail.name} · ${detail.broker_ref} / ${detail.account_ref}`}
@@ -304,7 +302,7 @@ export default function DeploymentDetail({ deploymentId, pollIntervalMs = DEFAUL
         scriptId={isScript ? deploymentId : undefined}
         onConfirm={async (chosen, reason, fingerprint) => {
           if (chosen === "enable") await enableDeployment(deploymentId, reason || undefined, fingerprint);
-          else await { halt: haltDeployment, disable: disableDeployment }[chosen](deploymentId, reason || undefined);
+          else await disableDeployment(deploymentId, reason || undefined);
           setAuditKey((k) => k + 1);
           fetchAll.current();
           now.refresh();

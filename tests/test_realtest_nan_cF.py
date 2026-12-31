@@ -86,6 +86,11 @@ def test_native_warmup_condition_refuses_before_availability_helper_lowering():
         normalize_pt_expr("IF(MA(C,MIN(BarNum,3)),1,0)")
 
 
+def test_cross_beside_another_condition_is_a_plain_yes_or_no():
+    """Cross compares two values: it is false while an average is not there yet."""
+    assert normalize_imported_rts_expression("C > 5 and Cross(C, MA(C, 4))") == "((C > 5) & rt_cross(C, rt_ma(C, 4)))"
+
+
 def test_boolean_symbols_inside_quoted_literals_are_preserved():
     expression = 'IF(NaN, "Close & && | || NaN", "not NaN")'
     normalized = normalize_imported_rts_expression(expression)

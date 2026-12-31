@@ -75,11 +75,13 @@ def _snapshot(script, source_text=None, file_bindings=None):
     return path, parsed, index, files
 
 
-def outgoing(script):
-    """What a program sends PhotonLive for a script: its name and its text with the Includes in place. Then the
-    fingerprint a Test has of it, and what turns the places in an answer (or a text) into the files and lines here."""
+def outgoing(script, text=None):
+    """What a program sends PhotonLive for a script (``text``: instead of the file's own): its name and its text with the Includes in place. Then the
+    fingerprint a Test has of it, and what turns the places in an answer (or a text) into the files and lines here, and gives a price file
+    here its cure (``live_check.price_file_cure``)."""
+    from photontest.live_check import PRICE_FILE, price_file_cure
     # Line ends are no change.
-    path, parsed, _, files = _snapshot(script, _read(Path(script).expanduser()).replace("\r\n", "\n"))
+    path, parsed, _, files = _snapshot(script, (_read(Path(script).expanduser()) if text is None else text).replace("\r\n", "\n"))
 
     def place(found):
         file, line = (parsed.source_origins[int(found[1]) - 1:] or [("", found[1])])[0]
@@ -88,7 +90,9 @@ def outgoing(script):
     def here(said):
         if isinstance(said, str):
             return re.sub(re.escape(path.name) + r":([1-9]\d*)", place, said)
-        return {**said, "problems": [{key: here(words) for key, words in row.items()} for row in said["problems"]]}
+        rows = [{key: here(words) for key, words in row.items()} for row in said["problems"]]
+        return {**said, "problems": [{**row, **price_file_cure(path, files[str(path)], row["fix"])} if row["problem"] == PRICE_FILE else row
+                                     for row in rows]}
     return {"script": path.name, "text": parsed.effective_source}, _source_hash(files), here
 
 

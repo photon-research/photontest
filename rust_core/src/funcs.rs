@@ -812,7 +812,8 @@ fn hvol(c: &[f64], w: usize, available: bool) -> Vec<f64> {
 
 /// indicators_v2.natr_2d: pandas-ta-classic NATR (100 / close * ATR, ATR = pandas-ta EMA of its true range: an
 /// SMA seed of the first `w` values, then pandas' ewm(span=w, adjust=False)), float32, non-finite -> missing.
-fn natr(h: &[f64], l: &[f64], c: &[f64], w: usize, first_row: usize) -> Vec<f64> {
+/// The caller passes the symbol's own bars; the first of them has no true range.
+fn natr(h: &[f64], l: &[f64], c: &[f64], w: usize) -> Vec<f64> {
     let n = c.len();
     let mut out = vec![f64::NAN; n];
     if n < w { return out; }  // verify_series: shorter than the length
@@ -823,8 +824,7 @@ fn natr(h: &[f64], l: &[f64], c: &[f64], w: usize, first_row: usize) -> Vec<f64>
         [range[i].abs(), (h[i] - prev).abs(), (prev - l[i]).abs()].into_iter()
             .fold(f64::NAN, |m, v| if v.is_nan() { m } else if m.is_nan() || v > m { v } else { m })
     }).collect();
-    // pandas-ta blanks only the dense grid's first row: a late lister's first bar keeps its high-low range
-    if n > 0 && first_row == 0 { tr[0] = f64::NAN; }
+    if n > 0 { tr[0] = f64::NAN; }
     let Some(first) = tr.iter().position(|v| !v.is_nan()) else { return out; };
     if first + w > n { return out; }  // pandas-ta raises IndexError: no value
     let seed: Vec<f64> = tr[first..first + w].iter().copied().filter(|v| !v.is_nan()).collect();
@@ -906,7 +906,7 @@ fn macd_family(name: &str, c: &[f64], lengths: &[usize]) -> Vec<f64> {
     macd.iter().zip(&signal).map(|(&a, &b)| f32_round(a - b)).collect()
 }
 
-fn prepared(name: &str, cols: &[&[f64]], consts: &[Option<f64>], options: FunctionOptions, first_row: usize) -> Result<Vec<f64>, String> {
+fn prepared(name: &str, cols: &[&[f64]], consts: &[Option<f64>], options: FunctionOptions) -> Result<Vec<f64>, String> {
     let (sources, lengths) = match name {
         "natr" | "pdi" | "mdi" => (3, 1),
         "correl" => (2, 1),
@@ -923,7 +923,7 @@ fn prepared(name: &str, cols: &[&[f64]], consts: &[Option<f64>], options: Functi
     Ok(match name {
         "ker" => kaufman_efficiency_ratio(x, w),
         "hvol" => hvol(x, w, options.available),
-        "natr" => natr(cols[0], cols[1], cols[2], w, first_row),
+        "natr" => on_own_bars(&cols[..3], |c| Ok(natr(&c[0], &c[1], &c[2], w)))?,
         "pdi" | "mdi" => {
             let (_, pdi, mdi) = adx_parts(cols[0], cols[1], cols[2], w, options);
             if name == "pdi" { pdi } else { mdi }
@@ -945,7 +945,7 @@ fn prepared(name: &str, cols: &[&[f64]], consts: &[Option<f64>], options: Functi
     })
 }
 
-/// `first_row` is the test grid row of the slice's first bar (it matters to StdDev, Sum, MA, CCI and NATR).
+/// `first_row` is the test grid row of the slice's first bar (it matters to StdDev, Sum, MA and CCI).
 pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
             options: FunctionOptions, first_row: usize) -> Result<Vec<f64>, String> {
 
@@ -953,7 +953,7 @@ pub fn call(name: &str, cols: &[&[f64]], consts: &[Option<f64>], n: usize,
         return crate::window::column(name, cols, consts, n, first_row, options.available, options.runtime_window);
     }
     if prepared_family(name) {
-        return prepared(name, cols, consts, options, first_row);
+        return prepared(name, cols, consts, options);
     }
     if name.starts_with("rt_inline_") || name.starts_with("rt_stored_") {
         return native_window(name, cols, consts, n);

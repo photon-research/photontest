@@ -201,6 +201,12 @@ def _book_pair(make, frame, **options):
     dict(exit_stop="FillPrice * 0.995"),
     # MaxSameCategory
     dict(category="1 + (C > MA(C, 5))", max_same_cat=2),
+    # the group's limits per Category: a place freed at the close gives its slot and its dollars back
+    dict(category="1 + (C > MA(C, 5))", options=dict(stats_groups={"g": {"members": ["ALL"], "max_same_cat": 2}},
+                                                     rt_selection_mode="turns")),
+    dict(category="1 + (C > MA(C, 5))", options=dict(stats_groups={"g": {"members": ["ALL"], "max_category_exposure": .3}})),
+    dict(exit_stop="FillPrice * 0.995", category="1 + (C > MA(C, 5))", reduce=True,
+         options=dict(stats_groups={"g": {"members": ["ALL"], "max_category_invested": 25_000.}})),
     # intrabar stops make re-entry passes, where a released cell with a queued close order is held (FTC-1)
     dict(exit_stop="FillPrice * 0.995", category="1 + (C > MA(C, 5))", max_same_cat=2,
          options=dict(stats_groups={"g": {"members": ["ALL"], "max_positions": 3, "max_long_exposure": .5}})),

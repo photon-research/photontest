@@ -280,7 +280,6 @@ def test_group_caps_with_participation():
 
 GROUP_REFUSED = {
     "max_entries": ({"max_entries": 2}, "MaxEntries"),
-    "max_same_symbol": ({"max_same_symbol": 1}, "MaxSameSymbol with a target member"),
     # (46.4: a group MaxSymbolExposure, MinFreeCash and value formula caps run on Rust,
     # tests/test_target_group_value_caps.py; a count formula cap stays refused)
     "count_formula_cap": ({"max_positions": "1 + 1"},
@@ -355,17 +354,64 @@ def test_this_close_drops_a_no_quote_remainder_before_planning():
     assert (2, "BBB", 10.0) not in _fills(loop)
 
 
-def test_python_does_not_apply_these_group_caps_to_a_target_leg():
-    # KNOWN_BUGS Target-Group-Caps-1: [PY] ignores a group's MaxSameSymbol for a target leg; since 46.4 it applies the
-    # group's MaxSymbolExposure and MinFreeCash at the fill (both bind here)
+@pytest.mark.parametrize("engine", (("python", "off"), ("python", "auto"), ("rust_only", "off")), ids=("python", "python-auto", "rust"))
+@pytest.mark.parametrize("timing,lag", (("this_close", 0), ("next_open", 1)))
+def test_a_group_max_same_symbol_turns_away_only_a_second_owner(engine, timing, lag):
+    # By hand, one place per stock: t0 holds AAA first and may grow, shrink and turn around in it; t1 may not buy AAA
+    # beside it, but buys BBB. t0 sells AAA on row 5; the place is free at the next decision, on row 6.
+    frame = _scripted_panel(["AAA", "BBB"], {"AAA": {1: 10, 2: 15, 3: 5, 4: -5}})
+    frame["t1q"] = np.where(frame.index.get_level_values("date") > frame.index[0][0], 10.0, 0.0)
+    strategies = [_target("shares", timing, name="t0", expr="tq"), _target("shares", timing, name="t1", expr="t1q")]
+    options = {**BASE, "selector_mode": "realtest", "liquidate_on_end": False}
+    capped = _run(strategies, frame, {**options, **_group(["t0", "t1"], max_same_symbol=1)}, *engine)
+    assert sorted(_strategy_fills(capped)) == [
+        (1 + lag, "t0", "AAA", 10.0), (1 + lag, "t1", "BBB", 10.0), (2 + lag, "t0", "AAA", 5.0),
+        (3 + lag, "t0", "AAA", -10.0), (4 + lag, "t0", "AAA", -10.0), (5 + lag, "t0", "AAA", 5.0),
+        (6 + lag, "t1", "AAA", 10.0)]
+    refused = {a["bar_index"] for a in _target_row(capped)["adjustments"] if a["reason"] == "stats_group_cap:max_same_symbol"}
+    assert refused == set(range(1 + lag, 6 + lag))
+    two = _run(strategies, frame, {**options, **_group(["t0", "t1"], max_same_symbol=2)}, *engine)
+    free = _run(strategies, frame, {**options, **_group(["t0", "t1"])}, *engine)
+    assert _strategy_fills(two) == _strategy_fills(free) != _strategy_fills(capped)
+
+
+@pytest.mark.parametrize("engine", (("python", "off"), ("python", "auto"), ("rust_only", "off")), ids=("python", "python-auto", "rust"))
+def test_a_waiting_order_holds_its_place_in_the_stock(engine):
+    # AAA does not trade on row 1: t0's order waits and fills on row 3, t1 stays away from the start
+    frame = _scripted_panel(["AAA"], {"AAA": {row: 10 for row in range(1, 10)}}, dry=[("AAA", 1)])
+    frame["t1q"] = np.where(frame.index.get_level_values("date") > frame.index[1][0], 10.0, 0.0)
+    strategies = [_target("shares", "this_close", name="t0", expr="tq"), _target("shares", "this_close", name="t1", expr="t1q")]
+    options = {**BASE, "selector_mode": "realtest", "liquidate_on_end": False, "max_volume_participation": 0.5}
+    result = _run(strategies, frame, {**options, **_group(["t0", "t1"], max_same_symbol=1)}, *engine)
+    assert _strategy_fills(result) == [(3, "t0", "AAA", 10.0)]
+
+
+@pytest.mark.parametrize("timing", ("next_open", "this_close", "next_close"))
+@pytest.mark.parametrize("cap", (1, 2))
+def test_a_group_max_same_symbol_is_the_same_on_both_engines(timing, cap):
+    # weights with reversals, scores and a symbol that lists late and one that ends; the cap binds
+    strategies = [_target("weight", timing, name=f"t{k}", expr=expr, setup_score="ROC(C, 3)") for k, expr in enumerate(
+        ("If(C > C[3], 0.2, -0.1)", "If(C > C[2], 0.1, 0)", "If(C < C[1], 0.1, NaN)"))]
+    options = {**BASE, "selector_mode": "realtest"}
+    loop, _ = _assert_same(strategies, _panel(), {**options, **_group(["t0", "t1", "t2"], max_same_symbol=cap)}, kernel=False)
+    assert "stats_group_cap:max_same_symbol" in {a["reason"] for a in _target_row(loop)["adjustments"]}
+
+
+def test_a_group_max_same_symbol_over_target_and_ordinary_strategies_stays_on_python():
+    strategies = [_orders(side="long"), _target("weight", "this_close")]
+    options = {**BASE, "selector_mode": "realtest", **_group(["o0", "t0"], max_same_symbol=1)}
+    with pytest.raises(Exception, match="caps over target members beside ordinary"):
+        _run(strategies, _panel(), options, "rust_only")
+
+
+@pytest.mark.parametrize("core", ("python", "rust_only"))
+def test_group_symbol_exposure_and_free_cash_clip_a_target_leg(core):
     frame = _panel(volume=False, seed=3)
     strategies = [_target("shares", "this_close", name="t0"), _target("shares", "this_close", name="t1")]
     options = {**BASE, "selector_mode": "realtest"}
-    plain = _run(strategies, frame, {**options, **_group(["t0", "t1"])}, "python")
-    capped = _run(strategies, frame, {**options, **_group(["t0", "t1"], max_same_symbol=1)}, "python")
-    assert [row["equity_curve"] for row in _rows(capped)] == [row["equity_curve"] for row in _rows(plain)]
+    plain = _run(strategies, frame, {**options, **_group(["t0", "t1"])}, core)
     for caps in ({"max_symbol_exposure": 0.01}, {"min_free_cash": 99_000.0}):
-        clipped = _run(strategies, frame, {**options, **_group(["t0", "t1"], **caps)}, "python")
+        clipped = _run(strategies, frame, {**options, **_group(["t0", "t1"], **caps)}, core)
         assert [row["equity_curve"] for row in _rows(clipped)] != [row["equity_curve"] for row in _rows(plain)]
 
 

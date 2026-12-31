@@ -8,9 +8,10 @@ import { errorText } from "./liveFormat";
 interface Props {
   deploymentId: string;
   pollIntervalMs?: number;
+  empty?: string;
 }
 
-export default function PositionTable({ deploymentId, pollIntervalMs = 30_000 }: Props) {
+export default function PositionTable({ deploymentId, pollIntervalMs = 30_000, empty = "No recent trades" }: Props) {
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,7 +39,7 @@ export default function PositionTable({ deploymentId, pollIntervalMs = 30_000 }:
   }
 
   if (entries.length === 0) {
-    return <div className="text-mini text-slate-500 py-2">No recent trades</div>;
+    return <div className="text-mini text-slate-500 py-2">{empty}</div>;
   }
 
   return (

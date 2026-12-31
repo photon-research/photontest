@@ -1,7 +1,7 @@
 {
   "name": "photontest",
   "displayName": "PhotonTest",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Backtest trading strategies on your own computer with PhotonTest: multi-strategy, multi-asset and portfolio backtests over many stocks, written as .rts scripts or in Python. Adds the photontest-backtest skill and the local PhotonTest MCP server. Install PhotonTest first (see the README).",
   "author": {
     "name": "Photon Research",

@@ -35,10 +35,11 @@ Your agent starts the server and talks to it over standard input and output.
 
 | Flag | What it does |
 | --- | --- |
-| `--data-root PATH` | A folder the agent may use. Repeat it for more folders. Without it the roots are `./data` and `~/data`. |
-| `--profile rts` | Recommended. Shows only the 23 tools for script work. |
+| `--data-root PATH` | A folder the agent may use. Repeat it for more folders. Without it the roots are `./data`, `~/data` and `~/PhotonTest` (where `photontest quickstart` and PhotonDesk keep scripts). |
+| `--profile rts` | Recommended. Shows only the 23 tools for script work, and with PhotonLive Pro its [live tools](#trade-with-photonlive-pro). |
 | `--profile full` | What you get without the flag: 77 tools. Adds PortfolioConfig runs, data and optimization. |
 | `--enable-sharing` | Off by default: the agent can prepare a share page (`share_preview`) and you publish it. With it the agent also has `share_upload` and can publish after your yes. |
+| `--enable-live-mutations` | Off by default: with PhotonLive Pro the agent only looks. With it the agent can start, change, pause and stop scripts on paper. |
 | `--permissions` | Use `read_only` to inspect scripts and results or `write_safe` (default) to write scripts. |
 
 ## Register the server with your agent
@@ -129,9 +130,9 @@ weights after each close and next open; `check_script` warns when its stops or l
 A script that is a weights book itself nests as its Nodes (`<part>__<node>`) instead; an info line of the check says
 which. A weights book's look-ahead check is opt-in in backtests: run once with
 `engine_options: {"check_columns": true}`.
-In live and paper (PhotonLive Pro), `live_get_deployment_runs` lists each event's reasons: a weights node that holds
+In live and paper (PhotonLive Pro), `live_get_deployment_runs` (`--profile full`) lists each event's reasons: a weights node that holds
 its last weights is `weights_node_held:<owner>/<node>`, a failed fold `weights_fold_failed:<owner>`; both are
-recoverable, so `live_get_deployment` still shows the deployment active.
+recoverable, so the book goes on.
 A column or leaf may also read a dated series that is not a symbol (a volatility index, a spread, a rate) as
 `bars["VIX"]`: declare it in `inputs` and name its file in the run option `series` (`{"VIX": {"path": ..., "at":
 "close" | "open", "stale": "last" | "missing"}}`; `docs/guides/COLUMNS_AND_LEARN.md`, "Dated series that are not
@@ -313,6 +314,40 @@ Before you report a strategy, go through the [review checklist](REVIEW_CHECKLIST
 7. **Check causality, liquidity, and data hygiene.** Lag breakout and decision signals so a rule does not read the bar it trades on, check limit-fill realism and execution-timing sensitivity, check liquidity/capacity and short-borrow feasibility, and watch for survivorship bias, splits, dividends, and vendor bar glitches.
 8. **Judge sleeves inside the whole portfolio.** Check standalone vs combined impact (`alone_runs`), correlation to benchmarks and existing sleeves, and shared-cash or margin caps.
 9. **Paper trade before risking capital.** Treat a passing backtest and holdout as a case for paper trading to check fills, timing, and backtest-to-live drift, not immediate live money.
+
+## Trade with PhotonLive Pro
+
+PhotonLive Pro is a separate paid product that trades a tested script by itself. Where it is installed, the server also has
+these tools, in every profile. They say the same as `photontest-live` on the command line and use the address and the token
+that `photontest-live setup` saved.
+
+| Tool | What it does |
+| --- | --- |
+| `live_status` | The accounts, and each script in one sentence: how it is, what the user has to do, what comes next. |
+| `live_orders(script, symbol)` | The next orders and why; with `symbol` also why that one is not bought. |
+| `live_day(script, date)` | One day in money beside the test, what made the gap, and both sums since the start. |
+| `live_trades(script, start, end, limit)` | The strategy trades, the newest ones. For tax use the broker's statement. |
+| `live_trade(script, money, account, text, digest)` | Starts a script on a paper account, or changes the one that runs. |
+| `live_pause(script, confirm)` | It decides nothing new and keeps its shares. |
+| `live_resume(script)` | It goes on. |
+| `live_stop(script, confirm)` | Sells what it holds, ends it and frees its money. |
+| `live_money(script, money)` | Sets how much money it has; `"all"` for all that is free. |
+
+`script` is the name, a start of it, or the ID that `live_status` shows. For `live_trade` it is the `.rts` file.
+
+- **`live_trade`, `live_pause`, `live_resume`, `live_stop` and `live_money` act, so a person switches them on:** start the server with `--enable-live-mutations`.
+  For Claude Code: `claude mcp add photontest -- photontest mcp --profile rts --enable-live-mutations`. Without it they answer
+  how to do that, and the reading tools work.
+- **Two steps.** `live_trade` without `digest` changes nothing: it shows what the script may buy, when the first orders come and
+  the money, and returns a `digest`. Show the user that and ask. After a clear yes call it again with the same arguments and the
+  digest: it does exactly what was shown, or nothing. `live_stop` and `live_pause` show first in the same way and act with
+  `confirm: true`.
+- **Real money stays with a person.** An agent never starts, changes, resumes or stops such a script and never moves its money.
+  It may pause it. The refusal gives the command for the user's terminal.
+- **A refusal** has PhotonLive's sentence in `error` and, in `problems`, each thing in the way with its line and its fix.
+- Keys and the first start of PhotonLive are the user's: `photontest-live setup` asks for them. Never ask for keys in a chat.
+
+In Python the same functions are in `photontest_agent.live`; an action needs `live_mutations_enabled=True`.
 
 ## Limits of what results mean
 

@@ -26,6 +26,7 @@ Gotchas:
 from functools import lru_cache
 import hashlib
 import os
+import re
 import sys
 import tempfile
 import time
@@ -215,7 +216,7 @@ def _new_york_sessions(start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
 @lru_cache(maxsize=None)
 def _yahoo_zone(symbol: str) -> str:
     """The time zone of the symbol's exchange, for a download of several symbols, which does not say it."""
-    ticker = yf.Ticker(symbol)
+    ticker = yf.Ticker(yahoo_name(symbol))
     ticker.history(period="5d")
     return ticker.history_metadata["exchangeTimezoneName"]
 
@@ -292,7 +293,7 @@ def fill_yahoo_closes(df: pd.DataFrame, symbol: str, kept: Optional[pd.DataFrame
             bar = [*(kept.loc[day, prices] * (df.at[before[0], "C"] / kept.at[before[0], "C"])), kept.at[day, "V"]]
         for _ in range(2 if day == newest and not bar else 0):  # Yahoo now and then answers with nothing
             try:
-                bar = bar or _quoted_last_bar(yf.Ticker(symbol), day)
+                bar = bar or _quoted_last_bar(yf.Ticker(yahoo_name(symbol)), day)
             except Exception:  # no internet, or an answer of another shape: the close stays missing
                 pass
         if bar:
@@ -374,7 +375,7 @@ def _yfinance_bars(symbol, start, end, period, interval, allow_synthetic, kept=N
     fetch_error: Optional[Exception] = None
     # Create ticker object and attempt download
     try:
-        ticker = yf.Ticker(symbol)
+        ticker = yf.Ticker(yahoo_name(symbol))
         if start is not None or end is not None:
             # yfinance gives an end alone only the month before it. Ask for the daily history up to it (Yahoo refuses
             # old intraday bars).
@@ -590,6 +591,11 @@ def yahoo_symbols(source) -> List[str]:
     return [symbol.strip() for symbol in symbols.split(",") if symbol.strip()]
 
 
+def yahoo_name(symbol: str) -> str:
+    """Yahoo's writing of a symbol. A class share is BRK-B there, and BRK.B everywhere else (Alpaca, PhotonData, PhotonOMS, which asks IBKR for BRK B)."""
+    return re.sub(r"\A([A-Z]{1,4})\.([AB])\Z", r"\1-\2", symbol)
+
+
 def yahoo_folder() -> Path:
     """Where downloaded Yahoo prices are kept, one Parquet file per symbol."""
     return Path.home() / "PhotonTest" / "data" / "yahoo"
@@ -759,7 +765,7 @@ def yahoo_currency(symbol: str) -> str:
     """The currency Yahoo quotes ``symbol`` in, also written into its saved prices."""
     path = saved_yahoo_path(symbol)
     try:
-        ticker = yf.Ticker(symbol.upper())
+        ticker = yf.Ticker(yahoo_name(symbol.upper()))
         ticker.history(period="5d")
         money = ticker.history_metadata["currency"]
     except Exception as exc:

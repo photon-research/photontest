@@ -114,7 +114,7 @@ def test_rts_example_opens_as_the_users_own_copy(client, scripts_dir):
     assert http.delete("/api/library/roots/builtin-rts").status_code == 403
 
 
-def test_first_run_scripts_open_from_the_library_with_their_prices(client, scripts_dir, monkeypatch):
+def test_first_run_scripts_open_from_the_library_with_their_prices(client, scripts_dir):
     from photontest import quickstart as demo
 
     http, _service, _ = client
@@ -125,17 +125,8 @@ def test_first_run_scripts_open_from_the_library_with_their_prices(client, scrip
     assert load(STARTER_SCRIPT).json()["origin_path"] == str(scripts_dir.resolve() / STARTER_SCRIPT)
     assert (scripts_dir / STARTER_DATA).is_file()
 
-    def offline(path):
-        raise demo.QuickstartDataError("No connection.")
-
-    monkeypatch.setattr(demo.data, "download", offline)
-    refused = load(demo.SCRIPT_NAME)
-    assert refused.status_code == 422 and "could not be downloaded" in refused.json()["detail"]
-    assert not (scripts_dir / demo.SCRIPT_NAME).exists()
-    monkeypatch.setattr(demo.data, "download", lambda path: demo.data.made_up_panel().to_parquet(path))
-    (scripts_dir / "data").mkdir(exist_ok=True)
     assert load(demo.SCRIPT_NAME).json()["origin_path"] == str(scripts_dir.resolve() / demo.SCRIPT_NAME)
-    assert (scripts_dir / demo.DATA_FILE).is_file()
+    assert not (scripts_dir / demo.DATA_FILE).exists()  # it reads Yahoo's by itself
 
 
 def test_the_scripts_folder_comes_first_once_it_exists(client, scripts_dir, tmp_path):

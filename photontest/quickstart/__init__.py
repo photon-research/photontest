@@ -30,7 +30,7 @@ SCRIPT_NAME = "classic_etf_portfolio.rts"
 # Short scripts to start from. They read Yahoo's prices by themselves and can trade on paper as they are. PhotonDesk's New script
 # and the guides show the same files; the first line of each is its title and what it does.
 READY = ("trend_200_days.rts", "buy_the_dip.rts", "etf_rotation.rts")
-DATA_FILE = "data/quickstart_etfs.parquet"  # the script's DataFile, relative to the script
+DATA_FILE = "data/quickstart_etfs.parquet"  # this command's own prices, beside the user's copy of the script
 MADE_UP_FILE = "data/quickstart_made_up.parquet"
 REPORT_FOLDER = "classic_etf_portfolio"
 FUND_NAMES = {
@@ -98,6 +98,11 @@ def data_path() -> Path:
     return scripts_dir() / DATA_FILE
 
 
+def on_saved_prices(text: str) -> str:
+    """The script's text on ``DATA_FILE`` in place of Yahoo's prices: what this command runs, also offline."""
+    return re.sub(r"(?ms)^Import:\n.*?^Settings:\n", lambda _: f"Settings:\n    DataFile: {DATA_FILE}\n", text, count=1)
+
+
 def install_user_copy(folder: Path | None = None, name: str = SCRIPT_NAME) -> Path:
     """Write the user's editable copy of a script into the scripts folder; an existing copy is never replaced."""
     copy = (folder or scripts_dir()) / name
@@ -132,7 +137,8 @@ def _run(script_data: Path, overrides: dict[str, float]) -> tuple[pd.Series, lis
     from photontest.realtest_execution import run_rts
 
     started = time.perf_counter()
-    result = run_rts(SCRIPT, file_bindings={DATA_FILE: str(script_data)}, engine_options={"core": "rust_only"},
+    result = run_rts(SCRIPT, source_text=on_saved_prices(SCRIPT.read_text(encoding="utf-8")), file_bindings={DATA_FILE: str(script_data)},
+                     engine_options={"core": "rust_only"},
                      _parameter_overrides=overrides or None, trial_log=False)
     if note := (result.trial_log or {}).get("holdout_note"):  # your own copy of this script has days set aside
         print(note, file=sys.stderr)

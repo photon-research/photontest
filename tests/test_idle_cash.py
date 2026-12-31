@@ -159,7 +159,7 @@ def test_live_takes_the_script_and_adds_nothing(tmp_path):
                     "    ExitTime: NextOpen\n    Quantity: 10\n")
     book = read_script(path)
     assert "idle_cash" not in book.options and "account_interest_model" not in book.options
-    assert [note for note in book.decided(None) if "IdleCash counts in tests only" in note]
+    assert [note for note in book.notes if "IdleCash counts in tests only" in note]
 
 
 @pytest.mark.parametrize("compounded", [False, True])

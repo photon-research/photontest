@@ -280,7 +280,6 @@ def test_generated_sequential_books():
     ({"qty_round": "1 + 9 * (C > 40)", "allow_missing_bar": True, "entry_time": "next_open"}, {},
      "a QtyRound formula with AllowMissingBar"),
     ({"setup_skip": "NetExp > 0.5"}, {}, "a SetupSkip reading the book with the sequential selector"),
-    ({"qty_type": "fraction", "quantity": 0.1}, {}, "QtyType fraction with the sequential selector"),
 ])
 def test_forms_left_out_keep_a_named_refusal(updates, options, message):
     st = AdvancedStrategy(**{**LONG, "name": "a", **updates})

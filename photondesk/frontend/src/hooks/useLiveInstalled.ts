@@ -1,5 +1,5 @@
 // Whether this copy has the live part (PhotonLive Pro). The shell then shows its Live button, also while the
-// server does not answer: the Live view says so and has a Retry. "Paper trade this" asks the same.
+// server does not answer: the Live view says so and has a Retry. "Trade" asks the same.
 
 import { useEffect, useState } from "react";
 import { checkHealth } from "@/api/client";

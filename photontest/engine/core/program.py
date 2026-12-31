@@ -1460,6 +1460,8 @@ def _targets(loc: dict[str, Any], strategies: Any, s: int, d: int, n: int, cap_m
     _require(not loc["has_pyramid"], "target mode with pyramiding")
     _require(not loc["has_category_caps"] and int(loc["max_same_cat"]) <= 0, "target mode with category caps")
     _require(not loc["has_futures_margin"], "target mode with futures margin")
+    _require(not (np.asarray(loc["stats_group_max_same_symbol"]) @ np.asarray(loc["stats_group_members"])[:, mask]).any(),
+             "target mode with a StatsGroup MaxSameSym")
     _require(loc["coarse_bindings"] is None, "target mode with coarse bindings")
     pv = loc["point_value"]
     lot = float(loc["qty_lot_size"])

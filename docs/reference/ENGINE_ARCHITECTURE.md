@@ -191,8 +191,8 @@ backtest written in Rust. It follows the Python engine's rules
   default to `"rust"`: the research entry points (managed and PhotonDesk runs, RTS Test and
   Optimize, script sweeps, the research optimizers, the CLI) and, since 2026-11-25, the engine's
   own `run_backtest` and `pt.run_backtest` without `core`. Live trading steps on Rust by default
-  (`portfolio_options.core: python` keeps a deployment on Python, since 2026-12-20). `-orders` tries
-  Rust first. Scan, step sessions and runs with live step inputs use Python without `core`.
+  (`portfolio_options.core: python` keeps a deployment on Python, since 2026-12-20). Next-bar orders
+  try Rust first. Scan and step sessions use Python without `core`; a live step (`_live_step`) names its core itself.
 - `photontest/engine/rust/dispatch.py` chooses the core for each backtest. When the Rust
   core cannot run the whole backtest exactly (it raises `RustUnsupported`, the run uses
   Python strategy hooks, or the extension is not installed), the whole run goes to Python.

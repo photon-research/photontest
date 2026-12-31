@@ -2373,11 +2373,14 @@ def run_backtest(
 ) -> dict[str, Any] | list[dict[str, Any]]:
     from photontest.engine.rust import dispatch as rust_dispatch
     from photontest.futures_contracts import add_rolls
+    from photontest.python_strategy import PythonStrategy
     from photontest.tree._sleeve import sleeve_columns
     from photontest.user_frame import read_bar_size, read_frame, read_times_as_stamped
 
     if isinstance(df_or_cache, pd.DataFrame) and not len(df_or_cache):
         raise ValueError("the table has no rows, so there is nothing to test")
+    if any(isinstance(item, PythonStrategy) for item in (strategies if isinstance(strategies, (list, tuple)) else [strategies])):
+        raise ValueError("a PythonStrategy runs with pt.run_backtest_protocol(...); pt.run_backtest would never call its Python code")
     df_or_cache = read_frame(df_or_cache, options or {})
     strategies, options = sleeve_columns(strategies, options)
     given = df_or_cache, options
@@ -2501,7 +2504,7 @@ def _say_data_notices(results: Any, options: Mapping[str, Any] | None, strategie
     from photontest.data_sources.symbol_info import foreign_currency_line
     from photontest.engine.results import DataNotice, big_contract_line, borrowed_line, dropped_entries_lines, empty_days_line
 
-    if (options or {}).get("_live_step"):
+    if (options or {}).get("_live_step") or (options or {}).get("_slim_result"):
         return results
     rows = [row for row in (results if isinstance(results, list) else [results]) if isinstance(row, dict)]
     book = next((row for row in rows if row.get("strategy_name") == "PORTFOLIO"), rows[0] if rows else {})

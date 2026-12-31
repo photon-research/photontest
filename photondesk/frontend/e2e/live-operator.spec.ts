@@ -1,5 +1,5 @@
 // Phase 6 live operator screens. The live daemon is stubbed at the browser's
-// /api/live boundary (stateful: halt and enable change the state and append to
+// /api/live boundary (stateful: disable and enable change the state and append to
 // the audit log), so this spec needs no daemon and no broker. The backend
 // round trip through PhotonDesk's bridge to a stub daemon is covered by
 // photondesk/backend/tests/test_live_operator_screens.py.
@@ -33,11 +33,11 @@ async function stubDaemon(page: Page) {
     schedule_rule: "crypto_daily", tags: [], execution_policy: {}, risk_policy: {}, portfolio_options: {},
     notes: "", created_at: "2026-10-02T08:00:00+00:00", updated_at: "2026-10-02T08:00:00+00:00",
     last_run_at: "2026-10-06T00:05:41+00:00", last_run_status: "submitted", execution_path: "engine",
-    level: state.state === "halted" ? "halt" : "warning", next_cycle_due_at: "2026-10-07T00:05:00+00:00",
+    level: "warning", next_cycle_due_at: "2026-10-07T00:05:00+00:00",
   });
   const liveState = () => ({
     deployment_id: DEP, state: state.state, reason: state.reason,
-    level: state.state === "halted" ? "halt" : "warning",
+    level: "warning",
     faults: ["symbol_data_stale:SOLUSDT", ...(state.reason ? [state.reason] : [])],
     last_cycle_completed_at: "2026-10-06T00:05:41+00:00", next_cycle_due_at: "2026-10-07T00:05:00+00:00",
     kill_switch_active: false,
@@ -49,7 +49,7 @@ async function stubDaemon(page: Page) {
       acknowledged_equity: null, halted: false,
     },
     protection: {
-      authority: state.state === "halted" ? "keep" : "full", event_id: "ev-1",
+      authority: state.state === "disabled" ? "keep" : "full", event_id: "ev-1",
       symbols: [
         { symbol: "BTCUSDT", owner_quantity: 0.02, owners: [{ strategy_id: "crypto_trend", quantity: 0.02, stop_price: 48500, target_price: null }],
           broker_quantity: 0.02, drift: null, stop_required: true, status: "working", order_mode: "plain",
@@ -70,19 +70,16 @@ async function stubDaemon(page: Page) {
       const reason = (request.postDataJSON() as { reason?: string } | null)?.reason ?? "not_provided";
       state.posts.push(`${p} ${reason}`);
       const action = p.split("/").pop();
-      if (action === "halt") Object.assign(state, { state: "halted", reason: "operator_halt" });
+      if (action === "disable") Object.assign(state, { state: "disabled", reason: "" });
       if (action === "enable") Object.assign(state, { state: "active", reason: "" });
       state.audit.unshift({
         event_id: state.audit.length + 1, timestamp: new Date().toISOString(), actor: "photondesk",
-        action: action === "halt" ? "deployment_halted" : `deployment_${action}_requested`,
+        action: `deployment_${action}_requested`,
         entity_type: "deployment", entity_id: DEP, details: { reason },
       });
       return json(route, { ok: true });
     }
-    if (p === "/daemons") return json(route, [{ name: "stub", url: "stub", photonoms: false }]);
-    if (p === "/overview") return json(route, { daemons: [{ name: "stub", url: "stub", available: true, error: null, kill_switch_active: false, deployments: [{ ...deployment(), level: liveState().level }] }] });
-    if (p === "/status") return json(route, { available: true, kill_switch_active: false, deployment_count: 1, active_deployment_count: 1, alert_count: 0, daemon_url: "stub" });
-    if (p === "/deployments") return json(route, [deployment()]);
+    if (p === "/overview") return json(route, { daemons: [{ name: "stub", url: "stub", available: true, error: null, kill_switch_active: false, accounts: [], scripts: [], deployments: [{ ...deployment(), level: liveState().level, pnl: { available: false, reason: "", source: null } }] }] });
     if (p === `/deployments/${DEP}/snapshot`) return json(route, { deployment: deployment(), positions: [] });
     if (p === `/deployments/${DEP}/live-state`) return json(route, liveState());
     if (p === `/deployments/${DEP}/operator-workspace`) {
@@ -120,7 +117,7 @@ async function stubDaemon(page: Page) {
 }
 
 test.describe("Live operator screens", () => {
-  test("fault table, status, reconciliation and a halt/enable round trip with audit", async ({ page }) => {
+  test("fault table, status, reconciliation and a disable/enable round trip with audit", async ({ page }) => {
     const daemon = await stubDaemon(page);
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("button", { name: "Scripts", exact: true })).toBeVisible();
@@ -177,28 +174,21 @@ test.describe("Live operator screens", () => {
       await expect(row).toContainText(fault.clear_rule);
     }
 
-    // Halt: confirmation with reason, then state and audit log follow.
-    await page.getByRole("button", { name: "Halt", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Halt deployment" });
-    await dialog.getByLabel(/Reason/).fill("e2e drift check");
-    expect(daemon.posts).toEqual([]);
-    await dialog.getByRole("button", { name: "Halt" }).click();
-    await expect(dialog).toBeHidden();
-    expect(daemon.posts).toEqual([`/deployments/${DEP}/halt e2e drift check`]);
-    await page.getByRole("tab", { name: "Problems" }).click();
-    await expect(page.getByText("HALTED · operator_halt")).toBeVisible();
-
-    await page.getByRole("button", { name: "Enable", exact: true }).click();
-    const enable = page.getByRole("dialog", { name: "Enable deployment" });
-    await enable.getByLabel(/Reason/).fill("e2e resolved");
-    await enable.getByRole("button", { name: "Enable" }).click();
-    await expect(enable).toBeHidden();
-    await expect(page.getByRole("button", { name: "Halt", exact: true })).toBeVisible();
+    // Disable: confirmation with reason, then state and audit log follow.
+    for (const [name, reason] of [["Disable", "e2e drift check"], ["Enable", "e2e resolved"]]) {
+      await page.getByRole("button", { name, exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: `${name} deployment` });
+      await dialog.getByLabel(/Reason/).fill(reason);
+      await dialog.getByRole("button", { name }).click();
+      await expect(dialog).toBeHidden();
+      expect(daemon.posts.at(-1)).toBe(`/deployments/${DEP}/${name.toLowerCase()} ${reason}`);
+    }
+    await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible();
 
     await page.getByRole("tab", { name: "Log" }).click();
     const audit = page.getByRole("grid", { name: "Operator audit log" });
     await expect(audit.getByRole("row", { name: /deployment_enable_requested.*e2e resolved/ })).toBeVisible();
-    await expect(audit.getByRole("row", { name: /deployment_halted.*e2e drift check/ })).toBeVisible();
+    await expect(audit.getByRole("row", { name: /deployment_disable_requested.*e2e drift check/ })).toBeVisible();
   });
 
   test("account state: a digest link opens the frozen snapshot as sent, then latest", async ({ page }) => {
@@ -224,7 +214,7 @@ test.describe("Live operator screens", () => {
     await expect(panel.getByRole("grid", { name: "Fills", exact: true }).getByRole("row")).toHaveCount(ACCOUNT_DAILY.activity.fills.length + 1);
     await expect(panel.getByRole("grid", { name: "Requests after the observation" })).toBeVisible();
     // Operator controls stay available beside the snapshot.
-    await expect(page.getByRole("button", { name: "Halt", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible();
     await page.getByText("What the broker says right now").click();
     await expect(page.getByText(/not part of the account-state snapshot above/)).toBeVisible();
 
@@ -245,10 +235,10 @@ test.describe("Live operator screens", () => {
 
     await page.goto(`/?view=live&deployment=${DEP}&date=2026-02-30`, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("alert").filter({ hasText: "Could not open the link" })).toBeVisible({ timeout: 60000 });
-    await expect(page.getByText("Select a deployment")).toBeVisible();
+    await expect(page.getByRole("article", { name: "Crypto daily (Binance Demo)" })).toBeVisible();
   });
 
-  test("on a phone: a message's link opens the book, what is wrong now, and Halt with its confirmation", async ({ page }) => {
+  test("on a phone: a message's link opens the book, what is wrong now, and Disable with its confirmation", async ({ page }) => {
     const daemon = await stubDaemon(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/?view=live&deployment=${DEP}&tab=problems`, { waitUntil: "domcontentloaded" });
@@ -257,22 +247,21 @@ test.describe("Live operator screens", () => {
     await expect(live).toHaveAttribute("aria-current", "page");
     const problems = page.getByRole("list", { name: "Problems now" });
     await expect(page.getByText(/No answer from PhotonLive/)).toHaveCount(0);
-    await expect(problems.getByRole("listitem")).toHaveCount(2);
+    await expect(problems.getByRole("listitem")).toHaveCount(2, { timeout: 30_000 });
     await expect(problems.getByText(/no stop at the broker for ETHUSDT/)).toBeVisible();
     await expect(problems.getByText(/You: Nothing to do\. Clears by itself/)).toBeVisible();
     await page.getByRole("tab", { name: "Today" }).click();
     await expect(page.getByText("Wed 16 Dec: OK")).toBeVisible();
     await expect(page.getByText(/^Now: no stop at the broker for ETHUSDT, and 1 more/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390); // one column, nothing beside it
-    await page.getByRole("button", { name: "Halt" }).click();
-    const dialog = page.getByRole("dialog", { name: "Halt deployment" });
+    await page.getByRole("button", { name: "Disable" }).click();
+    const dialog = page.getByRole("dialog", { name: "Disable deployment" });
     expect(daemon.posts).toEqual([]);
-    await dialog.getByRole("button", { name: "Halt" }).click();
+    await dialog.getByRole("button", { name: "Disable" }).click();
     await expect(dialog).toBeHidden();
-    expect(daemon.posts).toEqual([`/deployments/${DEP}/halt not_provided`]);
-    await expect(page.getByText(/^Now: no stop at the broker for ETHUSDT, and 2 more/)).toBeVisible();
-    await page.getByRole("button", { name: "‹ All books" }).click();
-    await page.getByRole("list", { name: "Books" }).getByRole("button", { name: /Crypto daily/ }).click();
-    await expect(page.getByTestId("phone-book")).toBeVisible();
+    expect(daemon.posts).toEqual([`/deployments/${DEP}/disable not_provided`]);
+    await page.getByRole("button", { name: "‹ All scripts" }).click();
+    await page.getByText("Stopped (1)").click();
+    await expect(page.getByRole("article", { name: /Crypto daily/ })).toBeVisible();
   });
 });

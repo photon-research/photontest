@@ -80,6 +80,33 @@ export const fmtPnl = (v: number | null | undefined, currency?: string | null): 
   return `${sign}${text}${currency ? ` ${currency}` : ""}`;
 };
 
+/** "$61,240" */
+export const usd = (v: number | null | undefined): string =>
+  v === null || v === undefined || !Number.isFinite(v) ? DASH : `${v < 0 ? "-" : ""}$${money(Math.abs(v))}`;
+
+/** "+$310", "-$154" */
+export const usdChange = (v: number): string => `${v > 0 ? "+" : ""}${usd(v)}`;
+
+/** "42 SPY, 30 QQQ" */
+export const sharesText = (rows: { symbol: string; shares: number }[]): string => rows.map((row) => `${fmtNum(row.shares)} ${row.symbol}`).join(", ");
+
+/** What a person typed as money, "20,000" too; null when it is no amount. */
+export const parseMoney = (text: string): number | null => {
+  const clean = text.replace(/[$,\s]/g, "");
+  return /^\d+(\.\d{1,2})?$/.test(clean) && Number(clean) > 0 ? Number(clean) : null;
+};
+
+/** The look of the Live page's buttons; big enough for a finger. */
+export const BUTTON = "min-h-9 rounded-lg border px-3.5 text-snug cursor-pointer disabled:cursor-default disabled:opacity-50";
+export const PLAIN = `${BUTTON} border-slate-600 text-slate-200 hover:bg-slate-800`;
+export const PRIMARY = `${BUTTON} border-indigo-500 bg-indigo-500 text-white hover:bg-indigo-400`;
+export const DANGER = `${BUTTON} border-red-500/60 text-red-300 hover:bg-red-500/10`;
+export const FIELD = "min-h-9 rounded-lg border border-slate-600 bg-slate-900 px-2.5 text-reg text-slate-100 focus:border-indigo-400 focus:outline-none";
+
+export const RealMoney = () => (
+  <span className="whitespace-nowrap rounded-full bg-red-600 px-2 py-0.5 text-tiny font-semibold text-white">REAL MONEY</span>
+);
+
 /** Signed percent of a fraction: "+1.23%"; "—" when null. */
 export const fmtPnlPct = (v: number | null | undefined): string => {
   if (v === null || v === undefined || !Number.isFinite(v)) return DASH;

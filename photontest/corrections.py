@@ -20,6 +20,9 @@ _BY_ITS_RETURN = {"voltarget", "drawdownbrake", "volratio"}
 #: What a slip formula knows of its own fill; every other word is a price or made of prices.
 _OF_THE_FILL = {"fillprice", "fill_price", "shares", "position_shares", "if", "max", "min", "abs", "round", "pointvalue", "point_value", "ticksize", "tick_size"}
 
+#: What counted the days before a stock was listed, or those of a halt.
+_OWN_BARS = {"kama", "chaikinosc", "mfi", "supertrend", "stochrsi", "obv", "sar", "aema", "kctop", "kcbot", "natr", "hma", "cmo", "willr", "uo", "ppo", "cmf", "eom",
+             "chaikinvol", "zlema", "pvt", "tsi", "vo"}
 _DEVIATIONS = {"stddev", "variance", "bbtop", "bbbot", "bbpct", "bbwidth", "bbtopf", "bbbotf", "bbpctf", "bbwidthf", "bbtrend"}
 #: What fell by 100,000 times or more in its Yahoo file.
 _FALLEN = {"UVXY", "SOXS", "TECS", "FAZ", "JDST", "TOPS", "SHIP", "LUNC", "SQQQ", "BOIL", "TZA"}
@@ -170,6 +173,11 @@ CORRECTIONS = [
                and s.get("exit_time") == "this_close" and ((s.get("max_positions") or 2**31) < 2**31 - 1 or run.options.get("stats_groups"))),
     Correction("0.13.1", "`open_slip_bps` cost nothing in a target strategy", "The option open_slip_bps cost nothing in a strategy with target positions.",
                lambda s, run: s.get("position_mode") == "target" and float(run.options.get("open_slip_bps") or 0) > 0),
+    Correction("0.14.0", "A stock whose data begin after the first day of the test", "Some indicators, such as KAMA, MFI or SuperTrend, were wrong for a stock that came later or was halted.",
+               lambda s, run: run.has(_OWN_BARS, s)),
+    Correction("0.14.0", "A group's `MaxSameSym` did nothing", "MaxSameSym of a group did nothing for strategies with target positions.",
+               lambda s, run: s.get("position_mode") == "target" and any(
+                   {"max_same_symbol", "maxsamesym"} & {str(key).casefold() for key in group} for group in (run.options.get("stats_groups") or {}).values())),
 ]
 #: In the list are look aheads, a wrong symbol, a limit or stop that was not kept, and what concerns somebody's scripts.
 #: Corrections without an entry, and why. "stops": today's check refuses such a script and names the line. "rare": none of 4,900 script
@@ -199,6 +207,7 @@ LEFT_OUT = {
     "MAE and MFE in a rule work by themselves": "rare", "A scan with a named average used it before it had its bars": "no result",
     "Formulas (behaviour change): `clamp(x, lo, hi)`": "rare", "RTS weights books (`DynamicSizing` with `TargetNextOpen`": "rare",
     "`QtyType: Percent` without `Quantity` bought far too much": "rare", "Two `Using:` lines in a StatsGroup": "rare",
+    "A young stock has `KAMA`, `TSI`, `PPO` and `VO`": "one entry",
     "Settings that never trade no longer count": "a search", "The page that `generate_html_report` makes": "a page",
 }
 

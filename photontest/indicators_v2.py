@@ -566,6 +566,39 @@ def true_range_2d(H: np.ndarray, L: np.ndarray, C: np.ndarray, dtype=np.float32)
     ).astype(dtype)
 
 
+def _on_own_bars(kernel, *arrays: np.ndarray) -> np.ndarray:
+    """Run a rolling ``kernel(*arrays)`` on each symbol's own bars, as rt_ma does.
+
+    A row where any input is NaN is a missing bar for that symbol: it is
+    skipped instead of blanking every window that spans it, and stays NaN in
+    the output. Gap-free columns keep the kernel's union-calendar result.
+    """
+    present = np.logical_and.reduce([~np.isnan(a) for a in arrays])
+    gappy = ~present.all(axis=0)
+    if not gappy.any():
+        return kernel(*arrays)
+    full = kernel(*(a[:, ~gappy] for a in arrays))
+    out = np.full(arrays[0].shape, np.nan, dtype=full.dtype)
+    out[:, ~gappy] = full
+    for j in np.flatnonzero(gappy):
+        rows = np.flatnonzero(present[:, j])
+        if rows.size:
+            out[rows, j] = kernel(*(a[rows, j][:, None] for a in arrays))[:, 0]
+    return out
+
+
+def _own_bars(inputs: int):
+    """Decorate ``kernel(array_1, ..., array_inputs, *params)`` with _on_own_bars."""
+    def decorate(kernel):
+        @functools.wraps(kernel)
+        def run(*args, **kwargs):
+            arrays = [np.asarray(a) for a in args[:inputs]]
+            return _on_own_bars(lambda *bars: kernel(*bars, *args[inputs:], **kwargs), *arrays)
+        return run
+    return decorate
+
+
+@_own_bars(2)
 def obv_2d(C: np.ndarray, V: np.ndarray, window: int, dtype=np.float32) -> np.ndarray:
     """RealTest's windowed signed-volume percentage."""
     return realtest_obv_2d(C, V, window, dtype)
@@ -687,6 +720,7 @@ def _ta_result(fn, *series: pd.Series) -> Any:
         return None
 
 
+@_own_bars(1)
 def _apply_close_series_indicator(arr: np.ndarray, fn) -> np.ndarray:
     D, N = arr.shape
     out = np.full((D, N), np.nan, dtype=np.float32)
@@ -710,7 +744,8 @@ def kama_2d(C: np.ndarray, period: int) -> np.ndarray:
     ta = _import_pandas_ta()
 
     return _apply_close_series_indicator(
-        C, lambda series: ta.kama(series, length=period)
+        # pandas-ta gives a stock with fewer than 30 bars nothing, and gives its first days a value once it has them: filled up here.
+        C, lambda series: ta.kama(series.reindex(range(max(series.size, 30, period))), length=period).iloc[:series.size]
     )
 
 
@@ -722,6 +757,7 @@ def zlema_2d(C: np.ndarray, period: int) -> np.ndarray:
     )
 
 
+@_own_bars(1)
 def aema_2d(C: np.ndarray, period: int) -> np.ndarray:
     D, N = C.shape
     out = np.full((D, N), np.nan, dtype=np.float32)
@@ -851,6 +887,7 @@ def stochrsi_2d(
     )
 
 
+@_own_bars(3)
 def _apply_hlc_indicator(H: np.ndarray, L: np.ndarray, C: np.ndarray, fn) -> np.ndarray:
     D, N = C.shape
     out = np.full((D, N), np.nan, dtype=np.float32)
@@ -864,6 +901,7 @@ def _apply_hlc_indicator(H: np.ndarray, L: np.ndarray, C: np.ndarray, fn) -> np.
     return out
 
 
+@_own_bars(4)
 def _apply_hlcv_indicator(
     H: np.ndarray, L: np.ndarray, C: np.ndarray, V: np.ndarray, fn
 ) -> np.ndarray:
@@ -922,10 +960,9 @@ def tsi_2d(
 ) -> np.ndarray:
     ta = _import_pandas_ta()
 
-    signal_period = fast if signal is None else signal
     return _apply_close_series_indicator(
         C,
-        lambda series: ta.tsi(close=series, slow=slow, fast=fast, signal=signal_period),
+        lambda series: ta.tsi(close=series, slow=slow, fast=fast, signal=1),
     )
 
 
@@ -943,10 +980,9 @@ def ppo_2d(
 ) -> np.ndarray:
     ta = _import_pandas_ta()
 
-    signal_period = 9 if signal is None else signal
     return _apply_close_series_indicator(
         C,
-        lambda series: ta.ppo(close=series, fast=fast, slow=slow, signal=signal_period),
+        lambda series: ta.ppo(close=series, fast=fast, slow=slow, signal=1),
     )
 
 
@@ -1027,6 +1063,7 @@ def _natr_column(h, l, c, w):
     return out
 
 
+@_own_bars(3)
 def natr_2d(H: np.ndarray, L: np.ndarray, C: np.ndarray, period: int) -> np.ndarray:
     """pandas-ta-classic ``natr`` (EMA ATR) per column, float32, non-finite values missing."""
     period = int(period) if period and period > 0 else 14
@@ -1071,6 +1108,7 @@ def adl_2d(H: np.ndarray, L: np.ndarray, C: np.ndarray, V: np.ndarray) -> np.nda
     )
 
 
+@_own_bars(2)
 def pvt_2d(C: np.ndarray, V: np.ndarray) -> np.ndarray:
     ta = _import_pandas_ta()
 
@@ -1132,7 +1170,7 @@ def vo_2d(V: np.ndarray, fast: int, slow: int) -> np.ndarray:
     ta = _import_pandas_ta()
 
     return _apply_close_series_indicator(
-        V, lambda series: ta.pvo(volume=series, fast=fast, slow=slow, signal=9)
+        V, lambda series: ta.pvo(volume=series, fast=fast, slow=slow, signal=1)
     )
 
 
@@ -1158,6 +1196,7 @@ def hvol_2d(C: np.ndarray, period: int, use_available_bars: bool = True) -> np.n
     return (stddev_2d(returns, period, use_available_bars) * scale).astype(np.float32)
 
 
+@_own_bars(2)
 def chaikinvol_2d(H: np.ndarray, L: np.ndarray, period: int) -> np.ndarray:
     hl_range = (H - L).astype(np.float32)
     ema_range = ema_2d(hl_range, period)
@@ -1203,6 +1242,7 @@ def bbtrend_2d(
         return np.where(ma1 != 0, (lower - upper) / ma1, np.nan).astype(np.float32)
 
 
+@_own_bars(3)
 def supertrend_2d(
     H: np.ndarray, L: np.ndarray, C: np.ndarray, period: int, multiplier: float
 ) -> np.ndarray:
@@ -1234,6 +1274,7 @@ def supertrend_2d(
     return out
 
 
+@_own_bars(3)
 def sar_2d(
     H: np.ndarray, L: np.ndarray, C: np.ndarray, af: float, max_af: float
 ) -> np.ndarray:
@@ -1270,17 +1311,16 @@ def kc_2d(
     mid = np.full((D, N), np.nan, dtype=np.float32)
     upper = np.full((D, N), np.nan, dtype=np.float32)
     for j in range(N):
-        high = pd.Series(H[:, j].astype(np.float64))
-        low = pd.Series(L[:, j].astype(np.float64))
-        close = pd.Series(C[:, j].astype(np.float64))
+        rows = np.flatnonzero(~np.isnan(H[:, j] + L[:, j] + C[:, j]))  # its own bars
+        high, low, close = (pd.Series(x[rows, j].astype(np.float64)) for x in (H, L, C))
         frame = _ta_result(lambda: ta.kc(
             high=high, low=low, close=close, length=period, scalar=multiplier
         ))
         if not isinstance(frame, pd.DataFrame) or frame.shape[1] < 3:
             continue
-        lower[:, j] = np.asarray(frame.iloc[:, 0], dtype=np.float32)
-        mid[:, j] = np.asarray(frame.iloc[:, 1], dtype=np.float32)
-        upper[:, j] = np.asarray(frame.iloc[:, 2], dtype=np.float32)
+        lower[rows, j] = np.asarray(frame.iloc[:, 0], dtype=np.float32)
+        mid[rows, j] = np.asarray(frame.iloc[:, 1], dtype=np.float32)
+        upper[rows, j] = np.asarray(frame.iloc[:, 2], dtype=np.float32)
     return lower, mid, upper
 
 
@@ -2327,38 +2367,6 @@ def _aesd_2d(arr: np.ndarray, factor: np.ndarray, dtype) -> np.ndarray:
             prev_var = prev_var + alpha * (sq_diff - prev_var)
             out[i, j] = np.sqrt(prev_var) if prev_var >= 0 else np.nan
     return out.astype(dtype, copy=False)
-
-
-def _on_own_bars(kernel, *arrays: np.ndarray) -> np.ndarray:
-    """Run a rolling ``kernel(*arrays)`` on each symbol's own bars, as rt_ma does.
-
-    A row where any input is NaN is a missing bar for that symbol: it is
-    skipped instead of blanking every window that spans it, and stays NaN in
-    the output. Gap-free columns keep the kernel's union-calendar result.
-    """
-    present = np.logical_and.reduce([~np.isnan(a) for a in arrays])
-    gappy = ~present.all(axis=0)
-    if not gappy.any():
-        return kernel(*arrays)
-    full = kernel(*(a[:, ~gappy] for a in arrays))
-    out = np.full(arrays[0].shape, np.nan, dtype=full.dtype)
-    out[:, ~gappy] = full
-    for j in np.flatnonzero(gappy):
-        rows = np.flatnonzero(present[:, j])
-        if rows.size:
-            out[rows, j] = kernel(*(a[rows, j][:, None] for a in arrays))[:, 0]
-    return out
-
-
-def _own_bars(inputs: int):
-    """Decorate ``kernel(array_1, ..., array_inputs, *params)`` with _on_own_bars."""
-    def decorate(kernel):
-        @functools.wraps(kernel)
-        def run(*args, **kwargs):
-            arrays = [np.asarray(a) for a in args[:inputs]]
-            return _on_own_bars(lambda *bars: kernel(*bars, *args[inputs:], **kwargs), *arrays)
-        return run
-    return decorate
 
 
 @_own_bars(2)

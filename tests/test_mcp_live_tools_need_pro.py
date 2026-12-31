@@ -13,7 +13,7 @@ def test_free_copy_hides_and_refuses_the_live_tools(monkeypatch):
 
     assert not {name for name in _names(server) if name.startswith("live_")}
     assert "run_quickstart" in _names(server)
-    response = server.handle_tool_call("live_list_deployments", {})
+    response = server.handle_tool_call("live_status", {})
     assert response["success"] is False
     assert "PhotonLive Pro is not installed" in str(response)
     capabilities = server.handle_tool_call("get_capabilities", {})["result"]
@@ -24,5 +24,5 @@ def test_with_the_live_client_the_live_tools_are_listed(monkeypatch):
     monkeypatch.setattr(mcp, "_LIVE_CLIENT_INSTALLED", True)
     server = mcp.PhotonTestMCPServer(permissions="destructive", live_mutations_enabled=True)
 
-    assert {"live_daemon_health", "live_list_deployments", "live_enable_deployment"} <= _names(server)
+    assert {"live_status", "live_trade", "live_get_deployment_runs"} <= _names(server)
     assert server.handle_tool_call("get_capabilities", {})["result"]["live_mutations_enabled"] is True

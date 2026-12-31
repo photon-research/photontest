@@ -81,9 +81,9 @@ const XR_EQUITY: i64 = 15;
 /// A group's MinNetExp at the fill (layout XR_NAMES).
 const XR_MIN_NET: i64 = 14;
 /// [PY] types.py RT_GROUP_CAP_FIELDS: the adjustment's 1-based execution reason names its group cap.
-const GROUP_CAP_NAMES: [&str; 10] = ["max_positions", "max_new_positions", "max_invested", "max_long_invested",
+const GROUP_CAP_NAMES: [&str; 11] = ["max_positions", "max_new_positions", "max_invested", "max_long_invested",
     "max_short_invested", "max_long_exposure", "max_short_exposure", "min_net_exposure", "max_net_exposure",
-    "max_gross_exposure"];
+    "max_gross_exposure", "max_same_symbol"];
 const CAP_SYM: usize = 0;
 const CAP_LONG: usize = 1;
 const CAP_SHORT: usize = 2;
@@ -1386,7 +1386,9 @@ impl TargetBook {
         if side == 0.0 || qty <= 0.0 { return Ok(()); }
         let signed = (-side) * qty;
         let policy = cx.spec.target.as_ref().unwrap();
-        let ex = if settle { raw } else { exec_price(cx, si, j, local.at(j, t), raw, side, false, bps, qty, pos)? };
+        // a maintenance sale is a market order at the open (OpenSlip); every other forced sale keeps the generic slippage
+        let route = (kind == KIND_MAINT).then_some((OPEN_COST, raw));
+        let ex = if settle { raw } else { exec_price(cx, si, j, local.at(j, t), raw, side, false, bps, qty, route, pos)? };
         let comm = commission(cx, si, j, local.at(j, t), qty, ex, true, pos)?;
         let fpx = if policy.fill_pre_fee { raw } else { ex };
         let result = self.fill(cx, pos, money, t, si, j, signed, fpx, ex, comm, settle, 0.0)?;
@@ -1558,7 +1560,7 @@ impl TargetBook {
                 let ef: Vec<[f64; 4]> = cells.iter().map(|&(_, q)| [q, q, q, 0.0]).collect();
                 let members: Vec<usize> = (0..cells.len()).collect();
                 let (price, net_comm) = if net.abs() > 1e-12 {
-                    price_net(cx, local, t, &ea, &ef, &members, j, cur, net, rp, policy, pos)?
+                    price_net(cx, local, t, &ea, &ef, &members, j, cur, net, rp, (CLOSE_COST, rp), policy, pos)?
                 } else { (rp, 0.0) };
                 let ecomm = if net.abs() > 1e-12 { net_comm * (external.abs() / net.abs()) } else { 0.0 };
                 let basis = pysum(cells.iter().filter(|c| c.1 * net > 0.0).map(|c| c.1.abs()));
@@ -2006,12 +2008,14 @@ impl TargetBook {
         let groups = &spec.stats_groups;
         let mut gpos = vec![0.0; groups.len()];
         let mut gnew = vec![0.0; groups.len()];
+        // MaxSameSym: how many of a group's strategies hold the symbol or are still opening it
+        let mut gsym = vec![0.0; groups.len() * n];
         let work_at = |book: &TargetBook, k: usize| if book.work_seq[k] >= 0 { book.work[k] } else { 0.0 };
         for (g, group) in groups.iter().enumerate() {
             for &si in &group.members {
                 for j in 0..n {
                     let k = si * n + j;
-                    if pos[k].is_some() || work_at(self, k) != 0.0 { gpos[g] += 1.0; }
+                    if pos[k].is_some() || work_at(self, k) != 0.0 { gpos[g] += 1.0; gsym[g * n + j] += 1.0; }
                 }
             }
         }
@@ -2033,9 +2037,10 @@ impl TargetBook {
                 // the leg is measured from the cell's held quantity and its working remainder: what it requests
                 let cur = signed(pos, si, j);
                 let work = work_at(self, si * n + j);
-                let (reason, owner, admitted, rc) = admit_leg(groups, &mut gpos, &mut gnew, si, cur, work, app);
+                let (reason, owner, admitted, rc) = admit_leg(groups, &mut gpos, &mut gnew, &mut gsym, j, si, cur, work, app);
                 if reason > 0 {
-                    cx.refuse(t, si, j, REJ_CAPACITY, GROUP_CAP_NAMES[reason as usize - 1], owner as i64);
+                    let code = if reason == 11 { REJ_MAX_SAME_SYMBOL } else { REJ_CAPACITY };
+                    cx.refuse(t, si, j, code, GROUP_CAP_NAMES[reason as usize - 1], owner as i64);
                     self.ta[r][TA_ECLOSE] = rc.abs();
                     self.ta[r][TA_EOPEN] = 0.0;
                 } else {
@@ -2154,6 +2159,8 @@ impl TargetBook {
             let volume = if i == usize::MAX { 0.0 } else { cx.fill_volume_at(j, i) };
             if volume.is_finite() && volume > 0.0 { volume * mvp } else { 0.0 }
         });
+        // an opening fill's route slippage and the order price its formula reads: the decision's close
+        let route = |j: usize| (if at_close { CLOSE_COST } else { OPEN_COST }, reference[j]);
         let mut ex = vec![0.0; n];
         let mut ecomm = vec![0.0; n];
         let mut ebasis = vec![0.0; n];
@@ -2181,7 +2188,7 @@ impl TargetBook {
             if !tracker { self.tvol[j] += permitted.abs(); }
             let net = permitted;
             if net.abs() <= 1e-12 { continue; }
-            let (e_px, e_comm) = price_net(cx, local, t, &ea, &ef, &members[j], j, cur, net, rp, policy, pos)?;
+            let (e_px, e_comm) = price_net(cx, local, t, &ea, &ef, &members[j], j, cur, net, rp, route(j), policy, pos)?;
             ex[j] = e_px;
             ecomm[j] = e_comm;
             ebasis[j] = pysum(members[j].iter().filter(|&&e| ef[e][2] * net > 0.0).map(|&e| ef[e][2].abs()));
@@ -2237,7 +2244,7 @@ impl TargetBook {
                     ecomm[j] = 0.0;
                     if net.abs() <= 1e-12 { continue; }
                     let cur = initial_pq[j];
-                    let (e_px, e_comm) = price_net(cx, local, t, &ea, &ef, &members[j], j, cur, net, raw_px[j], policy, pos)?;
+                    let (e_px, e_comm) = price_net(cx, local, t, &ea, &ef, &members[j], j, cur, net, raw_px[j], route(j), policy, pos)?;
                     ex[j] = e_px;
                     ecomm[j] = e_comm;
                 }
@@ -2539,7 +2546,7 @@ fn allocate_net(ef: &mut [[f64; 4]], members: &[usize], req_net: f64, permitted:
 /// The net's one execution price and commission, priced as its first same-direction member.
 #[allow(clippy::too_many_arguments)]
 fn price_net(cx: &Ctx, local: &Local, t: usize, ea: &[(usize, usize, Option<usize>)], ef: &[[f64; 4]], members: &[usize], j: usize,
-             cur: f64, net: f64, rp: f64, policy: &TargetPortfolio, pos: &Book) -> Result<(f64, f64), String> {
+             cur: f64, net: f64, rp: f64, route: (usize, f64), policy: &TargetPortfolio, pos: &Book) -> Result<(f64, f64), String> {
     let mut pricing = ea[members[0]].0;
     for &e in members {
         if ef[e][1] * net > 0.0 { pricing = ea[e].0; break; }
@@ -2548,33 +2555,42 @@ fn price_net(cx: &Ctx, local: &Local, t: usize, ea: &[(usize, usize, Option<usiz
     let is_entry = cur == 0.0 || cur * proj < 0.0 || (cur * proj > 0.0 && proj.abs() > cur.abs());
     let side = if is_entry { if net > 0.0 { 1.0 } else { -1.0 } } else if cur > 0.0 { 1.0 } else { -1.0 };
     let bar = local.at(j, t);
-    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, if policy.open_slip_bps > 0.0 { policy.open_slip_bps } else { policy.slippage_bps }, net, pos)?;
-    if rp > 0.0 && px <= 0.0 && cx.spec.sqrt_impact_coef > 0.0 {
-        // [PY] _refuse_nonpositive_fill drops the net and warns: a size-priced cost of 100% or more, not copied
-        return Err("target mode: sqrt_impact priced a target fill at or below zero (not supported yet)".into());
+    let px = exec_price(cx, pricing, j, bar, rp, side, is_entry, if policy.open_slip_bps > 0.0 { policy.open_slip_bps } else { policy.slippage_bps }, net,
+                        is_entry.then_some(route), pos)?;
+    if cx.refuses_price(pricing, rp, px) {
+        // [PY] _refuse_nonpositive_fill drops the net and warns: a cost of 100% or more, not copied
+        return Err("target mode: a cost priced a target fill at or below zero (not supported yet)".into());
     }
     let comm = commission(cx, pricing, j, bar, net.abs(), px, !is_entry, pos)?;
     Ok((px, comm))
 }
 
 /// `_exec_price` for a target fill of `shares`: slippage, the slippage model (fixed bps or sqrt_impact on the fill's
-/// size, [PY] _compute_fill_price shares_context_), then PriceRound and the fill-price step.
+/// size, [PY] _compute_fill_price shares_context_), the impact model, the fee in bps, then PriceRound and the fill-price
+/// step. `route`: the fill's route slot and the FillPrice its slippage formula (OpenSlip, CloseSlip) reads.
 #[allow(clippy::too_many_arguments)]
 fn exec_price(cx: &Ctx, si: usize, j: usize, bar: usize, raw: f64, side: f64, is_entry: bool, bps: f64, shares: f64,
-              pos: &[Option<Pos>]) -> Result<f64, String> {
+              route: Option<(usize, f64)>, pos: &[Option<Pos>]) -> Result<f64, String> {
     if !raw.is_finite() { return Ok(raw); }
     let st = &cx.spec.strategies[si];
     let row = (bar != usize::MAX).then_some(bar);
-    let k = bps / 1e4;
-    let px = if let Some(id) = field(st, "slippage") {
+    let (fee, direction) = (cx.spec.fee_bps, if is_entry { side } else { -side });
+    let k = if st.fee_fast { bps + fee } else { bps } / 1e4;
+    let px = if let Some((id, anchor)) = route.and_then(|(slot, anchor)| Some((field(st, ROUTE_SLIP_FIELDS[slot])?, anchor))) {
+        let ctx = PosCtx { fill_price: anchor, is_exit: !is_entry as i32 as f64, side, ..PosCtx::default() };
+        let slip = cx.eval(si, j, id, row, &ctx, pos)?;
+        raw + direction * if slip.is_finite() { slip } else { 0.0 }
+    } else if let Some(id) = field(st, "slippage") {
         let ctx = PosCtx { fill_price: raw, ..PosCtx::default() };
         let slip = cx.eval(si, j, id, row, &ctx, pos)?;
         raw + (if is_entry { side } else { -side }) * slip
     } else if k == 0.0 { raw } else if side > 0.0 {
         if is_entry { raw * (1.0 + k) } else { raw * (1.0 - k) }
     } else if is_entry { raw * (1.0 - k) } else { raw * (1.0 + k) };
-    let px = cx.spec.apply_fixed_slippage(px, if is_entry { side } else { -side });
-    let px = cx.sqrt_impact(j, row, px, shares, if is_entry { side } else { -side });
+    let px = cx.spec.apply_fixed_slippage(px, direction);
+    let px = cx.sqrt_impact(j, row, px, shares, direction);
+    let px = cx.impact(j, row, px, shares, direction);
+    let px = if st.fee_fast { px } else { px * (1.0 + direction * (fee / 1e4)) };
     let px = price_round(px, cx.step(si, j, row, px, pos)?)?;
     let step = cx.spec.fill_price_round_step;
     Ok(if step > 0.0 && !st.price_round_explicit && !st.default_tick { (px / step).round_ties_even() * step } else { px })
@@ -2758,13 +2774,17 @@ fn opening_slots(cur: f64, work: f64, app: f64) -> Option<(f64, f64)> {
 /// any group, it charges none and trades only the held position's close on a reversal (a refused add on its own side
 /// keeps its admitted remainder). Returns the 1-based RT_GROUP_CAP index (0: admitted), the refusing group, the
 /// approved delta and the kept close.
-fn admit_leg(groups: &[StatsGroupSpec], gpos: &mut [f64], gnew: &mut [f64], si: usize, cur: f64, work: f64, app: f64)
-    -> (i64, usize, f64, f64) {
+/// MaxSameSym (`gsym`, group x symbol) turns away only a strategy that takes a place in the symbol, never one that has it.
+#[allow(clippy::too_many_arguments)]
+fn admit_leg(groups: &[StatsGroupSpec], gpos: &mut [f64], gnew: &mut [f64], gsym: &mut [f64], j: usize, si: usize, cur: f64, work: f64,
+             app: f64) -> (i64, usize, f64, f64) {
     let Some((dpos, dnew)) = opening_slots(cur, work, app) else { return (0, 0, app, 0.0) };
+    let n = gsym.len() / groups.len().max(1);
     for (g, group) in groups.iter().enumerate() {
         if !group.members.contains(&si) { continue; }
         let reason = if group.max_positions.is_some_and(|cap| cap.is_finite() && gpos[g] + dpos > cap) { 1 }
-            else if group.max_new_positions.is_some_and(|cap| cap.is_finite() && gnew[g] + dnew > cap) { 2 } else { 0 };
+            else if group.max_new_positions.is_some_and(|cap| cap.is_finite() && gnew[g] + dnew > cap) { 2 }
+            else if dpos > 0.0 && group.max_same_symbol > 0 && gsym[g * n + j] >= group.max_same_symbol as f64 { 11 } else { 0 };
         if reason > 0 {
             if dpos == 0.0 && dnew == 0.0 { return (reason, g, 0.0, 0.0); }
             let rc = if cur * (cur + work + app) < 0.0 { -cur } else { 0.0 };
@@ -2775,6 +2795,7 @@ fn admit_leg(groups: &[StatsGroupSpec], gpos: &mut [f64], gnew: &mut [f64], si: 
         if !group.members.contains(&si) { continue; }
         gpos[g] += dpos;
         gnew[g] += dnew;
+        gsym[g * n + j] += dpos;
     }
     (0, 0, app, 0.0)
 }
@@ -2920,10 +2941,10 @@ mod tests {
         let groups = vec![group("g1", vec![0, 1], Some(1.0)), group("g2", vec![1, 2], Some(1.0))];
         let (mut gpos, mut gnew) = (vec![1.0, 0.0], vec![1.0, 0.0]);
         // strategy 1 reverses a held +10 to -10: refused by g1, keeps its close, charges neither group
-        assert_eq!(admit_leg(&groups, &mut gpos, &mut gnew, 1, 10.0, 0.0, -20.0), (2, 0, -10.0, -10.0));
+        assert_eq!(admit_leg(&groups, &mut gpos, &mut gnew, &mut [0.0; 2], 0, 1, 10.0, 0.0, -20.0), (2, 0, -10.0, -10.0));
         assert_eq!((gpos.clone(), gnew.clone()), (vec![1.0, 0.0], vec![1.0, 0.0]));
         // strategy 2 still opens in g2
-        assert_eq!(admit_leg(&groups, &mut gpos, &mut gnew, 2, 0.0, 0.0, 5.0), (0, 0, 5.0, 0.0));
+        assert_eq!(admit_leg(&groups, &mut gpos, &mut gnew, &mut [0.0; 2], 0, 2, 0.0, 0.0, 5.0), (0, 0, 5.0, 0.0));
         assert_eq!((gpos, gnew), (vec![1.0, 1.0], vec![1.0, 1.0]));
     }
 
@@ -2933,6 +2954,6 @@ mod tests {
         let mut g = group("g", vec![0], None);
         g.max_positions = Some(1.0);
         let (mut gpos, mut gnew) = (vec![2.0], vec![0.0]);
-        assert_eq!(admit_leg(&[g], &mut gpos, &mut gnew, 0, 0.0, 10.0, 5.0), (1, 0, 0.0, 0.0));
+        assert_eq!(admit_leg(&[g], &mut gpos, &mut gnew, &mut [0.0], 0, 0, 0.0, 10.0, 5.0), (1, 0, 0.0, 0.0));
     }
 }

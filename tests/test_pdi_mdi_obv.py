@@ -57,13 +57,14 @@ class TestOBV2D:
         assert result[3, 0] == pytest.approx(33.333, rel=1e-2)
 
     def test_obv_with_nan(self):
-        """OBV should handle NaN gracefully."""
+        """A missing bar is no bar: the window runs over the bars that are there."""
         C = np.array([[10.0], [np.nan], [12.0], [13.0], [14.0]])
         V = np.array([[100.0], [100.0], [100.0], [100.0], [100.0]])
         result = obv_2d(C, V, 3, np.float64)
-        # Window with NaN should produce NaN
-        assert np.isnan(result[2, 0])  # Window includes bar 1 (NaN)
-        assert np.isnan(result[3, 0])  # Window includes bar 1 (NaN)
-        assert np.isnan(result[4, 0])  # Window includes bar 2 which depends on bar 1 direction
+        # Without the missing bar: closes 10, 12, 13, 14, directions flat, up, up, up
+        assert np.isnan(result[1, 0])  # no bar, no value
+        assert np.isnan(result[2, 0])  # the second bar: the window of three is not full
+        assert result[3, 0] == pytest.approx(200 / 3)
+        assert result[4, 0] == pytest.approx(100.0)
 
 

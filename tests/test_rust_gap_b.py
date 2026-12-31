@@ -145,11 +145,12 @@ def test_row_functions_run_on_rust():
     _equal_on_rust(strategies)
 
 
-def test_strategy_clock_forms_stay_on_python():
-    """Clock preparation builds these families in float64 (tf_resolve._clock_indicator_matrices): not ported,
-    refused before the run, also beside a test-clock strategy."""
-    weekly = replace(REGRESSION[0], name="weekly", decision_timeframe="1w")
-    _stays_on_python([weekly, TREND[0]], "slope on a strategy or Data clock")
+@pytest.mark.parametrize("strategies", [VOLATILITY, REGRESSION, TREND], ids=["volatility", "regression", "trend"])
+def test_prepared_families_run_on_a_weekly_clock_too(strategies, monkeypatch):
+    """Beside a strategy on the test clock, without EEE (a missing day keeps the earlier route); DDD lists late."""
+    monkeypatch.setitem(globals(), "_FRAME", _frame(symbols=("AAA", "BBB", "CCC", "DDD")))
+    begun = lambda st, **clock: replace(st, entry_setup=st.entry_setup.replace("BarNum > 60 and", "C > 0 and").replace("< 2.2", "< 8"), **clock)
+    _equal_on_rust([*(begun(st, bar_size="weekly") for st in strategies), begun(TREND[1], name="daily")])
 
 
 def test_one_strategy_on_its_own_clock_equal_to_the_test_clock_runs_on_rust():
@@ -211,14 +212,6 @@ def test_other_argument_counts_and_forms_are_refused_before_the_run(formula):
     assert any(key.startswith("series:") for key in program.refusals), dict(program.refusals)
 
 
-def test_stderr_of_two_series_in_an_entry_rule_is_refused_with_a_reason():
-    """The Rust core has it in a Library or Data item only. In a rule the default core uses Python and says so."""
-    from photontest.engine.rust.dispatch import RustFallbackRefused
-    strategy = _strategy("stderr2", "StdErr(C, V, 20) > 0", "C", "0")
-    with pytest.raises(RustFallbackRefused, match="StdErr is not in the fast engine yet"):
-        _run([strategy], "rust_only")
-
-
 def test_macd_with_three_lengths_raises_on_both_cores():
     strategy = _strategy("macd3", "MACD(12, 26, 9) > 0", "C", "0")
     for core in ("python", "rust"):
@@ -227,7 +220,6 @@ def test_macd_with_three_lengths_raises_on_both_cores():
 
 
 @pytest.mark.parametrize("setup, reason", [
-    ("tanh(C / 100 - 1) > 0", "own tanh"),
     ("InSet(C, 100, 101) or C > 0", "InSet of a float32 price"),
     ("InSet(C[1], 100.1) or C > 0", "InSet of a float32 price"),
     ("InSet(-C, -100.1) or C > 0", "InSet of a float32 price"),

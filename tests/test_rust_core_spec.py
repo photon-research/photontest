@@ -105,8 +105,8 @@ def test_empty_group_has_no_budget_and_unsupported_cap_is_refused():
     assert _spec(stats_groups={"Empty": {"members": []}})["stats_groups"][0]["members"] == []
     with pytest.raises(RustUnsupported, match="requires members"):
         _spec(stats_groups={"Empty": {"members": [], "max_entries": "Max(0, 3 - PosCount)"}})
-    with pytest.raises(RustUnsupported, match="max_net_invested is not supported"):
-        _spec(stats_groups={"Pair": {"members": ["A", "B"], "max_net_invested": 2000.0}})
+    with pytest.raises(RustUnsupported, match="max_beta is not supported"):
+        _spec(stats_groups={"Pair": {"members": ["A", "B"], "max_beta": 1.0}})
 
 
 def test_caps_are_emitted_with_rt_group_caps_false_as_python_compiles_them():

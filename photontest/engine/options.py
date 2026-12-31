@@ -239,6 +239,7 @@ _PHOTON_ALLOWED_KEYS: set[str] = {
     "_weights_check",  # live weights steps: {column key: why} the daily full look-ahead check failed (never logged)
     "_weights_full_check",  # the daily full look-ahead check of a live weights book (photontest_live.weights_check)
     "check_columns",  # True: the look-ahead check of every Column item (and weights book) that does not say
+    "_slim_result",  # set only by run_rts(slim_result=True): the Rust core's rows hold profits and trade arrays alone
     "_live_step",  # set only by the live cycle and its replay: a Rust Orders run returns the slim step result
     "_event_holdings",  # script parts: a Rust model run returning each row's holdings after its close and next open
     "_event_next_timestamp",  # with _event_holdings: the session after the last row, so the last row gets its open

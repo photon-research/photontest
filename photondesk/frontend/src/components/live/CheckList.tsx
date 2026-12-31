@@ -8,11 +8,11 @@ export function Problems({ rows, link }: {
   link?: (where: string) => (() => void) | undefined;
 }) {
   return (
-    <ol data-live-page className="mb-3 space-y-2 text-mini" data-testid="check-problems">{/* its pale reds are readable on a light theme too */}
+    <ol data-live-page className="mb-3 space-y-2 text-snug" data-testid="check-problems">{/* its pale reds are readable on a light theme too */}
       {rows.map(({ where, problem, fix }) => {
         const open = link?.(where);
         return (
-          <li key={`${where} ${problem}`} className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-red-100">
+          <li key={`${where} ${problem}`} className="rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-100">
             <div>{problem}</div>
             <div className="text-slate-300">{fix}</div>
             {open

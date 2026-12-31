@@ -3750,6 +3750,10 @@ def _normalize_imported_rts_text(text: str, resolve_functions: bool) -> str:
     text = normalize_realtest_syntax(normalize_expression(text))
     text = _preserve_quoted_literals(text, _normalize_rts_nan_literals)
     text = normalize_expression(text, source="realtest", resolve_functions=resolve_functions)
+    if re.search(r"\bsma\s*\(", text, re.I):  # SMA(C, 20) is MA(C, 20); beside BarsHeld and the like it is a function of its own
+        from photontest.dsl_field_contract import is_runtime_identifier
+        if not any(map(is_runtime_identifier, re.findall(r"[\w.]+", text))):
+            text = re.sub(r"\bsma\s*\(", "MA(", text, flags=re.I)
     # RealTest's ExitNum numbers the exit being decided, from 1; the engine's exit_num counts the exits already taken.
     return _preserve_quoted_literals(
         text, lambda value: re.sub(r"\bExitNum\b", "(exit_num + 1)", re.sub(r"\bMA\s*\(", "rt_ma(", value, flags=re.I),
@@ -3788,7 +3792,7 @@ def _normalize_rts_nan_literals(text: str) -> str:
     def unsupported_condition(node, nested=False):
         # Availability predicates and comparisons produce Boolean values even
         # when their numeric inputs are missing. Do not inspect inside them.
-        if isinstance(node, Compare) or isinstance(node, FuncCall) and node.name == "isnan":
+        if isinstance(node, Compare) or isinstance(node, FuncCall) and node.name.lower() in ("isnan", "cross"):
             return False
         if is_literal_nan(node):
             return nested
@@ -7797,6 +7801,24 @@ def _store_value_clock_notes(cfg: dict[str, Any], *, parent: bool = False) -> li
 _PERIOD_ENDS = re.compile(r"\b(EndOf(?:Week|Month|Quarter|Year)|TradingDaysLeftInMonth)\b", re.I)
 
 
+_TRAILING_STOP = re.compile(r"\b(?:(Highest|HHV)\(\s*([HC])|(?:Lowest|LLV)\(\s*([LC]))\s*,\s*bars_held\s*\)(?!\s*\[)", re.I)
+
+
+def _trailing_stop_from_the_price_paid(cfg: dict[str, Any]) -> None:
+    """RealTest's trailing stop, ExitStop: Highest(H, BarsHeld) * 0.97, starts at the price paid (owner, 2026-12-29): BarsHeld is 0 on
+    the day of the buy, and a window of 0 bars stops the run. For an entry at the close and a stop sent at the next open the window starts with
+    the day of the buy; BarsHeld stays 0 there on a day without a bar of the stock."""
+    def since_entry(match):
+        word = "high_since_entry" if match[1] else "low_since_entry"
+        return f"nonan(close_{word}, fill_price)" if (match[2] or match[3]).upper() == "C" else word  # no close yet on day one
+
+    for strategy in cfg.get("strategies") or []:
+        if isinstance(strategy.get("exit_stop"), str):
+            later = strategy.get("entry_time") in ("this_close", "next_close") or strategy.get("exit_stop_time") == "next_open"
+            strategy["exit_stop"] = _TRAILING_STOP.sub(
+                (lambda match: match[0].replace("bars_held", "rt_max(bars_held, 1)")) if later else since_entry, strategy["exit_stop"])
+
+
 def _period_end_notes(cfg: dict[str, Any]) -> list[ConfigNote]:
     """One warning when a daily script reads period ends without an exchange calendar (``bar_context``)."""
     options = cfg.get("engine_options") or {}
@@ -8741,6 +8763,10 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
     if read_bars if read_times is None else read_times:
         script, read_size = _read_import_size(script, Path(path).resolve(), test_clock, notes, holdout_start)
     finer_data, on_test_bars = _finer_import(script, test_clock), False
+    try:
+        intraday_test = _normalize_rts_execution_timeframe(test_clock or script.source_model.import_settings.bar_size) != "1d"
+    except ValueError:
+        intraday_test = False  # reported with the Import
     for source in effective_strategies:
         converted = _convert_strategy(
             source, static_numeric_context, notes,
@@ -8751,6 +8777,9 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
             # BarSize is the test clock: on finer data a strategy without its own decides on the test's bars.
             converted["decision_timeframe"] = test_clock
             on_test_bars = True
+        if intraday_test and converted.get("bar_size"):
+            # A Weekly or Monthly strategy on bars inside the day decides on its own clock, as a Daily one does there.
+            converted["decision_timeframe"] = _normalize_data_bar_size(converted["bar_size"])
         if test_clock is not None and converted.get("decision_timeframe"):
             from photontest.engine.strategy_clock import validate_timeframe_hierarchy
             try:  # the run's own rule (source_clock.py): the strategy clock is derived from the test bars
@@ -9247,6 +9276,7 @@ def import_rts(path: str | Path, *, file_bindings: dict[str, str | Path] | None 
     notes.extend(_string_data_notes(cfg))
     notes.extend(_setup_skip_candidate_notes(cfg))
     notes.extend(_period_end_notes(cfg))
+    _trailing_stop_from_the_price_paid(cfg)
     notes.extend(_runtime_form_notes(cfg, static_numeric_context))
     _rts_formula_context(cfg, script, static_numeric_context)
     # Preserve the authored strategy elements as migration provenance. This is

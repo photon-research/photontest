@@ -283,6 +283,17 @@ def test_maintenance_model_covers_target_slots_like_python(mode):
         assert any(f["execution_boundary"] == "maintenance_liquidation" for f in rust["target"]["fills"])
 
 
+def test_a_margin_sale_of_a_target_pays_the_open_slip():
+    # the case above; the forced sale is a market order at the open of 20: OpenSlip takes 0.5 off, not Slippage's 0.1
+    close = np.r_[np.full(4, 100.0), np.full(8, 20.0)]
+    frame = _book({"ES": dict(O=close, H=close, L=close, C=close, V=1e6)}, len(close))
+    options = {"selector_mode": "realtest", "allocator_mode": "realtest", "point_value": 20.0, "futures_margin": 500.0,
+               "maintenance_margin_frac": 0.9, "maintenance_action_mode": "schedule_conservative", "liquidate_on_end": True}
+    rust = _target_row(_same_as_python([_target("9", slippage="0.1", open_slip="0.5")], frame, 10_000.0, options))
+    sales = [f["execution_price"] for f in rust["target"]["fills"] if f["execution_boundary"] == "maintenance_liquidation"]
+    assert sales and all(price == pytest.approx(19.5) for price in sales)
+
+
 def test_target_futures_book_with_roll_costs_and_margin_runs_on_rust():
     frame = _roll_frame("legacy_directional_gap")
     options = {**ROLL_OPTIONS, "allocator_mode": "realtest"}

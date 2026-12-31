@@ -145,7 +145,7 @@ def test_trade_value_fields_are_bound_outside_fill_and_serialization_loops():
     entry = engine.split('let entry_trade_value=', 1)[1].split("pos.open", 1)[0]
     assert '"exit_trade_value"' not in close
     assert '"entry_trade_value"' not in entry
-    serialization = (root / "lib.rs").read_text().split("for tr in &out.trades", 1)[1].split('d.set_item("trades"', 1)[0]
+    serialization = (root / "lib.rs").read_text().split("for tr in listed", 1)[1].split('d.set_item("trades"', 1)[0]
     assert "spec.strategies.iter().any" not in serialization
 
 

@@ -441,6 +441,15 @@
   "runbook": "docs/live/PROBLEMS.md#fault-short-not-allowed"
  },
  {
+  "code": "test_unknown",
+  "level": "warning",
+  "scope": "portfolio",
+  "response": "what the script's test holds is not bought at this run; the rest trades; the next run before an open tries again",
+  "clears": "auto",
+  "clear_rule": "Clears by itself at a later event that no longer sees the cause.",
+  "runbook": "docs/live/PROBLEMS.md#fault-test-unknown"
+ },
+ {
   "code": "learn_refit_failed",
   "level": "warning",
   "scope": "portfolio",

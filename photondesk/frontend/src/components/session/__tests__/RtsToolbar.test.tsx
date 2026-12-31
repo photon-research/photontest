@@ -41,16 +41,16 @@ describe("RtsToolbar", () => {
     expect(props.onReport).toHaveBeenLastCalledWith("signal");
   });
 
-  it("offers Paper trade this beside Orders once nothing is missing", () => {
-    const onPaper = vi.fn();
-    const toolbar = (waits: string | null) => <RtsToolbar {...props} onPaper={onPaper} paperWaits={waits} />;
+  it("offers Trade beside Orders once nothing is missing", () => {
+    const onTrade = vi.fn();
+    const toolbar = (waits: string | null) => <RtsToolbar {...props} onTrade={onTrade} tradeWaits={waits} />;
     const { rerender } = render(toolbar("Test the script first"));
-    const button = screen.getByRole("button", { name: "Paper trade this" });
+    const button = screen.getByRole("button", { name: "Trade" });
     expect(button).toHaveProperty("disabled", true);
     expect(button.title).toBe("Test the script first");
     expect(button.previousElementSibling).toBe(screen.getByTestId("rts-run-orders"));
     rerender(toolbar(null));
     fireEvent.click(button);
-    expect(onPaper).toHaveBeenCalledOnce();
+    expect(onTrade).toHaveBeenCalledOnce();
   });
 });

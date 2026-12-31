@@ -1,17 +1,12 @@
 // frontend/src/api/live.ts
 
-import { apiGet, apiPost, apiPut, apiDelete } from "./client";
+import { apiGet, apiPost, apiDelete } from "./client";
 import type {
-  LiveStatus,
-  DeploymentSummary,
-  DeploymentDetail,
   DeploymentSnapshot,
   LiveRunSummary,
   LedgerEntry,
   LiveAlert,
   EquitySnapshot,
-  DeploymentCreateInput,
-  DeploymentUpdateInput,
   OperatorWorkspace,
   FaultRuleRow,
   LiveState,
@@ -21,13 +16,15 @@ import type {
   PaperResults,
   AccountState,
   AccountStateDays,
-  LiveDaemon,
   LiveOverview,
   BookPnl,
   SleevePnl,
   HeldOrderList,
   DeploymentCheck,
-  PaperAnswer,
+  TradeAnswer,
+  ActionAnswer,
+  LiveAccount,
+  SetupState,
   LiveDays,
   NextOrders,
   LiveTrades,
@@ -35,7 +32,7 @@ import type {
 } from "@/types/live";
 
 // Live mutations can take up to the backend's 120 s daemon timeout (engine
-// warm-up on enable, waiting for a running cycle on halt/disable/kill switch).
+// warm-up on enable, waiting for a running cycle on disable/kill switch).
 const LIVE_MUTATION = { timeoutMs: 150_000 };
 // A full check reads the bars and runs the portfolio once (the backend waits 300 s); never asked twice.
 const LIVE_CHECK = { timeoutMs: 310_000, retries: 0 };
@@ -53,10 +50,6 @@ function d(path: string): string {
   return `${path}${path.includes("?") ? "&" : "?"}daemon=${encodeURIComponent(liveDaemon)}`;
 }
 
-export async function listDaemons(): Promise<LiveDaemon[]> {
-  return apiGet<LiveDaemon[]>("/live/daemons");
-}
-
 export async function getLiveOverview(): Promise<LiveOverview> {
   return apiGet<LiveOverview>("/live/overview");
 }
@@ -67,19 +60,6 @@ export async function getBookPnl(id: string): Promise<BookPnl> {
 
 export async function getSleevePnl(id: string): Promise<SleevePnl> {
   return apiGet<SleevePnl>(d(`/live/deployments/${encodeURIComponent(id)}/sleeves`));
-}
-
-/** One named daemon's status, without changing the selected daemon. */
-export async function getDaemonStatus(name: string): Promise<LiveStatus> {
-  return apiGet<LiveStatus>(`/live/status?daemon=${encodeURIComponent(name)}`);
-}
-
-export async function getLiveStatus(): Promise<LiveStatus> {
-  return apiGet<LiveStatus>(d("/live/status"));
-}
-
-export async function listDeployments(): Promise<DeploymentSummary[]> {
-  return apiGet<DeploymentSummary[]>(d("/live/deployments"));
 }
 
 export async function getDeploymentSnapshot(id: string): Promise<DeploymentSnapshot> {
@@ -115,8 +95,8 @@ export interface KillSwitchResult {
   errors: string[];
 }
 
-export async function toggleKillSwitch(active: boolean): Promise<KillSwitchResult> {
-  return apiPost<KillSwitchResult>(d("/live/kill-switch"), { active }, LIVE_MUTATION);
+export async function toggleKillSwitch(active: boolean, daemon: string): Promise<KillSwitchResult> {
+  return apiPost<KillSwitchResult>(`/live/kill-switch?daemon=${encodeURIComponent(daemon)}`, { active }, LIVE_MUTATION);
 }
 
 export async function listAlerts(deploymentId?: string): Promise<LiveAlert[]> {
@@ -132,23 +112,35 @@ export async function acknowledgeAlert(
   );
 }
 
-export async function createDeployment(
-  data: DeploymentCreateInput
-): Promise<DeploymentDetail> {
-  return apiPost<DeploymentDetail>(d("/live/deployments"), data, LIVE_MUTATION);
+export async function listAccounts(): Promise<LiveAccount[]> {
+  return apiGet<LiveAccount[]>(d("/live/accounts"));
 }
 
-export async function updateDeployment(
-  id: string,
-  data: DeploymentUpdateInput
-): Promise<DeploymentDetail> {
-  return apiPut<DeploymentDetail>(d(`/live/deployments/${id}`), data, LIVE_MUTATION);
+/** The session's script as its last Test ran it: what would start; with that answer's digest it starts. */
+export async function tradeScript(sessionId: string, ask: { account?: string; money?: number; digest?: string; accept_terms?: boolean; as_the_test?: boolean }): Promise<TradeAnswer> {
+  return apiPost<TradeAnswer>(d("/live/scripts/trade"), { session_id: sessionId, ...ask }, LIVE_CHECK);
 }
 
-// Operator actions: the reason goes into the daemon's operator audit log.
-/** The session's script on the paper account: only checked, or with `create` its deployment, not started. */
-export async function preparePaper(sessionId: string, create: boolean, digest = ""): Promise<PaperAnswer> {
-  return apiPost<PaperAnswer>(d("/live/paper"), { session_id: sessionId, create, digest }, LIVE_CHECK);
+/** What the test of a running script holds and it does not; with that answer's digest it buys that at the next open. */
+export async function buyMissing(script: { name: string; account: string }, daemon: string, yes?: { digest: string; money?: number }): Promise<TradeAnswer> {
+  return apiPost<TradeAnswer>(`/live/scripts/buy-missing?daemon=${encodeURIComponent(daemon)}`, { name: script.name, account: script.account, ...yes }, LIVE_CHECK);
+}
+
+/** Pause and stop without `confirm` only say what would be sold and when. */
+export async function scriptAction(
+  id: string, action: "pause" | "resume" | "stop" | "money", body: { confirm?: boolean; money?: number }, daemon: string,
+): Promise<ActionAnswer> {
+  return apiPost<ActionAnswer>(
+    `/live/scripts/${encodeURIComponent(id)}/${action}?daemon=${encodeURIComponent(daemon)}`, body, LIVE_MUTATION);
+}
+
+export async function getSetup(): Promise<SetupState> {
+  return apiGet<SetupState>("/live/setup");
+}
+
+/** One step of the set-up on this computer. A key goes to this app's own backend and no further. */
+export async function setupStep(step: "account" | "alert" | "watch" | "start", body: Record<string, string> = {}): Promise<{ say: string }> {
+  return apiPost<{ say: string }>(`/live/setup/${step}`, body, LIVE_MUTATION);
 }
 
 /** What `photontest -check SCRIPT --live` says of the session's script. It needs no PhotonLive. */
@@ -156,6 +148,7 @@ export async function checkForLive(sessionId: string): Promise<Pick<DeploymentCh
   return apiGet(`/sessions/${encodeURIComponent(sessionId)}/live-check`, LIVE_CHECK);
 }
 
+// Operator actions: the reason goes into the daemon's operator audit log.
 export async function validateDeployment(id: string): Promise<DeploymentCheck> {
   return apiGet<DeploymentCheck>(d(`/live/deployments/${encodeURIComponent(id)}/validate`), LIVE_CHECK);
 }
@@ -174,13 +167,6 @@ export async function disableDeployment(
   reason?: string
 ): Promise<{ disabled: boolean }> {
   return apiPost<{ disabled: boolean }>(d(`/live/deployments/${id}/disable`), { reason: reason ?? null }, LIVE_MUTATION);
-}
-
-export async function haltDeployment(
-  id: string,
-  reason?: string
-): Promise<{ halted: boolean }> {
-  return apiPost<{ halted: boolean }>(d(`/live/deployments/${id}/halt`), { reason: reason ?? null }, LIVE_MUTATION);
 }
 
 // Confirm before send (daemon spec A11): the held lists, and the person's yes or no.

@@ -61,9 +61,9 @@ interface Props {
   onEngineOptionChange?: (key: string, value: unknown) => void;
   /** The script names no data and no default data is set: runs wait for it. */
   needsData?: boolean;
-  /** Paper trade the tested script; `paperWaits` says what is missing first. */
-  onPaper?: () => void;
-  paperWaits?: string | null;
+  /** Let the tested script trade; `tradeWaits` says what is missing first. */
+  onTrade?: () => void;
+  tradeWaits?: string | null;
   /** Open the default-data setting. */
   onSetData?: () => void;
 }
@@ -74,7 +74,7 @@ export default function RtsToolbar({
   title, originPath, saving, running, onRun, onReport, hasScan, hasSignal, onToggleFocus, toggleLabel = "Hide editor",
   fileSaveState, fileSaveError, encoding, onSave, runOnSave = false, onRunOnSaveChange,
   onHistory,
-  engineOptions, onEngineOptionChange, needsData = false, onSetData, onPaper, paperWaits,
+  engineOptions, onEngineOptionChange, needsData = false, onSetData, onTrade, tradeWaits,
 }: Props) {
   const state = fileSaveState ? SAVE_STATE[fileSaveState] : null;
   const [more, setMore] = useState(false);
@@ -149,16 +149,16 @@ export default function RtsToolbar({
           {label}
         </button>
       ))}
-      {onPaper && (
+      {onTrade && (
         <button
           type="button"
-          onClick={onPaper}
-          disabled={running || !!paperWaits}
-          title={paperWaits ?? "Prepare this tested script for a paper account. Nothing trades until you start it."}
-          data-testid="rts-paper"
+          onClick={onTrade}
+          disabled={running || !!tradeWaits}
+          title={tradeWaits ?? "Let this tested script trade. It shows what comes first; nothing starts before your yes."}
+          data-testid="rts-trade"
           className={BUTTON}
         >
-          Paper trade this
+          Trade
         </button>
       )}
       {REPORTS.filter(({ view }) => hasSignal || view !== "signal").map(({ view, label, title }) => (

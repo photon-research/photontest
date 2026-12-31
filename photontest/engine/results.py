@@ -172,8 +172,9 @@ def empty_days_line(strategies: Any, data: Any) -> str | None:
 
 def dropped_entries_lines(rows: Any) -> list[str]:
     """That notice as the rows of a result carry it, once, and the other notices about the run's data."""
-    return list(dict.fromkeys(str(event["message"]) for row in rows or () for event in
+    said = list(dict.fromkeys(str(event["message"]) for row in rows or () for event in
                               row.get("warning_events") or row.get("engine_warning_details") or () if event.get("handler") in ("dropped_entries", "data_notice")))
+    return said + list(dict.fromkeys(row["tests_only"] for row in rows or () if row.get("tests_only")))
 
 
 def python_dropped_entries_event(portfolio: Any, state: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -772,6 +773,27 @@ def _realtest_shared_context(inputs: ResultInputs) -> dict[str, Any] | None:
     }
 
 
+def realtest_period_profit(inputs: Any, ctx: Mapping[str, Any], si: int) -> tuple[np.ndarray, np.ndarray]:
+    """Strategy ``si``'s profit in dollars after costs at each bar, and the money its row stood at the bar before."""
+    capital, real, account_previous, flows = ctx["capital"], ctx["real"], ctx["account_previous"], ctx["flows"]
+    starts, owner_flows = ctx["starts"], ctx["owner_flows"]
+    native_start = float(starts[si] + ctx["offset"][si])
+    net = np.asarray(inputs.strategy_net_equity_curves[:, si], dtype=float)
+    previous = np.r_[starts[si], net[:-1]]
+    if real == [si] and abs(native_start - capital) <= 1e-9 * max(1.0, abs(capital)):
+        # The sole real strategy owns the account: its row is the account, including
+        # account-owned interest (native interest_margin, sole_stock_pct_comp).
+        return ctx["account"] - account_previous - flows - ctx["owner_total"], account_previous
+    profits = net - previous - (0.0 if owner_flows is None else owner_flows[:, si])
+    if inputs.has_strategy_cash and si in real:
+        # The driver assigns the rounding remainder to the final real sleeve.
+        share = flows / len(real)
+        if si == real[-1]:
+            share = flows - share * (len(real) - 1)
+        profits = profits - share
+    return profits, previous
+
+
 def _realtest_metadata_from_inputs(inputs: ResultInputs, result, members, combined=False, _shared: dict[str, Any] | None = None):
     """Derive native reporting periods from completed net curves; sizing is untouched."""
     strategies = inputs.strategies
@@ -780,7 +802,6 @@ def _realtest_metadata_from_inputs(inputs: ResultInputs, result, members, combin
         return
     capital = ctx["capital"]
     starts = ctx["starts"]
-    real = ctx["real"]
     offset = ctx["offset"]
     native_start = capital if combined else float(starts[members[0]] + offset[members[0]])
     flag = any(bool(strategies[i]['realtest_compounded']) for i in members)
@@ -789,27 +810,13 @@ def _realtest_metadata_from_inputs(inputs: ResultInputs, result, members, combin
     account_previous = ctx["account_previous"]
     flows = ctx["flows"]
     # CashList amounts are in their owner's curve and the account; no period profit (native wave_v/cashlist).
-    owner_flows = ctx["owner_flows"]
     owner_total = ctx["owner_total"]
     if combined:
         profits = account - account_previous - flows - owner_total
         allocations = account_previous if flag else np.full(len(account), native_start)
     else:
         si = members[0]
-        net = np.asarray(inputs.strategy_net_equity_curves[:, si], dtype=float)
-        previous = np.r_[starts[si], net[:-1]]
-        profits = net - previous - (0.0 if owner_flows is None else owner_flows[:, si])
-        if real == [si] and abs(native_start - capital) <= 1e-9 * max(1.0, abs(capital)):
-            # The sole real strategy owns the account: its row is the account, including
-            # account-owned interest (native interest_margin, sole_stock_pct_comp).
-            previous = account_previous
-            profits = account - account_previous - flows - owner_total
-        elif inputs.has_strategy_cash and si in real:
-            # The driver assigns the rounding remainder to the final real sleeve.
-            share = flows / len(real)
-            if si == real[-1]:
-                share = flows - share * (len(real) - 1)
-            profits = profits - share
+        profits, previous = realtest_period_profit(inputs, ctx, si)
         allocations = _sizing_money(inputs, si, previous, account_previous, offset[si], dd_flag)
         if allocations is None:
             allocations = previous + offset[si]

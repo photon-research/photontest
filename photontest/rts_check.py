@@ -761,7 +761,9 @@ def unknown_variable_diagnostics(index: SourceIndex, config: dict[str, Any], col
               for _, tree in trees for node in walk(tree) if isinstance(node, (Compare, FuncCall))]
     symbols = unresolved & {part.name.casefold() for parts in beside if any(getattr(part, "name", "") == "__rts_symbol" for part in parts)
                             for part in parts if isinstance(part, Variable)}
-    unknown = symbols | {name for name in unresolved if not known_word(name)
+    # Words of RealTest that are no value here, on either engine; the source spells them.
+    no_value = {"obv": "OBV needs a length: OBV(20)", "dayofyear": "There is no DayOfYear. Use Month and Day, or Week"}
+    unknown = symbols | {name for name in unresolved if name in no_value or not known_word(name)
                          and not name.startswith(tuple(f"{node.casefold()}_" for node in refused_nodes))}
     names = {*(entry.key or entry.name for entry in index.entries), *map(str.casefold, columns), *_RTS_RESERVED_ITEM_NAMES}
     found = []
@@ -771,7 +773,7 @@ def unknown_variable_diagnostics(index: SourceIndex, config: dict[str, Any], col
         marked = {id(node.args[0]) for node in nodes if isinstance(node, FuncCall) and node.name.casefold() == "extern"
                   and len(node.args) == 1 and str(getattr(node.args[0], "name", "")).casefold() in strategies}
         found += [token_location(index, path, name).diagnostic(
-                      "error", "script.unknown_name", f"{path}: Unknown variable '{name}'" + (
+                      "error", "script.unknown_name", f"{path}: " + (no_value.get(name.casefold()) or f"Unknown variable '{name}'") + (
                           f". Did you mean ${name.upper()}?" if name.casefold() in symbols else _near(name, names)) + index.copy_suffix(path))
                   for name in sorted({node.name for node in nodes if isinstance(node, Variable) and id(node) not in marked
                                       and node.name.casefold() in unknown})]

@@ -36,7 +36,7 @@ def _strategy(name="hold", **overrides):
 def _orders(strategies, frame, *, core, **options):
     orders = emit_next_bar_orders(strategies, frame, 100_000., _realtest_options(core=core, **options))
     for item in result_items(orders.result):
-        assert item.get("core_path", "python") == ("rust" if core == "rust_only" else "python")
+        assert item.get("core_path", "python") == ("rust" if core in ("rust", "rust_only") else "python")
     return orders
 
 
@@ -553,15 +553,11 @@ def test_step_session_refuses_by_name():
         step.advance(dates[-1])
 
 
-@pytest.mark.parametrize("core", [None, "rust"])
-def test_orders_uses_python_without_a_strict_rust_request(core):
+def test_orders_run_on_rust_when_asked_without_strict():
     frame, _ = _frame()
-    orders = _orders([_strategy()], frame, core=core)
+    orders = _orders([_strategy()], frame, core="rust")
     item = result_items(orders.result)[0]
-    if core == "rust":
-        assert item["core_fallback"]["reason"] == "next-bar orders run on the Python engine"
-    else:
-        assert "core_fallback" not in item
+    assert item["core_path"] == "rust" and "core_fallback" not in item
 
 
 def test_ordinary_backtest_keeps_end_liquidation():

@@ -112,18 +112,9 @@ class LibraryService:
 
     @staticmethod
     def _write_quickstart_prices(folder: Path, script_name: str) -> None:
-        """The prices a first-run script reads, when they are not in ``folder`` yet: synthetic, or from Yahoo Finance."""
-        from photontest import quickstart as demo
-
-        if script_name != STARTER_SCRIPT:
-            if not (folder / demo.DATA_FILE).is_file():
-                try:
-                    demo.data.download(folder / demo.DATA_FILE)
-                except demo.QuickstartDataError as exc:
-                    raise ValueError(f"Its prices could not be downloaded. Try again later. {exc}") from exc
-            return
+        """The synthetic prices the first script reads, when they are not in ``folder`` yet. The other one reads Yahoo's by itself."""
         data = folder / STARTER_DATA
-        if not data.exists():
+        if script_name == STARTER_SCRIPT and not data.exists():
             from photontest.data_sources.public_demo import daily_demo
 
             frame = daily_demo("2015-01-01", "2024-12-31").reset_index()

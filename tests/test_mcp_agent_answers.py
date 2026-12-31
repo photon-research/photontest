@@ -198,6 +198,7 @@ def test_write_script_new_file_gets_the_usual_mode(server, root):
 
 def test_rts_profile_shows_and_allows_only_script_tools(root, monkeypatch):
     monkeypatch.setattr(DeskBridge, 'discover', lambda: None)
+    monkeypatch.setattr('photontest_mcp.server._LIVE_CLIENT_INSTALLED', False)
     rts = PhotonTestMCPServer(profile='rts', sharing_enabled=True)
     assert {tool['name'] for tool in rts.get_tool_definitions()} == RTS_PROFILE_TOOLS
     refused = rts.handle_tool_call('list_portfolios', {})

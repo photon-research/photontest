@@ -37,12 +37,14 @@ from photontest.account_models import (
 )
 from photontest.bar_context import compute_session_ids
 from photontest.dsl_strategy_adapter import DSLStrategyAdapter
+from photontest.engine.group_limits import unkept_group_limits
 from photontest.engine.options import (
     refuse_point_value_conflict,
     resolve_backtest_point_value,
     resolve_cache_build_options,
     validate_photon_options,
 )
+from photontest.engine.rust import dispatch
 from photontest.python_strategy import (
     PythonStrategy,
     PythonStrategyCancelledError,
@@ -903,6 +905,15 @@ def run_backtest_protocol(
             "through the engine directly or use an all-Python portfolio."
         )
 
+    if dispatch._core(opts) == "rust_only":
+        raise dispatch.RustFallbackRefused(f"core='rust_only': {dispatch.PYTHON_STRATEGY}")
+    for key, name in (("currency", "Currency"), ("idle_cash", "IdleCash"), ("shrink_to_fit", "ShrinkToFit")):
+        if opts.get(key) not in (None, ""):
+            raise ValueError(f"{name} ({key}) runs on the Rust core only, and a Python strategy runs on the Python engine: "
+                             "leave it out")
+    if unkept := unkept_group_limits(protocol_list, opts):
+        raise ValueError("; ".join(unkept))
+
     boundary = str(
         opts.get("python_worker_boundary")
         or getattr(df_or_cache, "python_worker_boundary", None)
@@ -1130,6 +1141,9 @@ def _run_python_path(
     for result in results:
         for key, value in input_temporal.items():
             result.setdefault(key, value)
+        result["core_path"] = "python"
+        result["warning_events"] = [*(result.get("warning_events") or ()), {
+            "stage": "info", "handler": "data_notice", "exception_type": "Info", "message": dispatch.PYTHON_STRATEGY}]
         result["input_manifest"] = dict(input_manifest)
         result["python_execution_contracts"] = python_execution
         result["python_worker_boundary"] = str(

@@ -46,7 +46,7 @@ Two rules of thumb:
 | `photontest -orders SCRIPT` | not offered | Writes tomorrow's orders as a file. It never sends an order to a broker. See "The order sheet" below. |
 | `photontest rt-audit SCRIPT` | `audit_realtest_script` (`--profile full`) | Reads the script without running it and lists every finding: `first-class`, `translated`, `recipe-required`, `live-rejected`, `unsupported`. It exits with code 2 when anything is `unsupported`. Add `--json` for machine-readable output. |
 | `photontest -check SCRIPT` | `check_script` | Checks the script without data and prints each problem as `FILE:LINE:COL: error: message`. What the Rust core cannot run yet depends on the data, so `-check` does not see it: `-test --core rust_only` stops at the first such reason before it simulates any trading, and a plain `-test` prints the reason on stderr the moment it falls back to the slower Python engine. |
-| `photontest -check SCRIPT --live` (PhotonTest) | not offered | Says whether live can read the script: every item that live refuses, with its line and what to write instead, or what it may buy. The start still tests it on today's prices and looks at the account. It needs no account and no keys. A script without an `AccountType` is also tested on Yahoo's prices, to see whether it borrows. |
+| `photontest -check SCRIPT --live` (PhotonTest) | not offered | Says whether live can read the script: every item that live refuses, with its line and what to write instead, or what it may buy. The start still tests it on today's prices and looks at the account. It needs no account, no keys and no prices. |
 | `photontest expand SCRIPT` (PhotonTest) | not offered | Prints the script with its PhotonTest shorthand (`Ensemble`, `Hold`, `Symbols`, `Filter`, `Default`, `Budget`, `Using: @Group`) written out as plain RTS, for Test mode. See "Expanding a script" below. |
 
 **Every evening.** `photontest evening` makes the same sheet from what you really hold, and asks what happened to the last
@@ -251,6 +251,9 @@ Strategy: AnyBar
 - `BarTimes` says whether a bar's time is its `Start` or its `End` (the default).
 - `CSVDateFmt: MDY` or `DMY`, `CSVDelim` (`Comma`, `Semicolon`, `Tab`) and `CSVNumFmt` (`Point`,
   `Comma`) describe the file. `IncludeList`, `ExcludeList`, `NoWeekends` and `RemoveLatest` filter it.
+- Formulas can read the lists: `IncludeList: nasdaq.txt {"Nasdaq"}` names one, `InList("Nasdaq")` or `InList(1)` is 1 for its symbols, and
+  `ListNum` is the number of the first list that holds the symbol. A list has no dates. With today's members of an index old results look too
+  good: the stocks that were thrown out are missing.
 - Import `StartDate` and `EndDate` crop the history read from the file. Rows before the test start
   still warm up the indicators.
 - `SaveAs`, `AlwaysImport` and `LogFile` do nothing: PhotonTest reads the CSV itself at every run and writes no log of it.
@@ -1101,9 +1104,10 @@ is not listed and you are not sure, run the script: an unknown function stops th
 
 | Group | Functions |
 |---|---|
-| Averages | `MA`, `EMA`, `WMA`, `DEMA`, `HMA`, `Avg(x, n)` |
+| Averages | `MA` (also written `SMA`), `EMA`, `WMA`, `DEMA`, `HMA`, `Avg(x, n)` |
 | Change and momentum | `ROC`, `PctChg`, `RSI`, `MACD(12, 26)`, `Stoc(14, 3)`, `ADX`, `CCI` |
-| Range and volatility | `ATR`, `StdDev`, `HVol(n, periods_per_year)` |
+| Range and volatility | `ATR`, `StdDev`, `HVol(n, periods_per_year)`, `SuperTrend(10, 3)`, `KCTop(20, 2)`, `KCBot(20, 2)` |
+| Volume | `OBV(20)`, `CMF(20)`, `MFI(14)`, `ADL`, `PVT` |
 | Highs and lows | `Highest`, `Lowest`, `HHV`, `LLV`, `Peak`, `Trough` |
 | Windows | `Sum`, `Median`, `Product`, `Rank`, `PercentRank`, `Slope`, `LinReg`, `Correl` |
 | Counting | `Cross(a, b)`, `CountTrue(cond, n)`, `TrueInRow(cond, n)`, `SumSince(cond, x)`, `WhenTrue(cond, x)` |
@@ -1404,6 +1408,9 @@ Notes on the common ones:
   hold a few symbols only, give the others the target 0. A target below 0 is a short. Targets are sized on the account
   and trade whole shares, so another `Allocation`, `Compounded: False` or a `QtyRound` other than 0 or 1 stops too. Every
   symbol that is due trades on the same day; `MaxPerTurn` does not change that, as in RealTest.
+- A target of `NaN` leaves the symbol as it is. That gives a no-trade band: `Quantity: IF(Abs(20 - 100 * Shares * C / S.Equity) > 2, 20, NaN)`
+  buys 20 percent and trades again only when the position is more than 2 points away from it. In a target formula `Shares` is the
+  held number (never below 0, a short has `Side` -1). Beside another strategy, with `StartPercent` below 100 or with a `BarSize` of its own, it runs on the slower engine.
 - `TargetNextOpen:` and `TargetThisClose:` (PhotonTest extension, Rust core, backtests) give a `DynamicSizing: True`
   strategy two targets: the one it trades to at the next open (missing = hold through the open) and the one at this
   close. Give both or neither; `Quantity`, `EntryTime` and `ExitTime` are then not used. `QtyType: Weight` (also an
@@ -1415,7 +1422,8 @@ Notes on the common ones:
 - `Slippage` is in price points: money per share or contract, a number or a formula.
 - Leaving out `MaxPositions` means no limit on the number of positions.
 - A strategy with its own `BarSize` decides on that bar size, for example a daily strategy in an
-  hourly test. `BarsHeld` then counts that strategy's bars.
+  hourly test. `BarsHeld` then counts that strategy's bars. `Weekly` and `Monthly` work on daily bars and on bars inside
+  the day; they trade at the market, without stops and limits.
 
 ```rts
 Strategy: Sized
@@ -1449,6 +1457,11 @@ Strategy: Sized
 - `ExitLimitTime` and `ExitStopTime` set when a target or stop is checked: `Intraday` (the
   default), `ThisClose`, `NextOpen` or `NextClose`.
 - `FillPrice` in `ExitStop` and `ExitLimit` is the price paid, from the day of the buy on.
+- A trailing stop is `ExitStop: Highest(H, BarsHeld) * 0.97`, or shorter `HighSinceEntry * 0.97`; for a short `Lowest(L, BarsHeld) * 1.03`. It starts at
+  the price paid: on the day of the buy the stop stands 3 percent from there, from the next day on it follows the highest high since the buy.
+  `HHV`, `LLV` and the closes (`Highest(C, BarsHeld)`) work alike. Any other window over `BarsHeld`, such as `StdDev(C, BarsHeld)`, is empty on
+  the day of the buy and stops the test. Write the stop into `ExitStop` itself, not into a `Library` item, and without `[1]`. With an entry
+  at the close the first window is the day of the buy itself, its high before the buy included; write `HighSinceEntry` to start at the price paid.
 - A price that is `NaN` (not available) places no order. It is not a market order.
 - A price of exactly 0 is no price.
 - `{TIF: Day}` after a price keeps the order working for the rest of the session. The default is
@@ -1479,9 +1492,12 @@ Strategy: Breakout
 ## 10. Groups of strategies
 
 `StatsGroup: Name` lists strategies with `Using:` (one line or several) and puts shared limits on them. `Combined:` puts
-limits on all strategies together. Supported limits include `MaxPositions`, `MaxSameSym` and the
-exposure and investment caps (`MaxExposure`, `MaxInvested`, `MaxLongExp`, `MaxShortExp` and so on).
+limits on all strategies together. Supported limits include `MaxPositions`, `MaxSameSym`, `MaxSameCat`
+(positions per `Category`, such as a sector), `MaxCatExp` and `MaxCatInv` (money per `Category`) and the exposure and investment caps (`MaxExposure`, `MaxInvested`, `MaxLongExp`, `MaxShortExp` and so on).
 A limit PhotonTest does not support is refused by name.
+
+`MaxSameSym: 1` allows one strategy of the group in a stock at a time. With `DynamicSizing` strategies the one that holds the stock may still
+change its size or sell; another may buy it at its next decision after the sale.
 
 `Benchmark: Name` defines a strategy that runs apart from the account, for comparison.
 
@@ -1524,7 +1540,7 @@ table is generated from the registry `photontest/rts_additions.py`.
 | Dividends | setting | None: needs the PhotonTest engine | `Dividends: True` pays the data's dividend column (cash per share) on each ex-date: a long receives shares times the dividend and a short pays it. Engine option `corporate_action_policy`. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | IdleCash | setting | None: needs the PhotonTest engine | `IdleCash: TBill` pays interest on the cash no position uses, at the yield of the 13-week US Treasury bill (free from Yahoo, `^IRX`) of the day before. `TBill - 0.5` pays half a percent a year less, and `4` pays a fixed 4 percent a year. The interest is in the account's curve and has its own line in the report. Strategies need no `Compounded: True`. Tests only: live, the broker pays its own interest. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | CurrencyCost | setting | None: needs the PhotonTest engine | `CurrencyCost: 3` beside `Currency`: each purchase and sale in another currency than the account's costs 3 basis points of its amount, added to the commission. Without the line changing money is free. Rust core only. See [more](RTS_LANGUAGE.md#an-account-in-another-currency). |
-| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
+| ShrinkToFit | setting | None: needs the PhotonTest engine | `ShrinkToFit: 25`: an entry that would break a `Combined` exposure cap (`MaxSymExp`, `MaxExposure`, `MaxNetExp`, `MinNetExp`) is cut to the room left under it instead of dropped. The room counts the positions and every working order. The order never gets bigger than its `Quantity`, and it is still dropped when the room is below the given percent of it. Without the line an order that does not fit is dropped whole. Rust core only; paper and live run it too. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | TaxRates | setting | None: needs the PhotonTest engine | `TaxRates: 37, 20` also shows the results after tax: 37 percent on gains held up to one year, 20 percent on longer ones. `TaxRates: 25` is one rate for all. No trade and no other number changes. See [more](RTS_LANGUAGE.md#after-tax-photontest). |
 | Budget | statsgroup field | Shorthand: imported as plain RealTest text | `Budget: 40` on a StatsGroup scales each member's sizing rule to 40 percent: its `Quantity` becomes `(q) * (40 / 100)` at import, and so do the targets of a weights strategy. It reserves no capital; caps and statistics stay book-relative. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |
 | MaxFillExp | statsgroup field | None: needs the PhotonTest engine | `MaxFillExp: 12.5` on a StatsGroup (or `Combined`) caps the members' open positions plus each new fill at 12.5 percent of equity, checked when an entry fills, not when its order is placed: resting orders never count, and fills in one bar see each other. A fill that does not fit is refused (`max_fill_exposure`). Held positions count at the decision close, this bar's fills at their fill price. Rust core only; live and paper trading refuse it. See [more](PHOTONTEST_AND_REALTEST.md#2-only-in-photontest). |

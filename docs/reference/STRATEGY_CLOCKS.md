@@ -56,7 +56,8 @@ weekly = AdvancedStrategy(
 ## Refused forms
 
 The accepted order slice is market orders using `this_close` or `next_open`. Non-daily
-`entry_limit`, `entry_stop`, `exit_limit`, and `exit_stop` fail before execution. Intraday base data,
+`entry_limit`, `entry_stop`, `exit_limit`, and `exit_stop` fail before execution. Intraday base data
+(write `decision_timeframe='1w'` or `'1mo'` there; a script's `BarSize: Weekly` does it by itself),
 quarterly/yearly clocks, mixed calendars, `CalendarSym`, special holiday/early-close
 inference, and explicit nested timeframe forms are outside the contract.
 

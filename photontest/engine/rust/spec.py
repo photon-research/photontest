@@ -24,7 +24,8 @@ from photontest.engine.driver_runtime import (RT_INTRADAY_EQUITY_READS, coerce_r
                                            perpetual_funding_without_rates)
 from photontest.engine.strategy_numbers import (BOOK_OFFSET_MAX_BARS, LAGGED_STATISTIC_MAX_BARS, LAGGED_STATISTICS,
                                                  OWNER_CASHLIST_EQUITY_SERIES, STATISTIC_SERIES)
-from photontest.engine.rust.dispatch import ORDERS_STEP_INPUTS, RustUnsupported
+from photontest.engine.group_limits import CAP_ALIASES
+from photontest.engine.rust.dispatch import ORDERS_STEP_INPUTS, RustUnsupported, not_live
 from photontest.expr_ast import Expr
 from photontest.order_timing import normalize_exit_rule_time
 
@@ -103,6 +104,9 @@ _GROUP_CAP_FIELD_NAMES = tuple(f"group_{cap}" for cap in _GROUP_CAP_KEYS)
 _GROUP_BOOK_CAPS = ("max_positions", "max_new_positions", "max_gross_exposure", "max_net_exposure",
                     "min_net_exposure", "max_invested", "max_long_invested", "max_short_invested", "max_long_exposure",
                     "max_short_exposure")
+# dollars counted at the order, never on a target or a pyramid
+_ORDER_BOOK_CAPS = ("max_new_invested", "max_new_exposure", "max_net_invested", "min_net_invested",
+                    "max_category_exposure", "max_category_invested")
 for _cap in _GROUP_CAP_KEYS:  # a formula group cap reads what a MaxNewPos rule reads
     _PORTFOLIO_READS[f"group_{_cap}"] = set(_PORTFOLIO_READS["max_new_positions"])
 # Row 7: a book-reading StatsGroup MaxEntries rule (strategy_numbers.max_entries_reads_book) reads the live book's
@@ -258,6 +262,8 @@ _ALLOWED_OPTIONS: dict[str, Any] = {
     "corporate_action_policy": {"none", "separate_actions", "separate_cash_actions", "raw_with_separate_actions"},
     "dividend_policy": {"none", "separate_actions", "separate_cash_actions", "raw_with_separate_actions"},
     "realtest_data_bindings": None,
+    "rt_ema_precision_pct": None,  # the import has written it into the calls
+    "include_lists": None,  # tagged lists: the shared session windows read them; InList reads the bindings
     "dataset_columns": None,  # close-only timing checks read it (compiler.reads_unopened_bar)
     "dataset_prices": None,  # Prices: provenance (the swap happens on the frame before the run)
     "min_order": {"specs"},  # MinOrder: specs: spec.min_order_nodes (engine.rs below_exchange_minimum)
@@ -327,6 +333,15 @@ _IGNORED_OPTION_PREFIXES = ("_", "phase_timing", "allocator_trace", "simulation_
                             "shared_indicators", "instrument_metadata_identity")
 
 
+# The driver's own defaults of options that validate_photon_options leaves out: written out they ask for nothing.
+_DRIVER_DEFAULTS = {
+    "fill_latency_bars": 0, "pyramid_trailing_stop_pct": 0.0, "alloc_base_mode": "portfolio_equity",
+    "alloc_minus_orders": False, "exposure_groups": [], "include_orders": False, "symbol_skip_mode": "warn",
+    "include_lists": {}, "strat_data": {}, "exit_stop_time": "intraday", "exit_limit_time": "intraday",
+}
+_LABELS = ("missing_data_policy", "split_policy")  # the driver reads neither: they only stand in the result's manifest
+
+
 def _check_options(options: Mapping[str, Any]) -> None:
     from photontest.engine.options import validate_photon_options
 
@@ -342,6 +357,8 @@ def _check_options(options: Mapping[str, Any]) -> None:
         if np.ndim(value) and hasattr(value, "__array__"):  # its comparison with the default is no yes or no
             raise RustUnsupported(f"option {key} given as a table is not supported yet")
         if value == defaults.get(key):
+            continue
+        if key in _LABELS or key in _DRIVER_DEFAULTS and value == _DRIVER_DEFAULTS[key]:
             continue
         if key == "max_net_exposure" and value == float("inf"):
             continue  # driver.py's default for an absent account net cap
@@ -639,8 +656,6 @@ def _check_price_orders(spec: Mapping[str, Any], data: Mapping[str, Any], core: 
 
         if not getattr(core, capability, False):
             refuse("need a newer Rust core build")
-        if not spec["realtest"] and stop_limit:
-            refuse("require the RealTest selector")
         # Row 36: a stop-limit takes the route of a single price order of its timing (a Day order, an AllowMissingBar
         # carry, an Intraday order on a managed clock) and its legs follow a split as [PY]'s working order
         # (pend_entry_stop_px / pend_entry_limit_px / ratio)
@@ -676,7 +691,7 @@ def _check_volume_caps(spec: dict[str, Any], data: Mapping[str, Any], core: Any,
         # price (the raw fill under rt_fillprice_pre_fee, else the execution fill); the core reserves it at the
         # order's anchor (engine.rs reservations), so a cap that reads the reservations can differ
         group_money = (*_ACCOUNT_CAP_KEYS, "max_gross_exposure", "max_long_exposure", "max_short_exposure",
-                       "max_symbol_exposure", "min_free_cash", "max_new_invested", "formula_caps")
+                       "max_symbol_exposure", "min_free_cash", *_ORDER_BOOK_CAPS, "formula_caps")
         reserving_caps = (any(cap is not None for cap in (*spec["account_caps"], *spec["exposure_caps"]))
                           or spec.get("max_leverage") is not None
                           or (not spec["allow_negative_free_cash"]
@@ -719,9 +734,10 @@ def _check_sqrt_impact(spec: Mapping[str, Any], data: Mapping[str, Any], core: A
         raise RustUnsupported("price_on_market='close' needs a newer Rust core build")
     if spec["fee_bps"] > 0.0 and not getattr(core, "supports_fee_bps", False):
         raise RustUnsupported("fee_bps needs a newer Rust core build")
-    if spec["sqrt_impact_coef"] <= 0.0 and not spec["impact_model"]:
+    if spec["sqrt_impact_coef"] <= 0.0 and not spec["impact_model"] and spec["event_costs"][1] <= 0.0:
         return
-    label = "slippage_model='sqrt_impact'" if spec["sqrt_impact_coef"] > 0.0 else "impact_model"
+    label = ("slippage_model='sqrt_impact'" if spec["sqrt_impact_coef"] > 0.0 else
+             "impact_model" if spec["impact_model"] else "event_realism_participation_bps")
     if not getattr(core, "supports_volume_shapes", False) or (
             spec["impact_model"] and not getattr(core, "supports_impact_model", False)):
         raise RustUnsupported(f"{label} needs a newer Rust core build")
@@ -759,8 +775,15 @@ _TARGET_POSITION_ITEM_OPS = {
 }
 
 
-def _lower_target_position_reads(strategy: Any, program: Any, root: int, names: set[str]) -> int:
-    """Lower the scoped sum only in the target quantity's graph, even if another field shares the original nodes."""
+#: The no-trade band, IF(Abs(20 - 100 * Shares * C / S.Equity) > 2, 20, NaN): in the target formula of the one strategy that
+#: owns the account, Shares is the held position and S.Equity the account's equity, both from the decision's book.
+_ONE_OWNER_READS = {"position:shares": "position:position_shares", "portfolio:ownequity": "portfolio:equity",
+                    "portfolio:accountequity": "portfolio:equity"}
+
+
+def _lower_target_position_reads(strategy: Any, program: Any, root: int, names: set[str], one_owner: bool) -> int:
+    """Lower the scoped sum and the one owner's reads only in the target quantity's graph, even if another field shares the
+    original nodes."""
     from dataclasses import replace
 
     from photontest.engine.rust.lower import Node
@@ -768,8 +791,10 @@ def _lower_target_position_reads(strategy: Any, program: Any, root: int, names: 
     @functools.cache
     def visit(ident: int) -> int:
         node = program.nodes[ident]
-        if "portfolio" not in program.flags[ident] or node.op == "offset":
+        if not program.flags[ident] & {"position", "portfolio"} or node.op == "offset":
             return ident
+        if one_owner and node.op in _ONE_OWNER_READS:
+            return program.add(replace(node, op=_ONE_OWNER_READS[node.op]), program.flags[ident])
         if node.op == "fn:extern@":
             if len(node.args) != 1 or (item := program.nodes[node.args[0]]).op != "fn:positionsum":
                 return ident
@@ -836,7 +861,8 @@ def _target_scope_reads(program: Any, root: int) -> set[str]:
 
 
 def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any], resolved: Mapping[str, Any],
-                 spec_obj: dict[str, Any], data: Mapping[str, Any], source: Any, core: Any) -> None:
+                 spec_obj: dict[str, Any], data: Mapping[str, Any], source: Any, core: Any,
+                 legacy_clocks: bool = False) -> None:
     """E7, target mode slice 1 (docs/specs/RUST_CORE_SEMANTICS.md): the per-strategy and portfolio target inputs
     ([PY] core/program.py _targets). Every shape outside the slice refuses here by name."""
     targets = [si for si, st in enumerate(strategies) if _is_target(st)]
@@ -876,15 +902,14 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
         if (value_caps or group.get("formula_caps")) and not getattr(core, "supports_target_group_value_caps", False):
             raise RustUnsupported("target mode: StatsGroup MaxSymbolExposure, MinFreeCash and formula caps need a newer "
                                   "Rust core build (rebuild the Rust core)")
-        if group.get("max_same_symbol"):
-            refuse(f"StatsGroup {name!r} MaxSameSymbol with a target member")
-        if group.get("max_new_invested") is not None:
-            # [PY] compiler.py raises: max_new_invested does not support target/DynamicSizing
-            refuse(f"StatsGroup {name!r} MaxNewInv with a target member")
+        for key in _ORDER_BOOK_CAPS:
+            if group.get(key) is not None:
+                # [PY] compiler.py raises: these caps do not support target/DynamicSizing
+                refuse(f"StatsGroup {name!r} {key} with a target member")
         # A group's caps over target and other members would need one shared book across the target batches and the
         # ordinary allocator (its queued close orders, a tracker's own count, a slot a target fill frees): refused.
         book_caps = (any(group.get(key) is not None for key in (*caps, "max_symbol_exposure", "min_free_cash"))
-                     or group.get("formula_caps"))
+                     or group.get("formula_caps") or group.get("max_same_symbol"))
         if book_caps and any(si not in targets for si in group["members"]):
             refuse(f"StatsGroup {name!r} caps over target members beside ordinary (order-mode) members, a rules "
                    "sleeve and a target sleeve in one group,")
@@ -905,11 +930,6 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
                               "(rebuild the Rust core)")
     if resolved.get("slippage_model") == "sqrt_impact" and not getattr(core, "supports_volume_shapes", False):
         raise RustUnsupported("target mode: slippage_model='sqrt_impact' needs a newer Rust core build")
-    # R2.9: a target quote and liquidation do not carry their net shares through the fee and impact stages yet
-    if spec_obj.get("impact_model"):
-        refuse("impact_model")
-    if spec_obj.get("fee_bps", 0.0) > 0.0:
-        refuse("fee_bps")
     if resolved.get("beta_policy") or options.get("beta_policy"):
         refuse("beta_policy")
     if data.get("coarse") is not None:
@@ -970,6 +990,9 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
     # (target.rs boundary); a test-clock target beside it decides on every row. Named or native clocks stay refused
     # (a Daily NextClose refuses in portfolio_spec; [PY] raises on a Weekly one).
     for si, row in enumerate(spec_obj["strategies"]):
+        if legacy_clocks and si not in targets and not getattr(strategies[si], "is_tracker", False):
+            # an ordinary Weekly or Monthly strategy of a Daily test decides on its bars; the others keep the plain daily path
+            continue
         if si not in targets and (spec_obj.get("clock_managed") or row.get("daily") or row.get("weekly")
                                   or row.get("scheduled")):
             # an ordinary or tracker strategy on the managed-clock path beside target sleeves is not proven yet (also
@@ -981,19 +1004,6 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
                 row.get("daily") or row.get("weekly")):
             # an event owner decides on the test clock's rows (stage 1a); one on its own Daily/Weekly clock is unproven
             refuse(f"{names[si]}: event-timed targets (target_events) on a strategy clock")
-    # KNOWN_BUGS Target-Close-Order-1 (Rust first): [PY] runs the NextClose and ThisClose target batches before the
-    # bar's intrabar stop and limit exits of ordinary sleeves, the core after them, so a close decision and its fill
-    # check read a different book when such an exit fills earlier in the bar. Refused (Python runs it) until fixed.
-    close_targets = [names[si] for si in targets
-                     if str(strategies[si].entry_time or "next_open") in ("this_close", "next_close")]
-    intrabar_exits = any(
-        si not in targets and not getattr(st, "is_tracker", False)
-        and any(level in spec_obj["strategies"][si]["fields"]
-                and getattr(st, f"{level}_time", None) in (None, "intraday") for level in ("exit_stop", "exit_limit"))
-        for si, st in enumerate(strategies))
-    if close_targets and intrabar_exits:
-        raise RustUnsupported(f"{close_targets[0]}: a close-time target sleeve beside an ordinary sleeve's intrabar "
-                              "stop/limit exits is not supported yet")
     for si, st in enumerate(strategies):
         row = spec_obj["strategies"][si]
         table = row["fields"]
@@ -1081,7 +1091,10 @@ def _target_spec(strategies: list[Any], program: Any, options: Mapping[str, Any]
         if "slippage" in table and str(getattr(st, "slippage_mode", "price")).strip().lower() == "price" \
                 and all(node.op in fill_ops for node in _descendants(program, table["slippage"])):
             allowed.add("slippage")
-        outside = sorted(set(table) - allowed)
+        # OpenSlip and CloseSlip price an opening fill; a target has no limit or stop fill for the other two
+        if routes := {"open_slip", "close_slip", "limit_slip", "stop_slip"} & set(table):
+            not_live("OpenSlip, CloseSlip, LimitSlip or StopSlip of a target strategy")  # an order sheet does not run them either
+        outside = sorted(set(table) - allowed - routes)
         if outside:
             refuse(f"{st.name}: {outside[0]}")
         if getattr(st, "strategy_score_ast", None) is not None or isinstance(getattr(st, "strategy_score", 0.0), str):
@@ -1392,7 +1405,7 @@ def _target_payload(raw: Mapping[str, Any], strategies: list[Any], data: Mapping
             eff_open = 0.0
             eff_reason = (reason if not ereason else
                           "account_model:short_exposure" if int(ereason) == r_no_short
-                          else f"stats_group_cap:{RT_GROUP_CAP_FIELDS[int(ereason) - 1]}")
+                          else f"stats_group_cap:{(*RT_GROUP_CAP_FIELDS, 'max_same_symbol')[int(ereason) - 1]}")
         else:
             eff_approved = approved
             eff_close = row[L.TA_CLOSE]
@@ -1759,9 +1772,7 @@ def _owner_flows(strategies: list[Any], program: Any, dates: Any, start_row: int
         if fee is None and cash is None:
             continue
         if any(_is_target(other) for other in strategies):
-            # a target sleeve plans from the account's cash, which an owner amount changes: not mirrored yet
-            raise RustUnsupported(f"{strategy.name}: FeesList / CashList in a book with a target-position strategy "
-                                  "is not supported yet")
+            not_live("a deposit, a withdrawal or a fee by date beside a target strategy")  # live, the money moves at the broker
         if orders:
             raise RustUnsupported(f"{strategy.name}: FeesList / CashList in Orders mode (live: step it on the "
                                   "Python core, portfolio_options.core: python)")
@@ -2173,7 +2184,7 @@ def _stats_groups(strategies: list[Any], options: Mapping[str, Any],
                      "maxlongexposure": "max_long_exposure", "maxshortexp": "max_short_exposure",
                      "maxshortexposure": "max_short_exposure",
                      # row 72 ([PY] compiler.py cap_aliases, a bounded cap)
-                     "maxnewinv": "max_new_invested", "maxnewinvested": "max_new_invested",
+                     **{alias: name for alias, name in CAP_ALIASES.items() if name in _ORDER_BOOK_CAPS},
                      # MaxFillExp and FillShrink (PhotonTest extension): checked at each member's entry fill
                      "maxfillexp": "max_fill_exposure", "maxfillexposure": "max_fill_exposure",
                      "fillshrink": "fill_shrink"}
@@ -2258,17 +2269,18 @@ def _stats_groups(strategies: list[Any], options: Mapping[str, Any],
                         raise RustUnsupported(f"StatsGroup {name!r}: MinFreeCash must be finite with the RealTest "
                                               "selector; the Python engine refuses the rest")
                 row[key] = floor
-            elif canonical == "max_new_invested":
-                # Row 72 ([PY] allocator.bounded_group_cap_headroom index 3): dollars this bar's admitted orders may
-                # hold at their order prices; [PY] raises on a formula, a non-finite or a negative value
+            elif canonical in _ORDER_BOOK_CAPS:
+                # Row 72 ([PY] allocator.bounded_group_cap_headroom index 0 to 3, 6, 7): what this bar's admitted orders
+                # may hold at their order prices, the group's net dollars and its dollars per Category; [PY] raises on
+                # a formula, a non-finite or (but for the net dollars) a negative value
                 try:
                     numeric = float(value)
                 except (TypeError, ValueError, OverflowError):
                     numeric = float("nan")
-                if not np.isfinite(numeric) or numeric < 0:
-                    raise RustUnsupported(f"StatsGroup {name!r}: max_new_invested must be a finite nonnegative number "
+                if not np.isfinite(numeric) or (numeric < 0 and "_net_" not in canonical):
+                    raise RustUnsupported(f"StatsGroup {name!r}: {canonical} must be a finite nonnegative number "
                                           "(the Python engine refuses the rest)")
-                row["max_new_invested"] = numeric
+                row[canonical] = numeric
             elif (canonical or key) in _GROUP_CAP_KEYS and isinstance(value, str) and not _is_number(value):
                 # A formula cap: the first member's lowered group_<cap> field, evaluated once per bar.
                 row.setdefault("formula_caps", {})[canonical or key] = resolved[0]
@@ -2419,7 +2431,7 @@ def _group_caps_enabled(groups: list[dict[str, Any]]) -> bool:
     for group in groups:
         if any(group.get(name) is not None and np.isfinite(float(group[name])) for name in RT_GROUP_CAP_FIELDS):
             return True
-        if any(group.get(key) is not None for key in ("min_free_cash", "max_symbol_exposure", "max_new_invested")):
+        if any(group.get(key) is not None for key in ("min_free_cash", "max_symbol_exposure", *_ORDER_BOOK_CAPS)):
             return True
         if group.get("formula_caps") or group.get("max_new_positions_strategy") is not None:
             return True
@@ -2656,6 +2668,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                     and not any(float(resolved.get(f"{route}_slip_bps") or 0.0) > 0.0
                                 for route in ("open", "close", "limit", "stop"))
                     and str(resolved.get("slippage_model") or "none") == "none" and not impact_model
+                    and not resolved.get("event_realism")
                     and not float(resolved.get("fill_price_round_step") or 0.0) > 0.0
                     and not resolved.get("rt_default_tick"))
 
@@ -2703,8 +2716,12 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             raise RustUnsupported("account min_free_cash with the sequential selector beside pyramiding, Reduce or "
                                   "target sleeves is not supported yet")
     groups = _stats_groups(strategies, options)
-    if not order_selector and any(group.get("max_same_category") is not None for group in groups):
-        raise RustUnsupported("StatsGroup MaxSameCat with the RealTest selector or target sleeves is not supported yet")
+    for si, strategy in enumerate(strategies):  # the default selector sizes a fraction again at its fill, after the limits admitted it
+        if order_selector and _qty_type(strategy) == "fraction" and _group_caps_enabled([g for g in groups if si in g["members"]]):
+            raise RustUnsupported(f"{strategy.name}: qty_type 'fraction' beside the limits of a StatsGroup needs selector_mode='realtest'")
+    if not order_selector and (capped := [group for group in groups if group.get("max_same_category") is not None]):
+        if any(_is_target(strategies[m]) for group in capped for m in group["members"]):
+            raise RustUnsupported("StatsGroup MaxSameCat with a target strategy in the group is not supported yet")
     daily_stats = any(node.op in _DAILY_STATISTICS - {"portfolio:rtwinamt"} for node in program.nodes)
     # [PY] driver.py's intraday set: the trade-count statistics keep RealTest's daily period (unsettled intraday)
     intraday_ok = ({"portfolio:rtwinamt", "portfolio:rtnetpctstddev", "portfolio:rtnumber", "portfolio:rtstartequity",
@@ -2745,10 +2762,12 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                 raise RustUnsupported("Offset over a position or portfolio value other than a book total "
                                       "(PositionSum/OrderSum) is not supported")
     strategy_names = {str(st.name).lower() for st in strategies}
+    owners = [st for st in strategies if not getattr(st, "is_tracker", False)]
+    one_owner = len(owners) == 1 and getattr(owners[0], "allocation", None) in (None, 0, 1)  # StartPercent: S.Equity is a part of the account
     for strategy, table in zip(strategies, program.strategies):
         for name in _TARGET_FORMULAS:  # an event owner's formulas are target quantity formulas
             if _is_target(strategy) and name in table:
-                table[name] = _lower_target_position_reads(strategy, program, table[name], strategy_names)
+                table[name] = _lower_target_position_reads(strategy, program, table[name], strategy_names, one_owner)
     group_names = {str(group["name"]).lower() for group in groups}
     group_sizes = {str(group["name"]).lower(): len(group["members"]) for group in groups}
     tracker_groups = {str(group["name"]).lower() for group in groups if len(group["members"]) > 1
@@ -2852,9 +2871,9 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         if selector == "sequential":
             # E2d: price orders, exit levels, trackers, literal MaxSetups and data-only SetupSkip run on the core
             qty_type = _qty_type(strategy)
-            # fraction: [PY] _fill_scheduled_py sizes each order at its fill from the cash left after the bar's earlier
-            # fills; the core sizes at allocation
-            if qty_type not in {"shares", "percent", "value", "money"} and not _is_target(strategy):
+            if qty_type == "fraction" and not _is_target(strategy):
+                not_live("QtyType fraction with the default selector")  # sized at the fill from the cash left; live sends the size before it
+            elif qty_type not in {"shares", "percent", "value", "money"} and not _is_target(strategy):
                 raise RustUnsupported(f"{strategy.name}: QtyType {qty_type} with the sequential selector is not "
                                       "supported yet")
             if ("quantity_expr" in table and not _is_target(strategy)
@@ -2953,7 +2972,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             if not pyramiding or si not in group["members"]:
                 continue
             if (group.get("max_entries_rule") is not None or group["max_symbol_exposure"] is not None
-                    or group["min_free_cash"] is not None or group.get("max_new_invested") is not None):
+                    or group["min_free_cash"] is not None or any(group.get(key) is not None for key in _ORDER_BOOK_CAPS)):
                 # [PY] compiler.py: bounded group caps and MaxEntries refuse aggregate pyramiding
                 raise RustUnsupported(f"{strategy.name}: pyramiding with StatsGroup MaxEntries or bounded caps (the "
                                       "Python engine refuses them)")
@@ -3251,10 +3270,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                 raise RustUnsupported(f"{strategy.name}: price_on_market='close' on a strategy clock, a Session or "
                                       "in Orders mode is not supported yet")
             if has_price_order and selector != "realtest":
-                # [PY] the sequential selector sizes an all-zero-leg (market) order at its decision close, the core at
-                # its fill bar's open
-                raise RustUnsupported(f"{strategy.name}: price_on_market='close' with a price order under the "
-                                      "sequential selector is not supported yet")
+                not_live("price_on_market='close' with a price order and the default selector")  # live sends no such order at the close
             if selector != "realtest" and any(getattr(other, "entry_time", None) in ("this_close", "next_close")
                                               for other in strategies):
                 # [PY] _fill_order_candidates puts this (NextOpen-class) entry before every ThisClose/NextClose
@@ -3310,13 +3326,16 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
                                       "(exit_stop_time / exit_limit_time) on a strategy clock or a Session (other "
                                       "than NextOpen on a Daily, native or Session clock), in target mode or "
                                       "Orders mode is not supported yet")
-        if (native_clock or clock not in ("", base)) and any(
-                op == "portfolio:cash" or op.startswith("portfolio:rt")
-                for name in max_new for op in _node_ops(program, table[name])):
-            # E0 review round 2, finding 2: the core reads the book at the member's decision close (entry_book_row),
-            # but Cash and the settled statistics at the previous base-bar close, which is newer for a carried entry
-            raise RustUnsupported(f"{strategy.name}: a MaxNewPos formula reading Cash or the equity statistics on a "
-                                  "coarser or named clock is not supported yet")
+        if native_clock or clock not in ("", base):
+            reads = {op for name in max_new for op in _node_ops(program, table[name])}
+            if "portfolio:cash" in reads:
+                # E0 review round 2, finding 2: the core reads the book at the member's decision close (entry_book_row),
+                # but Cash at the previous base-bar close, which is newer for a carried entry
+                raise RustUnsupported(f"{strategy.name}: a MaxNewPos formula reading Cash on a coarser or named clock is not "
+                                      "supported yet")
+            if any(op.startswith("portfolio:rt") for op in reads):  # on both cores as of the last closed bar of the test
+                # an order sheet, and so live, does not restore the statistics (S.DDPct)
+                not_live("a MaxNewPos formula reading the equity statistics in a strategy with its own BarSize")
         # [PY] compiler.py carry_missing (8c): a written AllowMissingBar carries an entry of the test's intraday bar size
         # (also on a named Session of that size); on other clocks only True takes the AllowMissingBar route.
         test_clock = base in INTRADAY and canonical_clock(strategy_clock(strategy) or base) == base
@@ -3362,16 +3381,21 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             # [PY] expression_preparation.py raises for a Weekly strategy's other timings (a non-target exit may be
             # NextClose): the run falls back so it reaches that error
             raise RustUnsupported(f"{strategy.name}: a Weekly strategy takes ThisClose or NextOpen timing")
+        # A Weekly or Monthly clock on daily bars without [PY]'s plan: it trades at a close and a symbol misses a day (sessions._legacy_daily_clocks)
+        hole = (f"{strategy.name}: a Weekly or Monthly strategy that trades at the close runs on the fast engine only when no symbol misses "
+                "a day; EndOfWeek or EndOfMonth in a daily strategy has no such limit")
         if weekly and (groups or any(_portfolio_reads(program, root) for root in table.values())):
-            raise RustUnsupported(f"{strategy.name}: weekly clocks with portfolio reads or allocation groups are not supported yet")
+            raise RustUnsupported(f"{strategy.name}: weekly clocks with portfolio reads or allocation groups are not supported yet"
+                                  if _is_target(strategy) else hole)
         # Lifetime sums sample decision rows and AllowMissingBar carries across periods: weekly forms of both are
         # not implemented (Codex P4 review).
         if weekly and not _is_target(strategy) and (has_price_order or exit_time != "next_open" or any(k in table for k in (
                 "exit_stop", "exit_limit", "exit_qty", "exit_stop_qty", "exit_limit_qty", "commission_lifetime_sum"))
                 or getattr(strategy, "allow_missing_bar", False)):
-            raise RustUnsupported(f"{strategy.name}: weekly clocks currently support market entries and full NextOpen rule exits")
+            raise RustUnsupported(hole)
         if clock not in ("", base) and not daily and not weekly and not getattr(strategy, "session", None) and not native_clock:
-            raise RustUnsupported(f"{strategy.name}: strategy clock {clock} on a {base} test is not supported yet")
+            raise RustUnsupported(hole if (clock, base) == ("1mo", "1d") and not _is_target(strategy)
+                                  else f"{strategy.name}: strategy clock {clock} on a {base} test is not supported yet")
         if daily_setup and (base not in INTRADAY or weekly or getattr(strategy, "session", None)):
             # The gate is the previous UTC day's value ([PY] expression_preparation.py:2150-2177), exact without a
             # named Session (a whole-day one is dropped in normalization).
@@ -3543,8 +3567,8 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
             # [PY] driver.py _scheduled_order_price_anchor (D11): a next-open market entry is sized and capped at the
             # previous row's close (NextOpen's order bar), also with no EntryTime when the entry context is shifted.
             # The RealTest selector's own anchor covers it under RealTest timing defaults.
-            "setup_close_anchor": (not has_price_order and entry_time == "next_open" and not same_bar_open
-                                   and not daily and not weekly
+            "setup_close_anchor": ((not has_price_order or (market_close and selector != "realtest"))
+                                   and entry_time == "next_open" and not same_bar_open and not daily and not weekly
                                    and (selector != "realtest" or (raw_entry_time is None
                                                                    and not _use_realtest_entry_time_defaults(dict(options))))),
             "initial_capital": float(capital),
@@ -3705,6 +3729,7 @@ def portfolio_spec(strategies: list[Any], program: Any, options: Mapping[str, An
         "fixed_slippage_bps": fixed_slippage_bps,
         "sqrt_impact_coef": sqrt_impact_coef,
         "impact_model": impact_model, "impact_coef": impact_coef, "fee_bps": fee_bps,
+        "event_costs": _event_costs(resolved),
         "exposure_caps": [float(resolved[key]) if resolved.get(key) is not None
                           and np.isfinite(float(resolved[key])) else None
                           for key in ("max_long_net_exposure", "max_short_net_exposure", "max_gross_exposure")],
@@ -4090,10 +4115,10 @@ def _day_order_sessions(spec_obj: Mapping[str, Any], options: Mapping[str, Any],
 
 def _event_realism_nodes(strategies: Sequence[Any], options: Mapping[str, Any], frame: Any, program: Any,
                          photon_rust_core: Any, computed: Sequence[str]) -> list[int | None]:
-    """event_realism's fill blocks (owner 601, row 50a): the input nodes of HaltState, LuldState, CanShort and
-    SsrActive ([PY] driver_event_realism.event_realism_fill_block_reason; none: off). Its costs are not in the core:
-    a nonzero or missing cost part refuses the run by name, as do target-mode strategies (target.rs fills bypass the
-    blocks) and an input that is a computed matrix (``computed``: [PY] reads that one, not the frame's column)."""
+    """event_realism's inputs ([PY] driver_event_realism; none: off): the nodes of HaltState, LuldState, CanShort and
+    SsrActive (the fill blocks), SpreadBps and BorrowFee (the costs). A missing cost value refuses the run by name, as do
+    target-mode strategies (target.rs fills bypass the blocks) and an input that is a computed matrix (``computed``: [PY]
+    reads that one, not the frame's column)."""
     from photontest.engine.options import validate_photon_options
     from photontest.engine.rust.lower import Node
 
@@ -4118,23 +4143,25 @@ def _event_realism_nodes(strategies: Sequence[Any], options: Mapping[str, Any], 
     missing = [f"{name} missing" for name in names if name not in columns]
     if missing:
         raise ValueError("event_realism requires aligned realism matrices: " + ", ".join(missing))
-    participation = float(resolved.get("event_realism_participation_bps", 25.0))
-    if participation > 0.0:
-        raise RustUnsupported(f"event_realism_participation_bps={participation:g} (an event_realism cost) is not "
-                              "supported yet: set it to 0")
-    factor = float(resolved.get("event_realism_spread_slippage_factor", 0.5))
-    if factor > 0.0 and bool((frame["SpreadBps"] > 0.0).any()):
-        raise RustUnsupported("event_realism SpreadBps x event_realism_spread_slippage_factor (an event_realism "
-                              "cost) is not supported yet: zero spreads or set the factor to 0")
-    if shorts and bool((frame["BorrowFee"] > 0.0).any()):
-        raise RustUnsupported("event_realism BorrowFee (an event_realism cost) is not supported yet")
+    factor, participation = _event_costs(resolved)
+    if participation > 0.0 or factor > 0.0 and bool((frame["SpreadBps"] > 0.0).any()) or (
+            shorts and bool((frame["BorrowFee"] > 0.0).any())):
+        not_live("the costs of event_realism")  # a test's costs: live pays the broker's
     priced = frame[["O", "H", "L", "C"]].notna().any(axis=1)  # a cache's frame also has the cells without a bar
     for name in ("SpreadBps", *(("BorrowFee",) if shorts else ())):
         if not np.isfinite(frame.loc[priced, name].to_numpy(dtype=np.float64)).all():
             # [PY] event_realism_matrix_value needs the value at each fill
             raise RustUnsupported(f"event_realism with a missing {name} value is not supported yet")
     return [program.add(Node("input", (), name), set()) if name in names else None
-            for name in ("HaltState", "LuldState", "CanShort", "SsrActive")]
+            for name in ("HaltState", "LuldState", "CanShort", "SsrActive", "SpreadBps", "BorrowFee")]
+
+
+def _event_costs(resolved: Mapping[str, Any]) -> list[float]:
+    """event_realism's cost factors ([PY] event_realism_extra_cost_bps): the share of SpreadBps, the participation bps."""
+    if not resolved.get("event_realism"):
+        return [0.0, 0.0]
+    return [float(resolved.get("event_realism_spread_slippage_factor", 0.5)),
+            float(resolved.get("event_realism_participation_bps", 25.0))]
 
 
 def _session_close_prints(frame: Any, data: Mapping[str, Any], kind: str | None) -> list[tuple[int, int, float]]:
@@ -4309,6 +4336,10 @@ def _roll_attribution(strategies: Sequence[Any], options: Mapping[str, Any],
     return (bool(options.get("attribute_roll_per_trade")) or authored) and present
 
 
+SLIM_TRADE_COLUMNS = ("symbol", "side", "entry_date", "exit_date", "entry_price", "raw_entry_price", "exit_price", "shares",
+                      "entry_commission", "exit_commission", "entry_kind", "exit_kind")
+
+
 def _python_trade(trade: dict[str, Any], strategies: list[Any], data: Mapping[str, Any],
                   options: Mapping[str, Any], clock_managed: list[bool] | None, bar_ms: int,
                   starts: Sequence[Any], roll_attribution: bool = False) -> tuple[int, dict[str, Any]]:
@@ -4386,6 +4417,16 @@ def _python_trade(trade: dict[str, Any], strategies: list[Any], data: Mapping[st
     return si, trade
 
 
+def _result_strategies(strategies: list[Any]) -> tuple[dict[str, Any], ...]:
+    return tuple({
+        "name": str(st.name), "trade_name": str(st.name), "allocation": float(getattr(st, "allocation", 0.0) or 0.0),
+        "is_tracker": bool(getattr(st, "is_tracker", False)), "realtest_compounded": getattr(st, "realtest_compounded", None),
+        "realtest_drawdown_compounded": getattr(st, "realtest_drawdown_compounded", None),
+        "allocation_basis": getattr(st, "allocation_basis", None),
+        "allocation_scale": getattr(st, "allocation_scale", 1.0),
+    } for st in strategies)
+
+
 def assemble(raw: Mapping[str, Any], strategies: list[Any], data: Mapping[str, Any], initial_capital: float,
              options: Mapping[str, Any], clock_managed: list[bool] | None = None,
              bar_ms: int = 0, clock_warnings: list[dict[str, Any]] = (), *,
@@ -4451,13 +4492,7 @@ def assemble(raw: Mapping[str, Any], strategies: list[Any], data: Mapping[str, A
         contract = getattr(st, "_selector_contract", None)
         scope_ids.append(contract.get("scope_id") if isinstance(contract, Mapping) else getattr(contract, "scope_id", None))
     inputs = ResultInputs(
-        strategies=tuple({
-            "name": str(st.name), "trade_name": str(st.name), "allocation": float(getattr(st, "allocation", 0.0) or 0.0),
-            "is_tracker": bool(getattr(st, "is_tracker", False)), "realtest_compounded": getattr(st, "realtest_compounded", None),
-            "realtest_drawdown_compounded": getattr(st, "realtest_drawdown_compounded", None),
-            "allocation_basis": getattr(st, "allocation_basis", None),
-            "allocation_scale": getattr(st, "allocation_scale", 1.0),
-        } for st in strategies),
+        strategies=_result_strategies(strategies),
         symbols=list(data["symbols"]),
         bar_dates=starts,
         initial_capital=float(initial_capital),
@@ -4727,6 +4762,45 @@ def _slim_step_result(raw: Mapping[str, Any], strategies: list[Any], data: Mappi
             "fallback_events": list(money_path_fallbacks(collector.details)), "allocator_trace": None}
 
 
+def _slim_results(raw: Mapping[str, Any], strategies: list[Any], data: Mapping[str, Any], initial_capital: float,
+                  options: Mapping[str, Any], start: int) -> list[dict[str, Any]]:
+    """``run_rts(slim_result=True)``: per strategy the dates, its profit at each bar and its trades as arrays, with the
+    numbers of the full result (``assemble``) from row ``start`` on. The rows share one ``bar_dates``."""
+    from types import SimpleNamespace
+
+    from photontest.engine.driver_runtime import compute_strategy_initial_capitals
+    from photontest.engine.options import validate_photon_options
+    from photontest.engine.results import SIDE_MAP, _realtest_shared_context, realtest_period_profit
+
+    inputs = SimpleNamespace(
+        strategies=_result_strategies(strategies), initial_capital=float(initial_capital),
+        equity_curves=raw["equity_curves"], strategy_net_equity_curves=raw["strategy_net_equity_curves"],
+        strategy_initial_capital=compute_strategy_initial_capitals(strategies, initial_capital), has_strategy_cash=True,
+        cash_in_out=np.zeros(len(data["grid"])), shared_cash=bool(validate_photon_options(dict(options)).get("shared_cash")),
+        owner_cash_flows=_owner_cash_flows(raw.get("owner_flows") or (), strategies, len(data["grid"])))
+    context = _realtest_shared_context(inputs)
+    dates = pd.DatetimeIndex(data["dates"])[start:]
+    trades = raw["trades"]
+    labels = {"symbol": [str(symbol) for symbol in data["symbols"]], "entry_kind": trades["kinds"], "exit_kind": trades["kinds"]}
+    labels = {name: np.array(values, dtype=object) for name, values in labels.items()}
+    results = []
+    for si, strategy in enumerate(strategies):
+        mine = np.flatnonzero((trades["strategy"] == si) & (trades["entry_date"] >= start))
+        columns = {}
+        for name in SLIM_TRADE_COLUMNS:
+            values = trades[name][mine]
+            if name in labels:
+                values = labels[name][values]
+            elif name == "side":
+                values = np.where(values < 0, SIDE_MAP[-1], SIDE_MAP[1]).astype(object)
+            elif name in ("entry_date", "exit_date"):
+                values = values - start
+            columns[name] = values
+        results.append({"name": str(strategy.name), "bar_dates": dates, "trades": columns,
+                        "realtest_period_profit": realtest_period_profit(inputs, context, si)[0][start:]})
+    return results
+
+
 def _pnl_spec(options: Mapping[str, Any], dates: pd.DatetimeIndex, timeframe: str, frame: Any,
               start_row: int) -> dict[str, Any]:
     """The report days of the P&L attribution, as driver.py records them: the engine's sessions (run.py
@@ -4896,13 +4970,17 @@ _FORMULA_ROW_READS = (frozenset({f"position:{name}" for name in _EXIT_ONLY_VARS 
                       | _STRATEGY_M2M_READS)
 
 
-def _refuse_clock_formula_row_reads(strategy: Any, row: Mapping[str, Any], program: Any) -> None:
+def _refuse_clock_formula_row_reads(strategy: Any, row: Mapping[str, Any], program: Any, base: str) -> None:
     if not (row.get("daily") or row.get("weekly") or row.get("clock_id") is not None or row.get("scheduled")):
         return
+    from photontest.engine.rust.lower import canonical_clock, strategy_clock
+
+    # a Weekly or Monthly strategy on daily bars decides on a bar of the test: the formula row is the same on both cores
+    on_a_bar = base == "1d" and canonical_clock(strategy_clock(strategy) or "") in ("1w", "1mo") and row.get("clock_id") is not None
     for name, root in row["fields"].items():
         found = _node_ops(program, root) & (_FORMULA_ROW_READS | (_ACCOUNT_EQUITY_READS if name == "quantity_expr"
                                                                    else set()))
-        if found:
+        if found and not (on_a_bar and name == "quantity_expr" and found <= _OWN_EQUITY_READS | _ACCOUNT_EQUITY_READS):
             raise RustUnsupported(f"{strategy.name}: {name} reading {sorted(found)} on a Daily, Weekly or session "
                                   "clock is not supported yet")
 
@@ -4979,7 +5057,7 @@ def _refuse_position_reads(program: Any, strategies: Any, options: Mapping[str, 
 
 
 # C55 (W4.5): the fields whose closed-trade reads (T.*, TradeStat) the core evaluates at [PY]'s point in the bar
-_TRADE_READ_FIELDS = frozenset({"setup_skip", "exit_rule", "exit_stop", "exit_limit"})
+_TRADE_READ_FIELDS = frozenset({"setup_skip", "entry_skip", "exit_rule", "exit_stop", "exit_limit"})
 
 
 def _refuse_trade_reads(program: Any, strategies: Any, coarse: Any, options: Mapping[str, Any]) -> None:
@@ -4990,7 +5068,9 @@ def _refuse_trade_reads(program: Any, strategies: Any, coarse: Any, options: Map
             if name not in _TRADE_READ_FIELDS:
                 raise RustUnsupported(f"{strategy.name}: {name}: closed-trade values (T.*, TradeStat) are not "
                                       "supported there yet")
-            if name != "setup_skip":
+            if name == "entry_skip":  # read at the fill: a trade that closes at the same open counts, as in Python
+                not_live("EntrySkip that reads past trades (T.*, TradeStat)")  # a restored book does not know its past trades
+            elif name != "setup_skip":
                 # Review finding 1: an exit decided at an earlier close (NextOpen/NextClose rules, intraday or
                 # deferred levels) is evaluated later in the core and would read trades closed after its decision
                 timing = (getattr(strategy, "exit_time", None) or options.get("exit_time") or "next_open"
@@ -5438,7 +5518,7 @@ def _execution_warmup(norm: Any) -> int:
         raise RustUnsupported("strict-window warm-up with Daily()/Weekly()/Hourly()/TF() formulas is not supported yet")
     parameters = norm.options.get("parameters") if isinstance(norm.options.get("parameters"), dict) else None
     library_requests, _, _ = preprocess_library(dict(norm.library), parameters=parameters)
-    return max_lookback_from_requests(merge_indicator_requests(norm.indicator_requests, library_requests))
+    return max_lookback_from_requests(merge_indicator_requests(norm.analysis.indicator_requests, library_requests))
 
 
 # Before a symbol's first bar every own data read is NaN. Values verified on Python's prepared matrices of a
@@ -5750,7 +5830,8 @@ def _orders_deferred_entries(entries: Mapping[int, Sequence[tuple]], strategies:
 
     if data["coarse"] is not None:
         refuse("with Daily-only (coarse) symbols")
-    categories = any(row.get("max_same_category") is not None for row in spec["strategies"])
+    categories = any(row.get(key) is not None for row in (*spec["strategies"], *spec["stats_groups"])
+                     for key in ("max_same_category", "max_category_exposure", "max_category_invested"))
     out: dict[int, list[dict[str, Any]]] = {}
     for row, items in entries.items():
         for si, j, quantity, entry_row, price, kind, before_bar, parts, in_gap in items:
@@ -6149,6 +6230,9 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     from photontest.learn.spec import learn_aliases
 
     options = dict(options)
+    if str(options.get("timeframe")).strip().lower() == "daily":
+        not_live("timeframe daily")  # live's price readers know the word 1d alone and take daily for bars inside the day
+        options["timeframe"] = "1d"
     if isinstance(df_or_cache, pd.DataFrame) and not isinstance(df_or_cache.index, pd.MultiIndex):
         from photontest.engine.run import _normalize_df_for_cache
         from photontest.shared_cache import single_symbol_panel
@@ -6187,6 +6271,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             step_options["missed_open_rows"] = [missed] if isinstance(missed, (str, pd.Timestamp)) else list(missed)
     options.pop("_corpus_actions", None)  # A test marker; the driver already sanitizes missing action cells.
     live_step = bool(options.pop("_live_step", False))  # the live cycle and its replay (photontest_live.cycle_log)
+    slim_result = bool(options.pop("_slim_result", False))  # run_rts(slim_result=True)
     # Event holdings (private; script parts): each row's holdings after its close and after a dry-run next open
     # (rust_core engine::EventHoldings). The run returns early with that record, the account equity and its notes.
     event_holdings = bool(options.pop("_event_holdings", False))
@@ -6346,7 +6431,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     if timeframe not in BAR_MS:
         raise RustUnsupported(f"timeframe {timeframe} is not supported yet")
     from photontest.data_sources.datasets import event_columns
-    from photontest.engine.rust import daily_inputs, selector_inputs
+    from photontest.engine.rust import column_inputs, daily_inputs, selector_inputs
     from photontest.engine.source_clock import resolve_source_timezone
 
     norm.strategies, selector_columns, selector_snapshots = selector_inputs.prepare(
@@ -6372,16 +6457,24 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         _check_library_block_aliases(norm.library, norm.strategies, norm.options.get("data_definitions"))
     if item_row:
         _check_item_row(norm.library, timeframe)
-    program = lower(norm.strategies, norm.library, norm.options.get("data_definitions"),
-                    norm.options.get("parameters"), timeframe, options=norm.options,
-                    input_fields=tuple(str(c) for c in getattr(df_or_cache, "columns", ())) + tuple(prepared_kinds),
-                    named_clocks=sessions.clock_ids,
-                    scheduled=sessions.context is not None,
-                    unscheduled=_unscheduled(norm, sessions, frame_before_sessions),
-                    producer_plan=not item_row,  # the Library's own matrices, not a strategy's reads of them
-                    first_observed=sessions.context is not None and not sessions.context.metadata.calendar,
-                    source_kinds={**source_kinds, **prepared_kinds}, selectors_bound=bool(selector_snapshots),
-                    event_columns=lambda: event_columns(source), members=members)
+
+    def lowered() -> Any:
+        return lower(norm.strategies, norm.library, norm.options.get("data_definitions"),
+                     norm.options.get("parameters"), timeframe, options=norm.options,
+                     input_fields=tuple(str(c) for c in getattr(df_or_cache, "columns", ())) + tuple(prepared_kinds),
+                     named_clocks=sessions.clock_ids,
+                     scheduled=sessions.context is not None,
+                     unscheduled=_unscheduled(norm, sessions, frame_before_sessions),
+                     producer_plan=not item_row,  # the Library's own matrices, not a strategy's reads of them
+                     first_observed=sessions.context is not None and not sessions.context.metadata.calendar,
+                     source_kinds={**source_kinds, **prepared_kinds}, selectors_bound=bool(selector_snapshots),
+                     event_columns=lambda: event_columns(source), members=members)
+
+    program = lowered()
+    if (columns := column_inputs.prepare(program, norm, source, sessions, timeframe)) is not None:
+        prepared = (*prepared, columns)
+        prepared_kinds.update({name: _dtype_kind(values.dtype) for name, values in columns["outputs"].items()})
+        program = lowered()
     if program.refusals:
         raise RustUnsupported(f"lowering: {dict(program.refusals)}")
     _refuse_unrooted_failing_requests(program, source_symbols)
@@ -6405,6 +6498,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
         raise RustUnsupported("SessionOpen/High/Low on expression strategy clocks are rejected by the Python engine")
     economics.bind_instrument_nodes(program, norm.options, source_symbols,
                                     tuple(str(column) for column in getattr(df_or_cache, "columns", ())))
+    economics.bind_list_nodes(program, norm.options, source_symbols)
     from photontest.engine.rust.lower import Node
     from photontest.tf_resolve import rts_symbol_expression_value
     for ident, node in enumerate(program.nodes):
@@ -6775,7 +6869,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                                   "with a bar ending on another day than its start plus the bar size")
     for row, keep, strategy in zip(spec_obj["strategies"], program.prev_exit_keep, norm.strategies):
         row["prev_exit_keep"] = list(keep)
-        _refuse_clock_formula_row_reads(strategy, row, program)
+        _refuse_clock_formula_row_reads(strategy, row, program, timeframe)
     for row, strategy in zip(spec_obj["strategies"], norm.strategies):
         listed = getattr(strategy, "symbols", None)
         row["symbols"] = sorted(str(x) for x in listed) if listed else sessions.default_execution_symbols
@@ -6877,7 +6971,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
                 if currency:
                     raise ValueError("Settings Currency cannot start from restored holdings: their exchange rates are not known")
                 spec_obj["orders_step_inputs"] = step_spec
-    _target_spec(norm.strategies, program, norm.options, resolved, spec_obj, data, frame_before_sessions, photon_rust_core)
+    _target_spec(norm.strategies, program, norm.options, resolved, spec_obj, data, frame_before_sessions, photon_rust_core,
+                 legacy_clocks=sessions.context is None and bool(sessions.clock_ids))
     if orders_capture is not None:
         # A Quantity reading the position or portfolio runs: [PY] sizes an ordinary entry again after its fill
         # (_fill_one_entry) on the new book, which sets only the trade's `reduced` / `target_shares` labels, so the
@@ -6921,6 +7016,7 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     if orders_capture is None:
         provider = None
     prepared = ()
+    columns = None
     daily_columns = None
     selector_columns = None
     vwap_columns = None
@@ -6987,6 +7083,8 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
     for ident, node in enumerate(program.nodes):
         if node.op == "input":
             extra_columns[ident] = data[node.attr]
+    if slim_result:
+        spec_obj["trade_columns"] = True  # the trades as arrays, not one dict each
     try:
         raw = photon_rust_core.run_backtest(
             program.to_json(), json.dumps(spec_obj), data["offsets"], data["rows"], len(data["grid"]), data["t"],
@@ -7095,6 +7193,11 @@ def run(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapp
             _attach_refused_entries([row], raw["refused_entries"], raw["refused_entries_omitted"], norm.strategies, data,
                                     norm.options)
         return [row] if portfolio else row
+    if slim_result:
+        _result_warnings(raw, norm.strategies, data, norm.options, warnings, source_warnings.details,
+                         *symbol_endings)  # for what it refuses, such as a cost that nothing charges
+        return _slim_results(raw, norm.strategies, data, initial_capital, norm.options,
+                             start_row if norm.options.get("analysis_start") else 0)
     # The result records are millions of small dicts on a long run: the cyclic collector would rescan the growing
     # heap many times while they are built, and none of them form cycles. Paused for the assembly only.
     collecting = gc.isenabled()

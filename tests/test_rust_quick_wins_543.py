@@ -105,14 +105,6 @@ def test_fraction_quantity_runs_on_rust_equal_to_python(shared_cash, entry_time)
     assert {t[0] for t in _trades(loop)} == {"A", "B", "C"}
 
 
-def test_fraction_quantity_under_the_sequential_selector_stays_refused_on_rust():
-    # [PY] the sequential selector sizes each order at its fill from the cash left after the bar's earlier fills
-    # (_fill_scheduled_py); the core sizes at allocation, so a fraction order would buy more there
-    options = {"selector_mode": "sequential", "liquidate_on_end": True}
-    with pytest.raises(RustFallbackRefused, match="QtyType fraction with the sequential selector"):
-        _run(_fraction_book(), _fraction_frame(), options, "rust_only")
-
-
 def test_fraction_quantity_with_qty_final_and_fill_price_resizing():
     book = _fraction_book()
     book[0] = AdvancedStrategy(**{**book[0].__dict__, "qty_final": normalize_expression("Shares / 2",

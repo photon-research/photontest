@@ -482,6 +482,11 @@ Strategy: Dip
   when a NaN or infinite Quantity refused entries. The run goes on without them, so check
   it. Without the NaN guard of section 3 the first 60 bars would show up here.
 
+For many runs in a row, such as your own optimisation, `run_rts(..., slim_result=True)` builds only each strategy's
+`name`, `bar_dates`, `realtest_period_profit` (dollars after costs, one value a bar, also intraday) and `trades` (a dict of
+arrays that `pd.DataFrame` takes), with the numbers of the full result. It runs in Test mode on the Rust core alone, and
+refuses a script with `Results`, `Graphs`, a `Save...` file, `TaxRates` or `Offsets`.
+
 ```python
 import pandas as pd
 from photontest import run_rts

@@ -236,7 +236,7 @@ RTS_ADDITIONS: tuple[RtsAddition, ...] = (
         "positions and every working order. The order never gets bigger than its `Quantity`, and it is still "
         "dropped when the room is below the given percent of it. Without the line an order that does not fit "
         "is dropped whole. "
-        "Rust core only.",
+        "Rust core only; paper and live run it too.",
         "PHOTONTEST_AND_REALTEST.md#2-only-in-photontest", _setting("ShrinkToFit")),
     RtsAddition(
         "TaxRates", "setting", "engine",

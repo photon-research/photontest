@@ -5,6 +5,7 @@ import ast
 import re
 import warnings
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from typing import Any
 
 from photontest import doctor
@@ -16,8 +17,27 @@ ORDERS_STEP_INPUTS = ("account_value", "close_decision_bar", "close_settlements"
 _CLOSE_INPUTS = ("close_decision_bar", "close_settlements")
 
 
+#: A strategy with Python code of its own: that is what the person wrote, so no line calls it slower.
+PYTHON_STRATEGY = "Python strategy: runs on the Python engine"
+
+
 class RustUnsupported(Exception):
     """The Rust core cannot run this backtest exactly; the Python engine runs it instead."""
+
+
+#: True while live or paper trading asks the core: a step, its replay (``_live_step``) or its Library values (``_item_row``).
+_LIVE_RUN: ContextVar[bool] = ContextVar("photontest_live_run", default=False)
+#: What ``not_live`` let through in the run at hand, for one line in its notes.
+_TESTS_ONLY: ContextVar[dict[str, None] | None] = ContextVar("photontest_tests_only", default=None)
+
+
+def not_live(what: str) -> None:
+    """A shape that tests and order sheets run on Rust and live does not take yet. The line goes when live is shown to give
+    the same orders as one long run: an opening, a step, a restart with a shorter history and a deploy with a held position."""
+    if _LIVE_RUN.get():
+        raise RustUnsupported(f"{what} runs in tests only, not live or on paper yet")
+    if (seen := _TESTS_ONLY.get()) is not None:
+        seen[what] = None
 
 
 class RustFallbackRefused(RuntimeError):
@@ -79,14 +99,12 @@ def with_backtest_default(options: Any) -> dict[str, Any]:
 
 
 def with_engine_default(options: Any) -> Any:
-    """``run_backtest`` without ``core``: the backtest default, except that Orders runs, step sessions and live step
-    inputs keep the Python engine silently, with ``options`` untouched (owner decision 2026-11-25).
+    """``run_backtest`` without ``core``: the backtest default, next-bar orders included. Step sessions and live steps
+    (``_live_step``: a live book names its core itself) keep the Python engine silently, with ``options`` untouched.
 
     A live deployment without ``portfolio_options.core`` steps on the core this gives a run with no options (Rust;
     owner 2026-12-20: Rust is the default everywhere, live included), so the tests' Python default covers it too."""
-    if _core(options) is not None or session._ACTIVE.get() is not None or orders_mode._ACTIVE.get() is not None:
-        return options
-    if isinstance(options, Mapping) and any(options.get(key) is not None for key in STEP_INPUT_OPTIONS):
+    if _core(options) is not None or session._ACTIVE.get() is not None or (options or {}).get("_live_step"):
         return options
     return with_backtest_default(options)
 
@@ -97,16 +115,16 @@ def _refusal(strategies: Any, options: Mapping[str, Any]) -> str | None:
         return "StepSession runs on the Python engine"
     orders = orders_mode._ACTIVE.get() is not None
     for key in STEP_INPUT_OPTIONS:
-        if orders and _core(options) == "rust_only" and key in ORDERS_STEP_INPUTS and (
+        if orders and key in ORDERS_STEP_INPUTS and (
                 key not in _CLOSE_INPUTS or _close_inputs_supported()):
             continue
         if options.get(key) is not None:
             return f"live step input {key} runs on the Python engine"
-    if orders and _core(options) != "rust_only":
-        return "next-bar orders run on the Python engine"
+    if options.get("strat_data"):
+        return "StratData is not in the fast engine yet"
     for strategy in strategies if isinstance(strategies, (list, tuple)) else [strategies]:
         if callable(getattr(strategy, "on_bar", None)) or callable(getattr(strategy, "compile_targets", None)):
-            return "Python strategy hooks run on the Python engine"
+            return PYTHON_STRATEGY
     try:
         import photon_rust_core  # noqa: F401
     except ImportError:
@@ -176,6 +194,8 @@ def _in_words(reason: str, strategies: Any, options: Mapping[str, Any]) -> tuple
 
 def python_run_line(reason: str | None, what: str = "run") -> str:
     """What a person reads when the Python engine runs, and why."""
+    if reason == PYTHON_STRATEGY:
+        return f"{reason}."
     return f"This {what} uses the slower Python engine" + (f": {reason}." if reason else ".")
 
 
@@ -206,7 +226,17 @@ def fall_back(options: Mapping[str, Any], reason: str, what: str = "run") -> Non
 def _run_rust(strategies: Any, df_or_cache: Any, initial_capital: float, options: Mapping[str, Any]) -> Any:
     from photontest.engine.rust import spec
 
-    return spec.run(strategies, df_or_cache, initial_capital, options)
+    token, seen = _LIVE_RUN.set(bool(options.get("_live_step") or options.get("_item_row"))), {}
+    names = _TESTS_ONLY.set(seen)
+    try:
+        results = spec.run(strategies, df_or_cache, initial_capital, options)
+    finally:
+        _LIVE_RUN.reset(token)
+        _TESTS_ONLY.reset(names)
+    if seen:  # a field of its own, like core_path: the engines' warnings stay comparable
+        for row in results if isinstance(results, list) else [results]:
+            row["tests_only"] = f"For tests only so far, live and paper trading do not take it yet: {'; '.join(seen)}"
+    return results
 
 
 def run(
@@ -223,7 +253,7 @@ def run(
             return _mark(_run_rust(strategies, df_or_cache, initial_capital, options), "rust", None)
         except RustUnsupported as exc:
             reason, known = _in_words(str(exc), strategies, options)
-    if options.get("shrink_to_fit") is not None:
+    if options.get("shrink_to_fit") is not None and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason
         raise ValueError(f"Settings ShrinkToFit runs on the Rust core only, which refused this run: {reason}")
     if options.get("idle_cash") is not None and _core(options) != "rust_only":  # rust_only: fall_back raises with the reason
         raise ValueError(f"Settings IdleCash runs on the Rust core only, which refused this run: {reason}")

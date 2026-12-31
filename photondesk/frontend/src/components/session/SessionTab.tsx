@@ -21,7 +21,7 @@ import RtsSourceEditor from "./RtsSourceEditor";
 import RtsDiskBar from "./RtsDiskBar";
 import { useRtsFile } from "./useRtsFile";
 import ScriptHistoryDialog from "@/components/history/ScriptHistoryDialog";
-import PaperDialog from "@/components/live/PaperDialog";
+import TradeDialog from "@/components/live/TradeDialog";
 import { liveTradingEnabled } from "@/constants/featureFlags";
 import OptimizeCreator, { type OptimizeRunMode } from "@/components/optimize/OptimizeCreator";
 import ExpressionReference from "./ExpressionReference";
@@ -545,8 +545,8 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     setSourceText(session.source_text ?? "");
   }, [dropUnsavedSource]);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [paperOpen, setPaperOpen] = useState(false);
-  const closePaper = useCallback(() => setPaperOpen(false), []);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const closeTrade = useCallback(() => setTradeOpen(false), []);
   const rtsFile = useRtsFile({
     sessionId,
     enabled: isRts && !!originPath,
@@ -819,6 +819,23 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
     const written = await rtsFileSave(options);
     if (written && runOnSave) void handleRtsRun("rts_test");
   }, [handleRtsRun, originPath, rtsFileSave, runOnSave, saveSourceNow]);
+
+  // "Trade" put something in the script right: the file gets it (its history keeps the version before) and is tested.
+  const [fixedText, setFixedText] = useState<string | null>(null);
+  const handleFix = useCallback((text: string) => {
+    handleSourceTextChange(text);
+    setFixedText(text);
+  }, [handleSourceTextChange]);
+  useEffect(() => {
+    if (fixedText === null || sourceText !== fixedText) return;
+    setFixedText(null);
+    void rtsFileSave().then((written) => { if (written) void handleRtsRun("rts_test"); });
+  }, [fixedText, handleRtsRun, rtsFileSave, sourceText]);
+
+  /** The file is what trades: what was typed since goes into it first. */
+  const openTrade = async () => {
+    if (rtsFile.saveState === "saved" || await rtsFileSave()) setTradeOpen(true);
+  };
 
   const handleRun = useCallback(async (options?: { rerun?: boolean }) => {
     // Called from click handlers too (with the event): only an explicit rerun counts.
@@ -1377,9 +1394,8 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
           onEngineOptionChange={handleRtsEngineOptionChange}
           needsData={rtsNoSource}
           onSetData={openDefaultDataSetting}
-          onPaper={originPath && liveTradingEnabled() ? () => setPaperOpen(true) : undefined}
-          paperWaits={rtsFile.saveState !== "saved" ? "Save the script first"
-            : runs.some((r) => r.status === "completed") ? null : "Test the script first"}
+          onTrade={originPath && liveTradingEnabled() ? () => { void openTrade(); } : undefined}
+          tradeWaits={runs.some((r) => r.status === "completed") ? null : "Test the script first"}
         />
       ) : (
       <EditorToolbar
@@ -1428,8 +1444,8 @@ export default function SessionTab({ sessionId, name: _name }: Props) {
       />
       )}
 
-      {isRts && originPath && paperOpen && (
-        <PaperDialog sessionId={sessionId} path={originPath} onClose={closePaper} />
+      {isRts && originPath && tradeOpen && (
+        <TradeDialog sessionId={sessionId} path={originPath} onClose={closeTrade} onFix={handleFix} onTest={() => { void handleRtsRun("rts_test"); }} />
       )}
       {isRts && originPath && (
         <ScriptHistoryDialog
